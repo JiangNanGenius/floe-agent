@@ -322,6 +322,42 @@ def view(t, brief=False):
     return item
 
 
+def activity(store, db, item):
+    """Fence desktop navigation to a particular run, including its pending card."""
+    t = get_task(store, db, item["id"])
+    if "webOrigin" in t:
+        web_scope.verify(store, db, t)
+    check(t["id"] == item["id"] and t["run"] == item["run"] and not t.get("nextTask")
+          and t.get("grantPeer") == t["peer"] == LOCAL and t.get("thread", t["id"]) == item["thread"]
+          and modes.project_id(t) == item["projectID"] and not item["archived"], "notShared")
+    meta = library.decorate(db, t, dict(thread=item["thread"], title=""))
+    check(not meta["archived"] and meta["metadata"] == item["metadata"], "conflict")
+    if t["phase"] != item["status"] or "stop" in t or item.get("stopping"):
+        return None
+    if t["phase"] == "running" and not item.get("pending"):
+        return t["run"]
+    if t["phase"] == "waiting" and t.get("expires", 0) > now() and "decision" not in t:
+        kind = item.get("pending")
+        if kind == "question":
+            return t["card"].get("pendingQuestion", {}).get("requestID")
+        if kind == "approval":
+            return t["card"].get("pendingApproval", {}).get("callID")
+    return None
+
+
+def mark_active(store, db, rows, claimed):
+    # Read the resident worker's live ownership under its transaction lock.
+    # A database phase alone cannot identify a live task after a restart.
+    for row in rows:
+        if row["id"] in claimed:
+            try:
+                marker = activity(store, db, row)
+            except (Reject, OSError):
+                continue
+            if marker:
+                row["activeHere"] = marker
+
+
 def desktop_heads(db, valid, *, limit, offset=0, archived=None):
     """Apply the desktop limit to authorized conversation heads, never to individual turns."""
     from conversation_move import eligible

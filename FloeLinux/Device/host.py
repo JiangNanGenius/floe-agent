@@ -165,6 +165,8 @@ class Host:
                     elif op == "desktop":
                         with self.store.tx() as db:
                             reply = workbench.state(self.store, db, desktop=True)
+                            if getattr(self, "worker", None) and not self.stop.is_set():
+                                workbench.mark_active(self.store, db, reply["tasks"], self.worker.claimed)
                             reply["temporaryChat"] = Path(__file__).with_name("temporary_provider.py").is_file()
                             reply["temporaryBinding"] = temporary.channel(models.current(db), self.temporary_epoch)
                     elif op == "resolve":

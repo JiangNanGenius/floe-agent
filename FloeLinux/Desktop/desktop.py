@@ -15,6 +15,7 @@ sys.path.insert(0, str(HERE.parent / "Device"))
 sys.path.insert(0, str(HERE.parent / "Tools"))
 sys.path.insert(0, str(HERE))
 from host import query
+import active_return
 import desktop_preferences as prefs
 import reading_panel
 import local_reading
@@ -301,6 +302,8 @@ class Window:
         heading.append(self.title)
         heading.append(self.subtitle)
         bar.append(heading)
+        self.running = active_return.Shortcut(self, sys.modules[__name__])
+        bar.append(self.running.button)
         self.more = button(tr("Conversation actions", "会话操作"), self.current_menu, "view-more", only=True)
         bar.append(self.more)
         self.find_tasks = button(tr("Find in conversation", "查找当前会话"), lambda:self.library.search(True), "system-search", only=True)
@@ -355,6 +358,7 @@ class Window:
         filters.append(self.center_find)
         center_page.append(filters)
         self.selection = task_selection.Selection(self, sys.modules[__name__], center_page)
+        self.selection.done.connect("notify::visible", lambda b, *_: self.running.button.set_sensitive(not b.get_visible()))
         center_page.append(self.overview_scroll)
         self.pages.add_named(center_page, "center")
         self.compact_detail = False
@@ -552,6 +556,7 @@ class Window:
         if not self.busy:
             self.flush()
         self.closed = True
+        self.running.cancel()
         self.reader.cancel.set()
         self.earlier.cancel.set()
         if self.art:
@@ -910,6 +915,7 @@ class Window:
         if page != "temporary" and self.temp:
             self.temp.discard()
         if page != self.page:
+            self.running.cancel()
             self.center_return = self.center_pending = None
             if self.center:
                 self.cancel_lookup()
@@ -1023,6 +1029,7 @@ class Window:
         self.root_button.get_child().get_last_child().set_text(name or tr("Choose a project", "选择项目"))
 
     def header(self):
+        self.running.sync()
         task = self.page == "task"
         space = self.page in ("files", "tools")
         self.sections.set_visible(space)
@@ -1532,6 +1539,8 @@ class Window:
         self._switch(project, task, history)
 
     def _switch(self, project, task, history, prepared_home=None):
+        if getattr(self, "running", None):
+            self.running.cancel()
         self.center_return = self.center_pending = None
         if self.page == "center":
             self.cancel_lookup()
@@ -2049,6 +2058,7 @@ class Window:
         self.async_call(work, finish)
 
     def modal(self, title, parent=None, height=600, *, panel=None, width=680):
+        self.running.cancel()
         dialog = gtk.Window(
             title=title,
             modal=True,

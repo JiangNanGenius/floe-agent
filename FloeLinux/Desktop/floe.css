@@ -31,6 +31,8 @@ window.floe { background: @canvas; color: @ink; font-size: 14px; }
 .floe windowhandle button.win-action { padding: 0; }
 .floe button:focus-visible { outline: 2px solid @accent; outline-offset: -2px; }
 .floe .toolbar { background: @canvas; }
+/* Opaque X11 windows cannot display a translucent popover shadow. */
+popover.running-flat > contents { background: @canvas; color: @ink; border: 1px solid @line; border-radius: 0; box-shadow: none; }
 .floe .overview-group { background: @sidebar; padding: 4px; border-radius: 14px; }
 .floe button.overview-item { padding: 11px 14px; }
 .floe windowhandle .main-actions { border-bottom: 1px solid @line; }
