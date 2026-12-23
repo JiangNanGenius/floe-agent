@@ -19,7 +19,7 @@ internal sealed partial class Workbench
     private bool OnPage => inSpace || inCenter || inCreative;
     private Task OpenCreative()
     {
-        if (inCreative || closing || Exiting) return Task.CompletedTask;
+        if (inCreative || closing || Exiting || CheckTemporaryExit(() => _ = OpenCreative())) return Task.CompletedTask;
         previous=(inSpace,spaceTools,centerPage,centerRoot,centerQuery.Text??"");
         BeginPage();
         inCreative=true;
@@ -188,7 +188,7 @@ internal sealed partial class Workbench
 
     private Task ShowSpace(string? root=null)
     {
-        if (closing || updating || Exiting) return Task.CompletedTask;
+        if (closing || updating || Exiting || CheckTemporaryExit(() => _ = ShowSpace(root))) return Task.CompletedTask;
         BeginPage();
         inSpace=true;
         spaceRoot=root ?? spaceRoot ?? project;

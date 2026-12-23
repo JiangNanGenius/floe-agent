@@ -48,7 +48,47 @@ internal sealed partial class Workbench
         internal Action? Paint, Detach;
     }
 
+    private Button temporaryEntry = new();
     private TemporarySession? temporary;
+    private TemporarySession? leaving;
+    private Window? exitPrompt;
+
+    // A submitted prompt stays in Draft until its reply arrives. During that
+    // request navigation must cancel it immediately, without an unsent warning.
+    private bool CheckTemporaryExit(Action proceed)
+    {
+        if (temporary is not { } s || leaving == s || s.Request != null || s.Saving ||
+            string.IsNullOrWhiteSpace(s.Draft)) return false;
+        if (exitPrompt != null) { exitPrompt.Activate(); return true; }
+        var panel = new StackPanel { Spacing = 16 };
+        var caption = T("放弃未发送的草稿？", "Discard unsent draft?");
+        var dialog = exitPrompt = Dialog(caption, panel, 420, 220);
+        var stay = Do(T("保留编辑", "Keep editing"), () => dialog.Close(false), true);
+        panel.Children.Add(Text(caption, 18, true));
+        panel.Children.Add(Plain(T("离开会清除临时聊天。", "Leaving clears this temporary chat.")));
+        panel.Children.Add(Row(stay, Do(T("放弃并退出", "Discard & leave"), () => dialog.Close(true))));
+        dialog.Opened += (_, _) => stay.Focus();
+        dialog.KeyDown += (_, e) => { if (e.Key == Key.Escape) { e.Handled = true; dialog.Close(false); } };
+        _ = Decide();
+        return true;
+
+        async Task Decide()
+        {
+            try
+            {
+                bool discard = await dialog.ShowDialog<bool>(this);
+                if (temporary != s || Exiting || closing) return;
+                if (!discard) { s.Editor?.Focus(); return; }
+                leaving = s;
+                proceed();
+            }
+            catch (Exception ex) when (ex is InvalidOperationException or IOException or Microsoft.Data.Sqlite.SqliteException)
+            {
+                if (!Exiting) Notice(T("无法离开，请重试。", "Could not leave. Try again."), true);
+            }
+            finally { leaving = null; exitPrompt = null; }
+        }
+    }
     internal bool TemporaryChatActive => temporary != null;
 
     internal Task OpenTemporaryChat()
@@ -101,6 +141,7 @@ internal sealed partial class Workbench
         var s = temporary;
         if (s == null) return;
         temporary = null;
+        if (exitPrompt?.IsVisible == true) exitPrompt.Close(false);
         var pending = s.Request;
         s.Request = null;
         s.Turns.Clear();
@@ -243,12 +284,16 @@ internal sealed partial class Workbench
         s.Detach = () => side.PropertyChanged -= SideChanged;
         var titleLabel = Place(header, Single(T("临时聊天", "Temporary chat"), 15, true), 1);
         ToolTip.SetTip(titleLabel, T("离开即清除。消息会发送至所选模型服务。", "Cleared when you leave. Messages go to the selected provider."));
-        var keep = Place(header, ButtonOf(T("保留", "Keep"), () => Here() ? KeepTemporary(s) : Task.CompletedTask), 2);
+        var keep = Place(header, ButtonOf(T("保留为会话", "Keep as saved chat"), () => Here() ? KeepTemporary(s) : Task.CompletedTask), 2);
         keep.Foreground = Accent;
-        Place(header, Do(T("结束", "End"), () =>
+        void EndChat()
         {
-            if (Here()) { DiscardTemporaryChat(); LoadThreads(); FocusComposer(); }
-        }), 3);
+            if (!Here() || CheckTemporaryExit(EndChat)) return;
+            DiscardTemporaryChat();
+            LayoutApp();
+            FocusComposer();
+        }
+        Place(header, Do(T("结束", "End"), EndChat), 3);
         Place(panel, new Border { Child = header, Padding = new(20, 0), BorderBrush = Edge, BorderThickness = new(0, 0, 0, 1) });
 
         var history = new StackPanel { MaxWidth = 780, Margin = new(22, 14), Spacing = 16 };
@@ -329,7 +374,7 @@ internal sealed partial class Workbench
             if (waiting) reply.Text = s.Partial.Length == 0 ? T("正在回复…", "Replying…") : TranscriptText(s.Partial);
             warning.Text = s.Error;
             warning.IsVisible = s.Error.Length > 0;
-            keep.Content = s.Saving ? T("正在保留…", "Saving…") : T("保留", "Keep");
+            keep.Content = s.Saving ? T("正在保留…", "Saving…") : T("保留为会话", "Keep as saved chat");
             keep.IsEnabled = !s.Saving && !waiting && rendered > 0;
             choose.IsEnabled = edit.IsEnabled = !waiting && !s.Saving;
             edit.IsVisible = !waiting;

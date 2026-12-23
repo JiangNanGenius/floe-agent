@@ -193,6 +193,8 @@ internal sealed partial class Workbench
         }
         if (stage.EndsWith("reopen"))
         {
+            Expect(!TemporaryChatActive && db.ReadDrafts().All(d=>d.Text!="temporary-edit-only") &&
+                db.Threads("temporary-edit-only").Count==0,"temporary draft absent on process restart");
             Expect(selected?.Title=="Plan A" && project==alpha && input.Text=="Draft A","process restart restores selection and draft");
             Expect(WorkspaceLabel(beta)=="Studio B" && Directory.Exists(beta),"project label persisted without renaming folder");
             Expect(db.Threads().Any(t=>t.Title=="Plan B2" && t.Root==beta) && db.Threads().Count==2,"history edits persisted");
@@ -233,6 +235,12 @@ internal sealed partial class Workbench
         LoadThreads();
         await PressDesktopButton(newTask);
         await Task.Delay(200);
+        Expect(temporaryEntry.IsEffectivelyVisible && !temporaryEntry.IsEnabled && prefs.Current()==null &&
+            !compose.GetLogicalDescendants().OfType<Button>().Any(btn=>AutomationProperties.GetName(btn)==T("临时聊天","Temporary chat")),
+            "one disabled top bar entry without a model");
+        var oldCount=db.Threads().Count;
+        temporaryEntry.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        Expect(!TemporaryChatActive && db.Threads().Count==oldCount,"missing model never creates temporary or saved chat");
         capture(stage+"-home",this);
         Keypress(this,Key.B,KeyModifiers.Control);
         await Wait("collapsed",()=>!sidebar.IsVisible);
@@ -494,6 +502,38 @@ internal sealed partial class Workbench
         Keypress(settings,Key.Escape);
         await Wait("settings closed",()=>OwnedWindows.Count==0);
         Expect(Safe() && FlushDraft(),"draft survives settings and saves");
+        Expect(!temporaryEntry.IsEffectivelyVisible, "no duplicate temporary entry on saved task");
+        int beforeTemporary=db.Threads().Count;
+        await PressDesktopButton(newTask);
+        await Wait("temporary top button",()=>temporaryEntry.IsEffectivelyVisible && temporaryEntry.IsEnabled);
+        var topButton=temporaryEntry;
+        capture(stage+"-top",this);
+        await PressDesktopButton(topButton);
+        await Wait("temporary editor",()=>temporary?.Editor?.IsFocused==true);
+        var session=temporary!;
+        session.Editor!.Text="temporary-edit-only";
+        await Task.Delay(230);
+        capture(stage+"-temporary",this);
+        await Click(this,"sidebar.space");
+        await Wait("draft warning",()=>exitPrompt?.IsVisible==true);
+        capture(stage+"-unsent",exitPrompt);
+        await Click(exitPrompt!,T("保留编辑","Keep editing"));
+        await Wait("return to edit",()=>exitPrompt==null && session.Editor?.IsFocused==true);
+        Expect(!inSpace && temporary==session && session.Draft=="temporary-edit-only" &&
+            db.ReadDrafts().All(d=>d.Text!="temporary-edit-only"),"cancel preserves RAM-only draft");
+        await Click(session.Panel!,T("结束","End"));
+        await Wait("explicit end warning",()=>exitPrompt?.IsVisible==true);
+        Keypress(exitPrompt!,Key.Escape);
+        await Wait("escape keeps temporary",()=>exitPrompt==null && session.Editor?.IsFocused==true);
+        Expect(temporary==session && session.Draft=="temporary-edit-only","Esc preserves temporary editor");
+        await Click(projects,"Plan A");
+        await Wait("task switch confirmation",()=>exitPrompt?.IsVisible==true);
+        await Click(exitPrompt!,T("放弃并退出","Discard & leave"));
+        await Wait("discard and open",()=>exitPrompt==null && !TemporaryChatActive && Safe());
+        Expect(session.Draft=="" && db.Threads().Count==beforeTemporary && db.Threads("temporary-edit-only").Count==0,
+            "confirmed exit clears temporary text and restores original task and files");
+        topButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        Expect(!TemporaryChatActive && Safe(),"stale temporary action ignored");
         Expect(db.Grants(grant.Peer).SequenceEqual(new[]{grant}) && app.Web?.Enabled!=true,"original scopes unchanged");
         await PressDesktopButton(findText);
         await Wait("find in conversation",()=>this.GetVisualDescendants().OfType<TextBox>().Any(t=>t.IsFocused &&

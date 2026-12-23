@@ -228,8 +228,8 @@ internal sealed partial class Workbench
     // again rather than acting on the row a notification originally displayed.
     internal void ShowRemoteTasks()
     {
-        DiscardTemporaryChat();
         Reveal();
+        if (CheckTemporaryExit(ShowRemoteTasks)) return;
         BeginPage();
         centerRoot = null;
         centerPage = CenterPage.Remote;

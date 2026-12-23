@@ -199,7 +199,7 @@ internal sealed partial class Workbench
         if (e.KeyModifiers != KeyModifiers.Control) return;
         switch (e.Key)
         {
-            case Key.N: ResetHistory(); Select(null, ""); break;
+            case Key.N: StartHome(); break;
             case Key.OemComma: _ = SettingsDialog(); break;
             case Key.F: FindTask(); break;
             case Key.B: SetSidebar(!collapsed); break;
@@ -215,6 +215,13 @@ internal sealed partial class Workbench
         catch { Notice(T("无法打开项目文件。", "Could not open project files."), true); }
     }
 
+    private void StartHome()
+    {
+        if (CheckTemporaryExit(StartHome)) return;
+        ResetHistory();
+        Select(null, "");
+    }
+
     private void SidePanel(string? query)
     {
         var side = GridOf("*", "52,Auto,Auto,Auto,Auto,*,Auto");
@@ -227,7 +234,7 @@ internal sealed partial class Workbench
             IsVisible = !string.IsNullOrEmpty(query), Margin = new(8, 0, 8, 8), CornerRadius = new(12) }, 0, 1);
         search.TextChanged += (source, _) => { if (source==search) FilterChanged(); };
         search.KeyDown += (_, e) => { if (e.Key == Key.Escape) { search.Text = ""; search.IsVisible = false; FocusComposer(); e.Handled = true; } };
-        newTask = Place(side, Do("", () => { ResetHistory(); Select(null, ""); }), 0, 2);
+        newTask = Place(side, Do("", StartHome), 0, 2);
         newTask.Margin = new(8, 7, 8, 2);
         var destinations = Place(side, new StackPanel { Margin = new(8, 1, 8, 6), Spacing = 2 }, 0, 3);
         remoteFilter = Do("", ToggleTaskCenter);
@@ -301,8 +308,7 @@ internal sealed partial class Workbench
         var folder = Chip("folder", project == "" ? T("会话文件夹", "Project folder") : WorkspaceLabel(project), ChooseFolder);
         if (project != "") ToolTip.SetTip(folder, project);
         folder.IsVisible = mode != "chat";
-        var options = Row(model, folder, modes, IconAction("chat", T("临时聊天", "Temporary chat"),
-            () => SameComposer() ? OpenTemporaryChat() : Task.CompletedTask));
+        var options = Row(model, folder, modes);
         AddFilePolicy(options);
         delivery = PlaceDelivery(options);
         if (selected == null && prefs.Current() != null)

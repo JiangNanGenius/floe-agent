@@ -236,6 +236,13 @@ internal sealed partial class Workbench : Window
         subagents = Place(top, ButtonOf(T("子代理", "Subagents"), ShowDelegations), 2);
         subagents.Foreground = Accent;
         findText = Place(top, IconAction("search", T("会话内查找", "Find in conversation") + "  Ctrl+Shift+F", FindInConversation),3);
+        Button enter = null!;
+        enter = IconAction("chat", T("临时聊天", "Temporary chat"), () =>
+            enter == temporaryEntry && selected == null && !OnPage && !TemporaryChatActive &&
+            prefs.Current() != null ? OpenTemporaryChat() : Task.CompletedTask);
+        enter.Width = enter.Height = 44;
+        Avalonia.Automation.AutomationProperties.SetAutomationId(enter, "home.temporary.toggle");
+        temporaryEntry = Place(top, enter, 3);
         Place(top, IconAction("folder", T("项目文件", "Project files"), () => BrowseWorkspace(project)), 4);
         more = Place(top, Menu(IconAction("more", T("更多操作", "More actions"), () => Task.CompletedTask),
             Item(T("会话内查找", "Find in conversation") + "  Ctrl+Shift+F", FindInConversation),
@@ -312,6 +319,11 @@ internal sealed partial class Workbench : Window
     }
     void Select(Conversation? next, string root)
     {
+        if (CheckTemporaryExit(() =>
+        {
+            if (next == null) Select(null, root);
+            else if (db.Threads().FirstOrDefault(t => t.Id == next.Id) is { } live) Select(live, live.Root);
+        })) return;
         // The ordinary slot was already flushed on entry to temporary chat.
         bool leavingTemporary = TemporaryChatActive;
         DiscardTemporaryChat();
@@ -562,6 +574,8 @@ internal sealed partial class Workbench : Window
         var caption = selected?.Title ?? T("新建任务", "New task");
         title.Text = project == "" ? caption : caption + "  ·  " + WorkspaceLabel(project);
         ToolTip.SetTip(title,title.Text);
+        temporaryEntry.IsVisible = selected == null;
+        temporaryEntry.IsEnabled = !busy && !updating && !closing && prefs.Current() != null;
         findText.IsVisible = selected != null && !TemporaryChatActive;
         more.IsVisible = selected != null && !busy;
         var key = (selected?.Id, selected?.Run, app.DelegationRevision);

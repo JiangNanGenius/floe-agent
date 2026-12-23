@@ -32,9 +32,9 @@ internal sealed partial class Workbench
         bool Current() => row.IsAttachedToVisualTree() && !closing && !Exiting &&
             WorkspaceRoots().Contains(root,WorkspaceFolder.Paths);
         var menu = new ContextMenu();
-        menu.Items.Add(Item(T("项目任务","Project tasks"), () =>
+        Task ProjectTasks()
         {
-            if (Current())
+            if (Current() && !CheckTemporaryExit(() => _ = ProjectTasks()))
             {
                 BeginPage();
                 ResetHistory();
@@ -44,7 +44,8 @@ internal sealed partial class Workbench
                 LoadThreads();
             }
             return Task.CompletedTask;
-        }));
+        }
+        menu.Items.Add(Item(T("项目任务","Project tasks"), ProjectTasks));
         menu.Items.Add(Item(T("浏览文件","Browse files"), () => Current() ? ShowSpace(root) : Task.CompletedTask));
         menu.Items.Add(Item(T("在文件管理器中打开","Show in File Explorer"), () =>
         {

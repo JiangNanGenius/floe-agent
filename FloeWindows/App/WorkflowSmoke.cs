@@ -461,6 +461,9 @@ internal sealed partial class Workbench
         await Pointer(Named(review, "拒绝"));
         await Wait("declined", () => app.Active == null);
         Require(!File.Exists(Path.Combine(checkedRoot, "local-deny.txt")), "decline leaves project intact");
+        Require(db.DisplayHistory(task.Id).Any(m => m.Role == "activity" && m.Content == "创建文件 · 已拒绝") &&
+            transcript.GetLogicalDescendants().OfType<SelectableTextBlock>().Any(t => t.Text == "↳  创建文件 · 已拒绝"),
+            "declined file operation has a readable localized activity in history and on screen");
         prefs.Chinese = false;
         LayoutApp();
         await Task.Delay(300);
@@ -577,9 +580,32 @@ internal sealed partial class Workbench
         search.Text = "第 148 段";
         await Task.Delay(260);
         await pointer(named(threads, source.Title));
+        var locating = System.Diagnostics.Stopwatch.StartNew();
         await Task.Delay(300);
-        check(selected?.Id == source.Id && !search.IsVisible && FindBox().Text == "第 148 段" &&
-            scroll.Offset.Y > 1200 && input.SelectedText == selection, "sidebar body result opens target match and original range");
+        bool Located() => selected?.Id == source.Id && !search.IsVisible && FindBox().Text == "第 148 段" &&
+            scroll.Offset.Y > 1200 && input.SelectedText == selection;
+        bool VisibleMatch()
+        {
+            var target = transcript.GetLogicalDescendants().OfType<SelectableTextBlock>().FirstOrDefault(b =>
+                b.SelectionEnd > b.SelectionStart && b.Text?.Contains("第 148 段") == true);
+            if (target == null || target.SelectionStart != target.Text!.IndexOf("第 148 段", StringComparison.Ordinal)) return false;
+            var rect = target.TextLayout.HitTestTextPosition(target.SelectionStart);
+            return target.TranslatePoint(rect.Position, scroll) is { } point && point.Y >= 0 && point.Y < scroll.Viewport.Height;
+        }
+        void TracePosition() => Console.WriteLine($"sidebar {locating.ElapsedMilliseconds}ms target={selected?.Id==source.Id}, " +
+            $"hidden={!search.IsVisible}, term={FindBox().Text=="第 148 段"}, offset={scroll.Offset.Y:0}, " +
+            $"max={scroll.ScrollBarMaximum.Y:0}, match={VisibleMatch()}, range={input.SelectedText==selection}");
+        bool atDeadline = Located();
+        TracePosition();
+        if (!atDeadline || !VisibleMatch())
+        {
+            capture("sidebar-wait", this);
+            await Task.Delay(850);
+            TracePosition();
+            capture("sidebar-after", this);
+        }
+        check(atDeadline && Located(), "sidebar body result opens target match and original range");
+        check(VisibleMatch(), "paragraph 148 selected inside visible viewport");
         capture("sidebar-hit", this);
         KeyTo(FindBox(), Key.Escape);
         input.Text = "Additional";
@@ -625,7 +651,7 @@ internal sealed partial class Workbench
         async Task<TemporarySession> Enter(string value)
         {
             input.Text = value;
-            await pointer(named(compose, "临时聊天"));
+            await pointer(named(this, "临时聊天"));
             await wait("temporary focus", () => temporary?.Editor?.IsFocused == true);
             var s = temporary!;
             check(s.Draft == value && s.Request == null && s.Profile == prefs.Current() && s.Turns.Count == 0 &&
@@ -680,12 +706,12 @@ internal sealed partial class Workbench
         cmd.ExecuteNonQuery();
         try
         {
-            await pointer(named(saved.Panel!, "保留"));
+            await pointer(named(saved.Panel!, "保留为会话"));
             await wait("keep rolled back", () => !saved.Saving && saved.Error.Length > 0);
             check(temporary == saved && saved.Turns.Count == 2 && db.Threads().Count == baseline, "failed Keep rolls back all inserts and leaves retry");
         }
         finally { cmd.CommandText = "DROP TRIGGER fixture_keep"; cmd.ExecuteNonQuery(); }
-        await pointer(named(saved.Panel!, "保留"));
+        await pointer(named(saved.Panel!, "保留为会话"));
         await wait("explicit keep", () => selected?.Id == saved.Id);
         check(!TemporaryChatActive && selected!.Root == "" && selected.Mode == "chat" && db.History(saved.Id).Count == 2 &&
             db.Threads().Count == baseline + 1 && input.Text == "follow-up draft" && attachments.Count == 0,
