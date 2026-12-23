@@ -354,11 +354,17 @@
     $('pair').onsubmit = e => { e.preventDefault(); pair($('ticket').value.trim()); };
     $('compose').onsubmit = e => { e.preventDefault(); mutate(false); };
     $('message').oninput = () => { $('send').disabled = pending || !$('message').value.trim(); };
+    let composing = false;
+    $('message').addEventListener('compositionstart', () => { composing = true; });
+    $('message').addEventListener('compositionend', () => { composing = false; });
+    $('message').addEventListener('blur', () => { composing = false; });
+    $('send').setAttribute('aria-keyshortcuts', 'Control+Enter Meta+Enter');
     $('message').onkeydown = e => {
-      if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && e.keyCode !== 229 && !compact.matches) {
-        e.preventDefault();
-        if (!e.repeat) mutate(false);
-      }
+      if (e.defaultPrevented || e.key !== 'Enter' || composing || e.isComposing || e.keyCode === 229) return;
+      // Leave unmodified Return and Shift+Return to the multiline editor.
+      if (e.ctrlKey === e.metaKey || e.altKey || e.shiftKey) return;
+      e.preventDefault();
+      if (!e.repeat && !pending && !$('send').disabled) $('compose').requestSubmit();
     };
     $('stop').onclick = () => mutate(true);
     $('newTask').onclick = () => { select(project, null); if (selected()) $('message').focus(); else $('choose').click(); };
@@ -397,4 +403,3 @@
     fragment = '';
   });
 })();
-
