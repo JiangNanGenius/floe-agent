@@ -157,6 +157,8 @@ internal sealed partial class Runtime
         var operationID = Guid.Parse((string)req["operationID"]!).ToString();
         bool valid = Active?.Id == thread.Id && Same(Active.Run, (string?)target["runID"]) && !Stopping
             && (grant != null || Db.Admit(peer, operationID));
+        if (valid && thread.Run != null && Db.WebConversation(thread.Id, thread.Run) != null)
+            valid = false;
         var pending = Pending;
         bool accepted;
         switch (op)

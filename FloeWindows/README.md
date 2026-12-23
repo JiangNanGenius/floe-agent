@@ -4,15 +4,23 @@ Windows 11 x64 · 1.0.0 Preview 1
 
 ## 开发中 · Device Link v2
 
-以下功能尚未进入 Preview 1 安装包。打开「设备」后可分别开启中心、任务执行和密文转发，设置主备中心。先在两端配对并核对设备标识，再在执行电脑为对方授权指定项目。兼容的移动端可以交办任务、查看进度、回答提问、审批、追加指令、停止和取回结果。读取项目文件需另行开启，写入需逐次批准。更改授权范围或在本机接手后，旧授权无法再读取后续任务内容。
+以下功能尚未进入 Preview 1 安装包。通过左下角齿轮进入「设置 → 设备」，可分别开启中心、任务执行和密文转发，设置主备中心。先在两端配对并核对设备标识，再在执行电脑为对方授权指定项目。兼容的移动端可以交办任务、查看进度、回答提问、审批、追加指令、停止和取回结果。读取项目文件需另行开启，写入需逐次批准。更改授权范围或在本机接手后，旧授权无法再读取后续任务内容。
 
 跨网连接默认关闭。开启后优先直连，默认尝试第三方公共 Iroh 中继，也可填写兼容的 HTTPS 中继。第三方可见连接元数据，可能限流或不可用。Floe 不提供联网账号、信令、中继或任务存储服务。详见[当前验收记录](Qualification/DEVICE_NETWORK_V2.zh-CN.md)。
 
 ## In development · Device Link v2
 
-These changes are pending release. In Devices, select directory, execution and encrypted forwarding roles independently, then choose primary and backup directories. Pair and verify the IDs on both sides. On the executing computer, grant a specific project to the peer. Compatible mobile clients can start, follow, answer, approve, steer and stop tasks and retrieve results. File access requires a separate grant and each write needs review. A local follow-up stays private to the desktop unless global remote control was separately granted.
+These changes are pending release. Open the gear at the bottom left and choose Settings → Devices. Select directory, execution and encrypted forwarding roles independently, then choose primary and backup directories. Pair and verify the IDs on both sides. On the executing computer, grant a specific project to the peer. Compatible mobile clients can start, follow, answer, approve, steer and stop tasks and retrieve results. File access requires a separate grant and each write needs review. A local follow-up stays private to the desktop unless global remote control was separately granted.
 
 Cross-network mode is opt-in. It prefers direct paths and can use third-party public Iroh relays or a compatible HTTPS relay of your choice. Relays see connection metadata, may rate limit traffic and have no availability guarantee. Floe hosts no accounts, signaling, relays or tasks.
+
+## 开发中 · WebUI
+
+左下角齿轮 → 通用 → WebUI。开启后点「打开网页」，只连接本机浏览器。网页可开始、查看和停止本次开启后创建的独立对话，提问在桌面回答。网页不能读取项目文件、运行命令或审批。关闭会断开网页，已启动的任务继续运行。重新加载后从桌面再次打开。每次启动应用时默认关闭。
+
+Open the gear at the bottom left, choose General, enable WebUI and select **Open in Browser**. The local browser can start, view and stop independent chats created while WebUI is on. Answer questions on the desktop. The browser has no file, command or approval access. Turning WebUI off disconnects the browser and leaves tasks running. Reopen from the desktop after reloading the page. WebUI starts off each time the app launches.
+
+[本地验证记录](Qualification/WEBUI.zh-CN.md)
 
 ## 使用 Preview 1
 

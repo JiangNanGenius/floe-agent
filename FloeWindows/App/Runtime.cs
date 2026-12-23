@@ -153,7 +153,7 @@ internal sealed partial class Runtime(Store store, Preferences settings) : IAsyn
             GuardExport(source.Root,(string?)args["path"]??"",name=="workspace.listDirectory",name=="workspace.createFile");
     }
 
-    public async Task Run(Conversation thread, Message prompt, string? reservedRun = null, ProjectGrant? source = null, string? creation = null)
+    public async Task Run(Conversation thread, Message prompt, string? reservedRun = null, ProjectGrant? source = null, string? creation = null, string? webOperation = null)
     {
         if (Active != null) throw new InvalidOperationException(T("已有任务在运行。", "A task is running."));
         var model = Settings.Current() ?? throw new InvalidOperationException(T("请先添加模型。", "Add a model first."));
@@ -165,7 +165,9 @@ internal sealed partial class Runtime(Store store, Preferences settings) : IAsyn
         var current = thread with { Updated = started, Run = reservedRun ?? Guid.NewGuid().ToString(), Outcome = "running" };
         if(source!=null && (!Settings.Executor || !Db.Authorized(source) || source.Root!=thread.Root))
             throw new UnauthorizedAccessException();
-        Db.StartRun(current, prompt, source, creation);
+        if (webOperation != null && (source != null || thread.Root != "" || thread.Mode != "chat"))
+            throw new UnauthorizedAccessException();
+        Db.StartRun(current, prompt, source, creation, webOperation);
         Active = current; Answer = "";
         cancel = new(); var token = cancel.Token;
         Changed?.Invoke();
@@ -182,7 +184,7 @@ internal sealed partial class Runtime(Store store, Preferences settings) : IAsyn
             }
             var state = Path.Combine(Db.DirectoryPath, "Tasks", thread.Id);
             Directory.CreateDirectory(state);
-            if (model.Tools)
+            if (model.Tools && webOperation == null)
             {
                 host = new ToolHost(thread.Root, state, Approve, Activity);
                 foreach (var item in host.Describe(thread.Mode))
@@ -356,6 +358,7 @@ internal sealed partial class Runtime(Store store, Preferences settings) : IAsyn
     }
     public async ValueTask DisposeAsync()
     {
+        await SetWeb(false);
         Stop();
         if (Link != null) await Link.DisposeAsync();
         Db.Dispose();

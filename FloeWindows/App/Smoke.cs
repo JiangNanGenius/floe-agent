@@ -1,10 +1,20 @@
 // SPDX-License-Identifier: MPL-2.0
+using Avalonia.Automation;
+using Avalonia.Interactivity;
+using Avalonia.LogicalTree;
 using System.Text.Json.Nodes;
 
 namespace Floe.Windows;
 
 internal sealed partial class Workbench
 {
+    private static void OpenSettingsCategory(Window window, string name)
+    {
+        var item = window.GetLogicalDescendants().OfType<Button>()
+            .Single(b => AutomationProperties.GetName(b) == name);
+        item.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+    }
+
     async Task SmokeTest()
     {
         // Isolated store selected before creating the main window. No network or real credentials.
@@ -29,11 +39,13 @@ internal sealed partial class Workbench
                 await Dispatcher.UIThread.InvokeAsync(() => { }, DispatcherPriority.Background);
             }
             Screenshot("welcome");
-            var showDevices = DevicesDialog();
+            var showDevices = SettingsDialog();
             await Dispatcher.UIThread.InvokeAsync(() => { }, DispatcherPriority.Background);
             var devices = OwnedWindows.Single();
             try
             {
+                OpenSettingsCategory(devices, T("设备", "Devices"));
+                await Dispatcher.UIThread.InvokeAsync(() => { }, DispatcherPriority.Background);
                 if (!devices.IsVisible || devices.Bounds.Width <= 0 || app.Link != null)
                     throw new InvalidOperationException("Device network dialog");
                 if (compare) await Task.Delay(400);
@@ -117,6 +129,8 @@ internal sealed partial class Workbench
             }
             db.Delete(t.Id);
             if (db.History(t.Id).Count != 0) throw new InvalidOperationException("Delete");
+            if (int.TryParse(Environment.GetEnvironmentVariable("FLOE_TEST_WEB_PORT"), out int webPort) &&
+                webPort is > 1023 and <= 65535) await CheckWeb(webPort, Screenshot);
             if (int.TryParse(Environment.GetEnvironmentVariable("FLOE_TEST_TASK_PORT"), out int taskPort) &&
                 taskPort is > 1023 and <= 65535)
                 await CheckTaskConsole(taskPort, Screenshot);

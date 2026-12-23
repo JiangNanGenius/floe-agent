@@ -6,12 +6,9 @@ namespace Floe.Windows;
 
 internal sealed partial class Workbench
 {
-    async Task DevicesDialog()
+    private Control DevicesPage(Window w)
     {
         var form = new StackPanel { Spacing = 11 };
-        var w = Dialog(T("设备网络", "Device network"), form, 680, 760);
-        w.Background = Dark ? Surface : Brush.Parse("#F2F2F6");
-        w.MinWidth = 595;
         var info = Text("", 13);
         var empty = Text("", 13);
         empty.Foreground = Muted;
@@ -124,7 +121,6 @@ internal sealed partial class Workbench
             await RefreshDevices();
             info.Text = T("已保存", "Saved");
         }
-        form.Children.Add(Text(T("设备连接", "Device Link"), 19, true));
         var roles = new StackPanel { Spacing = 9, Children = {
             Field(T("中心", "Directory"), center),
             Field(T("执行任务", "Execute tasks"), execute),
@@ -154,10 +150,15 @@ internal sealed partial class Workbench
                 var id = await s.PairAsync(other.Text ?? "");
                 app.ForgetPermissions(id); await app.ApplyNetwork(); other.Text = ""; List();
             })));
-        form.Children.Add(Details(T("配对新设备", "Pair new device"), pair));
+        var pairing = Details(T("配对新设备", "Pair new device"), pair);
+        pairing.Expanded += async (_, _) =>
+        {
+            try { own.Text = app.Link is { } service ? await service.PairingTextAsync() : ""; }
+            catch { info.Text = T("无法读取本机配对信息。", "Could not load pairing info."); }
+        };
+        form.Children.Add(pairing);
         form.Children.Add(roster);
-        await RefreshDevices();
-        await w.ShowDialog(this);
-        RefreshDevicesInHistory();
+        List();
+        return form;
     }
 }

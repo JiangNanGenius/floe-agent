@@ -5,6 +5,7 @@ on:
     paths:
       - '.github/workflows/windows-preview.yml'
       - 'FloeWindows/**'
+      - 'FloeWebUI/public/**'
       - 'docs/vectors/device-network-v2/**'
       - '!FloeWindows/feed/**'
     branches: [main, codex/windows-preview-1]
@@ -28,11 +29,19 @@ jobs:
           persist-credentials: false
           sparse-checkout: |
             FloeWindows
+            FloeWebUI/public
             docs/vectors/device-network-v2
             FloeAgent/Sources
             FloeAgent/ThirdParty/swift-crypto
             FloeAndroid/shared
             FloeDeviceLink
+      - name: Verify local WebUI assets
+        shell: pwsh
+        run: |
+          foreach ($name in 'index.html', 'app.css', 'app.js', 'brand.png') {
+            $asset = Get-Item -LiteralPath "FloeWebUI/public/$name" -ErrorAction Stop
+            if ($asset.Length -eq 0) { throw "Empty WebUI asset $name" }
+          }
       - uses: actions/setup-dotnet@v5
         with:
           dotnet-version: 10.0.405

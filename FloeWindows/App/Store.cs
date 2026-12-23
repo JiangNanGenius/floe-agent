@@ -70,6 +70,7 @@ internal sealed partial class Store : IDisposable
         CREATE TABLE IF NOT EXISTS preferences(k TEXT PRIMARY KEY,v TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS threads(id TEXT PRIMARY KEY,title TEXT,root TEXT,mode TEXT,updated INTEGER,run TEXT,outcome TEXT);
         CREATE TABLE IF NOT EXISTS messages(seq INTEGER PRIMARY KEY,owner TEXT REFERENCES threads(id) ON DELETE CASCADE,role TEXT,content TEXT,images TEXT);
+        CREATE TABLE IF NOT EXISTS web_runs(owner TEXT PRIMARY KEY REFERENCES threads(id) ON DELETE CASCADE,run TEXT NOT NULL);
         CREATE INDEX IF NOT EXISTS transcript ON messages(owner,seq);
         CREATE TABLE IF NOT EXISTS operations(peer TEXT,op TEXT,PRIMARY KEY(peer,op));
         UPDATE threads SET outcome='interrupted' WHERE outcome='running';

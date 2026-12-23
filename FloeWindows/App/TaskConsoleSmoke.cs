@@ -65,11 +65,12 @@ internal sealed partial class Workbench
         LayoutApp();
         await Capture("minimum-dark-en");
         Require(input.Bounds.Width > 100 && send.Bounds.Width >= 30 && compose.Bounds.Width >= 500, "Narrow composer controls");
-        var devicePage = DevicesDialog();
+        var devicePage = SettingsDialog();
         await Dispatcher.UIThread.InvokeAsync(() => { }, DispatcherPriority.Background);
         var devices = OwnedWindows.Single();
         try
         {
+            OpenSettingsCategory(devices, "Devices");
             devices.Width = devices.MinWidth;
             devices.GetLogicalDescendants().OfType<Expander>().First().IsExpanded = true;
             await Task.Delay(475);

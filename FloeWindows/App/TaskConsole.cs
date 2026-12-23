@@ -114,7 +114,15 @@ internal sealed partial class Workbench
         taskContext.IsVisible = false;
         if (selected == null) return;
         var origin = origins.GetValueOrDefault(selected.Id);
-        if (origin == null && selected.Outcome != "interrupted") return;
+        if (origin == null && selected.Outcome != "interrupted")
+        {
+            if (selected.Root == "" && selected.Run != null && db.WebConversation(selected.Id, selected.Run) != null)
+            {
+                taskContext.Text = "WebUI   ·   " + StateOf(selected) + "   ·   " + T("独立对话，无文件访问", "Independent chat, no file access");
+                taskContext.IsVisible = true;
+            }
+            return;
+        }
         var text = StateOf(selected);
         if (origin != null)
         {

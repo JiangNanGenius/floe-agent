@@ -151,6 +151,7 @@ internal sealed partial class Workbench
                 Field(T("关闭窗口时保留托盘", "Close to tray"), tray),
                 Field(T("任务通知", "Task notifications"), notify),
                 Field(T("登录时启动", "Start at sign-in"), startup)),
+            WebSettings(),
             Caption(T("更新", "Updates")),
             Group(Field("Floe Agent   1.0.0 Preview 1", ButtonOf(T("检查更新", "Check for updates"),
                 async () => { w.Close(); await CheckUpdates(true); })))
@@ -207,9 +208,11 @@ internal sealed partial class Workbench
         list.Children.Add(Nav("plus", T("添加模型", "Add model"), () => { Edit(prefs.Models.Count); return Task.CompletedTask; }));
         editor.IsVisible = false;
         if (openModels && prefs.Models.Count == 0) Edit(0);
+        var devices = new Border();
         var pages = new (string Icon, string Name, Control Body)[] {
             ("settings", T("通用", "General"), general), ("model", T("模型供应商", "Model providers"), modelsPage),
-            ("search", T("网页搜索", "Web search"), web), ("list", T("技能与 MCP", "Skills and MCP"), skills)
+            ("search", T("网页搜索", "Web search"), web), ("list", T("技能与 MCP", "Skills and MCP"), skills),
+            ("devices", T("设备", "Devices"), devices)
         };
         var nav = new StackPanel { Spacing = 4, Margin = new(10, 19) };
         var layout = GridOf("194,*", "*,Auto");
@@ -217,10 +220,15 @@ internal sealed partial class Workbench
         var heading = Text("", 19, true);
         var content = new StackPanel { Margin = new(22, 20), Spacing = 17, Children = { heading, form } };
         var pageScroll = new ScrollViewer { Content = content };
+        var footer = Place(layout, GridOf("*,Auto"), 1, 1);
+        footer.Margin = new(22, 10, 22, 18);
+        Place(footer, info);
         int currentPage = 0;
         void ShowPage(int index)
         {
             currentPage = index;
+            footer.IsVisible = pages[index].Body != devices;
+            if (!footer.IsVisible) devices.Child ??= DevicesPage(w);
             form.Children.Clear();
             heading.Text = pages[index].Name;
             form.Children.Add(pages[index].Body);
@@ -239,9 +247,6 @@ internal sealed partial class Workbench
         var side = Place(layout, Box(nav, Dark ? GroupColor : Brush.Parse("#E7EAF0"), 0, 0));
         Grid.SetRowSpan(side, 2);
         Place(layout, pageScroll, 1);
-        var footer = Place(layout, GridOf("*,Auto"), 1, 1);
-        footer.Margin = new(22, 10, 22, 18);
-        Place(footer, info);
         void Invalid(int page, TextBox field, string message)
         {
             ShowPage(page);
@@ -312,6 +317,7 @@ internal sealed partial class Workbench
         w.Content = layout;
         ShowPage(openModels ? 1 : 0);
         await w.ShowDialog(this);
+        if (devices.Child != null) RefreshDevicesInHistory();
         Program.ApplyTheme(prefs); LayoutApp();
     }
     static void ValidateConfig(JsonObject obj)

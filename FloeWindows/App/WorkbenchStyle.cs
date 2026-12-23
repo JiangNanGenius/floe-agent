@@ -183,10 +183,21 @@ internal sealed partial class Workbench
         Place(side, Caption(T("最近会话", "Recent chats")), 0, 6).Margin = new(16, 16, 0, 8);
         threads = new StackPanel { Spacing = 2 };
         Place(side, new ScrollViewer { Content = threads, Margin = new(8, 0, 8, 6) }, 0, 7);
-        var footer = Place(side, GridOf("*,*"), 0, 8);
-        footer.Margin = new(6, 6, 6, 9);
-        Place(footer, Nav("settings", T("设置", "Settings"), SettingsDialog));
-        Place(footer, Nav("devices", T("设备", "Devices"), DevicesDialog), 1);
+        var footer = Place(side, GridOf("*", "1,44"), 0, 8);
+        Place(footer, new Border { Background = Edge });
+        var settings = Place(footer, IconAction("settings", T("设置", "Settings"), SettingsDialog), 0, 1);
+        settings.Width = settings.Height = 44;
+        settings.Margin = new(16, 0);
+        settings.HorizontalAlignment = HorizontalAlignment.Left;
+        AutomationProperties.SetAutomationId(settings, "sidebar.settings");
+        settings.FocusAdorner = null;
+        settings.BorderThickness = new(2);
+        settings.BorderBrush = Brushes.Transparent;
+        settings.GotFocus += (_, e) =>
+        {
+            if (e.NavigationMethod != NavigationMethod.Pointer) settings.BorderBrush = Accent;
+        };
+        settings.LostFocus += (_, _) => settings.BorderBrush = Brushes.Transparent;
         sidebar = Place(shell, Box(side, PanelColor, 0, 0));
         sidebar.BorderThickness = new(0, 0, 1, 0);
         sidebar.BorderBrush = Edge;

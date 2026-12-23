@@ -19,6 +19,9 @@
     <Using Remove="System.Drawing"/>
   </ItemGroup>
   <ItemGroup>
+    <FrameworkReference Include="Microsoft.AspNetCore.App"/>
+    <EmbeddedResource Include="../../FloeWebUI/public/index.html;../../FloeWebUI/public/app.css;../../FloeWebUI/public/app.js;../../FloeWebUI/public/brand.png"
+                      LogicalName="FloeWebUI.%(Filename)%(Extension)" />
     <AvaloniaResource Include="Floe.ico"/>
     <AvaloniaResource Include="FloeBrand.png"/>
     <PackageReference Include="Avalonia.Desktop" Version="11.3.24"/>

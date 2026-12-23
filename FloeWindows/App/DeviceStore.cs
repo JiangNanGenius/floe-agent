@@ -38,7 +38,7 @@ internal sealed partial class Store
     internal bool Authorized(ProjectGrant g) =>
         g.Current() && Grants(g.Peer).Any(current => current == g);
 
-    internal void StartRun(Conversation t, Message prompt, ProjectGrant? source, string? creation = null)
+    internal void StartRun(Conversation t, Message prompt, ProjectGrant? source, string? creation = null, string? webOperation = null)
     {
         Exec("BEGIN IMMEDIATE");
         try
@@ -46,6 +46,11 @@ internal sealed partial class Store
             Put(t);
             Append(t.Id, prompt);
             Exec("INSERT INTO device_runs VALUES(@p0,@p1,last_insert_rowid())", t.Id, t.Run);
+            if (webOperation != null)
+            {
+                if (!Admit("local-web", webOperation)) throw new WebError(409, "Operation conflict");
+                Exec("INSERT INTO web_runs VALUES(@p0,@p1)", t.Id, t.Run);
+            }
             if (source != null) RecordOrigin(t, source, creation);
             Exec("COMMIT");
         }
