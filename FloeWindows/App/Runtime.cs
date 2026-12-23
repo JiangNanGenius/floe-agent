@@ -12,7 +12,7 @@ using Floe.Windows.Updates;
 namespace Floe.Windows;
 
 internal sealed record FileReview(string Tool, string Path, string Preview, bool Overwrite);
-internal sealed record Prompt(string Id, string Title, string Text, bool Question, long Created, FileReview? File = null, QuestionCard? Card = null)
+internal sealed record Prompt(string Id, string Title, string Text, bool Question, long Created, FileReview? File = null, QuestionCard? Card = null, bool LocalOnly = false)
 {
     public TaskCompletionSource<string?> Answer { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 }
@@ -78,11 +78,11 @@ internal sealed partial class Runtime(Store store, Preferences settings) : IAsyn
         if(Settings.Backup==id) Settings.Backup=null;
         Db.Save(Settings);
     }
-    private async Task<string?> Ask(string title, string text, bool question, CancellationToken token, FileReview? file = null, QuestionCard? card = null)
+    private async Task<string?> Ask(string title, string text, bool question, CancellationToken token, FileReview? file = null, QuestionCard? card = null, bool localOnly = false)
     {
         token.ThrowIfCancellationRequested();
         if (Pending != null) throw new InvalidOperationException("A request is pending.");
-        Pending = new(Guid.NewGuid().ToString(), title, text, question, Store.Now, file, card);
+        Pending = new(Guid.NewGuid().ToString(), title, text, question, Store.Now, file, card, localOnly);
         Changed?.Invoke();
         try { return await Pending.Answer.Task.WaitAsync(token); }
         finally { Pending = null; Changed?.Invoke(); }
@@ -175,6 +175,9 @@ internal sealed partial class Runtime(Store store, Preferences settings) : IAsyn
         string outcome = "failed";
         try
         {
+            bool askFiles = source == null && webOperation == null && current.Mode == "agent" &&
+                Db.FileReviewChoice(current.Id, current.Root) == true;
+            long projectStamp = askFiles ? ProjectGrant.RootStamp(current.Root) : 0;
             var searchUrl = Settings.SearchEndpoint;
             JsonArray tools = [];
             if (model.Tools)
@@ -296,6 +299,11 @@ internal sealed partial class Runtime(Store store, Preferences settings) : IAsyn
                                         CheckRemoteTool(source,name,args);
                                     }
                                 }
+                                else if (askFiles && !await ReviewLocalFile(name, args, current.Root, projectStamp, token))
+                                {
+                                    stepState = "declined";
+                                    throw new UnauthorizedAccessException();
+                                }
                                 if (name == "web.search") args["endpoint"] = searchUrl;
                                 result = name is "delegate" or "delegate.wait"
                                     ? await RunDelegation(current, model, secret, source, webOperation, name, call, args, token)
@@ -313,7 +321,10 @@ internal sealed partial class Runtime(Store store, Preferences settings) : IAsyn
                             }
                             Db.EndStep(current, step, stepState);
                             token.ThrowIfCancellationRequested();
-                            Db.Append(thread.Id, new("activity", name + (error ? " · " + result : "")));
+                            var activity = askFiles && stepState == "declined"
+                                ? ToolLabel(name) + " · " + StepState(stepState, false)
+                                : name + (error ? " · " + result : "");
+                            Db.Append(thread.Id, new("activity", activity));
                             await Send(new { v = 1, op = "result", id = current.Run, callId = call, text = result, error }, token);
                             break;
                         case "done": outcome = "completed"; return;

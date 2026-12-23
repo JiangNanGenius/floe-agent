@@ -27,14 +27,14 @@ internal sealed partial class Runtime
             phase = live ? (Stopping ? "cancelling" : "running") : "ended",
             stopping = live && Stopping,
             hasPendingQuestion = live && Pending?.Question == true,
-            hasPendingApproval = live && Pending?.Question == false,
+            hasPendingApproval = live && Pending is { Question: false, LocalOnly: false },
             updatedAt = Date(t.Updated)
         };
     }
     private object Detail(Conversation t, ProjectGrant? grant = null)
     {
         var live = t.Id == Active?.Id && t.Run == Active.Run;
-        var p = live ? Pending : null;
+        var p = live && Pending?.LocalOnly != true ? Pending : null;
         bool cursor = grant != null;
         var initial = Db.InitialPrompt(t);
         // Old v1-only threads predate run boundaries. A scoped request must
@@ -168,7 +168,7 @@ internal sealed partial class Runtime
             case "resolveApproval":
                 var decision = req["decision"]!;
                 var allow = (bool)decision["allow"]!;
-                accepted = valid && pending?.Question == false && Identifier(pending.Id, (string?)req["callID"])
+                accepted = valid && pending is { Question: false, LocalOnly: false } && Identifier(pending.Id, (string?)req["callID"])
                     && decision["rememberFileScope"] == null && decision["rememberToolScope"] == null
                     && (!allow || (pending.Text.Length <= 8100 && pending.Title.Length <= 500))
                     && pending.Answer.TrySetResult(allow ? "allow" : null);

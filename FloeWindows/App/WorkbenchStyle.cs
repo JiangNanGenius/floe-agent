@@ -32,6 +32,7 @@ internal sealed partial class Workbench
             "json" => "M9 3H8Q5 3 5 6V9L2 12L5 15V18Q5 21 8 21H9 M15 3H16Q19 3 19 6V9L22 12L19 15V18Q19 21 16 21H15",
             "codec" => "M7 7L2 12L7 17 M17 7L22 12L17 17 M14 4L10 20",
             "qr" => "M3 3H9V9H3Z M15 3H21V9H15Z M3 15H9V21H3Z M14 14H17V17H21 M21 13V14 M14 18V21H17 M20 21H21",
+            "review" => "M12 2L21 6V11Q21 18 12 22Q3 18 3 11V6Z M8 12L11 15L16 9",
             "checkfile" => "M5 2H14L20 8V22H5Z M14 2V8H20 M8 14L11 17L17 11",
             "expand" => "M4 10V4H10 M14 4H20V10 M20 14V20H14 M10 20H4V14",
             "schedule" => "M21 12A9 9 0 1 1 3 12A9 9 0 1 1 21 12 M12 6V12L16 14",
@@ -120,6 +121,12 @@ internal sealed partial class Workbench
     private Button Chip(string icon, string label, Func<Task> action, double width = 156)
     {
         var b = ButtonOf("", action);
+        SetChip(b, icon, label, width);
+        return b;
+    }
+
+    private void SetChip(Button b, string icon, string label, double width)
+    {
         var content = GridOf("22,*");
         Place(content, Glyph(icon, Muted, 15));
         Place(content, Single(label, 12), 1).Foreground = Muted;
@@ -128,7 +135,6 @@ internal sealed partial class Workbench
         b.MaxWidth = width;
         b.CornerRadius = new(12);
         Hint(b, label);
-        return b;
     }
 
     private MenuItem Item(string label, Func<Task> action)
@@ -297,6 +303,7 @@ internal sealed partial class Workbench
         folder.IsVisible = mode != "chat";
         var options = Row(model, folder, modes, IconAction("chat", T("临时聊天", "Temporary chat"),
             () => SameComposer() ? OpenTemporaryChat() : Task.CompletedTask));
+        AddFilePolicy(options);
         delivery = PlaceDelivery(options);
         if (selected == null && prefs.Current() != null)
         {

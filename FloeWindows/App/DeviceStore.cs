@@ -43,7 +43,11 @@ internal sealed partial class Store
         Exec("BEGIN IMMEDIATE");
         try
         {
+            bool adopt = source == null && webOperation == null && t.Mode == "agent" && t.Root.Length != 0 &&
+                IsNewReviewOwner(t) && FileReviewChoice(null, t.Root) == true;
             Put(t);
+            if (adopt)
+                Exec("UPDATE file_reviews SET slot=@p0, owner=@p0 WHERE slot=@p1", t.Id, ReviewSlot(null, t.Root));
             Append(t.Id, prompt);
             Exec("INSERT INTO device_runs VALUES(@p0,@p1,last_insert_rowid())", t.Id, t.Run);
             if (webOperation != null)

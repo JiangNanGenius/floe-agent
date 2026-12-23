@@ -422,12 +422,86 @@ internal sealed partial class Workbench
         await CheckTextNavigation(capture, Pointer, Require, Wait, Named, root, a.Id);
         await CheckTemporaryNavigation(capture, Pointer, Require, Wait, Named, root);
         await CheckOfficeNavigation(capture, Pointer, Require, Wait, Named);
+        string checkedRoot = Directory.CreateDirectory(Path.Combine(db.DirectoryPath, "Reviewed")).FullName;
+        Select(null, checkedRoot);
+        Require(filePolicy is { IsVisible: true } && db.FileReviewChoice(null, checkedRoot) == false,
+            "new local project starts with automatic changes");
+        input.Text = "local-deny";
+        input.SelectAll();
+        var originalMenu = (MenuFlyout)filePolicy!.Flyout!;
+        await Pointer(filePolicy);
+        await Wait("file policy", () => originalMenu.IsOpen);
+        capture("file-policy", this);
+        var chooseAsk = (MenuItem)originalMenu.Items[1]!;
+        originalMenu.Hide();
+        chooseAsk.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+        await Wait("ask preference", () => db.FileReviewChoice(null, checkedRoot) == true);
+        Require(input.Text == "local-deny" && input.SelectedText == "local-deny" && db.FileReviewChoice(null, root) == false,
+            "stricter review preserves the draft and stays in this project");
+        Width = 740;
+        await Task.Delay(300);
+        capture("local-ask-zh", this);
+        await Pointer(send);
+        await Wait("local approval", () => app.Pending?.LocalOnly == true);
+        var task = app.Active!;
+        var localPrompt = app.Pending!;
+        Require(localPrompt.File?.Path == "local-deny.txt" && filePolicy is { IsEnabled: false } &&
+            db.FileReviewChoice(task.Id, checkedRoot) == true && db.FileReviewChoice(null, checkedRoot) == false,
+            "review follows admitted task only, locked while busy");
+        var localDetail = await app.HandleRemote("fixture", new() { ["operation"]="taskDetail", ["conversationID"]=task.Id });
+        var attempt = await app.HandleRemote("fixture", new() {
+            ["operation"]="resolveApproval", ["operationID"]=Store.Uuid(), ["conversationID"]=task.Id,
+            ["runID"]=task.Run, ["callID"]=localPrompt.Id, ["decision"]=new JsonObject { ["allow"]=true }
+        });
+        Require(localDetail["detail"]?["pendingApproval"] == null && (string?)attempt["approval"]?["resolution"] == "notPending" &&
+            !localPrompt.Answer.Task.IsCompleted, "remote cannot read or approve local file prompt");
+        await Task.Delay(180);
+        capture("local-review", this);
+        var priorApproval = Named(review, "仅允许一次");
+        await Pointer(Named(review, "拒绝"));
+        await Wait("declined", () => app.Active == null);
+        Require(!File.Exists(Path.Combine(checkedRoot, "local-deny.txt")), "decline leaves project intact");
+        prefs.Chinese = false;
+        LayoutApp();
+        await Task.Delay(300);
+        Require(filePolicy?.IsEnabled == true && AutomationProperties.GetName(filePolicy) == "Project file changes · Ask",
+            "choice remains accessible on narrow English task");
+        capture("local-ask-en", this);
+        input.Text = "local-allow";
+        await Pointer(send);
+        await Wait("second review", () => app.Pending?.LocalOnly == true);
+        priorApproval.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        Require(!app.Pending!.Answer.Task.IsCompleted, "approval from an earlier turn rejected");
+        await Task.Delay(180);
+        capture("local-review-en", this);
+        await Pointer(Named(review, "Allow once"));
+        await Wait("local write", () => app.Active == null);
+        Require(File.ReadAllText(Path.Combine(checkedRoot, "local-allow.txt")) == "approved text", "approved file read back");
+        var previousChoice = (MenuItem)((MenuFlyout)filePolicy!.Flyout!).Items[0]!;
+        Select(null, checkedRoot);
+        previousChoice.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+        Require(db.FileReviewChoice(task.Id, checkedRoot) == true, "stale mode menu cannot alter previous task");
+        input.Text = "local-auto";
+        await Pointer(send);
+        await Wait("automatic", () => app.Active == null || app.Pending != null);
+        Require(app.Pending == null && File.ReadAllText(Path.Combine(checkedRoot, "local-auto.txt")) == "approved text",
+            "another local task keeps normal file behavior");
         var restart = Directory.CreateDirectory(Path.Combine(db.DirectoryPath, "recovery")).FullName;
         using (var store = new Store(restart))
         {
             store.PrepareQueue();
             var pending = new WaitingInput(a.Id, Store.Uuid(), Store.Uuid(), "reserved", false);
             store.Put(a);
+            store.ChooseFileReview(a.Id, a.Root, true);
+            store.ChooseFileReview(null, checkedRoot, true);
+            try
+            {
+                store.StartRun(new(Store.Uuid(),"Interrupted admission",checkedRoot,"agent",Store.Now,Store.Uuid(),"running"),
+                    new("user","rejected"), null, consumedDraft:new("wrong","", "agent", 0, 0, []));
+            }
+            catch (InvalidOperationException) { }
+            Require(store.FileReviewChoice(null, checkedRoot) == true && store.Threads().Count == 1,
+                "failed first admission preserves stricter review");
             store.QueueInput(pending, new("user", pending.Preview));
             store.QueueInput(pending with { Id = Store.Uuid(), Preview = "unsent" }, new("user", "unsent"));
             store.StartRun(a with { Run = pending.Id, Outcome = "running" }, new("user", pending.Preview), null);
@@ -438,6 +512,14 @@ internal sealed partial class Workbench
             Require(recovered.Threads().Single().Outcome == "interrupted" &&
                 recovered.Waiting(a.Id).Single().Preview == "unsent" && recovered.History(a.Id).Count == 1,
                 "restart drops admitted input and retains unsent without replay");
+            Require(recovered.FileReviewChoice(a.Id, a.Root) == true, "local review restored on reopen");
+            Require(recovered.FileReviewChoice(a.Id, checkedRoot) == null, "different project cannot change review choice");
+            recovered.Delete(a.Id);
+            Require(recovered.FileReviewChoice(a.Id, a.Root) == null, "deleted task cannot be configured");
+            var peer = recovered.New("Phone", checkedRoot, "agent") with { Run = Store.Uuid(), Outcome = "running" };
+            recovered.StartRun(peer, new("user","test"), new("phone","project","grant",checkedRoot,1,false));
+            Require(recovered.FileReviewChoice(peer.Id, checkedRoot) == null &&
+                recovered.FileReviewChoice(null, checkedRoot) == true, "remote project task cannot take local review setting");
         }
         File.WriteAllLines(Path.Combine(db.DirectoryPath, "workflow-passed"), log);
     }
@@ -451,6 +533,7 @@ internal sealed partial class Workbench
         var web = db.New("Web scope", "", "chat") with { Outcome = "running", Run = Store.Uuid() };
         db.StartRun(web, new("user", "fixture"), null, webOperation: Store.Uuid());
         db.Put(web with { Outcome = "completed" });
+        check(db.FileReviewChoice(web.Id, root) == null, "web task cannot acquire a local project review setting");
         db.New("Wrong project", root, "chat");
         db.New("Wrong mode", "", "plan");
         string paragraphs = string.Join("\n", Enumerable.Range(1,150).Select(n => $"第 {n} 段  合成项目记录 · 归档之前请确认上下文。"));

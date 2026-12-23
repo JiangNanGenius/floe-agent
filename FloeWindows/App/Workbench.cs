@@ -542,6 +542,7 @@ internal sealed partial class Workbench : Window
     void Refresh()
     {
         bool busy = app.Active != null;
+        if (filePolicy != null) filePolicy.IsEnabled = !busy;
         bool promptChanged = lastPrompt != app.Pending;
         if (running != busy)
         {

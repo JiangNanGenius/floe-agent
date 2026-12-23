@@ -58,6 +58,14 @@ class Model(BaseHTTPRequestHandler):
             else:
                 calls = [{"index": 0, "id": "child1", "type": "function", "function": {
                     "name": "delegate", "arguments": json.dumps({"task":"subtask-review"})}}]
+        elif scenario in {"local-deny", "local-allow", "local-auto"}:
+            create = next(name for name in tools_offered if name.replace("_", ".") == "workspace.createFile")
+            if request["messages"][-1]["role"] == "tool":
+                result = "review complete"
+            else:
+                calls = [{"index": 0, "id": scenario, "type": "function", "function": {
+                    "name": create, "arguments": json.dumps({
+                        "path": scenario + ".txt", "content": "approved text"})}}]
         elif scenario == "calendar":
             assert "delegate" not in tools_offered
             result = "schedule completed"
@@ -133,7 +141,8 @@ def main():
         print((root / "workflow-passed").read_text(encoding="utf-8"), end="")
         assert server.seen == ["first", "queued", "steer-start", "change direction", "stop-start", "choices", "choices",
                                "calendar", "delegate-review", "subtask-review", "delegate-review",
-                               "scratch-preview", "scratch-blocked", "scratch-keep"], server.seen
+                               "scratch-preview", "scratch-blocked", "scratch-keep",
+                               "local-deny", "local-deny", "local-allow", "local-allow", "local-auto", "local-auto"], server.seen
         with sqlite3.connect(root / "desktop.sqlite") as db:
             data = "\n".join(db.iterdump())
             for transient in ("scratch-preview", "scratch-blocked", "temporary content"):
