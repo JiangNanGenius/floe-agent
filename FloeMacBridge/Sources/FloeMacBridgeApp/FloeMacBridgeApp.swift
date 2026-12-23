@@ -646,7 +646,9 @@ private struct UnifiedMacSettingsView: View {
     }
 
     private func header(compact: Bool) -> some View {
-        HStack {
+        let showsDeviceTitle = model.settingsPane == .deviceSync &&
+            (compact ? showsCompactDetail : !destinations.contains(.deviceSync))
+        return HStack {
             if compact && showsCompactDetail {
                 Button {
                     if model.providerDetail != nil { model.providerDetail = nil }
@@ -662,10 +664,15 @@ private struct UnifiedMacSettingsView: View {
                 #if FLOE_MAC_HOST_SMOKE
                 .background(MacWorkbenchButtonFrameReader { model.smokeSettingsBackFrame = $0 })
                 #endif
-            } else {
+            } else if !showsDeviceTitle {
                 Text("mac.settings.title").font(.headline)
             }
             Spacer()
+            if showsDeviceTitle {
+                Text(BridgeAppModel.SettingsPane.deviceSync.title)
+                    .font(.headline).lineLimit(1).minimumScaleFactor(0.85)
+                Spacer()
+            }
             Button(action: model.closeSettingsWindow) {
                 Text("Done").frame(minWidth: 44, minHeight: FloeTheme.minimumTarget).contentShape(Rectangle())
             }
@@ -744,7 +751,11 @@ private struct UnifiedMacSettingsView: View {
                 .font(.system(size: 15, weight: .medium))
                 .frame(width: 22)
                 .accessibilityHidden(true)
-            Text(pane.title).font(.body)
+            if pane == .deviceSync {
+                Text(pane.title).font(.body).lineLimit(1).minimumScaleFactor(0.85)
+            } else {
+                Text(pane.title).font(.body)
+            }
             Spacer(minLength: 0)
             if compact {
                 Image(systemName: "chevron.forward")
@@ -1011,7 +1022,7 @@ private extension BridgeAppModel.SettingsPane {
         case .skills: "技能 技能库 Skills Catalog"
         case .connectors: "连接器 外部工具 MCP Connectors tools"
         case .permissions: "权限 审批 自动审批 完全访问 命令 执行 屏幕录制 辅助功能 磁盘 Kimi CU Permissions approvals command access disk screen"
-        case .deviceSync: "跨设备同步 配对 会话同步 设备 Device Sync Pairing Conversation History"
+        case .deviceSync: "跨设备同步 配对 会话同步 设备 Device Sync Pairing Conversation History Beta"
         case .iCloud: "iCloud 配置同步 密钥 钥匙串 模型 Settings Sync Keychain Credentials"
         case .dataStorage: "数据 管理 存储 空间 缓存 清理 Data Storage Caches Cleanup"
         case .diagnostics: "诊断 版本 本地数据 Diagnostics version storage"

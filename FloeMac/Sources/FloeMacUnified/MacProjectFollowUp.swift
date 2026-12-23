@@ -185,7 +185,7 @@ struct MacProjectFollowUpView: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack {
-                Text(MacPermissionsText.t("项目接续与主动跟进", "Project Continuation & Follow-Up")).font(.headline)
+                Text(MacPermissionsText.t("项目接续与主动跟进 · Beta", "Project Continuation & Follow-Up · Beta")).font(.headline)
                 Spacer()
                 if let onDone {
                     Button(MacPermissionsText.t("完成", "Done"), action: onDone)
