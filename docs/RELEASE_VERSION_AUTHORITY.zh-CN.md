@@ -3,7 +3,9 @@
 
 本文是 iOS／iPadOS 下一版版本选择的唯一维护入口；各渠道实际交付状态见[当前状态](CURRENT_STATUS.md)与[逐版交付记录](releases/README.md)。Android 版本独立管理。
 
-**最近已核验的 iOS 构建为 1.9.15（443）。** 本地标签 `v1.9.15` 冻结于 `eb3e3f48a20f573eaf0c152461732e3147071415`。2026-12-23 19:12 UTC 确认 Floe QA 可安装。publictest1 外测提交后为 `WAITING_FOR_BETA_REVIEW`，App Store 送审后为 `WAITING_FOR_REVIEW`。[443 交付记录](releases/builds/FLOE_1.9.15_BUILD443_DELIVERY.md)
+**最近已核验的 iOS 构建为 1.9.16（444）。** 本地标签 `v1.9.16` 冻结于 `59d00c25b7525d5024ddb83eef071b55d2bdabb1`。2026-12-23 21:03 UTC 确认 Floe QA 可安装，publictest1 已送审（`WAITING_FOR_BETA_REVIEW`）。仅 TestFlight，详见[交付记录](releases/builds/FLOE_1.9.16_BUILD444_DELIVERY.md)。
+
+1.9.15（443）已交付。 本地标签 `v1.9.15` 冻结于 `eb3e3f48a20f573eaf0c152461732e3147071415`。2026-12-23 19:12 UTC 确认 Floe QA 可安装。publictest1 外测提交后为 `WAITING_FOR_BETA_REVIEW`，App Store 送审后为 `WAITING_FOR_REVIEW`。[443 交付记录](releases/builds/FLOE_1.9.15_BUILD443_DELIVERY.md)
 
 1.9.14（442）已交付。 本地标签 `v1.9.14` 冻结于 `eb925d8aa19808aefa96c78cbaf381bc537ec9d4`。2026-12-23 17:42 UTC 已确认 Floe QA 可安装，已提交 publictest1 外测审核（`WAITING_FOR_BETA_REVIEW`）。[442 交付记录](releases/builds/FLOE_1.9.14_BUILD442_DELIVERY.md)
 
