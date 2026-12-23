@@ -3,6 +3,10 @@
 
 这是带核实日期的渠道快照。各渠道独立更新；源码版本、公开下载、Apple 审核与测试组可用性分别核对。 / This is a dated channel snapshot. Source versions, public downloads, Apple review and beta-group availability are separate states.
 
+## 2026-12-24 iOS App Store 与 TestFlight
+
+[Floe Agent 1.9.15（443）](releases/builds/FLOE_1.9.15_BUILD443_DELIVERY.md) 已向 Floe QA 开放。publictest1 外测提交后为 `WAITING_FOR_BETA_REVIEW`，App Store 送审后为 `WAITING_FOR_REVIEW`。 / Build 443 is available to Floe QA. External beta and App Store reviews were submitted separately.
+
 ## 2026-12-24 iOS TestFlight
 
 [Floe Agent 1.9.14（442）](releases/builds/FLOE_1.9.14_BUILD442_DELIVERY.md) 已向内部 Floe QA 开放，已提交 publictest1 外测审核（`WAITING_FOR_BETA_REVIEW`）。 / Build 442 is available to the internal Floe QA group. External review for publictest1 is pending.
