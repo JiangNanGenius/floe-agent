@@ -182,6 +182,8 @@ internal sealed partial class Workbench
         await Click(OwnedWindows.Single(),T("确认","Confirm"));
         await Wait("deleted",()=>db.Threads().Count==2);
         Expect(Safe() && db.Threads().All(t=>t.Id!=personal.Id),"delete only intended conversation");
+        Expect(status.Text?.Contains(db.DirectoryPath)!=true && !this.GetVisualDescendants().OfType<TextBlock>()
+            .Any(t=>t.Text?.Contains(db.DirectoryPath)==true),"deleting a never-run task does not expose a missing directory");
         await Task.Delay(200);
         Keypress(this,Key.B,KeyModifiers.Control);
         Expect(collapsed,"collapse sidebar");
@@ -210,5 +212,80 @@ internal sealed partial class Workbench
         await Wait("settings closed",()=>OwnedWindows.Count==0);
         Expect(Safe() && FlushDraft(),"draft survives settings and saves");
         Expect(db.Grants(grant.Peer).SequenceEqual(new[]{grant}) && app.Web?.Enabled!=true,"original scopes unchanged");
+        await PressDesktopButton(findText);
+        await Wait("find in conversation",()=>this.GetVisualDescendants().OfType<TextBox>().Any(t=>t.IsFocused &&
+            AutomationProperties.GetName(t)==T("会话内查找","Find in conversation")));
+        var query=this.GetVisualDescendants().OfType<TextBox>().Single(t=>t.IsFocused);
+        query.Text="red sample";
+        await Task.Delay(200);
+        capture(stage+"-find",this);
+        Keypress(query,Key.Escape);
+        Expect(Safe(),"find and dismiss without replacing the draft");
+        async Task Flyout(Button control,string label)
+        {
+            await PressDesktopButton(control);
+            var menu=(MenuFlyout)control.Flyout!;
+            await Wait("open "+label,()=>menu.IsOpen);
+            var item=menu.Items.OfType<MenuItem>().Single(x=>(string?)x.Header==label);
+            menu.Hide();
+            item.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+            await Task.Delay(270);
+        }
+        foreach (var pair in new[]{("chat",T("聊天","Chat")),("plan",T("计划","Plan")),("agent",T("智能体","Agent"))})
+        {
+            await Flyout(By(this,"composer.mode"),pair.Item2);
+            Expect(mode==pair.Item1 && Safe(),"mode switch retains files and draft "+pair.Item1);
+        }
+        db.Append(a.Id,new("user","Message with hidden-payload",null,new("Visible note",["brief.txt"])));
+        db.Append(a.Id,new("activity","workspace.readFile · hidden-payload"));
+        db.Append(a.Id,new("assistant","Answer"));
+        foreach (var (kind,label) in new[]{("Full.txt",T("完整会话（含工具活动）","Conversation with tool activity")),
+            ("Text.txt",T("纯文本","Plain text")),("Markdown.md","Markdown")})
+        {
+            await Flyout(more,T("导出会话","Export conversation"));
+            await Wait("export",()=>OwnedWindows.Count==1);
+            await Click(OwnedWindows.Single(),label);
+            string path=Path.Combine(db.DirectoryPath,"Floe-"+kind);
+            await Wait("file "+kind,()=>File.Exists(path));
+            var file=File.ReadAllText(path);
+            Expect(file.Contains("Visible note") && file.Contains("Answer") && !file.Contains("Draft A") &&
+                !file.Contains("hidden-payload") && file.Contains(T("读取文件","Read file"))==kind.StartsWith("Full"),"roundtrip "+kind);
+        }
+        var existing=Path.Combine(db.DirectoryPath,"Floe-Text.txt");
+        File.WriteAllText(existing,"Prior copy");
+        await Flyout(more,T("导出会话","Export conversation"));
+        await Wait("second export",()=>OwnedWindows.Count==1);
+        await Click(OwnedWindows.Single(),T("纯文本","Plain text"));
+        await Wait("refuse overwrite",()=>status.Text==T("导出失败，请选择新的本地文件名。","Export failed. Choose a new local file name."));
+        Expect(File.ReadAllText(existing)=="Prior copy","existing export preserved");
+        var c=db.New("Batch 1","","agent");
+        var d=db.New("Batch 2","","agent");
+        Expect(!db.ChangeArchive([c,d with { Run="changed" }],false) && db.HistoryFlags().Count==0,"stale batch rejected");
+        await PressDesktopButton(remoteFilter);
+        Keypress(this,Key.F,KeyModifiers.Control);
+        search.Text="Batch";
+        await Task.Delay(260);
+        foreach (bool restore in new[]{false,true})
+        {
+            if (restore)
+            {
+                await Click(projects,T("归档","Archived"));
+                await Task.Delay(200);
+            }
+            await Click(projects,"center.batch");
+            await Wait("bulk chooser",()=>OwnedWindows.Count==1);
+            var form=OwnedWindows.Single();
+            await Click(form,T("全选","Select all"));
+            Expect(form.GetLogicalDescendants().OfType<CheckBox>().Count(x=>x.IsChecked==true)==2,"only matching tasks selectable");
+            await Task.Delay(140);
+            capture(stage+(restore?"-restore":"-archive"),form);
+            await Click(form,(restore?T("恢复","Restore"):T("归档","Archive"))+" (2)");
+            await Wait("batch complete",()=>OwnedWindows.Count==0);
+            var flags=db.HistoryFlags();
+            Expect((restore?flags.Count==0:flags.Count==2 && flags.ContainsKey(c.Id) && flags.ContainsKey(d.Id)) && Safe(),"filtered batch "+restore);
+        }
+        db.Delete(c.Id); db.Delete(d.Id);
+        ResetHistory(); LoadThreads(); FocusComposer();
+        Expect(Safe() && FlushDraft(),"batch leaves current task intact");
     }
 }

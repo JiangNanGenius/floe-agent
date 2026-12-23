@@ -261,6 +261,7 @@ internal sealed partial class Workbench
         string ModeTitle(string id) => id switch { "agent" => T("智能体", "Agent"), "plan" => T("计划", "Plan"), _ => T("聊天", "Chat") };
         var modes = Menu(Chip("mode", ModeTitle(mode), () => Task.CompletedTask, 93),
             new[] { "chat", "plan", "agent" }.Select(id => Item(ModeTitle(id), () => { if (!SameComposer()) return Task.CompletedTask; mode = id; LayoutApp(); FocusComposer(); return Task.CompletedTask; })).ToArray());
+        AutomationProperties.SetAutomationId(modes, "composer.mode");
         var model = Chip("model", prefs.Current()?.Name ?? T("未配置模型", "Set up model"), () => Task.CompletedTask, 170);
         Menu(model, prefs.Models.Select(m => Item(RuntimeText(m.Name, 48), () =>
         {

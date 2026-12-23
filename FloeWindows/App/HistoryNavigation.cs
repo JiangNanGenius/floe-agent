@@ -110,14 +110,17 @@ internal sealed partial class Workbench
             .OrderByDescending(t => inCenter && t.Id == app.Active?.Id).ThenByDescending(t => Flag(t) == "pinned").ToList();
         if (inCenter)
         {
+            var displayedItems = new List<Conversation>();
             foreach (var t in items)
             {
                 if (centerRoot != null && !WorkspaceFolder.Paths.Equals(RootOf(t),centerRoot)) continue;
                 if (remoteOnly && !origins.ContainsKey(t.Id)) continue;
                 if (centerPage == CenterPage.Resume && t.Outcome is not ("failed" or "interrupted") &&
                     origins.GetValueOrDefault(t.Id)?.Uncertain != true && db.Waiting(t.Id).Count == 0) continue;
+                displayedItems.Add(t);
                 threads.Children.Add(HistoryRow(t, Flag(t)));
             }
+            BatchButton(displayedItems);
             if (threads.Children.Count == 0) threads.Children.Add(Caption(T("暂无任务", "No tasks")));
             return;
         }
@@ -211,7 +214,7 @@ internal sealed partial class Workbench
         var origin = origins.GetValueOrDefault(t.Id);
         if (inCenter || origin != null || terms.Length > 0)
         {
-            var source = origin == null ? Path.GetFileName(t.Root) :
+            var source = origin == null ? (t.Root == "" ? "" : WorkspaceLabel(t.Root)) :
                 origin.Run == t.Run ? DeviceName(origin) : T("本机接手", "Local follow-up");
             var match = terms.Length == 0 ? StateOf(t) : bodyMatch ? T("正文", "Message") : T("标题", "Title");
             var detail = Single(match + (source.Length == 0 ? "" : "  ·  " + source), 11);

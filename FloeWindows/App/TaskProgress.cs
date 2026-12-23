@@ -72,7 +72,7 @@ internal sealed partial class Runtime
         _ => "action"
     };
 
-    private string ToolLabel(string tool) => tool switch
+    internal string ToolLabel(string tool) => tool switch
     {
         "workspace.listDirectory" => T("浏览项目", "List project files"),
         "workspace.readFile" => T("读取文件", "Read file"),

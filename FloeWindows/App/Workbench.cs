@@ -204,7 +204,7 @@ internal sealed partial class Workbench : Window
         try { await app.DisposeAsync(); }
         finally { ((IClassicDesktopStyleApplicationLifetime)Application.Current!.ApplicationLifetime!).Shutdown(Program.Result); }
     }
-    private Button subagents = new();
+    private Button subagents = new(), findText = new();
     private (string?, string?, int)? delegationView;
     void LayoutApp()
     {
@@ -215,7 +215,7 @@ internal sealed partial class Workbench : Window
         shell = GridOf("220,*");
         SidePanel(query);
         var column = Place(shell, GridOf("*", "52,*"), 1);
-        var top = GridOf("Auto,*,Auto,Auto,Auto");
+        var top = GridOf("Auto,*,Auto,Auto,Auto,Auto");
         top.MaxWidth = 800;
         var openSide = Place(top, IconAction("side", T("显示侧栏", "Show sidebar"), () => { SetSidebar(false); return Task.CompletedTask; }));
         sidebar.PropertyChanged += (_, e) => { if (e.Property == IsVisibleProperty) openSide.IsVisible = collapsed; };
@@ -224,12 +224,15 @@ internal sealed partial class Workbench : Window
         delegationView = null;
         subagents = Place(top, ButtonOf(T("子代理", "Subagents"), ShowDelegations), 2);
         subagents.Foreground = Accent;
-        Place(top, IconAction("folder", T("项目文件", "Project files"), () => BrowseWorkspace(project)), 3);
+        findText = Place(top, IconAction("search", T("会话内查找", "Find in conversation") + "  Ctrl+Shift+F", FindInConversation),3);
+        Place(top, IconAction("folder", T("项目文件", "Project files"), () => BrowseWorkspace(project)), 4);
         more = Place(top, Menu(IconAction("more", T("更多操作", "More actions"), () => Task.CompletedTask),
             Item(T("会话内查找", "Find in conversation") + "  Ctrl+Shift+F", FindInConversation),
             Item(T("移动草稿", "Move draft"), MoveComposerDraft),
             Item(T("浏览网页", "Browse web"), OpenTaskBrowser),
-            Item(T("重命名", "Rename"), Rename), Item(T("删除会话", "Delete conversation"), Delete)), 4);
+            Item(T("定时任务", "Schedules"), ScheduleDialog),
+            Item(T("导出会话", "Export conversation"), ChooseExport),
+            Item(T("重命名", "Rename"), Rename), Item(T("删除会话", "Delete conversation"), Delete)), 5);
         Place(column, new Border { Child = top, Padding = new(24, 0), BorderBrush = Edge, BorderThickness = new(0, 0, 0, 1) });
         var body = GridOf("*", "Auto,*,Auto,Auto,Auto");
         body.MaxWidth = 800;
@@ -373,8 +376,20 @@ internal sealed partial class Workbench : Window
         }
         else LoadThreads();
         if (!Guid.TryParse(id,out var key)) return;
-        foreach (var suffix in new[] { "", "-wal", "-shm" })
-            File.Delete(Path.Combine(db.DirectoryPath, "Tasks", key.ToString(), "engine.sqlite" + suffix));
+        try
+        {
+            var tasks = new DirectoryInfo(Path.Combine(db.DirectoryPath,"Tasks"));
+            var folder = new DirectoryInfo(Path.Combine(tasks.FullName,key.ToString()));
+            if (!tasks.Exists || !folder.Exists) return;
+            if (((tasks.Attributes | folder.Attributes) & FileAttributes.ReparsePoint) != 0)
+                throw new IOException();
+            foreach (var suffix in new[] { "", "-wal", "-shm" })
+                File.Delete(Path.Combine(folder.FullName,"engine.sqlite"+suffix));
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            Notice(T("会话已删除，部分运行缓存未能清理。","Conversation deleted. Some cached data could not be removed."),true);
+        }
     }
     async Task Attach()
     {
@@ -529,6 +544,7 @@ internal sealed partial class Workbench : Window
         var caption = selected?.Title ?? T("新建任务", "New task");
         title.Text = project == "" ? caption : caption + "  ·  " + WorkspaceLabel(project);
         ToolTip.SetTip(title,title.Text);
+        findText.IsVisible = selected != null && !TemporaryChatActive;
         more.IsVisible = selected != null && !busy;
         var key = (selected?.Id, selected?.Run, app.DelegationRevision);
         if (delegationView != key)
