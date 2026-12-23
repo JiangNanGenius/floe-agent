@@ -352,16 +352,28 @@ struct NativeChemicalCanvas:UIViewRepresentable {
         palette.addAction(UIAlertAction(title:chemistryText("Cancel", "取消"),style:.cancel));show(palette,at:point)
     }
     private func presentText(at point:ChemicalPoint) {
+        guard let session else { return }
+        let generation = session.generation
         let alert = UIAlertController(title:chemistryText("Add text", "添加文字"),message:nil,preferredStyle:.alert)
         alert.addTextField {$0.placeholder = chemistryText("Text", "文字")}
-        alert.addAction(UIAlertAction(title:chemistryText("Add", "添加"),style:.default){[weak self,weak alert] _ in guard let text = alert?.textFields?.first?.text,!text.isEmpty else{return};self?.session?.commit {try $0.addText(text,at:point)}})
+        alert.addAction(UIAlertAction(title:chemistryText("Add", "添加"),style:.default){[weak self, weak session, weak alert] _ in
+            guard let session, self?.session === session, session.acceptsResult(for: generation),
+                  let text = alert?.textFields?.first?.text, !text.isEmpty else { return }
+            session.commit { try $0.addText(text, at: point) }
+        })
         alert.addAction(UIAlertAction(title:chemistryText("Cancel", "取消"),style:.cancel));show(alert,at:viewport.screen(point))
     }
     @objc private func editAtom(_ gesture:UITapGestureRecognizer) {
         cancelGesture();guard let session,let atom = session.nearestAtom(to:viewport.model(gesture.location(in:self)),radius:22/Double(viewport.scale)) else{return}
+        let generation = session.generation
         let alert = UIAlertController(title:chemistryText("Atom properties", "原子属性"),message:nil,preferredStyle:.alert)
         for (label,text) in [(chemistryText("Element", "元素"),atom.label),(chemistryText("Charge", "电荷"),String(atom.charge)),(chemistryText("Isotope (0 = natural)", "同位素（0 为自然丰度）"),String(atom.isotope))] {alert.addTextField {$0.placeholder = label;$0.text = text;$0.autocapitalizationType = .none}}
-        alert.addAction(UIAlertAction(title:chemistryText("Save", "保存"),style:.default){[weak self,weak alert] _ in guard let fields = alert?.textFields,fields.count == 3,let label = fields[0].text,let charge = Int(fields[1].text ?? ""),let isotope = Int(fields[2].text ?? "") else{return};self?.session?.commit {try $0.updateAtom(atom.id,label:label,charge:charge,isotope:isotope)}})
+        alert.addAction(UIAlertAction(title:chemistryText("Save", "保存"),style:.default){[weak self, weak session, weak alert] _ in
+            guard let session, self?.session === session, session.acceptsResult(for: generation),
+                  let fields = alert?.textFields, fields.count == 3, let label = fields[0].text,
+                  let charge = Int(fields[1].text ?? ""), let isotope = Int(fields[2].text ?? "") else { return }
+            session.commit { try $0.updateAtom(atom.id, label: label, charge: charge, isotope: isotope) }
+        })
         alert.addAction(UIAlertAction(title:chemistryText("Cancel", "取消"),style:.cancel));show(alert,at:gesture.location(in:self))
     }
     private func updateAccessibility() {
@@ -431,7 +443,10 @@ struct NativeChemicalCanvas:View {
         }.accessibilityLabel(chemistryText("Structure canvas", "结构画布"))
             .alert(chemistryText("Add text", "添加文字"),isPresented:$showText){
                 TextField(chemistryText("Text", "文字"),text:$textDraft)
-                Button(chemistryText("Add", "添加")){session.commit {try $0.addText(textDraft,at:textPoint)}}
+                Button(chemistryText("Add", "添加")) {
+                    guard session.acceptsResult(for: gestureGeneration) else { return }
+                    session.commit { try $0.addText(textDraft, at: textPoint) }
+                }
                 Button(chemistryText("Cancel", "取消"),role:.cancel){}
             }
     }

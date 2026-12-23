@@ -2,8 +2,151 @@
 #if canImport(UIKit)
 import Foundation
 import Observation
+import Darwin
 import FloeGISKit
 import FloeHeavyEditorSupport
+
+/// A receipt is local presentation metadata, never a capability for a model.
+/// Only this project's GIS/Exports/<uuid> children are eligible.
+nonisolated struct GISExportRecord: Codable, Identifiable, Sendable {
+    let id: UUID
+    let project: UUID
+    let revision: UInt64
+    let originalSHA256: String
+    let receipt: HeavyEditorExportReceipt
+    let created: Date
+
+    private static let metadata = ".floe-export-v1.json"
+    private static let flags = O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW
+    private var key: String { id.uuidString.lowercased() }
+    private static func token(_ project: UUID, _ id: UUID) -> String {
+        "gis:\(project.uuidString.lowercased()):export:\(id.uuidString.lowercased())"
+    }
+    private static func validName(_ name: String) -> Bool {
+        !name.isEmpty && name.count < 240 && !name.hasPrefix(".") &&
+        !name.contains("/") && !name.contains("\\") && !name.contains(":") &&
+        !name.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains)
+    }
+    func belongsTo(revision: UInt64, digest: String) -> Bool {
+        self.revision == revision && originalSHA256 == digest
+    }
+    private static func exports(_ root: URL, create: Bool) throws -> Int32 {
+        guard root.isFileURL, root == root.resolvingSymlinksInPath() else { throw PersonalContentError.changedDocument }
+        let base = Darwin.open(root.path, flags)
+        guard base >= 0 else { throw PersonalContentError.changedDocument }
+        defer { Darwin.close(base) }
+        let gis = openat(base, "GIS", flags)
+        guard gis >= 0 else { throw PersonalContentError.changedDocument }
+        defer { Darwin.close(gis) }
+        if create, mkdirat(gis, "Exports", 0o700) != 0, errno != EEXIST { throw POSIXError(.EIO) }
+        let fd = openat(gis, "Exports", flags)
+        if fd < 0 && (create || errno != ENOENT) { throw PersonalContentError.changedDocument }
+        return fd
+    }
+
+    private static func write(_ data: Data, name: String, in folder: Int32) throws {
+        let fd = openat(folder, name, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0o600)
+        guard fd >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+        let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+        try handle.write(contentsOf: data)
+        try handle.close()
+    }
+
+    private func folder(_ root: URL) -> URL {
+        root.appendingPathComponent("GIS/Exports/" + key, isDirectory: true)
+    }
+    private func file(in root: URL) throws -> PersonalPreviewFile {
+        guard Self.validName(receipt.name), receipt.byteCount > 0 else { throw PersonalContentError.changedDocument }
+        let file = try PersonalPreviewFile(root: root, url: folder(root).appendingPathComponent(receipt.name),
+                                           maximumBytes: receipt.byteCount)
+        guard file.identity.size == receipt.byteCount else { throw PersonalContentError.changedDocument }
+        return file
+    }
+    private static func read(_ root: URL, project: UUID, id: UUID) throws -> Self {
+        let url = root.appendingPathComponent("GIS/Exports/" + id.uuidString.lowercased(), isDirectory: true)
+            .appendingPathComponent(metadata)
+        let data = try PersonalPreviewFile(root: root, url: url, maximumBytes: 8192).data()
+        let record = try JSONDecoder().decode(Self.self, from: data)
+        guard record.id == id, record.project == project, record.receipt.fileID == token(project, id),
+              record.originalSHA256.utf8.count == 64, record.originalSHA256.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) }),
+              validName(record.receipt.name), record.receipt.byteCount > 0 else { throw PersonalContentError.changedDocument }
+        return record
+    }
+
+    static func save(root: URL, project: UUID, revision: UInt64, digest: String,
+                     artifact: HeavyEditorArtifact, original: PersonalPreviewFile) throws -> (Self, PersonalPreviewFile) {
+        guard validName(artifact.name), !artifact.data.isEmpty else { throw HeavyEditorError.invalidDocument }
+        let id = UUID(), receipt = try HeavyEditorExportReceipt(fileID: token(project, id), artifact: artifact)
+        let record = Self(id: id, project: project, revision: revision, originalSHA256: digest, receipt: receipt, created: Date())
+        try original.validate(); try Task.checkCancellation()
+        let parent = try exports(root, create: true)
+        defer { Darwin.close(parent) }
+        guard mkdirat(parent, record.key, 0o700) == 0 else { throw POSIXError(.EIO) }
+        let folder = openat(parent, record.key, flags)
+        guard folder >= 0 else { throw PersonalContentError.changedDocument }
+        defer { Darwin.close(folder) }
+        do {
+            try write(artifact.data, name: artifact.name, in: folder)
+            let file = try record.file(in: root)
+            try file.verifyHash(receipt.sha256)
+            try original.validate(); try Task.checkCancellation()
+            // The metadata is the commit marker. Interrupted folders never appear as successful exports.
+            let data = try JSONEncoder().encode(record)
+            try write(data, name: metadata, in: folder)
+            let marker = try PersonalPreviewFile(root: root, url: record.folder(root).appendingPathComponent(metadata), maximumBytes: 8192)
+            guard try marker.data() == data else { throw PersonalContentError.changedDocument }
+            try file.validate(); try original.validate()
+            return (record, file)
+        } catch {
+            unlinkat(folder, metadata, 0); unlinkat(folder, artifact.name, 0)
+            unlinkat(parent, record.key, AT_REMOVEDIR)
+            throw error
+        }
+    }
+
+    static func history(root: URL, project: UUID) throws -> (items: [Self], incomplete: Bool) {
+        let fd = try exports(root, create: false)
+        if fd < 0 { return ([], false) }
+        guard let stream = fdopendir(fd) else { Darwin.close(fd); throw POSIXError(.EIO) }
+        defer { closedir(stream) }
+        var candidates = [Self](), skipped = false, inspected = 0
+        while let entry = readdir(stream) {
+            try Task.checkCancellation()
+            inspected += 1
+            if inspected > 1024 { skipped = true; break }
+            let name = withUnsafeBytes(of: entry.pointee.d_name) { String(decoding: $0.prefix(Int(entry.pointee.d_namlen)), as: UTF8.self) }
+            guard let id = UUID(uuidString: name), id.uuidString.lowercased() == name else { continue }
+            if let item = try? read(root, project: project, id: id) { candidates.append(item) }
+            else { skipped = true }
+        }
+        var items = [Self](), budget = 256 * 1024 * 1024
+        for item in candidates.sorted(by: { $0.created > $1.created }) {
+            try Task.checkCancellation()
+            if items.count >= 64 { skipped = true; break }
+            do {
+                let file = try item.file(in: root)
+                guard item.receipt.byteCount <= budget else { skipped = true; continue }
+                budget -= item.receipt.byteCount
+                try file.verifyHash(item.receipt.sha256)
+                items.append(item)
+            } catch { skipped = true }
+        }
+        try Task.checkCancellation()
+        return (items, skipped)
+    }
+
+    /// Never hand a mutable project path to a share extension.
+    func copyForShare(root: URL, project: UUID, to destination: URL) throws {
+        let current = try Self.read(root, project: project, id: id)
+        guard current.belongsTo(revision: revision, digest: originalSHA256),
+              current.receipt.name == receipt.name, current.receipt.byteCount == receipt.byteCount,
+              current.receipt.sha256 == receipt.sha256 else { throw PersonalContentError.changedDocument }
+        let file = try file(in: root)
+        guard try file.copy(to: destination, checkCancellation: { try Task.checkCancellation() }) == receipt.sha256 else {
+            throw PersonalContentError.changedDocument
+        }
+    }
+}
 
 /// UI and tools hold this one durable Space original. Preview never opens it.
 @MainActor @Observable final class GISProjectSession {
@@ -24,7 +167,49 @@ import FloeHeavyEditorSupport
     private var modelUses = Set<UUID>()
     private var exported: [String: (url: URL, receipt: HeavyEditorExportReceipt)] = [:]
     private(set) var listingError: String?
-    var exportURLs: [URL] { exported.values.map(\.url).sorted { $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending } }
+    private(set) var exportHistory = [GISExportRecord]()
+    private(set) var incompleteHistory = false
+
+    // Do not enumerate or re-authorize old exports on model-only opens.
+    func loadExportHistory() async {
+        let root = directory, project = id, existing = Set(exportHistory.map(\.id))
+        do {
+            let history = try await personalPreviewOffMain { try GISExportRecord.history(root: root, project: project) }
+            try await requireOriginal()
+            guard !isClosed, !Task.isCancelled else { return }
+            // Preserve only exports that completed while the disk read was in flight.
+            let loaded = Set(history.items.map(\.id))
+            let concurrent = exportHistory.filter { !loaded.contains($0.id) && !existing.contains($0.id) }
+            exportHistory = concurrent + history.items
+            incompleteHistory = history.incomplete
+        } catch {
+            if !Task.isCancelled && !isClosed { incompleteHistory = true }
+        }
+    }
+
+    func isCurrent(_ item: GISExportRecord) -> Bool {
+        !isClosed && !isRefreshing && item.project == id && controller.document.revision == sourceRevision &&
+        item.belongsTo(revision: sourceRevision, digest: sourceSHA256)
+    }
+
+    func share(_ item: GISExportRecord) async throws -> PersonalShareArtifact {
+        let project = id, root = directory
+        guard exportHistory.contains(where: { $0.id == item.id }), item.project == project else {
+            throw PersonalContentError.changedDocument
+        }
+        try await requireOriginal()
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        let url = folder.appendingPathComponent(item.receipt.name)
+        do {
+            try await personalPreviewOffMain { try item.copyForShare(root: root, project: project, to: url) }
+            try await requireOriginal()
+            return PersonalShareArtifact(url: url, directory: folder)
+        } catch {
+            try? FileManager.default.removeItem(at: folder)
+            throw error
+        }
+    }
 
     private init(id: UUID, directory: URL, controller: HeavyEditorController, saved: GISProjectSavedSnapshot) {
         self.id = id; self.directory = directory; self.controller = controller
@@ -145,19 +330,17 @@ import FloeHeavyEditorSupport
     private func export(projectID: UUID, artifact: HeavyEditorArtifact) async throws -> HeavyEditorExportReceipt {
         guard projectID == id else { throw HeavyEditorError.wrongDocument }
         try await requireOriginal(); try Task.checkCancellation()
-        let folder = directory.appendingPathComponent("GIS/Exports/" + UUID().uuidString.lowercased(), isDirectory: true)
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        let file = folder.appendingPathComponent(artifact.name)
-        do {
-            try artifact.data.write(to: file, options: .withoutOverwriting)
-            let saved = try PersonalPreviewFile(root: directory, url: file, maximumBytes: max(1, artifact.data.count))
-            guard try saved.data() == artifact.data else { throw PersonalContentError.changedDocument }
-            try await requireOriginal(); try saved.validate(); try Task.checkCancellation()
-            let token = "gis:" + id.uuidString.lowercased() + ":export:" + UUID().uuidString.lowercased()
-            let receipt = try HeavyEditorExportReceipt(fileID: token, artifact: artifact)
-            exported[token] = (file, receipt)
-            return receipt
-        } catch { try? FileManager.default.removeItem(at: folder); throw error }
+        let root = directory, revision = sourceRevision, digest = sourceSHA256, pin = sourceFile
+        let (item, file) = try await personalPreviewOffMain {
+            try GISExportRecord.save(root: root, project: projectID, revision: revision, digest: digest,
+                                     artifact: artifact, original: pin)
+        }
+        try await requireOriginal(); try file.validate()
+        guard isCurrent(item) else { throw HeavyEditorError.revisionConflict }
+        exported[item.receipt.fileID] = (file.url, item.receipt)
+        exportHistory.removeAll { $0.id == item.id }
+        exportHistory.insert(item, at: 0)
+        return item.receipt
     }
     func exportFile(_ receipt: HeavyEditorExportReceipt) throws -> URL {
         guard let value = exported[receipt.fileID], value.receipt.sha256 == receipt.sha256,

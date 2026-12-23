@@ -73,6 +73,12 @@ private struct EDAExportDocument:FileDocument {
 public struct EDAOutputsView:View {
     @Bindable var session:EDWorkbenchSession
     let onExportPreview:((EDAExchangeFile,UInt64)->Void)?
+    private enum Pages { case all, current, selected }
+    let currentSheetID: UUID?
+    @State private var pages: Pages = .all
+    @State private var chosenIDs: Set<UUID> = []
+    @State private var selectionRevision: UInt64?
+    @State private var outputFormat: EDAExportFormat?
     @State private var files:[EDAExchangeFile]=[]
     @State private var limitations:[String]=[]
     @State private var exportIssues:[EDAManufacturingIssue]=[]
@@ -87,7 +93,12 @@ public struct EDAOutputsView:View {
     @State private var showingReview=false
     @State private var surfaceLayers=Set(EDAGerberTechnicalLayer.maskPasteSilk.map(\.rawValue))
     @State private var assemblyLayers=Set(EDAGerberTechnicalLayer.assemblyOutlines.map(\.rawValue))
-    public init(session:EDWorkbenchSession,onExportPreview:((EDAExchangeFile,UInt64)->Void)?=nil){self.session=session;self.onExportPreview=onExportPreview}
+    public init(session: EDWorkbenchSession, currentSheetID: UUID? = nil,
+                onExportPreview: ((EDAExchangeFile, UInt64) -> Void)? = nil) {
+        self.session = session
+        self.currentSheetID = currentSheetID
+        self.onExportPreview = onExportPreview
+    }
     public var body:some View{List{
         Section{
             Picker("PCB",selection:$boardID){ForEach(session.project.boards){Text($0.name).tag(Optional($0.id))}}
@@ -110,8 +121,16 @@ public struct EDAOutputsView:View {
             }
             outputButtons([.excellon,.bom,.positions])
         }
-        Section(edText("图纸","Drawings")){outputButtons([.boardSVG,.schematicSVG])}
-        if generating{Section{ProgressView(edText("正在生成文件…","Generating files…"))}}
+        Section(edText("图纸","Drawings")) {
+            outputButtons([.boardSVG])
+            schematicControls.disabled(generating)
+        }
+        if generating {
+            Section {
+                ProgressView(edText("正在生成文件…","Generating files…"))
+                Button(edText("取消", "Cancel"), role: .cancel) { generationTask?.cancel() }
+            }
+        }
         if let revision=sourceRevision,revision != session.revision{Section{Text(edText("工程已修改，请重新生成导出文件。","The design changed. Generate the files again.")).foregroundStyle(.orange)}}
         if !files.isEmpty{Section(edText("已生成文件","Generated files")){ForEach(files.indices,id:\.self){i in outputRow(files[i])}}}
         if !exportIssues.isEmpty{Section(edText("需要补全的设计信息","Design data required")){ForEach(Array(exportIssues.enumerated()),id:\.offset){_,issue in
@@ -168,16 +187,73 @@ public struct EDAOutputsView:View {
         case .frontSilk:edText("正面丝印","Front silkscreen");case .backSilk:edText("背面丝印","Back silkscreen")
         case .frontAssembly:edText("正面装配轮廓","Front assembly outline");case .backAssembly:edText("背面装配轮廓","Back assembly outline")
     }}
-    @MainActor private func generate(_ format:EDAExportFormat,gerberLayers:[String]?=nil){
+    private func selectScope(_ scope: Pages) {
+        pages = scope
+        selectionRevision = session.revision
+        chosenIDs = []
+        if scope == .current, let currentSheetID { chosenIDs.insert(currentSheetID) }
+        clearSchematicOutput()
+    }
+
+    private func clearSchematicOutput() {
+        if outputFormat == .schematicSVG {
+            outputFormat = nil
+            files = []
+            sourceRevision = nil
+            selected = nil
+        }
+    }
+
+    @ViewBuilder private var schematicControls: some View {
+        let sheets = session.project.sheets
+        let count = pages == .all ? sheets.count : chosenIDs.count
+        let stale = pages != .all && selectionRevision != session.revision
+        Picker(edText("原理图页", "Schematic pages"), selection: Binding(get: { pages }, set: selectScope)) {
+            Text(edText("全部", "All")).tag(Pages.all)
+            if currentSheetID != nil { Text(edText("当前页", "Current")).tag(Pages.current) }
+            Text(edText("选页", "Choose pages")).tag(Pages.selected)
+        }
+        .accessibilityIdentifier("electronics.outputs.pageScope")
+        if stale {
+            Button(edText("工程已修改，重新选择图页", "Design changed. Reselect pages")) { selectScope(pages) }
+        } else if pages == .current, let sheet = sheets.first(where: { chosenIDs.contains($0.id) }) {
+            Text(sheet.name).foregroundStyle(.secondary)
+        } else if pages == .selected {
+            DisclosureGroup(edText("已选 \(count) 页", "\(count) selected")) {
+                ForEach(sheets) { sheet in
+                    Toggle(sheet.name, isOn: Binding(get: { chosenIDs.contains(sheet.id) }, set: { enabled in
+                        if enabled { chosenIDs.insert(sheet.id) } else { chosenIDs.remove(sheet.id) }
+                        clearSchematicOutput()
+                    }))
+                    .accessibilityIdentifier("electronics.outputs.page." + sheet.id.uuidString)
+                }
+            }
+        }
+        if count > EDASchematicExport.maximumPages {
+            Text(edText("每次最多导出 \(EDASchematicExport.maximumPages) 页，请分批选取。",
+                        "Select up to \(EDASchematicExport.maximumPages) sheets at a time."))
+                .font(.caption).foregroundStyle(.secondary)
+        }
+        Button(title(.schematicSVG)) {
+            let scope = EDASchematicExport(revision: pages == .all ? session.revision : (selectionRevision ?? session.revision),
+                                          sheetIDs: pages == .all ? nil : Array(chosenIDs))
+            generate(.schematicSVG, schematic: scope)
+        }
+        .accessibilityIdentifier("electronics.outputs.schematicSVG")
+        .disabled(stale || count == 0 || count > EDASchematicExport.maximumPages)
+    }
+
+    @MainActor private func generate(_ format:EDAExportFormat,gerberLayers:[String]?=nil,
+                                     schematic: EDASchematicExport? = nil){
         generationTask?.cancel();let token=UUID();generationID=token;generating=true;files=[];exportIssues=[];limitations=[];sourceRevision=nil
         let targetBoard=boardID,targetVariant=variant
         generationTask=Task{
             defer{if generationID==token{generating=false}}
             do{
                 try Task.checkCancellation()
-                let bundle=try await session.export(format:format,boardID:targetBoard,variant:targetVariant,gerberLayers:gerberLayers)
+                let bundle=try await session.export(format:format,boardID:targetBoard,variant:targetVariant,gerberLayers:gerberLayers,schematic:schematic)
                 guard !Task.isCancelled,generationID==token,session.revision==bundle.revision else{return}
-                files=bundle.files;limitations=bundle.limitations;sourceRevision=bundle.revision
+                outputFormat=format;files=bundle.files;limitations=bundle.limitations;sourceRevision=bundle.revision
             }catch{
                 guard !Task.isCancelled,generationID==token else{return}
                 if let failure=error as? EDAManufacturingFailure{exportIssues=failure.issues}

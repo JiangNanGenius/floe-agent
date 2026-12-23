@@ -109,6 +109,18 @@ struct Studio19ScienceTests {
 
     // MARK: - 2. Building floor/component change + quantity overview (CAS + cold reopened)
 
+    @Test func quantityExportPreservesQuotedFloorNamesAndCancellation() async throws {
+        let floor = BuildingFloorSpec(name: "二层,\"北\"\r走廊", elevationMM: -125.5)
+        let model = BuildingModelSnapshot(name: "档案馆", storeys: [floor], elements: [])
+        let overview = BuildingQuantityEngine.overview(model: model, bom: .empty)
+        #expect(overview.csv().contains("\"二层,\"\"北\"\"\r走廊\",-125.5,3000,"))
+        let cancelled = Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            return try BuildingFloorComponentService.writeQuantityCSV(overview, projectID: UUID())
+        }
+        await #expect(throws: CancellationError.self) { try await cancelled.value }
+    }
+
     @Test func buildingFloorComponentChangesAndQuantitiesSurviveColdReopen() async throws {
         let root = try tempRoot("Building"), library = root.appendingPathComponent("Assets", isDirectory: true)
         let package = root.appendingPathComponent("Project.floebuilding", isDirectory: true)
@@ -135,6 +147,7 @@ struct Studio19ScienceTests {
             edit: .addComponent(BuildingComponentSpec(storeyID: groundID, kind: "slab", name: "一层楼板", a: [0, 0], b: [6000, 4000], thicknessMM: 200, heightMM: 200)),
             expectedChangeCount: wallResult.changeCount, expectedWallRevision: wallResult.wallRevision)
         let withSlab = try context.wallSnapshot()
+        let initialOverview = try await BuildingFloorComponentService.quantities(context: context)
         let column = BuildingComponentSpec(storeyID: l2, kind: "column", name: "二层柱", a: [1000, 1000], b: [1, 0], thicknessMM: 300, heightMM: 3200)
         _ = try await BuildingFloorComponentService.apply(context: context, edit: .addComponent(column),
             expectedChangeCount: withSlab.changeCount, expectedWallRevision: withSlab.wallRevision)
@@ -145,6 +158,16 @@ struct Studio19ScienceTests {
         #expect(liveQuantities.totalWallLengthM == 6)
         #expect(liveQuantities.totalSlabAreaM2 == 24)
         #expect(liveQuantities.csv().contains("二层"))
+        let project = context.projectID.rawValue
+        let first = try BuildingFloorComponentService.writeQuantityCSV(initialOverview, projectID: project)
+        defer { try? FileManager.default.removeItem(at: first) }
+        let second = try BuildingFloorComponentService.writeQuantityCSV(liveQuantities, projectID: project)
+        defer { try? FileManager.default.removeItem(at: second) }
+        #expect(first != second && initialOverview.csv() != liveQuantities.csv())
+        #expect(second.deletingLastPathComponent().lastPathComponent == project.uuidString.lowercased())
+        #expect(try Data(contentsOf: first) == Data(initialOverview.csv().utf8))
+        #expect(try Data(contentsOf: second) == Data(liveQuantities.csv().utf8))
+        #expect(liveQuantities.csv().contains("column:1"))
         try await session.close(discardWorkingCopy: true)
 
         let reopened = try await BuildingEditorProjectSession.open(at: package, assetLibraryDirectory: library)

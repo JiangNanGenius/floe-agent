@@ -52,6 +52,7 @@ extension ChemistryStructureProcessor: ChemistryStructureProcessing {}
     /// never resurrect statuses or publish to a removed object.
     private(set) var discarded = false
     private(set) var expectedRevision: UInt64
+    private var loadID = UUID()
     private var savedGeneration: UInt64 = 0
     private var undoStack: [ChemicalDrawing2D] = []
     private var redoStack: [ChemicalDrawing2D] = []
@@ -69,34 +70,73 @@ extension ChemistryStructureProcessor: ChemistryStructureProcessing {}
         objectID = object.id; expectedRevision = object.revision; self.processor = processor
         if let ket = object.sketchDocument, let value = try? ChemicalDrawing2D(ket) { document = value; loaded = true }
     }
+    private func isCurrent(_ object: ChemicalObject) -> Bool {
+        guard !discarded, !Task.isCancelled, object.id == objectID else { return false }
+        guard let project = editor?.project else { return true }
+        return project.objects.first(where: { $0.id == objectID })?.revision == object.revision
+    }
+
     func load(_ object: ChemicalObject) async {
-        guard !discarded else { return }
-        if loaded { externalUpdate(object); return }
+        guard isCurrent(object), !loaded || object.revision != expectedRevision else { return }
+        guard !isDirty else {
+            // Leave the draft, undo history and original save precondition together.
+            warning = chemistryText("The saved drawing changed. Your edits are still here. Check History for conflicts.",
+                                    "已保存的绘图发生变化。当前修改已保留，可在历史版本中查看冲突。")
+            return
+        }
+
+        let token = UUID()
+        loadID = token
+        // Invalidate gestures and conversions, without creating an edit.
+        generation &+= 1
+        savedGeneration = generation
+        loaded = false
+        selection = []
+        undoStack = []
+        redoStack = []
+        warning = nil
         editor?.sketchStatuses[objectID] = .loading
+        defer {
+            if !discarded, loadID == token, editor?.sketchStatuses[objectID] == .loading {
+                editor?.sketchStatuses[objectID] = nil
+            }
+        }
         do {
-            let source:String
-            if let ket = object.sketchDocument {source = ket}
-            else {source = try await service.export(projectID,objectID:objectID,format:"mol")}
-            let result = try await processor.evaluate(source)
-            guard !loaded, !discarded else { return }
-            document = try ChemicalDrawing2D(result.ket); loaded = true; fitToken = UUID()
+            let drawing: ChemicalDrawing2D
+            if let ket = object.sketchDocument, let parsed = try? ChemicalDrawing2D(ket) {
+                drawing = parsed
+            } else {
+                document = try ChemicalDrawing2D()
+                let source: String
+                if let ket = object.sketchDocument { source = ket }
+                else { source = try await service.export(projectID, objectID: objectID, format: "mol") }
+                guard token == loadID, isCurrent(object) else { return }
+                let result = try await processor.evaluate(source)
+                guard token == loadID, isCurrent(object) else { return }
+                drawing = try ChemicalDrawing2D(result.ket)
+            }
+            document = drawing
+            expectedRevision = object.revision
+            loaded = true
+            fitToken = UUID()
             editor?.sketchStatuses[objectID] = .saved
         } catch {
-            guard !discarded else { return }
-            warning = error.localizedDescription; editor?.sketchStatuses[objectID] = .failed(error.localizedDescription)
-        }
-    }
-    func externalUpdate(_ object: ChemicalObject) {
-        guard !discarded else { return }
-        guard object.revision != expectedRevision else { return }
-        guard !isDirty, saveTask == nil else { warning = chemistryText("The saved structure changed. Your drawing is retained; save conflicts are available in History.", "已保存的结构发生变化。当前绘图会保留，保存冲突可在历史版本中恢复。"); return }
-        if let ket = object.sketchDocument, let updated = try? ChemicalDrawing2D(ket) {
-            document = updated; expectedRevision = object.revision; undoStack = []; redoStack = []; fitToken = UUID()
+            guard token == loadID, isCurrent(object) else { return }
+            warning = error.localizedDescription
+            editor?.sketchStatuses[objectID] = .failed(error.localizedDescription)
         }
     }
     func choose(_ value: ChemicalDrawTool) { if value != tool { previousTool = tool; tool = value } }
     func toggleEraser() { let target = tool == .erase ? previousTool : .erase; choose(target == .erase && tool == .erase ? .bond : target) }
     func togglePrevious() { let target = previousTool; previousTool = tool; tool = target }
+    // A dialog may finish after the canvas has switched drawings, or just
+    // before SwiftUI starts the next revision's load task.
+    func acceptsResult(for generation: UInt64) -> Bool {
+        guard loaded, !discarded, generation == self.generation else { return false }
+        guard let project = editor?.project else { return true }
+        return project.objects.first(where: { $0.id == objectID })?.revision == expectedRevision
+    }
+
     func commit(_ action: (inout ChemicalDrawing2D) throws -> Void) {
         guard loaded, !discarded else { return }
         do {
@@ -135,25 +175,30 @@ extension ChemistryStructureProcessor: ChemistryStructureProcessing {}
             saveTask = nil
         }
     }
-    private func publish(_ snapshot: ChemistrySketchSnapshot) async throws {
+    private func publish(_ snapshot: ChemistrySketchSnapshot, rawGeneration: UInt64? = nil) async throws {
+        let token = loadID
         let saved = try await service.saveSketch(projectID,objectID:objectID,expectedObjectRevision:expectedRevision,ket:snapshot.ket,format:snapshot.format,source:snapshot.source,smiles:snapshot.smiles,properties:snapshot.properties)
+        guard !discarded, !Task.isCancelled, token == loadID else { return }
         expectedRevision = saved.revision
+        // The raw edit is already durable. Refresh may observe another writer
+        // before it returns, so mark only this generation saved now.
+        if let rawGeneration { savedGeneration = rawGeneration }
         if let editor { await editor.refresh() }
     }
     /// Internal (not private) so the focused lifecycle host can prove a late
     /// drain continuation writes nothing after discard.
     func drain() async {
         while generation != savedGeneration, !discarded, !Task.isCancelled {
-            let current = generation
+            let current = generation, token = loadID
             do {
                 let ket = try document.encoded()
                 guard !discarded, !Task.isCancelled else { return }
                 editor?.sketchStatuses[objectID] = .saving
                 // Persist raw drawing first. Validation/conversion is independent of
                 // durability and cannot discard Pencil work if the engine stops.
-                try await publish(ChemistrySketchSnapshot(ket:ket,format:nil,source:nil,smiles:nil))
+                try await publish(ChemistrySketchSnapshot(ket:ket,format:nil,source:nil,smiles:nil), rawGeneration: current)
                 guard !discarded, !Task.isCancelled else { return }
-                savedGeneration = current
+                guard token == loadID else { continue }
                 do {
                     var result = try await processor.evaluate(ket)
                     guard !discarded, !Task.isCancelled else { return }
@@ -163,14 +208,17 @@ extension ChemistryStructureProcessor: ChemistryStructureProcessing {}
                         guard !discarded, !Task.isCancelled else { return }
                     }
                 } catch {
-                    guard !discarded else { return }
+                    guard !discarded, !Task.isCancelled else { return }
+                    guard token == loadID, current == generation else { continue }
                     warning = error.localizedDescription
                 }
+                guard token == loadID else { continue }
                 editor?.sketchStatuses[objectID] = generation == current ? .saved : .editing
             } catch {
                 // The object may have been removed while this save was in
                 // flight; never resurrect its status after discard.
                 guard !discarded, !Task.isCancelled else { return }
+                guard token == loadID else { continue }
                 warning = error.localizedDescription
                 editor?.sketchStatuses[objectID] = .failed(error.localizedDescription)
                 return
@@ -198,26 +246,22 @@ extension ChemistryStructureProcessor: ChemistryStructureProcessing {}
         saveTask = nil
         undoStack = []; redoStack = []; selection = []; warning = nil
     }
-    func cleanLayout() async {
+    func cleanLayout() async { await applyConversion(paste: nil) }
+    func pasteDrawing(_ text: String) async { await applyConversion(paste: text) }
+
+    private func applyConversion(paste: String?) async {
+        guard loaded, !discarded, !Task.isCancelled else { return }
+        let current = generation
         do {
-            let originalGeneration = generation
-            let result = try await processor.evaluate(document.encoded(),layout:true)
-            guard generation == originalGeneration else { throw ChemistryError.invalid("The drawing changed during layout; your edits are retained.") }
+            let source = try paste ?? document.encoded()
+            let result = try await processor.evaluate(source, layout: true)
+            guard !Task.isCancelled, acceptsResult(for: current) else { return }
             let updated = try ChemicalDrawing2D(result.ket)
-            commit { $0 = updated }; fitToken = UUID()
+            if paste != nil { commit { try $0.insert(updated) } }
+            else { commit { $0 = updated } }
+            fitToken = UUID()
         } catch {
-            guard !discarded else { return }
-            warning = error.localizedDescription
-        }
-    }
-    func pasteDrawing(_ text: String) async {
-        do {
-            let originalGeneration = generation
-            let result = try await processor.evaluate(text,layout:true)
-            guard generation == originalGeneration else { throw ChemistryError.invalid("The drawing changed during paste; your edits are retained.") }
-            let updated = try ChemicalDrawing2D(result.ket); commit {try $0.insert(updated)}; fitToken = UUID()
-        } catch {
-            guard !discarded else { return }
+            guard !Task.isCancelled, acceptsResult(for: current) else { return }
             warning = error.localizedDescription
         }
     }

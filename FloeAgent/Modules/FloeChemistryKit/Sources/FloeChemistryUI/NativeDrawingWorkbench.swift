@@ -6,6 +6,7 @@ import UIKit
 
 @MainActor struct NativeDrawingWorkbench:View {
     let session:NativeDrawingSession
+    let retry: () -> Void
     @State private var showElements = false
     @State private var showDetails = false
     @Environment(\.colorScheme) private var colorScheme
@@ -53,8 +54,17 @@ import UIKit
                 HStack(spacing:0) {
                     toolPalette(columns:columns)
                     Divider()
-                    NativeChemicalCanvas(session:session)
-                        .overlay {if !session.loaded {ProgressView(chemistryText("Opening structure…", "正在打开结构…"))}}
+                    Group {
+                        if session.loaded {
+                            NativeChemicalCanvas(session: session)
+                        } else if session.warning != nil {
+                            Button(chemistryText("Retry", "重试"), action: retry)
+                                .frame(minWidth: 44, minHeight: 44)
+                                .accessibilityIdentifier("chemistry.drawing.retry")
+                        } else {
+                            ProgressView(chemistryText("Opening structure…", "正在打开结构…"))
+                        }
+                    }.frame(maxWidth: .infinity, maxHeight: .infinity)
                     Divider()
                     elementPalette(columns:columns)
                 }

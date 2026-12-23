@@ -76,6 +76,54 @@ private func snapshotURL(root: URL, receipt: RunOutputFile) -> URL {
 
 @Suite("FloeTools.RunOutputSnapshotStore")
 struct RunOutputSnapshotStoreTests {
+    @Test("Advisory batch preflight accounts for previous files and same-call replays without reserving capacity")
+    func batchBudget() throws {
+        let root = try makeScratchRoot()
+        defer { try? FileManager.default.removeItem(at: root.deletingLastPathComponent()) }
+        let commit = try commitFile(in: root.appendingPathComponent("workspace"), name: "page.svg", content: Data("123456".utf8))
+        let ctx = makeToolContext(), caps = RunOutputCaps(perFileBytes: 7, perRunBytes: 12, perRunFiles: 2)
+        func check(_ slots: [String], sizes: [Int]? = nil, context: ToolContext? = nil) throws {
+            let entries = sizes.map { values in
+                zip(slots, values).map { slot, size in
+                    RunOutputPublicationEntry(displayName: commit.displayName, slot: slot, mimeType: commit.mimeType,
+                                              uti: nil, byteCount: size, sha256: commit.sha256)
+                }
+            }
+            try RunOutputSnapshotStore.preflight(slots: slots, entries: entries, using: context ?? ctx,
+                                                  caps: caps, artifactRoot: root)
+        }
+        func publish(_ slot: String) throws -> RunOutputFile {
+            try RunOutputSnapshotStore.publish(.init(producerTool: "studio.run", slot: slot, commit: commit),
+                                               using: ctx, caps: caps, artifactRoot: root)
+        }
+        try check(["one", "two"])
+        #expect(!FileManager.default.fileExists(atPath: root.appendingPathComponent("RunOutputs").path))
+        #expect(throws: RunOutputSnapshotError.self) { try check(["one", "one"]) }
+        #expect(throws: RunOutputSnapshotError.self) { try check(["one"], sizes: [8]) }
+        #expect(throws: RunOutputSnapshotError.self) { try check(["one", "two"], sizes: [7, 7]) }
+        let token = CancellationToken()
+        token.cancel()
+        #expect(throws: FloeError.cancelled) { try check(["one"], context: makeToolContext(cancellation: token)) }
+        let one = try publish("one")
+        try check(["one", "two"], sizes: [6, 6])
+        #expect(throws: RunOutputSnapshotError.self) { try check(["two", "three"]) }
+        #expect(throws: RunOutputSnapshotError.self) { try check(["two"], sizes: [7]) }
+        #expect(throws: RunOutputSnapshotError.self) { try check(["one"], sizes: [5]) }
+        _ = try publish("racer")
+        #expect(throws: RunOutputSnapshotError.self) { _ = try publish("two") }
+        #expect(throws: RunOutputSnapshotError.self) { try check(["two"]) }
+        #expect(throws: RunOutputSnapshotError.self) {
+            try check(["one"], context: makeToolContext(runID: ctx.runID, callID: "other", conversationID: ctx.conversationID))
+        }
+        try check(["one", "two"], context: makeToolContext())
+        try check(["one"], sizes: [6])
+        #expect(try publish("one") == one)
+        guard case .rejected = RunOutputSnapshotStore.seal(drafts: [one], runID: ctx.runID, taskID: UUID(),
+            environmentID: ctx.environmentID, callID: "call-1", toolName: "studio.run", caps: caps) else {
+            Issue.record("Another task cannot claim this receipt"); return
+        }
+    }
+
 
     @Test("publish freezes a canonical snapshot and verifies it intact")
     func publishHappyPath() throws {

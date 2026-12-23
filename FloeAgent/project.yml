@@ -1193,6 +1193,10 @@ targets:
       - path: Tests/FloeAppTests/Studio435BundleTests.swift
       - path: Tests/FloeAppTests/StudioFocus436Tests.swift
       - path: Tests/FloeAppTests/StudioDeliveryVersionTests.swift
+      # Use the app host’s own tool and media types for exact error matching.
+      - path: Tests/FloeAppTests/ElectronicsOutputPublicationTests.swift
+      - path: Tests/FloeAppTests/MediaV2ExportFailureTests.swift
+      - path: Tests/FloeToolsTests/RunOutputSnapshotStoreTests.swift
       - path: Tests/FloeAppTests/StudioResults436Tests.swift
       - path: Tests/FloeAppTests/Studio19SessionTests.swift
       - path: Tests/FloeAppTests/Studio19PrintTests.swift
@@ -2360,7 +2364,6 @@ targets:
       - path: Tests/FloeAppTests/ChemistryResultWorkflowTests.swift
       - path: Tests/FloeAppTests/ChatInlineContentPagingTests.swift
       - path: Tests/FloeAppTests/ElectronicsOutputPreviewTests.swift
-      - path: Tests/FloeAppTests/ElectronicsOutputPublicationTests.swift
       - path: Modules/FloeElectronicsKit/Tests/FloeElectronicsCoreTests/EDAScalarLabelScopeTests.swift
       - path: Modules/FloeElectronicsKit/Tests/FloeElectronicsCoreTests/EDABusEntryTests.swift
       - path: Modules/FloeElectronicsKit/Tests/FloeElectronicsUITests/EDBusEntryInteractionTests.swift
@@ -2466,7 +2469,6 @@ targets:
       - path: Tests/FloeAppTests/NativeStudioApprovalIntegrationTests.swift
       - path: Tests/FloeWorkbenchTests/MediaPreparedCaptionStyleTests.swift
       - path: Tests/FloeWorkbenchTests/MediaPreparedAssetRemovalTests.swift
-      - path: Tests/FloeAppTests/MediaV2ExportFailureTests.swift
       - path: Modules/FloeCanvasKit/Tests/FloeCanvasCoreTests/FrameworkTextEnvelopeTests.swift
       - path: Qualification/Notes/Tests/NotesStoreTests.swift
       - path: Tests/FloeAgentRuntimeTests/AgentRuntimeTests.swift
