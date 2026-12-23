@@ -415,10 +415,11 @@ class Window:
         self.plan = label("", "answer", True, selectable=True)
         self.goals = goal_panel.Goals(self, sys.modules[__name__])
         self.plan_actions = plan_execution.PlanActions(self, sys.modules[__name__])
+        self.body.insert_child_after(self.plan_actions.top, self.empty)
         self.phase = label("", "small")
         self.prompt_row = message_menu.regular(self, sys.modules[__name__], self.prompt, "prompt")
         self.answer_row = message_menu.regular(self, sys.modules[__name__], self.answer, "answer")
-        for w in (self.prompt_row, self.plan_title, self.plan, self.plan_actions.row, self.answer_row, self.phase, self.goals.review):
+        for w in (self.prompt_row, self.plan_title, self.plan, self.plan_actions.inline, self.answer_row, self.phase, self.goals.review):
             thread.append(w)
         self.actions = box(spacing=8)
         thread.append(self.actions)
@@ -1453,9 +1454,10 @@ class Window:
         self.answer.set_text(t["answer"] if t else "")
         plan = t.get("plan") if t and t.get("taskMode") == "plan" else ""
         self.plan.set_text(plan or "")
-        self.plan_title.set_visible(bool(plan))
-        self.plan.set_visible(bool(plan))
         self.plan_actions.render(t)
+        inline_plan = bool(plan and not self.plan_actions.key)
+        self.plan_title.set_visible(inline_plan)
+        self.plan.set_visible(inline_plan)
         self.goals.render(t)
         self.phase.set_text("")
         self.banner.set_text(

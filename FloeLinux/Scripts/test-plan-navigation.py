@@ -8,7 +8,7 @@ import unittest
 
 base = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(base / "Desktop"), str(base / "Device")]
-from plan_execution import action, resolve
+from plan_execution import action, presentation_key, resolve
 from store import Reject, uid
 
 
@@ -34,6 +34,18 @@ class Navigation(unittest.TestCase):
         if not self.drop:
             self.plan.update(executionTask=self.child["id"], canExecutePlan=False, planRevision="updated")
         raise OSError("lost reply")
+
+    def test_card_identity(self):
+        key = presentation_key(self.plan)
+        self.assertIsNotNone(key)
+        self.assertEqual(key, presentation_key(dict(self.plan, answer="updated")))
+        for field in ("id", "run", "projectID", "planRevision"):
+            self.assertNotEqual(key, presentation_key(dict(self.plan, **{field: uid()})))
+        for change in (dict(archived=True), dict(executionTask=uid()), dict(modelChanged=True),
+                       dict(canExecutePlan=False), dict(status="running")):
+            self.assertIsNone(presentation_key(dict(self.plan, **change)))
+        self.assertIsNone(presentation_key(self.child))
+        self.assertFalse(self.writes)
 
     def test_receipt_and_back(self):
         original = self.plan.copy()

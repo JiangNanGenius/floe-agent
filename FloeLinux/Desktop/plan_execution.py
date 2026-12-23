@@ -23,6 +23,12 @@ def action(detail):
         return "execute"
 
 
+def presentation_key(detail):
+    """Only view state. A new run, approval scope or revision starts expanded."""
+    if action(detail) == "execute":
+        return (detail["projectID"], detail["id"], detail["run"], detail["planRevision"])
+
+
 def resolve(call, original):
     """Read first even on a manual retry. Never repeat a mutation after a lost reply."""
     project, task = original["projectID"], uid(original["id"])
@@ -65,8 +71,72 @@ def resolve(call, original):
 class PlanActions:
     def __init__(self, window, ui):
         self.w, self.ui = window, ui
+        self.inline = ui.box()
         self.row = ui.box()
-        self.bound = self.awaiting = None
+        self.inline.append(self.row)
+        self.bound = self.awaiting = self.key = None
+        self.dismissed = set()
+        self.top = ui.box(True)
+        self.top.set_visible(False)
+        self.top.set_margin_top(12)
+        self.card = ui.box(True, 6)
+        self.card.add_css_class("card")
+        self.top.append(self.card)
+        tr = ui.tr
+        self.reopen = ui.button(tr("Review Plan", "查看待确认计划"), lambda: self.toggle(False), "view-list")
+        self.reopen.set_halign(ui.gtk.Align.START)
+        self.top.append(self.reopen)
+        header = ui.box(spacing=6)
+        header.append(ui.label(tr("Plan", "计划"), "title", hexpand=True))
+        header.append(ui.label(tr("Awaiting confirmation", "等待确认"), "small"))
+        self.close = ui.button(tr("Close plan card", "关闭计划卡片"), lambda: self.toggle(True),
+                               "window-close", only=True)
+        self.close.set_size_request(44, 44)
+        header.append(self.close)
+        self.card.append(header)
+        self.summary = ui.label("")
+        self.card.append(self.summary)
+        self.details = ui.gtk.Expander(label=tr("Plan details", "计划详情"))
+        self.body = ui.label("", "answer", True, selectable=True)
+        self.scroll = ui.gtk.ScrolledWindow(child=self.body, propagate_natural_height=True,
+                                            max_content_height=230, hscrollbar_policy=ui.gtk.PolicyType.NEVER)
+        self.details.set_child(self.scroll)
+        self.card.append(self.details)
+        window.feed.connect("notify::visible", lambda *_: self.layout())
+
+    def toggle(self, hide):
+        if not self.key or self.w.busy or self.w.page != "task" or self.w.temp:
+            return
+        if hide:
+            self.dismissed.add(self.key)
+        else:
+            self.dismissed.discard(self.key)
+        self.layout()
+        (self.reopen if hide else self.close).grab_focus()
+
+    def layout(self):
+        visible = self.key is not None and self.w.feed.get_visible()
+        hidden = self.key in self.dismissed
+        self.top.set_visible(visible)
+        self.card.set_visible(visible and not hidden)
+        self.reopen.set_visible(visible and hidden)
+        self.top.set_sensitive(not self.w.busy)
+        self.inline.set_visible(not self.key and self.row.get_visible())
+
+    def mount(self, detail):
+        key = presentation_key(detail)
+        if self.key != key:
+            self.key = key
+            plan = detail["plan"] if key else ""
+            self.summary.set_text(plan.strip().split("\n", 1)[0])
+            self.body.set_text(plan)
+            self.details.set_expanded(False)
+            self.scroll.get_vadjustment().set_value(0)
+            destination = self.card if key else self.inline
+            if self.row.get_parent() != destination:
+                self.row.get_parent().remove(self.row)
+                destination.append(self.row)
+        self.layout()
 
     def render(self, detail):
         w, ui, tr = self.w, self.ui, self.ui.tr
@@ -76,8 +146,10 @@ class PlanActions:
                 ui.clear(self.row)
             self.bound = None
             self.row.hide()
+            self.mount(None)
             return
         self.row.set_visible(True)
+        self.mount(detail)
         self.row.set_sensitive(not w.busy)
         identity = (
             w.generation, w.task, route, detail["run"], detail.get("planRevision"),

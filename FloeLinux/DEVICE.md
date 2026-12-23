@@ -383,3 +383,9 @@ For a project with file access, open More → Open in File Manager. After previe
 Select Goal in a new task. Enter an objective and 1–8 criteria, then confirm. Only the confirmed goal and criteria are submitted. Drafts and attachments stay in place. Existing project permissions and approvals apply. Without a project there is no file or command access. Each cycle can run one separate read-only check. Verify the result and tick each criterion before confirming completion.
 
 Pause to edit. Continue starts another cycle in the same conversation without sending the draft. You can stop a goal or remove it while keeping the conversation. If acknowledgement is missing, check Task center before retrying. Goals require a compatible local desktop service and are unavailable to browsers and remote devices.
+
+### 待确认计划卡片 / Pending plan card
+
+待确认的计划显示在会话顶部。展开「计划详情」可滚动核对全文。右上角关闭按钮只收起当前版本，点「查看待确认计划」可再次打开。收起不会批准计划、执行任务或清空草稿。切换会话后回来仍可查看，新版本重新展示。
+
+Pending plans appear above the conversation. Expand Plan details to read the full plan. Close hides only this revision in the current window. Review Plan reopens it. Closing never approves the plan, starts a task or clears the draft. A new revision appears automatically.
