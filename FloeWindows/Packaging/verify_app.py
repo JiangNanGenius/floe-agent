@@ -1,0 +1,87 @@
+"""Launch the real Windows app on an isolated profile against a loopback SSE fixture."""
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import sqlite3
+import subprocess
+import tempfile
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+
+class Fixture(BaseHTTPRequestHandler):
+    def do_POST(self):
+        length = int(self.headers.get("Content-Length", "0"))
+        if self.path != "/v1/chat/completions" or not 0 < length <= 1024 * 1024:
+            self.send_error(400)
+            return
+        payload = json.loads(self.rfile.read(length))
+        if not payload.get("stream") or payload.get("model") != "fixture" or payload.get("tools"):
+            self.send_error(422)
+            return
+        self.server.requests += 1
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+        self.send_header("Connection", "close")
+        self.end_headers()
+        for part in ["Floe", " · ", "验证通过", None]:
+            chunk = {"id": "chatcmpl-1", "model": "fixture", "created": 1700000000,
+                     "object": "chat.completion.chunk",
+                     "choices": [{"index": 0, "delta": {"content": part} if part else {},
+                                  "finish_reason": None if part else "stop"}]}
+            self.wfile.write(("data: " + json.dumps(chunk, ensure_ascii=False) + "\r\n\r\n").encode())
+            self.wfile.flush()
+            time.sleep(.08)
+        self.wfile.write(b"data: [DONE]\n\n")
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("app", type=Path)
+    parser.add_argument("evidence", type=Path)
+    parser.add_argument("--ui-only", action="store_true")
+    options = parser.parse_args()
+    binary = options.app.resolve(strict=True)
+    folder = options.evidence.resolve()
+    folder.mkdir(parents=True, exist_ok=True)
+    with ThreadingHTTPServer(("127.0.0.1", 0), Fixture) as httpd, tempfile.TemporaryDirectory() as tmp:
+        httpd.requests = 0
+        threading.Thread(target=httpd.serve_forever, daemon=True).start()
+        env = dict(os.environ, FLOE_TEST_IMAGES=str(folder), TEMP=tmp, TMP=tmp, TMPDIR=tmp)
+        if not options.ui_only:
+            env["FLOE_TEST_PORT"] = str(httpd.server_port)
+        if os.name == "nt":
+            # The packaged app cannot depend on developer tools installed on the runner.
+            env["PATH"] = os.pathsep.join(p for p in env["PATH"].split(os.pathsep)
+                                          if not any(k in p.lower() for k in ("swift", "dotnet", "cargo")))
+        proc = subprocess.Popen([str(binary), "--smoke-test"], cwd=tmp, env=env)
+        try:
+            code = proc.wait(timeout=90)
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait()
+            httpd.shutdown()
+        root = Path(tmp) / ("FloeSmoke-" + str(proc.pid))
+        if (root / "failure.log").exists():
+            raise SystemExit((root / "failure.log").read_text(encoding="utf-8"))
+        if code or httpd.requests != (0 if options.ui_only else 1):
+            raise SystemExit(f"App smoke failed: exit={code}, provider requests={httpd.requests}")
+        with sqlite3.connect((root / "desktop.sqlite").resolve(strict=True).as_uri()+"?mode=ro&immutable=1", uri=True) as db:
+            if db.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
+                raise SystemExit("SQLite integrity check failed")
+            if db.execute("SELECT count(*) FROM threads").fetchone()[0]:
+                raise SystemExit("Deleted chat was restored")
+        db.close()
+        for name in ("welcome", "conversation"):
+            if not (folder / f"{name}.png").read_bytes().startswith(b"\x89PNG"):
+                raise SystemExit("Missing window evidence")
+        print("Passed", binary.name, hashlib.sha256(binary.read_bytes()).hexdigest(),
+              "UI, SQLite, remote paging and replay", "" if options.ui_only else "and Swift SSE")
+
+
+if __name__ == "__main__":
+    main()
