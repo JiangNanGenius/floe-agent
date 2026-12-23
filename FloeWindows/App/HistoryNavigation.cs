@@ -87,7 +87,7 @@ internal sealed partial class Workbench
             centerFilters.Children.Add(button);
         }
         Add(CenterPage.All,T("当前任务","Current"));
-        Add(CenterPage.Remote,T("远程任务","Remote tasks"));
+        Add(CenterPage.Remote,T("远程任务 Beta","Remote tasks Beta"));
         Add(CenterPage.Resume,T("需核对","Review"));
         Add(CenterPage.Archived,T("已归档","Archived"));
         centerActions.Children.Add(Nav("schedule",T("定时任务","Schedules"),ScheduleDialog));

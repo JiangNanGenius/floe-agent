@@ -325,7 +325,8 @@ internal sealed partial class Workbench
         for (int i = 0; i < pages.Length; i++)
         {
             int index = i;
-            var b = Nav(pages[i].Icon, pages[i].Name, () => { ShowPage(index); return Task.CompletedTask; });
+            var title = pages[i].Body == devices ? pages[i].Name + " Beta" : pages[i].Name;
+            var b = Nav(pages[i].Icon, title, () => { ShowPage(index); return Task.CompletedTask; });
             b.CornerRadius = new(9);
             buttons.Add(b);
             nav.Children.Add(b);

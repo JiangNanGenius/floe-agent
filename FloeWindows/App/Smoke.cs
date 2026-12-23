@@ -59,7 +59,7 @@ internal sealed partial class Workbench
             var devices = OwnedWindows.Single();
             try
             {
-                OpenSettingsCategory(devices, T("设备", "Devices"));
+                OpenSettingsCategory(devices, T("设备 Beta", "Devices Beta"));
                 await Dispatcher.UIThread.InvokeAsync(() => { }, DispatcherPriority.Background);
                 if (!devices.IsVisible || devices.Bounds.Width <= 0 || app.Link != null)
                     throw new InvalidOperationException("Device network dialog");

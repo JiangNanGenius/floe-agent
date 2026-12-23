@@ -78,7 +78,7 @@ internal sealed partial class Workbench
                 {
                     await Task.Delay(300);
                     capture("general-default" + lang, modal);
-                    OpenSettingsCategory(modal, T("设备", "Devices"));
+                    OpenSettingsCategory(modal, T("设备 Beta", "Devices Beta"));
                     await Task.Delay(350);
                     var panels = modal.GetLogicalDescendants().OfType<Expander>().ToArray();
                     Check(panels.Length == 2 && panels.Last().Header as string == T("配对新设备", "Pair new device") &&

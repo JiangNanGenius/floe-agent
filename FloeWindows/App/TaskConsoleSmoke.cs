@@ -70,7 +70,7 @@ internal sealed partial class Workbench
         var devices = OwnedWindows.Single();
         try
         {
-            OpenSettingsCategory(devices, "Devices");
+            OpenSettingsCategory(devices, "Devices Beta");
             devices.Width = devices.MinWidth;
             devices.GetLogicalDescendants().OfType<Expander>().First().IsExpanded = true;
             await Task.Delay(475);

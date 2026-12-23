@@ -259,6 +259,12 @@ internal sealed partial class Workbench
         Expect(firstFilter==By(centerFilters,T("已归档","Archived")) && firstFilter.IsAttachedToVisualTree(),
             "search reset keeps task center controls mounted");
         capture(stage+"-all",this);
+        await Click(centerFilters,T("远程任务 Beta","Remote tasks Beta"));
+        await Wait("remote filter layout",()=>remoteOnly && By(centerFilters,T("远程任务 Beta","Remote tasks Beta")).Bounds.Width>0);
+        Expect(remoteOnly && !centerRows.GetLogicalDescendants().OfType<Button>().Any(b=>AutomationProperties.GetName(b)=="Plan A"),
+            "Beta filter excludes local conversations");
+        capture(stage+"-remote",this);
+        await Click(centerFilters,T("当前任务","Current"));
         await Click(this,"sidebar.space");
         await Wait("space",()=>inSpace && workspaceBrowser!=null);
         Expect(!conversation.IsVisible && sidebar.IsVisible && OwnedWindows.Count==0,"space replaces task within main window");

@@ -365,6 +365,8 @@ internal sealed partial class Workbench
         await Pointer(Named(centerActions, "定时任务"));
         await Wait("schedule dialog", () => scheduleListWindow != null);
         var plans = scheduleListWindow!;
+        Require(plans.GetLogicalDescendants().OfType<TextBlock>().Count(b => b.Text == "项目跟进 Beta") == 1 &&
+            !plans.Title!.Contains("Beta"), "only the cross-device follow-up group is marked Beta");
         var preview = plans.GetLogicalDescendants().OfType<Expander>().Single();
         preview.IsExpanded = true;
         await Task.Delay(450);

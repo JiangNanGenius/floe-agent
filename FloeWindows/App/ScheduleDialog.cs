@@ -187,7 +187,7 @@ internal sealed partial class Workbench
             }
             if (rows.Count != 0) body.Children.Add(Text(T("应用或托盘运行时执行。休眠和退出期间错过的时段合并记录，不自动补发。",
                 "Runs while the app or tray is open. Missed times during sleep or exit are grouped and not replayed."), 13));
-            if (remote.Count > 0) body.Children.Add(Text(T("项目跟进", "Project follow-ups"), 16, true));
+            if (remote.Count > 0) body.Children.Add(Text(T("项目跟进 Beta", "Project follow-ups Beta"), 16, true));
             foreach (var plan in remote)
             {
                 if (db.FollowUpGrant(plan) is not { } grant) continue;
