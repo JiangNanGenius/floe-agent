@@ -86,3 +86,17 @@ bash Scripts/package-linux.sh /path/to/output
 ```
 
 脚本测试使用独立临时目录和回环模型服务，不需要真实密钥。共享部分包括任务与调度类型、摘要、模型协议和 SSE 解析。尚未接入 macOS 完整 Agent 工具循环、系统授权、技能市场、工作台编辑、设备配对及同步。此包仅供本地使用和验收。
+
+## 小型服务器与一次性模型验收
+
+可用 `FLOE_BUILD_JOBS=2 bash Scripts/package-linux.sh /path/to/output` 降低打包并发。推荐将编译与模型验收分开，编译容器断网，独立验收容器只挂载只读的程序包和测试脚本。模型验收容器使用普通用户、独立 /dev/shm、无交换空间、无日志驱动和自动删除。测试时只连接已确认的服务，不转发 SSH 代理。
+
+`Scripts/model-smoke-once.py` 需要 Linux 和 Python 3。该脚本只发送固定的连通性问题，不接收业务数据。密钥由本地凭据管理工具每次通过非交互管道提供一行，不能通过参数、远端文件、容器环境选项或终端粘贴提供。不要打开命令跟踪。将下面的 shell 函数放在本地，从本地凭据工具直接将标准输出管道接到该函数。远端容器内的 `/app` 为只读解压目录，示例地址、模型和 SSH 别名需要替换为本次授权的对象。
+
+```bash
+run_floe_provider_check() {
+  ssh -T floe-test 'docker exec -i --user 65534:65534 floe-check python3 /app/Scripts/model-smoke-once.py /app/floe-linux --endpoint https://example.org/v1/chat/completions --model example --timeout 45'
+}
+```
+
+脚本拒绝终端、常规文件输入、继承的 FLOE_API_KEY 和 root 身份。它仅为本次 CLI 子进程设置 FLOE_API_KEY，禁用核心转储，丢弃服务原文和命令输出。任务状态、工作区和 HOME 均位于 /dev/shm 的独立临时目录。正常、失败、超时及可捕捉的中断均清理目录并检查。退出时只有状态码和清理状态。每次用完还须销毁本次容器并检查残留，包括强制终止和断连后的情况。脚本无法阻止管理员读取运行中进程的内存，也无法验证服务商的底层快照。优先使用短期、限额且可吊销的测试密钥。如只需验证协议和清理，可直接运行 test-cli.py，使用现场生成的随机值和回环服务。

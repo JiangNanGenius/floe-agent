@@ -6,7 +6,9 @@ cd "$(dirname "$0")/.."
 [[ "$(uname -s)" == Linux && $# == 1 ]] || { echo "Usage on Linux: $0 OUTPUT_DIRECTORY" >&2; exit 2; }
 command -v patchelf >/dev/null
 bash Scripts/verify-upstream.sh
-swift build -c release --jobs 6 --force-resolved-versions --product floe-linux
+jobs=${FLOE_BUILD_JOBS:-6}
+[[ "$jobs" =~ ^[1-9][0-9]*$ ]] || { echo "Invalid FLOE_BUILD_JOBS" >&2; exit 2; }
+swift build -c release --jobs "$jobs" --force-resolved-versions --product floe-linux
 bin=$(swift build -c release --show-bin-path)
 version=$("$bin/floe-linux" --version)
 name="floe-linux-$version-$(uname -m)"
@@ -31,6 +33,8 @@ for file in "$dest/floe-linux" "$dest/libCrypto.so"; do
     patchelf --set-rpath '$ORIGIN' "$file"
 done
 cp README.md "$dest/"
+mkdir "$dest/Scripts"
+install -m 755 Scripts/model-smoke-once.py "$dest/Scripts/"
 cp ../LICENSE "$dest/licenses/Floe.txt"
 cp "$swift_root/share/swift/LICENSE.txt" "$dest/licenses/Swift.txt"
 for notice in LICENSE NOTICE; do

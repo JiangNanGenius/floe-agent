@@ -19,6 +19,7 @@ binary = str(Path(sys.argv[1]).resolve())
 token = secrets.token_hex(24)
 env = dict(os.environ, FLOE_API_KEY=token, NO_PROXY="127.0.0.1", no_proxy="127.0.0.1")
 requests = []
+interrupt_started = threading.Event()
 
 
 class Fixture(BaseHTTPRequestHandler):
@@ -44,7 +45,9 @@ class Fixture(BaseHTTPRequestHandler):
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
         self.end_headers()
-        if self.path == "/stall":
+        if self.path == "/interrupt":
+            interrupt_started.set()
+        if self.path in ("/stall", "/interrupt"):
             time.sleep(4)
             return
         if self.path == "/anthropic":
@@ -190,6 +193,33 @@ def check(base, url):
     invoke(*chat[:-1], url + "/stall", "--timeout", "1", "--prompt", "test", code=124)
     assert all(token.encode() not in file.read_bytes() for file in state.rglob("*") if file.is_file())
     print("PASS streamed chat, both APIs, resume, redirect refusal, truncation, HTTP error and timeout", flush=True)
+
+    if sys.platform == "linux" and os.geteuid() != 0:
+        runner = Path(binary).parent / "Scripts/model-smoke-once.py"
+        if not runner.is_file():
+            runner = Path(__file__).with_name("model-smoke-once.py")
+        before = set(Path("/dev/shm").glob("floe-once-*"))
+        for path, expected in [("/chat", 0), ("/error", 8), ("/stall", 124)]:
+            check_env = {k: v for k, v in env.items() if k != "FLOE_API_KEY"}
+            check_run = subprocess.run([sys.executable, str(runner), binary, "--endpoint", url + path,
+                                        "--model", "demo", "--timeout", "1"],
+                                       input=token.encode() + b"\n", capture_output=True, timeout=15, env=check_env)
+            assert check_run.returncode == expected, (path, check_run.returncode)
+            assert token.encode() not in check_run.stdout + check_run.stderr
+            assert b"temporary state removed" in check_run.stdout
+            assert set(Path("/dev/shm").glob("floe-once-*")) == before
+        with subprocess.Popen([sys.executable, str(runner), binary, "--endpoint", url + "/interrupt",
+                               "--model", "demo"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                              stderr=subprocess.PIPE, env=check_env) as once:
+            once.stdin.write(token.encode() + b"\n")
+            once.stdin.flush()
+            assert interrupt_started.wait(5)
+            once.terminate()
+            out, err = once.communicate(timeout=5)
+            assert once.returncode == 124 and token.encode() not in out + err
+            assert b"temporary state removed" in out
+            assert set(Path("/dev/shm").glob("floe-once-*")) == before
+        print("PASS one-shot credential cleanup on success, HTTP error, timeout and SIGTERM", flush=True)
 
 
 with tempfile.TemporaryDirectory() as root, ThreadingHTTPServer(("127.0.0.1", 0), Fixture) as server:
