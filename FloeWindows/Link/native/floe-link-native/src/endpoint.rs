@@ -34,22 +34,31 @@ const MAX_CONCURRENT_UNI_STREAMS: u32 = 0;
 static RUNTIME: OnceLock<Runtime> = OnceLock::new();
 
 pub fn runtime() -> AbiResult<&'static Runtime> {
-    RUNTIME.get_or_try_init(|| {
-        tokio::runtime::Builder::new_multi_thread()
-            .thread_name("floe-link")
-            .enable_all()
-            .build()
-            .map_err(|e| (ErrorCode::Unavailable, format!("tokio runtime: {e}")))
-    })
+    if let Some(runtime) = RUNTIME.get() {
+        return Ok(runtime);
+    }
+    // OnceLock::get_or_try_init is unstable; publish manually so a losing
+    // racer returns the winner's runtime.
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .thread_name("floe-link")
+        .enable_all()
+        .build()
+        .map_err(|e| (ErrorCode::Unavailable, format!("tokio runtime: {e}")))?;
+    match RUNTIME.set(runtime) {
+        Ok(()) => Ok(RUNTIME.get().expect("runtime just published")),
+        Err(_) => Ok(RUNTIME.get().expect("runtime published by winner")),
+    }
 }
 
+/// Drive one future to completion on the shared runtime. `block_on` returns
+/// the future's output directly (not a Result); callers unwrap their own
+/// inner Results.
 fn run<F>(future: F) -> AbiResult<F::Output>
 where
     F: std::future::Future,
 {
-    runtime()?
-        .block_on(future)
-        .map_err(|e| (ErrorCode::Unavailable, e))
+    let runtime = runtime()?;
+    Ok(runtime.block_on(future))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -447,7 +456,7 @@ impl ConnectionInner {
     pub fn discard(&mut self) {
         if let Some(mut send) = self.pending_send.take() {
             let _ = run(async move {
-                send.reset(1u32.into());
+                let _ = send.reset(1u32.into());
                 Ok::<(), (ErrorCode, String)>(())
             });
         }

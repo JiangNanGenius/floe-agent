@@ -9,8 +9,11 @@ namespace Floe.Windows.Link.Tests;
 
 public class PairingTicketTests
 {
+    private const string ValidEndpointId =
+        "abcdabcdabcdabcdabcdabcdabcdabcdabcdabcdabcdabcdabcd"; // 13 x "abcd" = 52 chars
+
     private static readonly LinkAddress Address = new(
-        EndpointId: "db3e8e19a57a34f14f9cbc4a1a3c7f8d2e4a6b9c1d3e5f7abcde",
+        EndpointId: ValidEndpointId,
         RelayUrl: "https://relay.example.com",
         DirectAddresses: new[] { "192.168.20.169:11204", "[fd00::1]:11204" });
 

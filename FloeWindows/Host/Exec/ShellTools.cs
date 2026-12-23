@@ -1,0 +1,480 @@
+// SPDX-License-Identifier: MPL-2.0
+// Floe Windows Host — exec.shell.
+//
+// One bounded command per call on an explicitly chosen Windows host
+// (powershell default | cmd | wsl). The working directory is confined to the
+// workspace but is NOT a sandbox: the command runs with the host user's
+// privileges, never elevated. Every invocation — first run, background start,
+// every repeat — asks the coordinator's approve callback for the exact
+// command string before anything spawns. The whole process tree runs in a
+// Win32 Job Object with KILL_ON_JOB_CLOSE, so cancellation, a hard timeout,
+// jobs.cancel and ToolHost.Dispose all reliably reap descendants.
+//
+// Timeout semantics mirror the Floe shell contract: a bare timeout number is
+// advisory (recorded, never kills); timeoutPolicy="hard" makes it a real
+// deadline that kills the tree and reports exit=124.
+
+using System.Diagnostics;
+using System.Text;
+using System.Text.RegularExpressions;
+
+namespace Floe.Windows.Host;
+
+public sealed partial class ShellTools
+{
+    private static readonly UTF8Encoding StreamEncoding = new(encoderShouldEmitUTF8Identifier: false);
+
+    private readonly Func<string, string, Task<bool>> _approve;
+    private readonly Action<string> _output;
+    private readonly BackgroundJobRegistry _jobs;
+
+    public ShellTools(Func<string, string, Task<bool>> approve, Action<string> output, BackgroundJobRegistry jobs)
+    {
+        _approve = approve;
+        _output = output;
+        _jobs = jobs;
+    }
+
+    public async Task<string> ExecuteShellAsync(WorkspaceGuard guard, JsonArgs args, CancellationToken token)
+    {
+        var request = ShellRequest.Parse(args, guard);
+        var approved = await _approve("high", request.ApprovalText).ConfigureAwait(false);
+        if (!approved)
+        {
+            throw HostToolException.Denied($"exec.shell host={request.Host} command={request.Command}");
+        }
+
+        var process = Launch(request, token, out var jobHandle);
+
+        if (request.Background)
+        {
+            var job = BackgroundJob.ForProcess(
+                _jobs.NextId(), process, jobHandle,
+                Math.Min(request.MaxOutputBytes, FloeLimits.MaxBackgroundOutputBytes),
+                $"{request.Host}: {ShellRequest.FirstLine(request.Command)}");
+            _jobs.Add(job);
+            // Background pumps outlive this call: the caller's token is not valid
+            // after ExecuteAsync returns, so they drain until EOF or job stop.
+            var stdoutPump = PumpAsync(process.StandardOutput, "stdout", job.Capture, _output, job.Id, CancellationToken.None);
+            var stderrPump = PumpAsync(process.StandardError, "stderr", job.Capture, _output, job.Id, CancellationToken.None);
+            _ = Task.Run(async () =>
+            {
+                try
+                {
+                    await process.WaitForExitAsync().ConfigureAwait(false);
+                    await Task.WhenAll(stdoutPump, stderrPump).ConfigureAwait(false);
+                    job.MarkExited(process.ExitCode);
+                }
+                catch (Exception ex)
+                {
+                    job.MarkFailed(ex.Message);
+                }
+            });
+            return $"jobID={job.Id} status=started host={request.Host} pid={process.Id} startedUtc={job.StartedUtc:o}";
+        }
+
+        var capture = new BoundedCapture(request.MaxOutputBytes);
+        var fgStdoutPump = PumpAsync(process.StandardOutput, "stdout", capture, _output, null, token);
+        var fgStderrPump = PumpAsync(process.StandardError, "stderr", capture, _output, null, token);
+        return await AwaitAndSummarizeAsync(process, fgStdoutPump, fgStderrPump, capture, request, token).ConfigureAwait(false);
+    }
+
+    // MARK: - Process lifecycle
+
+    private static Process Launch(ShellRequest request, CancellationToken token, out IntPtr jobHandle)
+    {
+        var start = new ProcessStartInfo
+        {
+            UseShellExecute = false,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            RedirectStandardInput = true,
+            StandardOutputEncoding = StreamEncoding,
+            StandardErrorEncoding = StreamEncoding,
+            WorkingDirectory = request.WorkingDirectory,
+            CreateNoWindow = true,
+        };
+
+        var system = Environment.GetFolderPath(Environment.SpecialFolder.System);
+        switch (request.Host)
+        {
+            case "cmd":
+                start.FileName = Path.Combine(system, "cmd.exe");
+                start.ArgumentList.Add("/d");
+                start.ArgumentList.Add("/s");
+                start.ArgumentList.Add("/c");
+                start.ArgumentList.Add("chcp 65001 >NUL & " + request.Command);
+                break;
+            case "wsl":
+                start.FileName = Path.Combine(system, "wsl.exe");
+                start.ArgumentList.Add("--");
+                start.ArgumentList.Add(request.Command);
+                break;
+            default: // powershell
+                var exe = Path.Combine(system, "WindowsPowerShell", "v1.0", "powershell.exe");
+                start.FileName = File.Exists(exe) ? exe : "powershell.exe";
+                start.ArgumentList.Add("-NoProfile");
+                start.ArgumentList.Add("-NonInteractive");
+                start.ArgumentList.Add("-Command");
+                start.ArgumentList.Add("[Console]::OutputEncoding=[System.Text.Encoding]::UTF8; " + request.Command);
+                break;
+        }
+
+        foreach (var pair in request.Environment)
+        {
+            start.Environment[pair.Key] = pair.Value;
+        }
+
+        Process process;
+        try
+        {
+            process = Process.Start(start)
+                ?? throw new HostToolException(HostErrorCode.ExternalFailure, "failed to start process");
+        }
+        catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or InvalidOperationException or FileNotFoundException)
+        {
+            throw new HostToolException(HostErrorCode.ExternalFailure,
+                $"failed to start {request.Host}: {ex.Message}");
+        }
+
+        jobHandle = NativeMethods.CreateKillOnCloseJob();
+        if (jobHandle != IntPtr.Zero)
+        {
+            try
+            {
+                _ = NativeMethods.AssignProcessToJobObject(jobHandle, process.Handle);
+            }
+            catch (Exception)
+            {
+                // Assignment can fail for already-exited processes; Kill(true)
+                // remains as the fallback tree kill.
+            }
+        }
+
+        if (request.Stdin != null)
+        {
+            try
+            {
+                process.StandardInput.Write(request.Stdin);
+                process.StandardInput.Close();
+            }
+            catch (IOException)
+            {
+                // The child may have closed stdin already; not a failure.
+            }
+            catch (InvalidOperationException)
+            {
+                // Process exited before stdin was delivered.
+            }
+        }
+        else
+        {
+            try
+            {
+                process.StandardInput.Close();
+            }
+            catch (InvalidOperationException)
+            {
+                // already closed
+            }
+        }
+
+        return process;
+    }
+
+    private static async Task<string> AwaitAndSummarizeAsync(
+        Process process,
+        Task stdoutPump,
+        Task stderrPump,
+        BoundedCapture capture,
+        ShellRequest request,
+        CancellationToken token)
+    {
+        var started = DateTime.UtcNow;
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(token);
+        if (request.HardTimeout.HasValue)
+        {
+            linked.CancelAfter(request.HardTimeout.Value);
+        }
+
+        bool timedOut;
+        try
+        {
+            await process.WaitForExitAsync(linked.Token).ConfigureAwait(false);
+            timedOut = false;
+        }
+        catch (OperationCanceledException)
+        {
+            timedOut = !token.IsCancellationRequested;
+            KillTree(process);
+            try
+            {
+                await process.WaitForExitAsync(CancellationToken.None)
+                    .WaitAsync(TimeSpan.FromSeconds(5)).ConfigureAwait(false);
+            }
+            catch (Exception)
+            {
+                // best effort: the job object still reaps the tree
+            }
+        }
+        try
+        {
+            await Task.WhenAll(stdoutPump, stderrPump)
+                .WaitAsync(TimeSpan.FromSeconds(5)).ConfigureAwait(false);
+        }
+        catch (Exception)
+        {
+            // pumps are best effort after a kill
+        }
+
+        if (token.IsCancellationRequested)
+        {
+            throw new OperationCanceledException(token);
+        }
+
+        var durationMs = (long)(DateTime.UtcNow - started).TotalMilliseconds;
+        var exitCode = timedOut ? 124 : SafeExitCode(process);
+        var builder = new StringBuilder();
+        builder.Append("host=").Append(request.Host)
+            .Append(" cwd=").Append(request.DisplayCwd)
+            .Append(" exit=").Append(exitCode)
+            .Append(" durationMs=").Append(durationMs)
+            .Append(" stdoutBytes=").Append(capture.StdoutBytes)
+            .Append(" stderrBytes=").Append(capture.StderrBytes)
+            .Append(" stdoutTruncated=").Append(capture.StdoutTruncated ? "true" : "false")
+            .Append(" stderrTruncated=").Append(capture.StderrTruncated ? "true" : "false");
+        if (request.AdvisoryTimeout.HasValue)
+        {
+            builder.Append(" timeoutAdvisory=").Append(
+                request.AdvisoryTimeout.Value.ToString(System.Globalization.CultureInfo.InvariantCulture));
+        }
+        if (timedOut)
+        {
+            builder.Append(" timedOut=true");
+        }
+        builder.Append("\n[stdout]\n").Append(capture.Stdout)
+            .Append("\n[stderr]\n").Append(capture.Stderr);
+        return builder.ToString();
+    }
+
+    internal static void KillTree(Process process)
+    {
+        try
+        {
+            process.Kill(true);
+        }
+        catch (Exception)
+        {
+            // already exited
+        }
+    }
+
+    private static int SafeExitCode(Process process)
+    {
+        try
+        {
+            return process.HasExited ? process.ExitCode : -1;
+        }
+        catch (Exception)
+        {
+            return -1;
+        }
+    }
+
+    private static async Task PumpAsync(
+        StreamReader reader,
+        string label,
+        BoundedCapture capture,
+        Action<string> output,
+        string? jobPrefix,
+        CancellationToken token)
+    {
+        var prefix = jobPrefix == null ? $"[{label}] " : $"[{jobPrefix}] [{label}] ";
+        try
+        {
+            while (true)
+            {
+                var line = await reader.ReadLineAsync(token).ConfigureAwait(false);
+                if (line == null)
+                {
+                    return;
+                }
+                var stored = capture.Append(label, line);
+                if (stored)
+                {
+                    output(prefix + line);
+                }
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            // drained on cancel
+        }
+        catch (IOException)
+        {
+            // stream closed by kill
+        }
+    }
+
+    // MARK: - Request model
+
+    public sealed partial class ShellRequest
+    {
+        public required string Host { get; init; }
+        public required string Command { get; init; }
+        public required string WorkingDirectory { get; init; }
+        public required string DisplayCwd { get; init; }
+        public required Dictionary<string, string> Environment { get; init; }
+        public required string? Stdin { get; init; }
+        public required int MaxOutputBytes { get; init; }
+        public required bool Background { get; init; }
+        public double? AdvisoryTimeout { get; init; }
+        public TimeSpan? HardTimeout { get; init; }
+
+        public string ApprovalText =>
+            $"exec.shell host={Host} cwd={DisplayCwd}\n{Command}";
+
+        internal static string FirstLine(string command)
+        {
+            var line = command.Split('\n', 2)[0].Trim();
+            return line.Length <= 120 ? line : line.Substring(0, 117) + "...";
+        }
+
+        private static readonly HashSet<string> BlockedEnvironmentKeys = new(StringComparer.OrdinalIgnoreCase)
+        {
+            "PATH", "TEMP", "TMP", "SystemRoot", "WINDIR",
+            "HOMEDRIVE", "HOMEPATH", "USERPROFILE",
+        };
+
+        public static ShellRequest Parse(JsonArgs args, WorkspaceGuard guard)
+        {
+            var command = args.OptionalString("command");
+            var script = args.OptionalString("script");
+            var resolved = !string.IsNullOrWhiteSpace(command) ? command!
+                : !string.IsNullOrWhiteSpace(script) ? script!
+                : throw HostToolException.Validation("command (or script) must not be empty");
+            if (resolved.Contains('\0'))
+            {
+                throw HostToolException.Validation("command contains NUL");
+            }
+
+            var host = args.OptionalString("host")?.Trim().ToLowerInvariant() ?? "powershell";
+            if (host is not ("powershell" or "cmd" or "wsl"))
+            {
+                throw HostToolException.Validation("host must be \"powershell\", \"cmd\" or \"wsl\"");
+            }
+            if (host == "wsl" && !ToolHost.HasWsl)
+            {
+                throw new HostToolException(HostErrorCode.Unsupported,
+                    "host=\"wsl\" was requested but WSL is not installed on this machine");
+            }
+
+            var cwd = args.OptionalString("cwd") ?? ".";
+            var fullCwd = guard.Resolve(cwd, allowMissingLeaf: false);
+            if (!Directory.Exists(fullCwd))
+            {
+                throw HostToolException.NotFound($"cwd is not an existing directory: {cwd}");
+            }
+
+            var environment = args.OptionalStringMap("env") ?? new Dictionary<string, string>();
+            if (environment.Count > FloeLimits.MaxEnvEntries)
+            {
+                throw HostToolException.Validation($"env accepts at most {FloeLimits.MaxEnvEntries} variables");
+            }
+            foreach (var pair in environment)
+            {
+                if (!EnvKeyPattern().IsMatch(pair.Key))
+                {
+                    throw HostToolException.Validation($"invalid environment variable name: {pair.Key}");
+                }
+                if (BlockedEnvironmentKeys.Contains(pair.Key))
+                {
+                    throw HostToolException.Validation($"the shell manages its own runtime paths: {pair.Key}");
+                }
+                if (Utf8Text.Encode(pair.Value).Length > FloeLimits.MaxEnvValueBytes || pair.Value.Contains('\0'))
+                {
+                    throw HostToolException.Validation($"environment variable {pair.Key} exceeds 16 KiB or contains NUL");
+                }
+            }
+
+            var stdin = args.OptionalString("stdin");
+            if (stdin != null && Utf8Text.Encode(stdin).Length > FloeLimits.MaxStdinBytes)
+            {
+                throw HostToolException.Validation($"stdin exceeds the {FloeLimits.MaxStdinBytes}-byte limit");
+            }
+
+            var timeout = ResolveTimeout(args);
+            var timeoutPolicy = (args.OptionalString("timeoutPolicy") ?? string.Empty).Trim().ToLowerInvariant();
+            if (timeoutPolicy.Length == 0)
+            {
+                timeoutPolicy = "advisory";
+            }
+            if (timeoutPolicy is not ("advisory" or "hard"))
+            {
+                throw HostToolException.Validation("timeoutPolicy must be \"hard\" or \"advisory\"");
+            }
+            TimeSpan? hardTimeout = null;
+            double? advisoryTimeout = null;
+            if (timeout.HasValue)
+            {
+                if (timeoutPolicy == "hard")
+                {
+                    hardTimeout = TimeSpan.FromSeconds(timeout.Value);
+                }
+                else
+                {
+                    advisoryTimeout = timeout.Value;
+                }
+            }
+
+            var maxOutput = args.OptionalInt("maxOutputBytes") ?? FloeLimits.DefaultOutputBytes;
+            if (maxOutput <= 0 || maxOutput > FloeLimits.MaxOutputBytes)
+            {
+                throw HostToolException.Validation(
+                    $"maxOutputBytes must be between 1 and {FloeLimits.MaxOutputBytes}");
+            }
+
+            return new ShellRequest
+            {
+                Host = host,
+                Command = resolved,
+                WorkingDirectory = fullCwd,
+                DisplayCwd = cwd.Replace('\\', '/'),
+                Environment = environment,
+                Stdin = stdin,
+                MaxOutputBytes = maxOutput,
+                Background = args.OptionalBool("background"),
+                AdvisoryTimeout = advisoryTimeout,
+                HardTimeout = hardTimeout,
+            };
+        }
+
+        private static double? ResolveTimeout(JsonArgs args)
+        {
+            var timeout = args.OptionalDouble("timeout");
+            var alias = args.OptionalDouble("timeoutSeconds");
+            if (timeout.HasValue && alias.HasValue && Math.Abs(timeout.Value - alias.Value) > double.Epsilon)
+            {
+                throw HostToolException.Validation(
+                    "timeout and timeoutSeconds disagree; pass one value or make both equal");
+            }
+            var value = timeout ?? alias;
+            if (value.HasValue)
+            {
+                if (!double.IsFinite(value.Value) || value.Value <= 0)
+                {
+                    throw HostToolException.Validation("timeout must be > 0");
+                }
+                if (value.Value > FloeLimits.MaxHardTimeoutSeconds)
+                {
+                    throw HostToolException.Validation(
+                        $"timeout exceeds the {FloeLimits.MaxHardTimeoutSeconds}-second ceiling; omit timeout for unlimited execution");
+                }
+            }
+            return value;
+        }
+
+        [GeneratedRegex("^[A-Za-z_][A-Za-z0-9_]*$")]
+        private static partial Regex EnvKeyPattern();
+    }
+}
