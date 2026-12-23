@@ -26,8 +26,7 @@ internal sealed partial class Workbench : Window
     private TextBlock status = new(), files = new(), title = new();
     private SelectableTextBlock live = new();
     private Border review = new();
-    private ComboBox models = new();
-    private Button send = new(), rename = new(), delete = new(), retry = new();
+    private Button send = new(), retry = new();
     private Expander terminal = new();
     private TextBox console = new();
     private Prompt? displayed;
@@ -39,13 +38,13 @@ internal sealed partial class Workbench : Window
     private readonly DispatcherTimer periodic = new() { Interval = TimeSpan.FromHours(1) };
     public bool Exiting { get; private set; }
     private bool Dark => ActualThemeVariant == ThemeVariant.Dark;
-    private IBrush Surface => Brush.Parse(Dark ? "#191D25" : "#FFFFFF");
-    private IBrush PanelColor => Brush.Parse(Dark ? "#14171D" : "#F3F5F8");
+    private IBrush Surface => Brush.Parse(Dark ? "#1F1F20" : "#FFFFFF");
+    private IBrush PanelColor => Brush.Parse(Dark ? "#202021" : "#F5F5F7");
     private IBrush Ink => Brush.Parse(Dark ? "#ECF0F6" : "#202638");
     private IBrush Muted => Brush.Parse(Dark ? "#ACB7C8" : "#59677A");
-    private IBrush Edge => Brush.Parse(Dark ? "#333A48" : "#DEE4EC");
+    private IBrush Edge => Brush.Parse(Dark ? "#38383B" : "#DEE4EC");
     private IBrush Tint => Brush.Parse(Dark ? "#24364B" : "#E1EDFC");
-    private static IBrush Blue => Brush.Parse("#2366CB");
+    private static IBrush Blue => Brush.Parse("#3675EF");
     static TControl Place<TControl>(Grid grid, TControl item, int col = 0, int row = 0) where TControl : Control
     {
         Grid.SetColumn(item, col); Grid.SetRow(item, row); grid.Children.Add(item); return item;
@@ -92,6 +91,7 @@ internal sealed partial class Workbench : Window
     Button Do(string label, Action action, bool primary = false) => ButtonOf(label, () => { action(); return Task.CompletedTask; }, primary);
     void Notice(string text, bool error = false)
     {
+        status.IsVisible = true;
         status.Text = RuntimeText(text, 160);
         notifications?.Show(new Notification("Floe Agent", RuntimeText(text, 360), error ? NotificationType.Error : NotificationType.Information));
     }
@@ -100,6 +100,7 @@ internal sealed partial class Workbench : Window
     public Workbench(Runtime runtime)
     {
         app = runtime;
+        KeyDown += Shortcuts;
         Title = "Floe Agent"; Width = 1180; Height = 800; MinWidth = 930; MinHeight = 600;
         Icon = new WindowIcon(AssetLoader.Open(new Uri("avares://FloeAgent/Floe.ico")));
         selected = db.Threads().FirstOrDefault(); project = selected?.Root ?? ""; mode = selected?.Mode ?? "agent";
@@ -123,6 +124,7 @@ internal sealed partial class Workbench : Window
                     _ => T("任务未完成", "Task failed")
                 };
                 message += "  ·  " + lastRunTitle;
+                status.IsVisible = true;
                 status.Text = message;
 #if WINDOWS
                 if (!IsActive) Program.Notify(message);
@@ -185,38 +187,29 @@ internal sealed partial class Workbench : Window
     {
         var draft = input.Text; var query = search.Text;
         Background = Surface; Foreground = Ink;
-        var main = GridOf("252,*");
-        var side = GridOf("*", "Auto,Auto,Auto,Auto,Auto,*,Auto");
-        var brand = Text("Floe Agent", 20, true);
-        var logo = new Image { Source = LoadLogo(), Width = 34, Height = 34 };
-        Place(side, Row(logo, brand)).Margin = new(6, 6, 0, 24);
-        var create = Place(side, Do(T("＋  新建会话", "＋  New conversation"), () => { remoteOnly = false; Select(null, project); }, true), 0, 1);
-        create.HorizontalAlignment = HorizontalAlignment.Stretch;
-        remoteFilter = Place(side, Do("", ToggleRemote), 0, 2);
-        remoteFilter.HorizontalAlignment = HorizontalAlignment.Stretch;
-        remoteFilter.Margin = new(0, 6, 0, 0);
-        search = Place(side, new TextBox { Watermark = T("搜索会话", "Search conversations"), Text = query, Margin = new(0, 10, 0, 14) }, 0, 3);
-        search.TextChanged += (_, _) => LoadThreads();
-        Place(side, Text(T("项目与会话", "Projects & chats"), 12, true), 0, 4).Foreground = Muted;
-        threads = new StackPanel { Spacing = 4 };
-        Place(side, new ScrollViewer { Content = threads, Margin = new(0, 12, 0, 12) }, 0, 5);
-        Place(side, Row(ButtonOf(T("设置", "Settings"), SettingsDialog), ButtonOf(T("设备", "Devices"), DevicesDialog)), 0, 6);
-        Place(main, Box(side, PanelColor, 16, 0));
-        var body = GridOf("*", "Auto,*,Auto,Auto,Auto"); body.Margin = new(24, 14, 24, 16);
-        Place(main, body, 1);
-        var header = Place(body, new StackPanel { Spacing = 4 });
-        var top = GridOf("*,Auto,Auto,Auto");
-        header.Children.Add(top);
-        taskContext = Text("", 13);
+        shell = GridOf("220,*");
+        SidePanel(query);
+        var column = Place(shell, GridOf("*", "52,*"), 1);
+        var top = GridOf("Auto,*,Auto,Auto");
+        top.MaxWidth = 800;
+        var openSide = Place(top, IconAction("side", T("显示侧栏", "Show sidebar"), () => { SetSidebar(false); return Task.CompletedTask; }));
+        sidebar.PropertyChanged += (_, e) => { if (e.Property == IsVisibleProperty) openSide.IsVisible = collapsed; };
+        openSide.IsVisible = collapsed;
+        title = Place(top, Single("", 15, true), 1);
+        Place(top, IconAction("folder", T("项目文件夹", "Project folder"), ChooseFolder), 2);
+        more = Place(top, Menu(IconAction("more", T("更多操作", "More actions"), () => Task.CompletedTask),
+            Item(T("重命名", "Rename"), Rename), Item(T("删除会话", "Delete conversation"), Delete)), 3);
+        Place(column, new Border { Child = top, Padding = new(24, 0), BorderBrush = Edge, BorderThickness = new(0, 0, 0, 1) });
+        var body = GridOf("*", "Auto,*,Auto,Auto,Auto");
+        body.MaxWidth = 800;
+        body.Margin = new(24, 0, 24, 12);
+        Place(column, body, 0, 1);
+        taskContext = Place(body, Text("", 13));
+        taskContext.Margin = new(0, 12, 0, 0);
         taskContext.Foreground = Muted;
-        header.Children.Add(taskContext);
-        title = Place(top, Text("", 17, true));
-        title.TextWrapping = TextWrapping.NoWrap; title.TextTrimming = TextTrimming.CharacterEllipsis;
-        Place(top, ButtonOf(T("项目文件夹", "Project folder"), ChooseFolder), 1);
-        rename = Place(top, ButtonOf(T("重命名", "Rename"), Rename), 2);
-        delete = Place(top, ButtonOf(T("删除", "Delete"), Delete), 3);
-        transcript = new StackPanel { Spacing = 17, MaxWidth = 880, Margin = new(6, 20) };
-        scroll = Place(body, new ScrollViewer { Content = transcript }, 0, 1);
+        transcript = new StackPanel { Spacing = 17, Margin = new(0, 20) };
+        scroll = Place(body, new ScrollViewer { Content = transcript, IsVisible = selected != null }, 0, 1);
+        if (selected == null) FirstRun(body);
         console = new TextBox { IsReadOnly = true, Text = console.Text, TextWrapping = TextWrapping.Wrap, FontFamily = FontFamily.Parse("Cascadia Mono,Consolas,Menlo"), FontSize = 12, Height = 124 };
         terminal = Place(body, new Expander
         {
@@ -235,15 +228,20 @@ internal sealed partial class Workbench : Window
         input = new TextBox
         {
             AcceptsReturn = true,
-            MinHeight = 60,
+            MinHeight = 42,
             MaxHeight = 178,
             TextWrapping = TextWrapping.Wrap,
             Text = draft,
-            Watermark = T("输入任务，Shift + Enter 换行", "Describe a task. Shift + Enter for a new line"),
+            Watermark = T("发消息给 Floe", "Message Floe"),
             BorderThickness = new(0),
             Background = Surface,
             FontSize = 15
         };
+        foreach (var key in new[] { "TextControlBorderBrushFocused", "TextControlBorderBrushPointerOver",
+            "TextControlBackgroundFocused", "TextControlBackgroundPointerOver" }) input.Resources[key] = Brushes.Transparent;
+        input.Resources["TextControlBorderThemeThicknessFocused"] = new Thickness(0);
+        input.GotFocus += (_, _) => compose.BorderBrush = Accent;
+        input.LostFocus += (_, _) => compose.BorderBrush = Edge;
         input.KeyDown += async (_, e) =>
         {
             if (e.Key == Key.Enter && e.KeyModifiers == KeyModifiers.None)
@@ -253,47 +251,10 @@ internal sealed partial class Workbench : Window
                 try { await Submit(); } catch (Exception ex) { Notice(ex.Message, true); }
             }
         };
-        var modes = new ComboBox
-        {
-            ItemsSource = new[] { T("聊天", "Chat"), T("计划", "Plan"), T("执行", "Agent") },
-            SelectedIndex = mode == "agent" ? 2 : mode == "plan" ? 1 : 0,
-            MinWidth = 94
-        };
-        modes.SelectionChanged += (_, _) => { mode = modes.SelectedIndex switch { 2 => "agent", 1 => "plan", _ => "chat" }; };
-        models = new ComboBox
-        {
-            MaxWidth = 210,
-            MinWidth = 128,
-            PlaceholderText = T("选择模型", "Select model"),
-            ItemsSource = prefs.Models.Select(x => x.Name).ToArray(),
-            SelectedIndex = prefs.Models.FindIndex(m => m.Id == prefs.Selected)
-        };
-        models.SelectionChanged += (_, _) =>
-        {
-            if (models.SelectedIndex >= 0 && models.SelectedIndex < prefs.Models.Count)
-            {
-                prefs.Selected = prefs.Models[models.SelectedIndex].Id; db.Save(prefs);
-            }
-        };
-        var actions = GridOf("Auto,*,Auto,Auto");
-        Place(actions, Row(ButtonOf(T("附件", "Attach"), Attach), modes, models));
-        retry = Place(actions, ButtonOf(T("重试", "Retry"), Retry), 2);
-        send = Place(actions, new Button(), 3);
-        compose = Box(new StackPanel { Spacing = 5, Children = { files, input, actions } }, Surface);
-        compose.BorderThickness = new(1); compose.BorderBrush = Edge; compose.CornerRadius = new(16);
-        bottom.Children.Add(compose); bottom.Children.Add(status);
+        Composer(bottom);
         Place(body, bottom, 0, 4);
-        Content = main; displayed = null; running = false;
+        Content = shell; displayed = null; running = false;
         LoadThreads(); ReadHistory(); Refresh();
-    }
-    static Avalonia.Media.Imaging.Bitmap LoadLogo()
-    {
-        using var stream = AssetLoader.Open(new Uri("avares://FloeAgent/Floe.ico"));
-        using var reader = new BinaryReader(stream);
-        stream.Position = 4; int count = reader.ReadUInt16();
-        stream.Position = 6 + 16 * (count - 1) + 8; var size = reader.ReadInt32(); var offset = reader.ReadInt32();
-        stream.Position = offset;
-        return new Avalonia.Media.Imaging.Bitmap(new MemoryStream(reader.ReadBytes(size)));
     }
     void LoadThreads()
     {
@@ -302,27 +263,33 @@ internal sealed partial class Workbench : Window
         var items = db.Threads(search.Text ?? "").Where(t => !remoteOnly || origins.ContainsKey(t.Id)).ToList();
         if (remoteOnly && items.Count == 0)
             threads.Children.Add(Text(T("没有匹配的远程任务", "No matching remote tasks"), 13));
-        foreach (var group in items.GroupBy(t => t.Root))
+        projects.Children.Clear();
+        foreach (var root in db.Threads().Select(t => t.Root).Prepend(project).Where(s => s.Length > 0).Distinct().Take(3))
         {
-            var folder = Text(RuntimeText(group.Key == "" ? T("独立会话", "Chats") : Path.GetFileName(group.Key), 25), 12, true);
-            folder.Foreground = Muted; folder.Margin = new(6, 10, 0, 4); ToolTip.SetTip(folder, group.Key); threads.Children.Add(folder);
-            foreach (var t in group)
+            var b = Nav("folder", Path.GetFileName(root), () => { remoteOnly = false; Select(null, root); return Task.CompletedTask; });
+            b.MinHeight = 34;
+            ToolTip.SetTip(b, root);
+            projects.Children.Add(b);
+        }
+        foreach (var t in items)
+        {
+            var b = Do("", () => Select(t, t.Root));
+            bool current = selected?.Id == t.Id;
+            var label = Single((app.Active?.Id == t.Id ? "●  " : "") + t.Title, 13, current);
+            if (current) label.Foreground = Brushes.White;
+            if (origins.TryGetValue(t.Id, out var origin))
             {
-                var b = Do("", () => Select(t, t.Root));
-                var label = Text((app.Active?.Id == t.Id ? "●  " : "") + RuntimeText(t.Title, 24), 13);
-                if (origins.TryGetValue(t.Id, out var origin))
-                {
-                    var detail = Text(StateOf(t) + "  ·  " +
-                        (origin.Run == t.Run ? DeviceName(origin) : T("本机接手", "Local follow-up")), 11);
-                    detail.Foreground = Muted;
-                    b.Content = new StackPanel { Spacing = 4, Children = { label, detail } };
-                    ToolTip.SetTip(b, t.Title + "\n" + t.Root);
-                }
-                else b.Content = label;
-                b.HorizontalAlignment = HorizontalAlignment.Stretch; b.HorizontalContentAlignment = HorizontalAlignment.Left;
-                if (selected?.Id == t.Id) b.Background = Tint;
-                threads.Children.Add(b);
+                var detail = Single(StateOf(t) + "  ·  " +
+                    (origin.Run == t.Run ? DeviceName(origin) : T("本机接手", "Local follow-up")), 11);
+                detail.Foreground = current ? Brushes.White : Muted;
+                b.Content = new StackPanel { Spacing = 2, Children = { label, detail } };
             }
+            else b.Content = label;
+            ToolTip.SetTip(b, t.Title + "\n" + t.Root);
+            b.HorizontalAlignment = b.HorizontalContentAlignment = HorizontalAlignment.Stretch;
+            b.CornerRadius = new(22); b.Padding = new(14, 8);
+            if (current) b.Background = Blue;
+            threads.Children.Add(b);
         }
     }
     void Select(Conversation? next, string root)
@@ -346,7 +313,8 @@ internal sealed partial class Workbench : Window
     async Task ChooseFolder()
     {
         if(project.Length>0) {
-            var panel=new StackPanel{Spacing=14,Children={Text(T("当前项目","Current project"),18,true),Plain(project)}};
+            var panel = new StackPanel { Spacing = 14, Children = {
+                Row(Glyph("folder"), Text(Path.GetFileName(project), 18, true)), Plain(project) } };
             var dialog=Dialog(T("项目文件夹","Project folder"),panel,540,290);
             panel.Children.Add(ButtonOf(T("在文件管理器中打开","Open in File Explorer"),()=>{
                 if(!Directory.Exists(project))throw new DirectoryNotFoundException(project);
@@ -357,6 +325,10 @@ internal sealed partial class Workbench : Window
                 Do(T("切换文件夹","Change folder"),()=>dialog.Close(true),true)));
             if(!await dialog.ShowDialog<bool>(this))return;
         }
+        await PickProject();
+    }
+    async Task PickProject()
+    {
         var folders = await StorageProvider.OpenFolderPickerAsync(new() { AllowMultiple = false });
         if (folders.FirstOrDefault()?.TryGetLocalPath() is { } path) Select(null, path);
     }
@@ -404,7 +376,7 @@ internal sealed partial class Workbench : Window
             else Notice(T("请先完成当前任务。", "Finish the active task first."));
             return;
         }
-        if (prefs.Current() == null) { await SettingsDialog(); return; }
+        if (prefs.Current() == null) { await ModelSettings(); return; }
         var owner=selected;
         if (owner != null && origins.TryGetValue(owner.Id, out var from) && from.Run == owner.Run)
         {
@@ -452,7 +424,11 @@ internal sealed partial class Workbench : Window
     }
     async Task Launch(Message message)
     {
-        selected ??= db.New(RuntimeText(message.Content.Trim().Split('\n')[0], 56), project, mode);
+        if (selected == null)
+        {
+            selected = db.New(RuntimeText(message.Content.Trim().Split('\n')[0], 56), project, mode);
+            LayoutApp();
+        }
         selected = selected with { Mode = mode };
         var run=app.Run(selected,message);
         if(!run.IsFaulted) { input.Text=""; attachments.Clear();console.Text="";terminal.IsVisible=false; Refresh(); }
@@ -477,12 +453,12 @@ internal sealed partial class Workbench : Window
         }
         lastPrompt = app.Pending;
         UpdateTaskContext();
-        title.Text = selected?.Title ?? T("新建会话", "New conversation");
-        rename.IsVisible = delete.IsVisible = selected != null && !busy;
+        title.Text = selected?.Title ?? T("新建任务", "New task");
+        more.IsVisible = selected != null && !busy;
         UpdateRunAction();
         status.Text = busy && !ViewingRun ? StateOf(app.Active!) + "  ·  " + app.Active!.Title :
-            (busy ? StateOf(app.Active!) + "  ·  " : "") +
-            (project == "" ? T("选择项目文件夹以启用本机文件和命令", "Select a project folder for files and commands") : project);
+            busy && origins.GetValueOrDefault(app.Active!.Id) == null ? StateOf(app.Active!) : "";
+        status.IsVisible = status.Text.Length > 0;
         files.Text = string.Join("   ·   ", attachments.Select(Path.GetFileName)); files.IsVisible = attachments.Count > 0;
         if (ViewingRun)
         {

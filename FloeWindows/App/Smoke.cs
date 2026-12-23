@@ -19,6 +19,15 @@ internal sealed partial class Workbench
                 using var image = new Avalonia.Media.Imaging.RenderTargetBitmap(new PixelSize((int)window.Bounds.Width, (int)window.Bounds.Height));
                 image.Render(window); image.Save(Path.Combine(folder, name + ".png"));
             }
+            bool compare = Environment.GetEnvironmentVariable("FLOE_TEST_TASK_PORT") != null;
+            if (compare)
+            {
+                prefs.Chinese = true;
+                prefs.Theme = "Light";
+                Program.ApplyTheme(prefs);
+                LayoutApp();
+                await Dispatcher.UIThread.InvokeAsync(() => { }, DispatcherPriority.Background);
+            }
             Screenshot("welcome");
             var showDevices = DevicesDialog();
             await Dispatcher.UIThread.InvokeAsync(() => { }, DispatcherPriority.Background);
@@ -27,7 +36,15 @@ internal sealed partial class Workbench
             {
                 if (!devices.IsVisible || devices.Bounds.Width <= 0 || app.Link != null)
                     throw new InvalidOperationException("Device network dialog");
+                if (compare) await Task.Delay(400);
                 Screenshot("devices",devices);
+                if (compare)
+                {
+                    var advanced = Avalonia.LogicalTree.LogicalExtensions.GetLogicalDescendants(devices).OfType<Expander>().First();
+                    advanced.IsExpanded = true;
+                    await Task.Delay(450);
+                    Screenshot("devices-expanded", devices);
+                }
             }
             finally { devices.Close(); }
             await showDevices;
@@ -46,6 +63,21 @@ internal sealed partial class Workbench
             }
             await Dispatcher.UIThread.InvokeAsync(() => { }, DispatcherPriority.Background);
             Screenshot("conversation");
+            if (compare)
+            {
+                async Task CaptureDialog(string name, Func<Task> show)
+                {
+                    var opened = show();
+                    await Dispatcher.UIThread.InvokeAsync(() => { }, DispatcherPriority.Background);
+                    if (opened.IsFaulted) await opened;
+                    var dialog = OwnedWindows.Single();
+                    try { Screenshot(name, dialog); }
+                    finally { dialog.Close(); }
+                    await opened;
+                }
+                await CaptureDialog("project", ChooseFolder);
+                await CaptureDialog("settings", SettingsDialog);
+            }
             var steps = JsonNode.Parse("""
             {"title":"Test","steps":[{"id":"one","title":"Check","status":"completed","evidence":["done"]}]}
             """)!.AsObject();
@@ -87,7 +119,7 @@ internal sealed partial class Workbench
             if (db.History(t.Id).Count != 0) throw new InvalidOperationException("Delete");
             if (int.TryParse(Environment.GetEnvironmentVariable("FLOE_TEST_TASK_PORT"), out int taskPort) &&
                 taskPort is > 1023 and <= 65535)
-                await CheckTaskConsole(taskPort, name => Screenshot(name));
+                await CheckTaskConsole(taskPort, Screenshot);
             await Dispatcher.UIThread.InvokeAsync(() => { }, DispatcherPriority.Background);
         }
         catch (Exception e)

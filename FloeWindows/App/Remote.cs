@@ -17,7 +17,7 @@ internal sealed partial class Runtime
     private long revision;
     private object Summary(Conversation t)
     {
-        bool live = t.Id == Active?.Id;
+        bool live = t.Id == Active?.Id && t.Run == Active.Run;
         return new
         {
             conversationID = t.Id,
@@ -31,14 +31,31 @@ internal sealed partial class Runtime
             updatedAt = Date(t.Updated)
         };
     }
-    private object Detail(Conversation t, bool cursor = false)
+    private object Detail(Conversation t, ProjectGrant? grant = null)
     {
-        var live = t.Id == Active?.Id;
+        var live = t.Id == Active?.Id && t.Run == Active.Run;
         var p = live ? Pending : null;
-        var history = Db.History(t.Id);
-        string output = live ? Answer : cursor ? Db.RunAnswer(t) ?? "" :
-            history.LastOrDefault(m => m.Role == "assistant")?.Content ?? "";
-        string? prompt = history.LastOrDefault(m => m.Role == "user")?.Content;
+        bool cursor = grant != null;
+        var initial = Db.InitialPrompt(t);
+        // Old v1-only threads predate run boundaries. A scoped request must
+        // never fall back to another turn or a later local instruction.
+        var legacy = !cursor && initial == null ? Db.History(t.Id) : null;
+        string output = live ? Answer : Db.RunAnswer(t) ??
+            legacy?.LastOrDefault(m => m.Role == "assistant")?.Content ?? "";
+        string? prompt = initial ?? legacy?.LastOrDefault(m => m.Role == "user")?.Content;
+        var steps = Db.Steps(t, grant, false);
+        var activities = steps.Select(s =>
+        {
+            var label = ToolLabel(s.Tool);
+            var state = StepState(s.State, live);
+            return new { id = s.Id, toolName = label, state, summary = label + " · " + state };
+        }).ToArray();
+        var guidance = Db.Steps(t, grant, true).Select(s => new
+        {
+            id = s.Id,
+            text = Delivery(s.State, live) + " · " + s.Text,
+            isGuidance = true
+        }).ToArray();
         var visible = Clip(output, 64000);
         if (!cursor) revision = Math.Max(revision + 1, Store.Now);
         return new
@@ -57,10 +74,10 @@ internal sealed partial class Runtime
                 reasoningText = "",
                 answerTruncated = visible != output,
                 reasoningTruncated = false,
-                awaitingModel = live && p == null,
+                awaitingModel = live && !Stopping && p == null && !steps.Any(s => s.State == "running"),
                 stopping = live && Stopping,
-                toolActivities = Array.Empty<object>(),
-                queuedInputs = Array.Empty<object>()
+                toolActivities = activities,
+                queuedInputs = guidance
             },
             pendingApproval = p?.Question != false ? null : new
             {
@@ -111,7 +128,7 @@ internal sealed partial class Runtime
             throw new UnauthorizedAccessException();
         return await HandleRemote(peer, req);
     }
-    internal async Task<JsonObject> HandleRemote(string peer, JsonObject req, bool reserved = false)
+    internal async Task<JsonObject> HandleRemote(string peer, JsonObject req, ProjectGrant? grant = null)
     {
         static JsonObject Reply(string kind, object value) => new()
         {
@@ -139,7 +156,7 @@ internal sealed partial class Runtime
         if (op == "taskDetail") return Reply("taskDetail", Detail(thread));
         var operationID = Guid.Parse((string)req["operationID"]!).ToString();
         bool valid = Active?.Id == thread.Id && Same(Active.Run, (string?)target["runID"]) && !Stopping
-            && (reserved || Db.Admit(peer, operationID));
+            && (grant != null || Db.Admit(peer, operationID));
         var pending = Pending;
         bool accepted;
         switch (op)
@@ -164,8 +181,9 @@ internal sealed partial class Runtime
             case "steer":
                 string text = (string)req["text"]!;
                 accepted = valid && core != null && pending == null && !string.IsNullOrWhiteSpace(text) && Encoding.UTF8.GetByteCount(text) <= 16384;
-                if (accepted) await Steer(text);
-                return Reply("steer", new { operationID, accepted, promoted = false });
+                string? queuedInputID = accepted ? operationID.ToUpperInvariant() : null;
+                if (accepted) await Steer(text, queuedInputID, grant);
+                return Reply("steer", new { operationID, accepted, queuedInputID, promoted = false });
             case "stop":
                 if (valid) Stop();
                 return Reply("stop", new { operationID, accepted = valid });

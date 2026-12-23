@@ -46,6 +46,7 @@ internal sealed partial class Workbench
 
     private Control ReviewPanel(Prompt request)
     {
+        review.Background = PendingSurface;
         var owner = review;
         bool Current() => review == owner && ViewingRun && displayed == request && app.Pending == request &&
             !app.Stopping && !request.Answer.Task.IsCompleted;
@@ -121,10 +122,12 @@ internal sealed partial class Workbench
                 "   ·   " + Path.GetFileName(selected.Root);
             if (origin.Run != selected.Run) text += "   ·   " + T("本机已接手", "Continued locally");
             else if (origin.Revoked) text += "   ·   " + T("项目授权已撤销", "Project access revoked");
+            else text += "   ·   " + (origin.Files ? T("已授权文件访问", "File access granted") : T("未授权文件访问", "No file access"));
         }
         if (selected.Outcome == "interrupted" || origin?.Uncertain == true && !ViewingRun)
             text += "\n" + T("请先核对会话记录和项目文件。不会自动重试操作或沿用审批。",
                 "Check the conversation and project files first. Actions and approvals won't be replayed.");
+        taskContext.Foreground = ViewingRun && app.Pending != null || selected.Outcome == "interrupted" ? PendingInk : Muted;
         taskContext.Text = text;
         taskContext.IsVisible = true;
     }
@@ -135,11 +138,11 @@ internal sealed partial class Workbench
         var active = app.Active;
         var label = T("远程任务", "Remote tasks");
         if (active != null && origins.GetValueOrDefault(active.Id)?.Run == active.Run)
-            label += "  ·  " + StateOf(active);
+            label += "  ·  " + T(StateOf(active), "1");
         else if (outstanding.Count > 0) label += T("  ·  需核对", "  ·  Review needed");
         else if (origins.Count > 0) label += "  ·  " + origins.Count;
-        remoteFilter.Content = Text(label, 13, true);
-        remoteFilter.Background = remoteOnly ? Tint : Brushes.Transparent;
+        NavStyle(newTask, "new", T("新建任务", "New task"), selected == null && !remoteOnly);
+        NavStyle(remoteFilter, "list", label, remoteOnly && (selected == null || !origins.ContainsKey(selected.Id)));
         if (!remoteOnly) return;
         foreach (var unresolved in outstanding)
         {
@@ -206,6 +209,14 @@ internal sealed partial class Workbench
             Button action = null!;
             action = ButtonOf(active == null ? T("发送", "Send") :
                 mine ? T("停止", "Stop") : T("查看任务", "View task"), () => RunAction(action), true);
+            Hint(action, (string)action.Content!);
+            if (active == null || mine)
+            {
+                action.Content = Glyph(mine ? "stop" : "up", Brushes.White, 18);
+                action.CornerRadius = new(18);
+                action.Padding = new(7);
+                action.Background = mine || !string.IsNullOrWhiteSpace(input.Text) || attachments.Count > 0 ? Blue : Brush.Parse("#677285");
+            }
             action.Tag = target;
             send = Place(actions, action, 3);
         }

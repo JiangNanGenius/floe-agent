@@ -12,29 +12,7 @@ internal sealed partial class Workbench
     void ReadHistory()
     {
         transcript.Children.Clear();
-        if (selected == null)
-        {
-            var welcome = new StackPanel { Spacing = 16, Margin = new(24, 72, 24, 30), MaxWidth = 560 };
-            welcome.Children.Add(new Image { Source = LoadLogo(), Width = 66, Height = 66, HorizontalAlignment = HorizontalAlignment.Left });
-            welcome.Children.Add(Text(T("今天想完成什么？", "What would you like to do?"), 30, true));
-            if (prefs.Current() == null)
-            {
-                welcome.Children.Add(Text(T("连接模型，开始第一段对话。", "Connect a model to start your first conversation."), 16));
-                welcome.Children.Add(ButtonOf(T("添加模型", "Add a model"), SettingsDialog, true));
-            }
-            else
-            {
-                var actions = new[] { T("整理一份工作计划", "Make a work plan"), T("梳理项目的目录结构", "Explore this project's structure"), T("检查最近的代码改动", "Review recent code changes") };
-                foreach (string action in actions)
-                {
-                    var button = Do(action, () => { input.Text = action; input.Focus(); input.CaretIndex = action.Length; });
-                    button.Background = PanelColor; button.HorizontalAlignment = HorizontalAlignment.Stretch;
-                    button.HorizontalContentAlignment = HorizontalAlignment.Left; button.Padding = new(16);
-                    welcome.Children.Add(button);
-                }
-            }
-            transcript.Children.Add(welcome); return;
-        }
+        if (selected == null) { live = Plain(""); return; }
         var messages = db.History(selected.Id);
         var lastChecklist = messages.LastOrDefault(m => m.Role == "checklist");
         foreach (var m in messages)
@@ -79,7 +57,6 @@ internal sealed partial class Workbench
             else
             {
                 var stack = new StackPanel { Spacing = 10 };
-                stack.Children.Add(Text("Floe", 13, true));
                 Render(stack, Markdown.Parse(m.Content));
                 transcript.Children.Add(stack);
             }

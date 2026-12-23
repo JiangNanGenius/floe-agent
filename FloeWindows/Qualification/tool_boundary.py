@@ -16,6 +16,9 @@ class Agent(BaseHTTPRequestHandler):
         if scenario!='local': assert not any(n.startswith(('exec','jobs','network.download','mcp')) for n in desc)
         assert ('workspace.readFile' in desc)==(scenario!='denied'),(scenario,desc)
         tool=next((m for m in messages if m['role']=='tool'),None)
+        if scenario=='steer-stop':
+            time.sleep(.6)
+            return
         if scenario=='steer':
             if not any('include totals' in str(m['content']) for m in messages if m['role']=='user'):
                 time.sleep(.4)
@@ -55,5 +58,5 @@ with ThreadingHTTPServer(('127.0.0.1',0),Agent) as server:
     server.seen=set()
     threading.Thread(target=server.serve_forever,daemon=True).start()
     subprocess.run(['dotnet',sys.argv[1],'--tools',f'http://127.0.0.1:{server.server_port}/v1'],check=True,timeout=120)
-    assert len(server.seen)==10
+    assert len(server.seen - {'steer-stop'})==10
     server.shutdown()

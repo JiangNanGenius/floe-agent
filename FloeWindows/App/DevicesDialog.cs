@@ -10,13 +10,16 @@ internal sealed partial class Workbench
     {
         var form = new StackPanel { Spacing = 11 };
         var w = Dialog(T("设备网络", "Device network"), form, 680, 760);
+        w.Background = Dark ? Surface : Brush.Parse("#F2F2F6");
+        w.MinWidth = 595;
         var info = Text("", 13);
-        CheckBox Check(string zh, string en, bool value) => new() { Content = T(zh, en), IsChecked = value };
-        var master = Check("启用设备连接", "Enable Device Link", app.Link != null);
-        var center = Check("中心", "Directory", prefs.Center);
-        var execute = Check("执行任务", "Execute tasks", prefs.Executor);
-        var forward = Check("转发密文", "Forward ciphertext", prefs.Forwarder);
-        var across = Check("允许跨网连接", "Allow cross-network connections", prefs.AcrossNetworks);
+        var empty = Text("", 13);
+        empty.Foreground = Muted;
+        var master = Switch(app.Link != null);
+        var center = Switch(prefs.Center);
+        var execute = Switch(prefs.Executor);
+        var forward = Switch(prefs.Forwarder);
+        var across = Switch(prefs.AcrossNetworks);
         var relay = new TextBox { Text = prefs.CustomRelay, Watermark = T("自选 HTTPS 中继，留空使用公共中继", "Optional HTTPS relay, blank for public relays") };
         var own = new TextBox { IsReadOnly = true, TextWrapping = TextWrapping.Wrap, MaxHeight = 85 };
         var other = new TextBox { Watermark = T("粘贴对方的配对信息", "Paste pairing info"), TextWrapping = TextWrapping.Wrap, MaxHeight = 85 };
@@ -35,6 +38,9 @@ internal sealed partial class Workbench
             primary.ItemsSource = backup.ItemsSource = ids.Select(i => i == null ? T("无", "None") : Short(i)).ToArray();
             primary.SelectedIndex = Math.Max(0, ids.IndexOf(prefs.Primary));
             backup.SelectedIndex = Math.Max(0, ids.IndexOf(prefs.Backup));
+            empty.IsVisible = service == null || service.Peers.Count == 0;
+            empty.Text = service == null ? T("启用连接并保存后，可配对设备。", "Enable Device Link and save to pair a device.") :
+                T("还没有配对设备。", "No paired devices yet.");
             if (service == null) return;
             roster.Children.Add(Plain(service.ActiveCenter is { } active ?
                 T("当前中心  ", "Current directory  ") + Short(active) : T("未连接中心，可直接配对。", "No directory connected. Direct pairing is available.")));
@@ -52,18 +58,18 @@ internal sealed partial class Workbench
                 var id = peer.Id;
                 devices.Children.Add(Text(T("已配对设备", "Paired device") + " · " + Short(id), 16, true));
                 devices.Children.Add(Plain(id));
-                CheckBox Permit(string zh, string en, HashSet<string> entries)
+                Control Permit(string zh, string en, HashSet<string> entries)
                 {
-                    var box = Check(zh, en, entries.Contains(id));
+                    var box = Switch(entries.Contains(id));
                     box.Click += async (_, _) =>
                     {
                         if (box.IsChecked == true) entries.Add(id); else entries.Remove(id);
                         try { await app.ApplyNetwork(); } catch (Exception e) { info.Text = e.Message; }
                     };
-                    return box;
+                    return Field(T(zh, en), box);
                 }
-                devices.Children.Add(Row(Permit("允许入网发现", "Allow discovery", prefs.Members),
-                    Permit("允许转发", "Allow forwarding", prefs.ForwardPeers)));
+                devices.Children.Add(Permit("允许入网发现", "Allow discovery", prefs.Members));
+                devices.Children.Add(Permit("允许转发", "Allow forwarding", prefs.ForwardPeers));
                 devices.Children.Add(Row(ButtonOf(peer.Trusted ? T("撤销全局远控", "Revoke global control") : T("授权全局远控", "Grant global control"), async () =>
                 {
                     if (!peer.Trusted && !await ConfirmIn(w, T("此设备可查看全部任务、批准本机命令、追加指令和停止任务。项目创建与文件下载另行授权。",
@@ -118,28 +124,38 @@ internal sealed partial class Workbench
             await RefreshDevices();
             info.Text = T("已保存", "Saved");
         }
-        form.Children.Add(Text(T("这台电脑", "This computer"), 19, true));
-        form.Children.Add(master);
-        form.Children.Add(Row(center, execute, forward));
-        form.Children.Add(Plain(T("中心用于发现成员。任务始终留在执行电脑。只为信任的设备开放相应权限。",
-            "Directories help discover members. Tasks stay on the executing computer. Grant access only to trusted devices.")));
-        form.Children.Add(across);
-        form.Children.Add(Plain(T("优先直连。跨网默认尝试第三方公共中继。中继可见连接元数据，可能限流或不可用。Floe 不提供账号、信令、中继或任务存储服务。",
-            "Direct paths are preferred. Cross-network mode tries third-party public relays. They see connection metadata, may rate limit traffic and can be unavailable. Floe provides no account, signaling, relay or task hosting service.")));
-        form.Children.Add(relay);
-        form.Children.Add(Row(new StackPanel { Children = { Text(T("主中心", "Primary"), 13), primary } }, new StackPanel { Children = { Text(T("备用中心", "Backup"), 13), backup } }));
-        form.Children.Add(Row(ButtonOf(T("保存连接设置", "Save network settings"), Save, true), ButtonOf(T("刷新成员", "Refresh members"), RefreshDevices)));
-        form.Children.Add(info); form.Children.Add(roster);
-        form.Children.Add(Text(T("直接配对", "Direct pairing"), 17, true));
-        form.Children.Add(own); form.Children.Add(other);
-        form.Children.Add(Row(ButtonOf(T("复制本机信息", "Copy pairing info"), async () => { if (Clipboard != null) await Clipboard.SetTextAsync(own.Text); }),
+        form.Children.Add(Text(T("设备连接", "Device Link"), 19, true));
+        var roles = new StackPanel { Spacing = 9, Children = {
+            Field(T("中心", "Directory"), center),
+            Field(T("执行任务", "Execute tasks"), execute),
+            Field(T("转发密文", "Forward ciphertext"), forward),
+            Text(T("中心用于发现成员。任务始终留在执行电脑。只为信任的设备开放相应权限。",
+                "Directories discover members. Tasks stay on the executing computer. Grant access only to trusted devices."), 13),
+            Field(T("允许跨网连接", "Allow cross-network connections"), across),
+            Text(T("优先直连。跨网默认尝试第三方公共中继。中继可见连接元数据，可能限流或不可用。Floe 不提供账号、信令、中继或任务存储服务。",
+                "Direct paths are preferred. Cross-network mode tries third-party public relays. They see connection metadata, may rate limit traffic and can be unavailable. Floe provides no account, signaling, relay or task hosting service."), 13),
+            relay,
+            Field(T("主中心", "Primary"), primary), Field(T("备用中心", "Backup"), backup)
+        }};
+        Expander Details(string label, Control child) => new() { Header = label, Content = child,
+            HorizontalAlignment = HorizontalAlignment.Stretch, Background = Brushes.Transparent };
+        form.Children.Add(Group(Field(T("启用设备连接", "Enable Device Link"), master),
+            Details(T("本机角色、跨网与主备中心", "Roles, relays and directories"), roles),
+            Row(ButtonOf(T("刷新成员", "Refresh members"), RefreshDevices),
+                ButtonOf(T("保存连接设置", "Save network settings"), Save, true))));
+        form.Children.Add(info);
+        form.Children.Add(Caption(T("已配对设备", "Paired devices")));
+        form.Children.Add(Group(new StackPanel { Spacing = 6, Children = { empty, devices } }));
+        var pair = new StackPanel { Spacing = 9, Children = { own, other } };
+        pair.Children.Add(Row(ButtonOf(T("复制本机信息", "Copy pairing info"), async () => { if (Clipboard != null) await Clipboard.SetTextAsync(own.Text); }),
             ButtonOf(T("添加设备", "Pair"), async () =>
             {
                 if (app.Link is not { } s) { info.Text = T("请先启用设备连接并保存。", "Enable Device Link and save first."); return; }
                 var id = await s.PairAsync(other.Text ?? "");
                 app.ForgetPermissions(id); await app.ApplyNetwork(); other.Text = ""; List();
             })));
-        form.Children.Add(devices);
+        form.Children.Add(Details(T("配对新设备", "Pair new device"), pair));
+        form.Children.Add(roster);
         await RefreshDevices();
         await w.ShowDialog(this);
         RefreshDevicesInHistory();

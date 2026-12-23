@@ -94,7 +94,7 @@ internal sealed partial class Runtime(Store store, Preferences settings) : IAsyn
         if (cancel == null || Stopping) return;
         cancel.Cancel(); Changed?.Invoke();
     }
-    private async Task Send(object payload, CancellationToken token)
+    private async Task Send(object payload, CancellationToken token, Action? beforeWrite = null)
     {
         var process = core ?? throw new InvalidOperationException("No active session.");
         string line = JsonSerializer.Serialize(payload);
@@ -102,17 +102,33 @@ internal sealed partial class Runtime(Store store, Preferences settings) : IAsyn
         await writing.WaitAsync(token);
         try
         {
+            beforeWrite?.Invoke();
             await process.StandardInput.WriteLineAsync(line.AsMemory(), token);
             await process.StandardInput.FlushAsync(token);
         }
         finally { writing.Release(); }
     }
-    public async Task Steer(string text)
+    public async Task Steer(string text, string? operation = null, ProjectGrant? grant = null)
     {
         if (Active == null || cancel == null || core == null || Stopping) throw new InvalidOperationException("No active run.");
         var current = Active;
-        await Send(new { v = 1, op = "steer", id = current.Run, text }, cancel.Token);
-        Db.Append(current.Id, new("user", text)); Changed?.Invoke();
+        string id = operation ?? Store.Uuid();
+        Db.QueueGuidance(current, id, Clip(text, 500), grant);
+        try
+        {
+            await Send(new { v = 1, op = "steer", id = current.Run, text }, cancel.Token, () =>
+            {
+                if (Active != current || Stopping || Pending != null) throw new InvalidOperationException("Run changed");
+                if (grant != null && (!Settings.Executor || !Db.Authorized(grant) || !Db.Owns(current, grant)))
+                    throw new DeviceFailure("notShared");
+            });
+            // A successful pipe flush says nothing about whether the engine
+            // consumed the text, or whether a provider used it in its reply.
+            Db.EndStep(current, id, "sent");
+            if (Active == current) Db.Append(current.Id, new("user", text));
+        }
+        catch { Db.EndStep(current, id, "uncertain"); throw; }
+        Changed?.Invoke();
     }
     private static readonly JsonObject QuestionSchema = JsonNode.Parse("""
         {"name":"user.ask","description":"Ask the user one plain text question and wait for an answer. Never request credentials.",
@@ -251,7 +267,9 @@ internal sealed partial class Runtime(Store store, Preferences settings) : IAsyn
                             var call = (string)e["callId"]!;
                             if (!calls.Add(call) || calls.Count > 128) throw new InvalidDataException("Repeated or excessive tool calls");
                             var args = e["arguments"]!.AsObject();
+                            var step = Db.BeginStep(current, PublicTool(name));
                             Activity(name);
+                            string stepState = "completed";
                             bool error = false; string result;
                             try
                             {
@@ -267,7 +285,10 @@ internal sealed partial class Runtime(Store store, Preferences settings) : IAsyn
                                             name == "workspace.createFile" && (bool?)args["overwrite"] == true);
                                         if (await Ask(T("更改项目文件", "Change project file"),
                                             name + "\n" + args.ToJsonString(), false, token, review) != "allow")
+                                        {
+                                            stepState = "declined";
                                             throw new UnauthorizedAccessException();
+                                        }
                                         CheckRemoteTool(source,name,args);
                                     }
                                 }
@@ -278,7 +299,13 @@ internal sealed partial class Runtime(Store store, Preferences settings) : IAsyn
                                     extra.Contains(name) ? await extensions!.ExecuteAsync(name, args, thread.Mode, token) :
                                     await host!.ExecuteAsync(name, args, thread.Mode, token);
                             }
-                            catch (Exception ex) when (ex is not OperationCanceledException) { error = true; result = ex.Message; }
+                            catch (Exception ex) when (ex is not OperationCanceledException)
+                            {
+                                error = true;
+                                result = ex.Message;
+                                if (stepState != "declined") stepState = ex is UnauthorizedAccessException ? "blocked" : "failed";
+                            }
+                            Db.EndStep(current, step, stepState);
                             token.ThrowIfCancellationRequested();
                             Db.Append(thread.Id, new("activity", name + (error ? " · " + result : "")));
                             await Send(new { v = 1, op = "result", id = current.Run, callId = call, text = result, error }, token);

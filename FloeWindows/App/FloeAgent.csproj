@@ -20,6 +20,7 @@
   </ItemGroup>
   <ItemGroup>
     <AvaloniaResource Include="Floe.ico"/>
+    <AvaloniaResource Include="FloeBrand.png"/>
     <PackageReference Include="Avalonia.Desktop" Version="11.3.24"/>
     <PackageReference Include="Avalonia.Themes.Fluent" Version="11.3.24"/>
     <PackageReference Include="Microsoft.Data.Sqlite" Version="10.0.16"/>

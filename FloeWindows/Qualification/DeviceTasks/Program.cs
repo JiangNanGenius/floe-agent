@@ -37,6 +37,7 @@ var tmp = Directory.CreateTempSubdirectory("floe-device-");
 try
 {
     await Recovery.Verify(tmp);
+    await ProgressChecks.Verify(tmp);
     await UpdateRoutes.Verify(tmp.FullName);
     var root = tmp.CreateSubdirectory("Project").FullName;
     var data = tmp.CreateSubdirectory("Data").FullName;

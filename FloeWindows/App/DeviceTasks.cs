@@ -99,7 +99,7 @@ internal sealed partial class Runtime
                 }
                 else
                 {
-                    var response = await HandleRemote(peer, command!, true);
+                    var response = await HandleRemote(peer, command!, grant);
                     RemoteControlCodec.EncodeValidatedResponse(response, command!);
                     receipt["state"] = "accepted";
                     receipt["conversationID"] = t!.Id.ToUpperInvariant();
@@ -116,7 +116,7 @@ internal sealed partial class Runtime
             var t = Visible(request);
             if (op == "progress")
             {
-                var detail = JsonSerializer.SerializeToNode(Detail(t, true))!.AsObject();
+                var detail = JsonSerializer.SerializeToNode(Detail(t, grant))!.AsObject();
                 var cursor = Digest(DeviceProtocol.Encode(detail));
                 reply["nextCursor"] = cursor;
                 bool changed = cursor != (string?)request["after"];

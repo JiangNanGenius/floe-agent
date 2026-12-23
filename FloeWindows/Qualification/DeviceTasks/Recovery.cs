@@ -19,7 +19,7 @@ static class Recovery
     static Task<JsonObject> Send(Runtime app, JsonObject r) =>
         app.DeviceTask(Peer, DeviceProtocol.TaskRequest(DeviceProtocol.Encode(r)), () => true);
 
-    static Preferences Settings() => new() { Executor = true, Selected = "model",
+    static Preferences Settings() => new() { Executor = true, Chinese = false, Selected = "model",
         Models = [new("model", "Model", "http://127.0.0.1:1/v1", "fixture", "chat")] };
 
     static void Sql(string folder, string sql)
@@ -58,6 +58,11 @@ static class Recovery
             db.Reserve(g, id, Runtime.Fingerprint(DeviceProtocol.TaskRequest(DeviceProtocol.Encode(control))), t);
             var legacy = Store.Uuid();
             db.Reserve(g, legacy, "legacy");
+            // Simulate a task host that lost power while a tool and a
+            // guidance write were in flight. No engine ack has been received.
+            db.BeginStep(t, "workspace.readFile");
+            db.QueueGuidance(t, Store.Uuid(), "pending review", g);
+            db.QueueGuidance(t, Store.Uuid(), "private local guidance", null);
             File.WriteAllText(Path.Combine(folder, "requests.json"), new JsonArray(create, control, legacy).ToJsonString());
             Environment.Exit(Interrupted);
         };
@@ -125,6 +130,10 @@ static class Recovery
         Check((string?)detail["lastTerminal"]?["outcome"] == "interrupted" && detail["pendingApproval"] == null &&
             db.RunAnswer(t) == null && db.History(t.Id).Count == 1 && app.OwnedRun == null,
             "interrupted progress with no restored approvals or automatic restart");
+        Check((string?)detail["run"]?["queuedInputs"]?.AsArray().Single()?["text"] ==
+            "Received, delivery unconfirmed · pending review" &&
+            (string?)detail["run"]?["toolActivities"]?.AsArray().Single()?["state"] == "Outcome unconfirmed" &&
+            !detail.ToJsonString().Contains("private local guidance"), "no fabricated delivery, tool success or local guidance after interruption");
         query["operationID"] = (string)control["operationID"]!;
         var pending = (await Send(app, query))["receipt"]!;
         Check((string?)pending["state"] == "pending" && JsonNode.DeepEquals(pending, (await Send(app, control))["receipt"]) &&
@@ -141,6 +150,7 @@ static class Recovery
         Check((string?)(await Send(app, query))["receipt"]?["state"] == "pending" && db.DeviceOrigins(out _).Count == 1,
             "malformed receipt never becomes unknown");
         db.Withdraw(Peer);
+        Check(db.Steps(t, g, true).Count == 0, "revocation removes grant-bound previews");
         try { await Send(app, query); throw new InvalidDataException("Revoked query"); }
         catch (DeviceFailure e) when (e.Code == "notShared") { }
         Check(db.DeviceOrigins(out var cleared)[t.Id].Revoked && cleared.Count == 0 && db.History(t.Id).Count == 1 &&

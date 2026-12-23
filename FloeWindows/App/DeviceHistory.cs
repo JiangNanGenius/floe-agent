@@ -4,7 +4,7 @@ using System.Text.Json.Nodes;
 namespace Floe.Windows;
 
 // Local presentation only. Neither this label nor a receipt is an access grant.
-internal sealed record DeviceOrigin(string Device, string Run, bool Revoked, bool Uncertain, string? Peer);
+internal sealed record DeviceOrigin(string Device, string Run, bool Revoked, bool Uncertain, string? Peer, bool Files);
 internal sealed record UnresolvedOperation(string Device, string Project);
 
 internal sealed partial class Store
@@ -27,14 +27,14 @@ internal sealed partial class Store
     internal Dictionary<string, DeviceOrigin> DeviceOrigins(out HashSet<UnresolvedOperation> unresolved)
     {
         using var cmd = Cmd("""
-            SELECT h.owner,h.run,h.device,g.grant_id IS NULL,o.peer FROM device_origins h
+            SELECT h.owner,h.run,h.device,g.grant_id IS NULL,o.peer,coalesce(g.files,0) FROM device_origins h
             LEFT JOIN device_owners o ON o.owner=h.owner AND o.run=h.run
             LEFT JOIN device_grants g ON g.peer=o.peer AND g.project=o.project
             """);
         Dictionary<string, DeviceOrigin> result = [];
         using (var r = cmd.ExecuteReader())
             while (r.Read()) result.Add(r.GetString(0), new(r.GetString(2), r.GetString(1), r.GetBoolean(3),
-                false, r.IsDBNull(4) ? null : r.GetString(4)));
+                false, r.IsDBNull(4) ? null : r.GetString(4), r.GetBoolean(5)));
 
         // Old pending operations may have no target. Never guess which thread to attach.
         unresolved = [];

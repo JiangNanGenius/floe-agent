@@ -1,0 +1,279 @@
+// SPDX-License-Identifier: MPL-2.0
+using Avalonia.Automation;
+using Avalonia.Input;
+using Avalonia.Platform;
+
+namespace Floe.Windows;
+
+internal sealed partial class Workbench
+{
+    private IBrush Accent => Brush.Parse(Dark ? "#619AFF" : "#1468D9");
+    private IBrush PendingInk => Brush.Parse(Dark ? "#FFB35B" : "#935000");
+    private IBrush PendingSurface => Brush.Parse(Dark ? "#352A22" : "#FFF4E3");
+    private IBrush GroupColor => Dark ? Brush.Parse("#29292C") : Brushes.White;
+    private static readonly Lazy<Avalonia.Media.Imaging.Bitmap> Mark = new(() =>
+        new(AssetLoader.Open(new Uri("avares://FloeAgent/FloeBrand.png"))));
+    private bool collapsed;
+    private Grid shell = new();
+    private Button newTask = new(), more = new();
+    private StackPanel projects = new();
+    private Border sidebar = new();
+
+    // One 24-unit line grid across the Windows desktop. No symbol font dependency.
+    private Control Glyph(string name, IBrush? color = null, int size = 17)
+    {
+        string lines = name switch
+        {
+            "new" => "M11 4H5Q3 4 3 6V19Q3 21 5 21H18Q20 21 20 19V13 M9 15L10 11L19 2L22 5L13 14Z",
+            "list" => "M3 5L4.5 6.5L7 3 M11 5H21 M3 12L4.5 13.5L7 10 M11 12H21 M4 19H6 M11 19H21",
+            "folder" => "M2 7Q2 5 4 5H10L12 8H20Q22 8 22 10V18Q22 20 20 20H4Q2 20 2 18Z M2 10H22",
+            "plus" => "M5 12H19 M12 5V19",
+            "settings" => "M9 3L10 1H14L15 4L18 5L21 5L23 9L20 12L22 15L20 19L16 19L14 22H10L8 19L4 19L2 15L4 12L1 9L3 5L7 5Z M16 12A4 4 0 1 1 8 12A4 4 0 1 1 16 12",
+            "devices" => "M11 17H3Q2 17 2 15V5Q2 4 3 4H19V7 M8 17V21 M5 21H11 M14 9H22V21H14Z M17 18H19",
+            "side" => "M5 4H19Q22 4 22 7V17Q22 20 19 20H5Q2 20 2 17V7Q2 4 5 4Z M9 4V20",
+            "search" => "M17 10A7 7 0 1 1 3 10A7 7 0 1 1 17 10 M15 15L21 21",
+            "more" => "M4 12H5 M11.5 12H12.5 M19 12H20",
+            "attach" => "M21 11L12 20C6 26 -2 17 4 11L12 3C17 -2 24 5 19 10L11 18C8 21 4 17 7 14L15 6",
+            "model" => "M5 5H19V19H5Z M9 9H15V15H9Z M9 2V5 M15 2V5 M9 19V22 M15 19V22 M2 9H5 M2 15H5 M19 9H22 M19 15H22",
+            "mode" => "M4 21L17 8L14 5L1 18Z M10 9L13 12 M19 13V19 M16 16H22 M6 2V6 M4 4H8",
+            "stop" => "M6 6H18V18H6Z",
+            "retry" => "M4 4V10H10 M4 10A8 8 0 1 1 5 17",
+            "up" => "M12 20V4 M5 11L12 4L19 11",
+            "chat" => "M3 6Q3 4 5 4H19Q21 4 21 6V15Q21 17 19 17H10L5 21V17H3Z",
+            "link" => "M6 4Q-2 12 6 20 M18 4Q26 12 18 20 M9 8Q5 12 9 16 M15 8Q19 12 15 16 M12 12V21",
+            _ => throw new ArgumentOutOfRangeException(nameof(name))
+        };
+        return new Viewbox { Width = size, Height = size, Child = new Avalonia.Controls.Shapes.Path {
+            Width = 24, Height = 24, Data = Geometry.Parse(lines), Stroke = color ?? Accent,
+            StrokeThickness = name == "more" ? 3.3 : 1.8, StrokeLineCap = PenLineCap.Round, StrokeJoin = PenLineJoin.Round
+        }};
+    }
+
+    private static void Hint(Button b, string caption)
+    {
+        AutomationProperties.SetName(b, caption);
+        ToolTip.SetTip(b, caption);
+    }
+
+    private Button IconAction(string icon, string caption, Func<Task> action)
+    {
+        var b = ButtonOf("", action);
+        b.Content = Glyph(icon);
+        b.Padding = new(8);
+        Hint(b, caption);
+        return b;
+    }
+
+    private TextBlock Caption(string text)
+    {
+        var label = Text(text, 12, true);
+        label.Foreground = Muted;
+        return label;
+    }
+
+    private TextBlock Single(string name, double size = 14, bool strong = false)
+    {
+        var label = Text(name, size, strong);
+        label.TextWrapping = TextWrapping.NoWrap;
+        label.TextTrimming = TextTrimming.CharacterEllipsis;
+        return label;
+    }
+
+    private void NavStyle(Button b, string icon, string label, bool highlight = false)
+    {
+        var content = GridOf("26,*");
+        var text = Place(content, Single(label, 14, highlight), 1);
+        if (highlight) text.Foreground = Brushes.White;
+        Place(content, Glyph(icon, highlight ? Brushes.White : Accent));
+        b.Content = content;
+        b.HorizontalAlignment = b.HorizontalContentAlignment = HorizontalAlignment.Stretch;
+        b.Padding = new(12, 8);
+        b.MinHeight = 41;
+        b.CornerRadius = new(22);
+        b.Background = highlight ? Blue : Brushes.Transparent;
+        Hint(b, label);
+    }
+
+    private Button Nav(string icon, string label, Func<Task> action)
+    {
+        var b = ButtonOf("", action);
+        NavStyle(b, icon, label);
+        return b;
+    }
+
+    private Button Chip(string icon, string label, Func<Task> action, double width = 156)
+    {
+        var b = ButtonOf("", action);
+        var content = GridOf("22,*");
+        Place(content, Glyph(icon, Muted, 15));
+        Place(content, Single(label, 12), 1).Foreground = Muted;
+        b.Padding = new(7, 5);
+        b.Content = content;
+        b.MaxWidth = width;
+        b.CornerRadius = new(12);
+        Hint(b, label);
+        return b;
+    }
+
+    private MenuItem Item(string label, Func<Task> action)
+    {
+        var item = new MenuItem { Header = label };
+        item.Click += async (_, _) => { try { await action(); } catch (Exception e) { Notice(e.Message, true); } };
+        return item;
+    }
+
+    private static Button Menu(Button button, params MenuItem[] items)
+    {
+        var menu = new MenuFlyout();
+        foreach (var item in items) menu.Items.Add(item);
+        button.Flyout = menu;
+        return button;
+    }
+
+    private void SetSidebar(bool hide)
+    {
+        collapsed = hide;
+        sidebar.IsVisible = !hide;
+        shell.ColumnDefinitions[0].Width = new GridLength(hide ? 0 : 220);
+    }
+
+    private void FindTask()
+    {
+        SetSidebar(false);
+        search.IsVisible = true;
+        search.Focus();
+        search.SelectAll();
+    }
+
+    private void Shortcuts(object? sender, KeyEventArgs e)
+    {
+        if (e.Handled || OwnedWindows.Count != 0 || e.KeyModifiers != KeyModifiers.Control) return;
+        switch (e.Key)
+        {
+            case Key.N: remoteOnly = false; Select(null, project); break;
+            case Key.F: FindTask(); break;
+            case Key.B: SetSidebar(!collapsed); break;
+            default: return;
+        }
+        e.Handled = true;
+    }
+
+    private void SidePanel(string? query)
+    {
+        var side = GridOf("*", "52,Auto,Auto,Auto,Auto,Auto,Auto,*,Auto");
+        var tools = Place(side, Row(
+            IconAction("search", T("搜索会话", "Search conversations") + "  Ctrl+F", () => { FindTask(); return Task.CompletedTask; }),
+            IconAction("side", T("收起侧栏", "Hide sidebar") + "  Ctrl+B", () => { SetSidebar(true); return Task.CompletedTask; })));
+        tools.HorizontalAlignment = HorizontalAlignment.Right;
+        tools.Margin = new(0, 0, 8, 0);
+        search = Place(side, new TextBox { Watermark = T("搜索会话", "Search conversations"), Text = query,
+            IsVisible = !string.IsNullOrEmpty(query), Margin = new(8, 0, 8, 8), CornerRadius = new(12) }, 0, 1);
+        search.TextChanged += (_, _) => LoadThreads();
+        search.KeyDown += (_, e) => { if (e.Key == Key.Escape) { search.Text = ""; search.IsVisible = false; FocusComposer(); e.Handled = true; } };
+        newTask = Place(side, Do("", () => { remoteOnly = false; Select(null, project); }), 0, 2);
+        newTask.Margin = new(8, 7, 8, 2);
+        remoteFilter = Place(side, Do("", ToggleRemote), 0, 3);
+        remoteFilter.Margin = new(8, 1, 8, 6);
+        var group = Place(side, GridOf("*,Auto"), 0, 4);
+        group.Margin = new(16, 8, 10, 0);
+        Place(group, new Border { Height = 1, VerticalAlignment = VerticalAlignment.Top, Background = Edge }).Margin = new(0,0,-6,0);
+        Place(group, Caption(T("工作区", "Workspaces"))).Margin = new(0,10,0,0);
+        Place(group, IconAction("plus", T("选择项目文件夹", "Choose project folder"), PickProject), 1).Margin = new(0,10,0,0);
+        projects = Place(side, new StackPanel { Margin = new(8, 0) }, 0, 5);
+        Place(side, Caption(T("最近会话", "Recent chats")), 0, 6).Margin = new(16, 16, 0, 8);
+        threads = new StackPanel { Spacing = 2 };
+        Place(side, new ScrollViewer { Content = threads, Margin = new(8, 0, 8, 6) }, 0, 7);
+        var footer = Place(side, GridOf("*,*"), 0, 8);
+        footer.Margin = new(6, 6, 6, 9);
+        Place(footer, Nav("settings", T("设置", "Settings"), SettingsDialog));
+        Place(footer, Nav("devices", T("设备", "Devices"), DevicesDialog), 1);
+        sidebar = Place(shell, Box(side, PanelColor, 0, 0));
+        sidebar.BorderThickness = new(0, 0, 1, 0);
+        sidebar.BorderBrush = Edge;
+        SetSidebar(collapsed);
+    }
+
+    private void Composer(StackPanel bottom)
+    {
+        var actions = GridOf("Auto,*,Auto,Auto");
+        Place(actions, IconAction("attach", T("附件", "Attach"), Attach));
+        Place(actions, input, 1);
+        retry = Place(actions, IconAction("retry", T("重试", "Retry"), Retry), 2);
+        send = Place(actions, new Button(), 3);
+        input.TextChanged += (_, _) => {
+            if (app.Active == null) send.Background = string.IsNullOrWhiteSpace(input.Text) && attachments.Count == 0 ? Brush.Parse("#677285") : Blue;
+        };
+        string ModeTitle(string id) => id switch { "agent" => T("智能体", "Agent"), "plan" => T("计划", "Plan"), _ => T("聊天", "Chat") };
+        var modes = Menu(Chip("mode", ModeTitle(mode), () => Task.CompletedTask, 93),
+            new[] { "chat", "plan", "agent" }.Select(id => Item(ModeTitle(id), () => { mode = id; LayoutApp(); FocusComposer(); return Task.CompletedTask; })).ToArray());
+        var model = Chip("model", prefs.Current()?.Name ?? T("未配置模型", "Set up model"), () => Task.CompletedTask, 170);
+        Menu(model, prefs.Models.Select(m => Item(RuntimeText(m.Name, 48), () =>
+        {
+            prefs.Selected = m.Id;
+            db.Save(prefs);
+            LayoutApp();
+            FocusComposer();
+            return Task.CompletedTask;
+        })).Append(Item(T("配置模型", "Configure models"), ModelSettings)).ToArray());
+        var folder = Chip("folder", project == "" ? T("会话文件夹", "Project folder") : Path.GetFileName(project), ChooseFolder);
+        if (project != "") ToolTip.SetTip(folder, project);
+        var options = Row(model, folder, modes);
+        if (selected == null && prefs.Current() != null)
+        {
+            var examples = new[] { T("整理一份工作计划", "Make a work plan"), T("梳理项目的目录结构", "Explore this project's structure"),
+                T("检查最近的代码改动", "Review recent code changes") };
+            options.Children.Add(Menu(Chip("chat", T("示例", "Examples"), () => Task.CompletedTask, 102),
+                examples.Select(example => Item(example, () =>
+                {
+                    input.Text = string.IsNullOrEmpty(input.Text) ? example : input.Text + "\n" + example;
+                    input.CaretIndex = input.Text.Length;
+                    input.Focus();
+                    return Task.CompletedTask;
+                })).ToArray()));
+        }
+        compose = Box(new StackPanel { Spacing = 6, Children = { files, actions, options } }, Surface);
+        compose.BorderThickness = new(1); compose.BorderBrush = Edge; compose.CornerRadius = new(19);
+        if (prefs.Current() == null)
+        {
+            var hint = GridOf("30,*,Auto");
+            Place(hint, Glyph("link", PendingInk));
+            Place(hint, Text(T("添加模型提供商后即可开始对话。", "Add a model provider to start chatting."), 13), 1);
+            Place(hint, ButtonOf(T("配置模型", "Set up model"), ModelSettings), 2).Background = GroupColor;
+            bottom.Children.Add(Box(hint, PendingSurface, 10));
+        }
+        bottom.Children.Add(compose);
+        bottom.Children.Add(status);
+    }
+
+    private Border Group(params Control[] controls)
+    {
+        var rows = new StackPanel();
+        foreach (var control in controls)
+        {
+            if (rows.Children.Count > 0) rows.Children.Add(new Border { Height = 1, Background = Edge });
+            rows.Children.Add(new Border { Padding = new(0, 7), Child = control });
+        }
+        return new Border { Child = rows, Padding = new(14, 3), Background = GroupColor, CornerRadius = new(13) };
+    }
+
+    private Control Field(string label, Control control)
+    {
+        var row = GridOf("*,Auto");
+        row.MinHeight = 32;
+        Place(row, Text(label, 14)).Margin = new(0, 0, 10, 0);
+        Place(row, control, 1);
+        AutomationProperties.SetName(control, label);
+        return row;
+    }
+
+    private static ToggleSwitch Switch(bool value) => new() { IsChecked = value, OnContent = "", OffContent = "", MinWidth = 44 };
+
+    private void FirstRun(Grid body)
+    {
+        var greet = new StackPanel { Spacing = 11, VerticalAlignment = VerticalAlignment.Center,
+            HorizontalAlignment = HorizontalAlignment.Center };
+        greet.Children.Add(new Image { Source = Mark.Value, Width = 52, Height = 52 });
+        greet.Children.Add(Text(T("今天想让 Floe 完成什么？", "What would you like Floe to do today?"), 16, true));
+        Place(body, greet, 0, 1);
+    }
+}

@@ -75,6 +75,7 @@ internal sealed partial class Store : IDisposable
         UPDATE threads SET outcome='interrupted' WHERE outcome='running';
         """);
         InitializeDeviceHistory();
+        InitializeProgress();
     }
     private SqliteCommand Cmd(string sql, params object?[] args)
     {
@@ -96,6 +97,7 @@ internal sealed partial class Store : IDisposable
         Exec("INSERT OR REPLACE INTO preferences VALUES (@p0,@p1)", k, v);
     public Preferences Load() => JsonSerializer.Deserialize<Preferences>(Get("settings") ?? "{}")!;
     public void Save(Preferences p) => Set("settings", JsonSerializer.Serialize(p));
+    internal bool HasKey(string id) => !string.IsNullOrEmpty(Get("key/" + id));
     public string Key(string id)
     {
         if (Get("key/" + id) is not { } encoded) return "";

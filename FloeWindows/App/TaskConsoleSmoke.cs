@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 using Avalonia.Interactivity;
+using Avalonia.Input;
+using Avalonia.Automation;
 using Avalonia.LogicalTree;
 using Floe.Windows.Link;
 using System.Text.Json.Nodes;
@@ -10,7 +12,7 @@ internal sealed partial class Workbench
 {
     // Real view tree, runtime and provider process. The test transport supplies
     // a synthetic authenticated peer and never starts the public device link.
-    private async Task CheckTaskConsole(int port, Action<string> capture)
+    private async Task CheckTaskConsole(int port, Action<string, Window?> captureDialog)
     {
         if (!Program.Smoke || app.Link != null || app.Active != null) throw new InvalidOperationException();
         const string peer = "3b5cd8e4a414e82d4ca70db0b1c02519a35720216eaaeb126932db317a887904";
@@ -23,6 +25,111 @@ internal sealed partial class Workbench
         prefs.Executor = true;
         prefs.Notifications = false;
         prefs.Chinese = true;
+        Select(null, folder);
+        await Capture("new-task");
+        prefs.Theme = "Dark";
+        Program.ApplyTheme(prefs);
+        await Capture("new-task-dark");
+        void Shortcut(Key key) => RaiseEvent(new KeyEventArgs { RoutedEvent = KeyDownEvent,
+            Key = key, KeyModifiers = KeyModifiers.Control });
+        Button ActionNamed(string label) => this.GetLogicalDescendants().OfType<Button>()
+            .Single(x => AutomationProperties.GetName(x) == label);
+        void Choose(string key, int index)
+        {
+            var menu = (MenuFlyout)ActionNamed(key).Flyout!;
+            ((MenuItem)menu.Items[index]!).RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+        }
+        input.Text = "Draft";
+        Choose("示例", 1);
+        Require(input.Text == "Draft\n梳理项目的目录结构" && app.Active == null, "Example replaced draft or submitted");
+        string saved = input.Text!;
+        Shortcut(Key.B);
+        Require(!sidebar.IsVisible, "Sidebar shortcut");
+        await Capture("collapsed-dark");
+        Click(ActionNamed("显示侧栏"));
+        Require(sidebar.IsVisible && input.Text == saved, "Restore sidebar");
+        Shortcut(Key.F);
+        Require(search.IsVisible && search.IsFocused, "Search focus");
+        search.RaiseEvent(new KeyEventArgs { RoutedEvent = KeyDownEvent, Key = Key.Escape });
+        Require(!search.IsVisible && input.IsFocused, "Search return focus");
+        Choose("智能体", 1);
+        Require(input.Text == saved && mode == "plan", "Mode changed draft");
+        prefs.Models.Add(model with { Id = "other", Name = new string('M', 95) });
+        LayoutApp();
+        var modelButton = compose.GetLogicalDescendants().OfType<Button>()
+            .Single(b => AutomationProperties.GetName(b) == "Studio" && b.Flyout != null);
+        ((MenuItem)((MenuFlyout)modelButton.Flyout!).Items[prefs.Models.Count-1]!).RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+        Require(prefs.Selected == "other" && input.Text == saved, "Model changed draft");
+        prefs.Chinese = false;
+        Width = MinWidth; Height = MinHeight;
+        LayoutApp();
+        await Capture("minimum-dark-en");
+        Require(input.Bounds.Width > 100 && send.Bounds.Width >= 30 && compose.Bounds.Width >= 500, "Narrow composer controls");
+        var devicePage = DevicesDialog();
+        await Dispatcher.UIThread.InvokeAsync(() => { }, DispatcherPriority.Background);
+        var devices = OwnedWindows.Single();
+        try
+        {
+            devices.Width = devices.MinWidth;
+            devices.GetLogicalDescendants().OfType<Expander>().First().IsExpanded = true;
+            await Task.Delay(475);
+            var toggles = devices.GetLogicalDescendants().OfType<ToggleSwitch>().ToArray();
+            Require(toggles.Length == 5 && toggles.All(b => b.Bounds.Width > 30 && b.Focusable), "Role switches");
+            Require(toggles[1].Focus(NavigationMethod.Tab), "Tab focus");
+            captureDialog("devices-expanded-en", devices);
+        }
+        finally { devices.Close(); }
+        await devicePage;
+        var settings = SettingsDialog();
+        await Dispatcher.UIThread.InvokeAsync(() => { }, DispatcherPriority.Background);
+        var window = OwnedWindows.Single();
+        try
+        {
+            captureDialog("settings-dark-en", window);
+            Click(window.GetLogicalDescendants().OfType<Button>().Single(b => AutomationProperties.GetName(b) == "Model providers"));
+            await Dispatcher.UIThread.InvokeAsync(() => { }, DispatcherPriority.Background);
+            captureDialog("models-dark-en", window);
+            Click(window.GetLogicalDescendants().OfType<Button>().Single(b => AutomationProperties.GetName(b) == "Add model"));
+            await Dispatcher.UIThread.InvokeAsync(() => { }, DispatcherPriority.Background);
+            Button NavItem(string name) => window.GetLogicalDescendants().OfType<Button>().Single(b => AutomationProperties.GetName(b) == name);
+            Button SaveButton() => window.GetLogicalDescendants().OfType<Button>().Single(b => b.Content is "Save");
+            var fields = window.GetLogicalDescendants().OfType<TextBox>().ToArray();
+            fields[0].Text = "Studio – test";
+            fields[1].Text = "invalid";
+            fields[2].Text = "local-preview";
+            Click(NavItem("Web search"));
+            var searchUrl = window.GetLogicalDescendants().OfType<TextBox>().Single();
+            searchUrl.Text = "invalid";
+            Click(NavItem("General"));
+            Click(SaveButton());
+            await Task.Delay(200);
+            Require(searchUrl.IsFocused && searchUrl.Text == "invalid", "Search validation did not restore editor");
+            captureDialog("search-validation", window);
+            searchUrl.Text = "";
+            Click(NavItem("General"));
+            Click(SaveButton());
+            await Task.Delay(200);
+            Require(fields[1].IsFocused && fields[2].Text == "local-preview" && prefs.Models.Count == 3,
+                "Model validation lost edit");
+            fields[1].Text = "http://127.0.0.1:1/v1";
+            Click(NavItem("General"));
+            Click(SaveButton());
+            await Task.Delay(200);
+            Require(window.IsVisible && fields[0].IsFocused && prefs.Models.Count == 3, "Hidden save changed a model");
+            Require(fields[3].Watermark == "Enter a key if required", "New profile should have no saved key");
+            captureDialog("edit-model-dark-en", window);
+        }
+        finally { window.Close(); }
+        await settings;
+        Width = 1180; Height = 800;
+        prefs.Models.RemoveAt(prefs.Models.Count - 1);
+        prefs.Selected = model.Id;
+        prefs.Chinese = true;
+        input.Text = "";
+        mode = "agent";
+        prefs.Theme = "Light";
+        Program.ApplyTheme(prefs);
+        await Dispatcher.UIThread.InvokeAsync(() => { }, DispatcherPriority.Background);
         Select(local, local.Root);
         input.Text = "Draft in A";
         static void Require(bool ok, string what)
@@ -38,8 +145,9 @@ internal sealed partial class Workbench
         }
         async Task Capture(string name)
         {
+            if (name.Contains("approval") || name.Contains("minimum") || name.Contains("new-task")) await Task.Delay(420);
             await Dispatcher.UIThread.InvokeAsync(() => { }, DispatcherPriority.Background);
-            capture(name);
+            captureDialog(name, this);
         }
         async Task<string> Start(string prompt)
         {
@@ -73,7 +181,7 @@ internal sealed partial class Workbench
         prefs.Chinese = false;
         LayoutApp();
         await Capture("question-en");
-        Require(answerBox?.IsFocused == true && status.Text!.Contains("Needs an answer"), "English focus");
+        Require(answerBox?.IsFocused == true && taskContext.Text!.Contains("Needs an answer"), "English focus");
         prefs.Chinese = true;
         LayoutApp();
         var oldStop = review.GetLogicalDescendants().OfType<Button>().Single(b => (string?)b.Content == "停止任务");
@@ -90,7 +198,7 @@ internal sealed partial class Workbench
         Click(review.GetLogicalDescendants().OfType<Button>().Last());
         await WaitFor(() => app.Pending?.Question == false);
         await Capture("approval-zh");
-        Require(!compose.IsVisible && live.Text != "正在处理…" && status.Text!.Contains("待审批"), "Approval status");
+        Require(!compose.IsVisible && live.Text != "正在处理…" && taskContext.Text!.Contains("待审批"), "Approval status");
         var oldAllow = review.GetLogicalDescendants().OfType<Button>().Last();
         prefs.Chinese = false;
         remoteOnly = false;
