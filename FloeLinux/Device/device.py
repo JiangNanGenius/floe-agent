@@ -10,6 +10,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import client
 from agent import sandbox_binary
+from continuation import cancel_private, owner, project_changes, resume
 from files import export_revision
 from host import ERRORS, daemon, query
 from link import native, string
@@ -41,14 +42,22 @@ def parse():
     sub = p.add_subparsers(dest="action", required=True)
     for name in ("init", "ticket", "members", "status", "diagnose", "list", "tasks"):
         sub.add_parser(name)
-    for name in ("inspect", "cancel-local"):
+    for name in ("inspect", "cancel-local", "resume-local"):
         cmd = sub.add_parser(name, allow_abbrev=False)
         cmd.add_argument("--task", required=True, type=uid)
         cmd.add_argument("--run", required=True, type=uid)
         if name == "inspect":
             cmd.add_argument("--after")
+        elif name == "resume-local":
+            cmd.add_argument("--confirm", metavar="REVIEW_SHA256")
+            cmd.add_argument("--id", type=uid)
         else:
             cmd.add_argument("--id", required=True, type=uid)
+    changes = sub.add_parser("changes", allow_abbrev=False)
+    changes.add_argument("--peer", required=True, type=member)
+    changes.add_argument("--project", required=True, type=uid)
+    changes.add_argument("--grant", required=True, type=uid)
+    changes.add_argument("--offset", type=int, default=0)
     restore = sub.add_parser("export-revision", allow_abbrev=False)
     restore.add_argument("--approval", required=True, type=uid)
     serve = sub.add_parser("serve")
@@ -96,12 +105,23 @@ def main():
         return client.run(store, a)
     if op == "export-revision":
         return export_revision(store.root, a.approval)
-    if op in ("inspect", "cancel-local"):
+    if op == "changes":
+        with store.tx() as db:
+            return project_changes(store, db, a)
+    if op in ("inspect", "cancel-local", "resume-local"):
+        instruction = None
+        if op == "resume-local" and a.confirm is not None:
+            check(a.id and len(a.confirm) == 64)
+            instruction = text(sys.stdin.buffer.read(16385).decode(), 16384)
         with store.tx() as db:
             row = db.execute("SELECT peer FROM tasks WHERE id=? AND run=?", (a.task, a.run)).fetchone()
             check(row, "notShared")
-            t = load(db, a.task, row["peer"])
-            store.access(db, t["peer"], t["project"], t["grant"])
+            t = load(db, a.task, row["peer"], local=True)
+            grant = store.access(db, owner(t), t["project"], t["grant"])
+            if op == "resume-local":
+                return resume(store, db, t, grant, a, instruction)
+            if op == "cancel-local" and t.get("localOnly"):
+                return cancel_private(db, t, a.id)
             if op == "inspect":
                 cursor = "c" + str(t["version"])
                 if a.after == cursor:
@@ -116,6 +136,8 @@ def main():
                     output=t["output"],
                     edits=t.get("edits", []),
                     activities=t["activities"],
+                    localOnly=bool(t.get("localOnly")),
+                    source=t.get("source"),
                 )
         # Use the same durable receipt and cancellation path as the remote operator.
         cmd = dict(version=1, operation="stop", operationID=a.id, conversationID=a.task, runID=a.run)

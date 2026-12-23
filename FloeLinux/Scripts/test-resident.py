@@ -28,7 +28,7 @@ class Model(BaseHTTPRequestHandler):
         request = decode(self.rfile.read(int(self.headers["Content-Length"])))
         messages = request["messages"]
         prompt = next(m["content"] for m in messages if m["role"] == "user")
-        finished = any(m["role"] == "tool" for m in messages)
+        results = [m["content"] for m in messages if m["role"] == "tool"]
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
         self.end_headers()
@@ -44,16 +44,21 @@ class Model(BaseHTTPRequestHandler):
             self.wfile.write(b"data: " + encode(chunk) + b"\n\n")
 
         send(dict(role="assistant", content=""))
-        if prompt.startswith("edit") and not finished:
-            action = dict(
-                name="files.edit", arguments=json.dumps(dict(path="draft.txt", content=prompt.split()[1]))
-            )
-            send(dict(tool_calls=[dict(index=0, id="edit", type="function", function=action)]))
+        response = self.response(prompt, results, request.get("tools", []))
+        if isinstance(response, tuple):
+            name, args = response
+            action = dict(name=name, arguments=json.dumps(args))
+            send(dict(tool_calls=[dict(index=0, id=f"call{len(results)}", type="function", function=action)]))
             send({}, "tool_calls")
         else:
-            send(dict(content="Done"))
+            send(dict(content=response))
             send({}, "stop")
         self.wfile.write(b"data: [DONE]\n\n")
+
+    def response(self, prompt, results, tools):
+        if prompt.startswith("edit") and not results:
+            return "files.edit", dict(path="draft.txt", content=prompt.split()[1])
+        return "Done"
 
 
 def run():

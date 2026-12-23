@@ -105,6 +105,38 @@ device cancel-local --task "$TASK" --run "$RUN" --id "$NEXT"
 
 首次检查省略 `--after`，以后使用上次检查的 nextCursor。inspect 返回阶段、原因、工具记录和输出。仅当 resultAvailable 为 true 时有完整结果，失败或中断时输出可能只有一部分。取消沿用同一操作 ID 查询原回执，等待终态再确认已停止。服务重启后，未派发的队列可继续，已派发的任务标成 interrupted，使用原任务、运行 ID 和游标检查进度及本机文件。不会自动重放可能已经发生的操作。当前不包含桌面工作台、完整技能与历史同步。
 
+### 在执行机核对项目变更
+
+用 `device list` 查当前授权的 peer、project 和 grantID。以下 PEER 指获授权的对端。命令只读，每页最多十项任务，若 hasMore 为 true，下一页的 offset 增加 10。
+
+```bash
+device changes --peer "$PEER" --project "$PROJECT" --grant "$GRANT" --offset 0
+```
+
+逐项查看 changes 和 unknownEffects。只有当前文件的身份、时间、权限和摘要均与写入记录一致，而且原文备份与该路径、项目、运行和前后摘要相符，才会显示 `matches=true`。这是检查当时的状态。新建文件没有原文备份。旧记录即使摘要相同也可能缺少文件身份（noRecordedIdentity）。若文件已变、更换、缺失、含链接、备份校验失败或记录不完整，请保留现场，核实后再手动合并。命令不会删除新文件、写回原文或覆盖后续修改。此处只统计该授权下已记录的工具操作，不扫描整个项目的其他变更。
+
+### 中断后由执行机用户确认续办
+
+```bash
+original=(--task "$TASK" --run "$RUN")
+device resume-local "${original[@]}"
+```
+
+原运行仍在排队、执行、等待或停止时只显示当前进度。仅限未请求停止的 interrupted 任务续办。请先查看 review 中的原请求、部分输出、已完成步骤、文件状态、未处理输入数、未知副作用及模型地址。legacyIncompleteHistory 表示历史记录可能不全。不要根据部分结果推断操作成功。若决定继续，手动取本次 reviewDigest 作为 REVIEW，使用新的操作 UUID，输入这次要完成的具体指令。
+
+```bash
+op=$(cat /proc/sys/kernel/random/uuid)
+printf '%s' '读取当前文件，说明哪些步骤已经完成、还缺什么' |
+  device resume-local "${original[@]}" --confirm "$REVIEW" --id "$op"
+device inspect --task "$NEW_TASK" --run "$NEW_RUN"
+```
+
+确认有效期为 240 秒。重新预览使上一份确认失效。确认和实际派发时会重新校验原授权、模型配置、任务和已记录的变更。回执中的 conversationID、runID 分别填入 NEW_TASK、NEW_RUN。确认回复丢失时，先对原运行再次执行不带确认的命令查回执。同一确认以同一 ID 和相同指令重试只返回原回执。每个中断运行最多续办一次。原任务和游标保留，新任务的 source 指向原运行。可用新任务和运行 ID 执行 `cancel-local`。
+
+续办由本机服务执行，只允许生成答复及在原文件权限内列出、读取项目文件。配置的模型会收到新指令、有限的原请求和部分输出、工具状态与变更摘要，以及它读取的内容。旧审批、排队输入、写入和 Shell 均不重放。新指令、进度、回执和结果不向配对设备开放。原授权失效后，本机也不能通过这些任务命令再读取相关内容。iOS 441 和 Android b05 支持查看原运行进度，无法发起这项本机续办。
+
 ## 开发验证
+
+`python3 -IB Scripts/test-continuation.py "$BUNDLE"` 使用两个真实进程和合成模型，覆盖中断、并发确认、版本检查、禁止写入和新旧任务隔离。
 
 `python3 -IB Scripts/test-device.py -v` 跑公共向量与权限测试。指定 FLOE_TEST_ENGINE 为共享核心绝对路径可运行模型工具循环，指定 FLOE_TEST_SHELL=1 可测试隔离 Shell。用 `python3 -IB Scripts/test-flow.py "$BUNDLE"` 验证两个进程和合成提供方，在 Linux 上用 `python3 -IB Scripts/test-resident.py "$BUNDLE"` 验证并发审批、修改和恢复、慢连接、撤权、强杀及原机重启。用 `python3 -IB Scripts/test-link.py "$BUNDLE" --rounds 20` 验证四进程回环断线切换。主机和对端均绑定回环。公网链路和移动设备需另行验证。

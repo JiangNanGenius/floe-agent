@@ -170,6 +170,121 @@ class DeviceTests(unittest.TestCase):
             write()
         self.assertEqual(path.read_text(), "草稿")
 
+    def test_recovery_history_and_stale_reviews(self):
+        from types import SimpleNamespace
+
+        from continuation import resume
+        from store import digest
+
+        grant = self.editable()
+        call = uid()
+        t = dict(
+            id=uid(),
+            run=uid(),
+            phase="interrupted",
+            peer=A,
+            project=self.project,
+            grant=grant["grantID"],
+            prompt="old task",
+            output="partial",
+            activities=[],
+            queue=[],
+            version=0,
+            inFlight=dict(tool="files.create", approval=uid(), path="unknown.txt"),
+        )
+        path = self.work / "draft.txt"
+        path.write_text("before")
+        after, _ = apply_edit(
+            grant, path.name, "after", prepare_edit(grant, path.name, "after"), self.s.root, call, t["run"]
+        )
+        t["edits"] = [dict(approval=call, path=path.name, before=digest(b"before"), after=after)]
+        with self.s.tx() as db:
+            save(db, t)
+
+            def review():
+                return resume(self.s, db, t, grant, SimpleNamespace(id=None, confirm=None), None)
+
+            preview = review()
+            report = preview["review"]
+            self.assertEqual(report["unknownEffects"], [t["inFlight"], dict(reason="legacyIncompleteHistory")])
+            change = report["changes"][0]
+            self.assertEqual(change["version"], "noRecordedIdentity")
+            self.assertEqual(change["backup"], "verified")
+            self.assertFalse(change["matches"])
+            args = SimpleNamespace(id=uid(), confirm=preview["reviewDigest"])
+            with patch("continuation.now", return_value=10**10), self.assertRaisesRegex(Reject, "conflict"):
+                resume(self.s, db, t, grant, args, "check")
+            args.confirm = review()["reviewDigest"]
+            backup = self.s.root / (call + ".revision.json")
+            backup.write_bytes(b"{}")
+            with self.assertRaisesRegex(Reject, "conflict"):
+                resume(self.s, db, t, grant, args, "check")
+            self.assertEqual(review()["review"]["changes"][0]["backup"], "unverified")
+            self.assertEqual(path.read_text(), "after")
+            self.assertEqual(backup.read_bytes(), b"{}")
+            self.assertEqual(db.execute("SELECT count(*) FROM tasks").fetchone()[0], 1)
+
+    def test_private_stop_and_dispatch_recheck(self):
+        from threading import Event
+        from types import SimpleNamespace
+
+        from agent import Worker
+        from continuation import cancel_private, resume
+
+        worker = Worker(self.s, None, Event())
+        grant = self.editable()
+        path = self.work / "new.txt"
+
+        def enqueue(db):
+            t = dict(
+                id=uid(),
+                run=uid(),
+                phase="interrupted",
+                peer=A,
+                project=self.project,
+                grant=grant["grantID"],
+                prompt="goal",
+                created=[dict(path=path.name, after="unknown", approval=uid())],
+                output="",
+                activities=[],
+                queue=[],
+                version=0,
+            )
+            save(db, t)
+            args = SimpleNamespace(id=None, confirm=None)
+            args.confirm = resume(self.s, db, t, grant, args, None)["reviewDigest"]
+            args.id = uid()
+            rec = resume(self.s, db, t, grant, args, "check")["receipt"]
+            with self.assertRaisesRegex(Reject, "notShared"):
+                load(db, rec["conversationID"], "local")
+            return load(db, rec["conversationID"], "local", local=True)
+
+        with self.s.tx() as db:
+            first = enqueue(db)
+            op = uid()
+            self.assertEqual(cancel_private(db, first, op)["receipt"]["state"], "pending")
+            worker.cancel_queued(db)
+            self.assertEqual(
+                cancel_private(db, first, op)["receipt"]["response"]["stop"]["terminal"]["outcome"], "cancelled"
+            )
+            self.assertFalse(db.execute("SELECT 1 FROM receipts WHERE id=?", (op,)).fetchone())
+        for change in ("file", "provider", "revocation"):
+            with self.s.tx() as db:
+                task = enqueue(db)
+                if change == "file":
+                    path.write_text("local")
+                elif change == "provider":
+                    self.s.update(db, model="different")
+                else:
+                    self.s.revoke(db, A, self.project)
+            with patch.object(worker, "run") as execute:
+                self.assertTrue(worker.next_task())
+                execute.assert_not_called()
+            with self.s.tx() as db:
+                blocked = load(db, task["id"], "local", local=True)
+                self.assertEqual(blocked["phase"], "blocked")
+                self.assertEqual(blocked["reason"], "reviewOrPermissionChanged")
+
     def test_whole_file_review_without_previous_text(self):
         from agent import edit_review
         from store import digest

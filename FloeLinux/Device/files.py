@@ -56,7 +56,7 @@ def read_file(grant, path, maximum=32 * 1024 * 1024):
 def create_file(grant, path, data):
     # Publish by link, without replacing a path that appeared during approval.
     with parent(grant, path) as (fd, name):
-        publish(fd, name, data)
+        return publish(fd, name, data)
 
 
 def publish(fd, name, data):
@@ -67,13 +67,34 @@ def publish(fd, name, data):
             stream.write(data)
             stream.flush()
             os.fsync(handle)
+            identity = os.fstat(handle)
         os.link(temp, name, src_dir_fd=fd, dst_dir_fd=fd, follow_symlinks=False)
     finally:
         os.unlink(temp, dir_fd=fd)
     os.fsync(fd)
+    return identity
 
 
 EDIT_LIMIT = 32 * 1024  # Both texts must fit on the existing approval card, without clamping.
+
+
+def read_revision(root, token):
+    fd = os.open(token + ".revision.json", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=root)
+    with os.fdopen(fd, "rb") as f:
+        info = os.fstat(fd)
+        check(
+            stat.S_ISREG(info.st_mode)
+            and info.st_uid == os.geteuid()
+            and info.st_nlink == 1
+            and stat.S_IMODE(info.st_mode) == 0o600
+            and info.st_size <= 256 * 1024,
+            "notShared",
+        )
+        revision = decode(f.read(256 * 1024))
+    check(isinstance(revision.get("previousText"), str), "conflict")
+    data = revision["previousText"].encode()
+    check(len(data) <= EDIT_LIMIT and digest(data) == revision["before"], "conflict")
+    return revision, data
 
 
 def export_revision(state, approval):
@@ -81,20 +102,7 @@ def export_revision(state, approval):
     token = uid(approval)
     root = os.open(state, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
-        fd = os.open(token + ".revision.json", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=root)
-        with os.fdopen(fd, "rb") as f:
-            info = os.fstat(fd)
-            check(
-                stat.S_ISREG(info.st_mode)
-                and info.st_uid == os.geteuid()
-                and info.st_nlink == 1
-                and stat.S_IMODE(info.st_mode) == 0o600
-                and info.st_size <= 256 * 1024,
-                "notShared",
-            )
-            revision = decode(f.read(256 * 1024))
-        data = revision["previousText"].encode()
-        check(len(data) <= EDIT_LIMIT and digest(data) == revision["before"], "conflict")
+        revision, data = read_revision(root, token)
         name = token + ".original.txt"
         try:
             publish(root, name, data)
@@ -211,6 +219,7 @@ def apply_edit(grant, path, content, version, state, approval, run):
                     os.fchown(new, -1, version.group)
                 os.fchmod(new, version.mode)
                 os.fsync(new)
+                identity = os.fstat(new)
             with parent(grant, path) as (current, _):
                 check(os.path.samestat(os.fstat(current), os.fstat(folder)), "conflict")
             check(Revision.read(grant, handle) == version, "conflict")
@@ -246,4 +255,4 @@ def apply_edit(grant, path, content, version, state, approval, run):
             with contextlib.suppress(OSError):
                 os.rmdir(stage, dir_fd=folder)
             os.fsync(folder)
-    return digest(data)
+    return digest(data), identity

@@ -31,10 +31,12 @@ def fingerprint_request(req):
     return digest(encode(msg))
 
 
-def load(db, cid, peer, grant=None):
+def load(db, cid, peer, grant=None, *, local=False):
     row = db.execute("SELECT * FROM tasks WHERE id=? AND peer=?", (cid, peer)).fetchone()
     check(row and (grant is None or row["grantID"] == grant), "notShared")
-    return decode(row["body"])
+    task = decode(row["body"])
+    check(local or not task.get("localOnly"), "notShared")
+    return task
 
 
 def save(db, t):
@@ -93,7 +95,10 @@ def finish(db, t, phase):
         receipt = dict(
             operationID=opid, state="accepted", conversationID=t["id"], runID=t["run"], response=response
         )
-        db.execute("UPDATE receipts SET body=? WHERE peer=? AND id=?", (encode(receipt), t["peer"], opid))
+        if t.get("localOnly"):
+            db.execute("UPDATE local_ops SET receipt=? WHERE id=?", (encode(receipt), opid))
+        else:
+            db.execute("UPDATE receipts SET body=? WHERE peer=? AND id=?", (encode(receipt), t["peer"], opid))
 
 
 def control(db, t, cmd, opid):
@@ -263,6 +268,7 @@ class Tasks:
                             version=0,
                             started=now(),
                             prompt=prompt,
+                            effectLog=1,
                             output="",
                             activities=[],
                             queue=[],
@@ -323,6 +329,8 @@ class Tasks:
             (peer,),
         ):
             t = decode(row[0])
+            if t.get("localOnly"):
+                continue
             try:
                 self.store.access(db, peer, t["project"], t["grant"])
             except Reject:
