@@ -54,6 +54,10 @@ internal sealed partial class Workbench
                 await Dispatcher.UIThread.InvokeAsync(() => { }, DispatcherPriority.Background);
             }
             Screenshot("welcome");
+            var sampleId = new string('a', 64);
+            if (ShortDeviceId("abc") != "abc" || ShortDeviceId("") != "" || RosterKey("abc") != null ||
+                ShortDeviceId(sampleId) != "aaaaaaaaaaaaaaaa…aaaaaa" || RosterKey(sampleId) != sampleId)
+                throw new InvalidOperationException("Device ID display");
             var showDevices = SettingsDialog();
             await Dispatcher.UIThread.InvokeAsync(() => { }, DispatcherPriority.Background);
             var devices = OwnedWindows.Single();

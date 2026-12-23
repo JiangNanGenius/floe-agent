@@ -18,6 +18,14 @@ internal sealed class Preferences
     public string Extensions { get; set; } = "{\"skills\":[],\"mcp\":[]}";
     public bool Notifications { get; set; } = true;
     public bool Tray { get; set; } = true;
+    private string defaultMode = "agent";
+    public string DefaultMode
+    {
+        get => defaultMode;
+        set => defaultMode = value is "plan" or "chat" ? value : "agent";
+    }
+    public bool AutoCheckUpdates { get; set; } = true;
+    internal Preferences CopyForSettings() => (Preferences)MemberwiseClone();
     public bool QueueByDefault { get; set; } = true;
     public bool Bridge { get; set; }
     public bool Executor { get; set; }

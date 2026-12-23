@@ -111,7 +111,7 @@ internal sealed partial class Workbench : Window
         Title = "Floe Agent"; Width = 1180; Height = 800; MinWidth = 740; MinHeight = 600;
         Icon = new WindowIcon(AssetLoader.Open(new Uri("avares://FloeAgent/Floe.ico")));
         (selected, project) = db.RestoreSelection();
-        mode = selected?.Mode ?? "agent";
+        mode = selected?.Mode ?? prefs.DefaultMode;
         InitializeDrafts();
         LayoutApp();
         app.Changed += Refresh;
@@ -327,14 +327,14 @@ internal sealed partial class Workbench : Window
             if (attachments.Count == 0) homeFiles.Remove(project);
             else homeFiles[project] = attachments.ToArray();
         }
-        if (!string.IsNullOrEmpty(input.Text) || attachments.Count > 0 || mode != (selected?.Mode ?? "agent"))
+        if (!string.IsNullOrEmpty(input.Text) || attachments.Count > 0 || mode != (selected?.Mode ?? prefs.DefaultMode))
             drafts[DraftTextKey] = (input.Text ?? "", selected == null ? [] : attachments.ToArray(), mode);
         else drafts.Remove(DraftTextKey);
         selected = next; project = next?.Root ?? root;
         RememberWorkspace(project);
         try { db.RememberSelection(selected, project); }
         catch (Microsoft.Data.Sqlite.SqliteException) { Notice(T("无法保存侧栏位置。", "Could not save sidebar selection."), true); }
-        mode = next?.Mode ?? "agent";
+        mode = next?.Mode ?? prefs.DefaultMode;
         RestoreEditor();
         console.Text = ""; LayoutApp(); FocusComposer();
     }

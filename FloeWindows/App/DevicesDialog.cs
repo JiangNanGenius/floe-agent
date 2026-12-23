@@ -6,6 +6,15 @@ namespace Floe.Windows;
 
 internal sealed partial class Workbench
 {
+    // A restored peer record may predate the current public key format.
+    private static string ShortDeviceId(string id) => id.Length <= 22 ? id : id[..16] + "…" + id[^6..];
+
+    private static string? RosterKey(string id)
+    {
+        try { return LinkService.NetworkId(id); }
+        catch (DeviceFailure) { return null; }
+    }
+
     private Control DevicesPage(Window w)
     {
         var form = new StackPanel { Spacing = 11 };
@@ -22,8 +31,8 @@ internal sealed partial class Workbench
         var other = new TextBox { Watermark = T("粘贴对方的配对信息", "Paste pairing info"), TextWrapping = TextWrapping.Wrap, MaxHeight = 85 };
         var devices = new StackPanel { Spacing = 9 };
         var roster = new StackPanel { Spacing = 6 };
-        var primary = new ComboBox { Width = 226 };
-        var backup = new ComboBox { Width = 226 };
+        var primary = new ComboBox { Width = 198 };
+        var backup = new ComboBox { Width = 198 };
         var ids = new List<string?>();
 
         void List()
@@ -31,8 +40,7 @@ internal sealed partial class Workbench
             var service = app.Link;
             devices.Children.Clear(); roster.Children.Clear();
             ids = [null, .. service?.Peers.Select(p => p.Id) ?? []];
-            string Short(string id) => id[..Math.Min(16, id.Length)] + "…" + id[^6..];
-            primary.ItemsSource = backup.ItemsSource = ids.Select(i => i == null ? T("无", "None") : Short(i)).ToArray();
+            primary.ItemsSource = backup.ItemsSource = ids.Select(i => i == null ? T("无", "None") : ShortDeviceId(i)).ToArray();
             primary.SelectedIndex = Math.Max(0, ids.IndexOf(prefs.Primary));
             backup.SelectedIndex = Math.Max(0, ids.IndexOf(prefs.Backup));
             empty.IsVisible = service == null || service.Peers.Count == 0;
@@ -40,8 +48,9 @@ internal sealed partial class Workbench
                 T("还没有配对设备。", "No paired devices yet.");
             if (service == null) return;
             roster.Children.Add(Plain(service.ActiveCenter is { } active ?
-                T("当前中心  ", "Current directory  ") + Short(active) : T("未连接中心，可直接配对。", "No directory connected. Direct pairing is available.")));
-            foreach (var member in service.Members.Where(m => !service.Peers.Any(p => LinkService.NetworkId(p.Id) == m.EndpointId)))
+                T("当前中心  ", "Current directory  ") + ShortDeviceId(active) : T("未连接中心，可直接配对。", "No directory connected. Direct pairing is available.")));
+            var paired = service.Peers.Select(p => RosterKey(p.Id)).OfType<string>().ToHashSet();
+            foreach (var member in service.Members.Where(m => !paired.Contains(m.EndpointId)))
             {
                 roster.Children.Add(Plain(member.Name + " · " + member.EndpointId));
                 roster.Children.Add(ButtonOf(T("核对成员并配对", "Verify and pair member"), async () =>
@@ -53,7 +62,7 @@ internal sealed partial class Workbench
             foreach (var peer in service.Peers)
             {
                 var id = peer.Id;
-                devices.Children.Add(Text(T("已配对设备", "Paired device") + " · " + Short(id), 16, true));
+                devices.Children.Add(Text(T("已配对设备", "Paired device") + " · " + ShortDeviceId(id), 16, true));
                 devices.Children.Add(Plain(id));
                 Control Permit(string zh, string en, HashSet<string> entries)
                 {

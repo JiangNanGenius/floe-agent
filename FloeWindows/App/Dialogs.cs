@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: MPL-2.0
-using Microsoft.Win32;
 using System.Text.Json.Nodes;
 using Avalonia.Input;
 using Avalonia.Automation;
@@ -51,18 +50,8 @@ internal sealed partial class Workbench
             throw new InvalidDataException("Use HTTPS or localhost.");
         return uri;
     }
-    static bool Startup(bool? set = null)
-    {
-        if (!OperatingSystem.IsWindows()) return false;
-        using var k = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run", set != null);
-        if (set == true)
-        {
-            var current = Path.Combine(Floe.Windows.Updates.UpdateOptions.Default.InstallRoot, "current", "FloeAgent.exe");
-            k!.SetValue("FloeAgent", "\"" + current + "\" --tray");
-        }
-        if (set == false) k!.DeleteValue("FloeAgent", false);
-        return k?.GetValue("FloeAgent") != null;
-    }
+    private readonly ILoginEntry? loginEntry =
+        OperatingSystem.IsWindows() && !Program.Smoke ? new WindowsLoginEntry() : null;
     Task ModelSettings() => SettingsPage(true);
     Task SettingsDialog() => SettingsPage(false);
     async Task SettingsPage(bool openModels)
@@ -193,20 +182,32 @@ internal sealed partial class Workbench
         var duringRun = new ComboBox { ItemsSource = new[] { T("排队", "Queue"), T("立即追加", "Steer now") },
             SelectedIndex = prefs.QueueByDefault ? 0 : 1 };
         var notify = Switch(prefs.Notifications);
-        var startup = Switch(Startup());
-        startup.IsEnabled = OperatingSystem.IsWindows() && !Program.Smoke;
+        var defaultMode = new ComboBox {
+            ItemsSource = new[] { T("智能体", "Agent"), T("计划", "Plan"), T("聊天", "Chat") },
+            SelectedIndex = prefs.DefaultMode switch { "plan" => 1, "chat" => 2, _ => 0 }
+        };
+        var automatic = Switch(prefs.AutoCheckUpdates);
+        LoginCommand? original = null;
+        var startup = Switch(false);
+        startup.IsEnabled = loginEntry != null;
+        try { original = loginEntry?.Read(); startup.IsChecked = original != null; }
+        catch { startup.IsEnabled = false; }
+        var loginWarning = Text(T("无法读取登录启动项。", "Cannot read the sign-in setting."), 13);
+        loginWarning.IsVisible = loginEntry != null && !startup.IsEnabled;
         var searchService = new TextBox { Text = prefs.SearchEndpoint,
             Watermark = T("可选，HTTPS 搜索接口，返回 JSON", "Optional HTTPS search URL returning JSON") };
         var extensions = new TextBox { Text = prefs.Extensions, AcceptsReturn = true, MinHeight = 85, MaxHeight = 165, TextWrapping = TextWrapping.Wrap };
         var general = new StackPanel { Spacing = 13, Children = {
             Group(Field(T("外观", "Appearance"), theme), Field(T("语言", "Language"), language),
+                Field(T("新会话默认模式", "New chat mode"), defaultMode),
                 Field(T("运行中发送", "During a task"), duringRun),
                 Field(T("关闭窗口时保留托盘", "Close to tray"), tray),
                 Field(T("任务通知", "Task notifications"), notify),
                 Field(T("登录时启动", "Start at sign-in"), startup)),
-            WebSettings(),
+            loginWarning, WebSettings(),
             Caption(T("更新", "Updates")),
-            Group(Field("Floe Agent   1.0.0 Preview 1", ButtonOf(T("检查更新", "Check for updates"),
+            Group(Field(T("自动检查更新", "Automatically check for updates"), automatic),
+                Field("Floe Agent   1.0.0 Preview 1", ButtonOf(T("检查更新", "Check for updates"),
                 async () => { w.Close(); await CheckUpdates(true); })))
         }};
         var web = Group(new StackPanel { Spacing = 10, Children = {
@@ -286,11 +287,14 @@ internal sealed partial class Workbench
             ShowPage(1);
             info.Text = message;
         }
+        bool openArchive = false;
+        var storage = new Border();
         var devices = new Border();
         var pages = new (string Icon, string Name, Control Body)[] {
             ("settings", T("通用", "General"), general), ("model", T("模型供应商", "Model providers"), modelsPage),
             ("search", T("网页搜索", "Web search"), web), ("list", T("技能与 MCP", "Skills and MCP"), skills),
-            ("devices", T("设备", "Devices"), devices)
+            ("devices", T("设备", "Devices"), devices),
+            ("folder", T("数据与存储", "Data and storage"), storage)
         };
         var nav = new StackPanel { Spacing = 4, Margin = new(10, 19) };
         var layout = GridOf("184,*", "*,Auto");
@@ -303,9 +307,9 @@ internal sealed partial class Workbench
         Place(footer, info);
         // Model edits commit separately. Do not require a second save to leave the list.
         var initialSettings = OtherSettings();
-        (int, int, int, bool?, bool?, bool?, string?, string?) OtherSettings() =>
+        (int, int, int, bool?, bool?, bool?, string?, string?, int, bool?) OtherSettings() =>
             (theme.SelectedIndex, language.SelectedIndex, duringRun.SelectedIndex, tray.IsChecked, notify.IsChecked, startup.IsChecked,
-                searchService.Text, extensions.Text);
+                searchService.Text, extensions.Text, defaultMode.SelectedIndex, automatic.IsChecked);
         bool DoneWithModels() => currentPage == 1 && !editor.IsVisible && OtherSettings() == initialSettings;
         void ShowPage(int index)
         {
@@ -315,6 +319,18 @@ internal sealed partial class Workbench
             save.Content = DoneWithModels() ? T("完成", "Done") : T("保存", "Save");
             footer.IsVisible = pages[index].Body != devices;
             if (!footer.IsVisible) devices.Child ??= DevicesPage(w);
+            if (pages[index].Body == storage)
+                storage.Child ??= StoragePanel(w, () =>
+                {
+                    if (TemporaryChatActive || closing || Exiting) return;
+                    if (OtherSettings() != initialSettings || editor.IsVisible && Edited())
+                    {
+                        info.Text = T("请先保存设置更改。", "Save settings changes first.");
+                        return;
+                    }
+                    openArchive = true;
+                    w.Close();
+                });
             form.Children.Clear();
             heading.Text = cancel.IsVisible ? (existing == null ? T("添加模型", "Add model") : T("编辑模型", "Edit model")) : pages[index].Name;
             form.Children.Add(pages[index].Body);
@@ -407,16 +423,24 @@ internal sealed partial class Workbench
             }
             try
             {
-                if (startup.IsEnabled && startup.IsChecked != Startup()) Startup(startup.IsChecked);
-                prefs.QueueByDefault = duringRun.SelectedIndex == 0;
-                prefs.Tray = tray.IsChecked == true; prefs.Notifications = notify.IsChecked == true;
-                prefs.Chinese = language.SelectedIndex == 0;
-                prefs.Theme = theme.SelectedIndex switch { 1 => "Light", 2 => "Dark", _ => "System" };
-                prefs.SearchEndpoint = searchUrl;
-                prefs.Extensions = config;
-                db.Save(prefs);
+                var previousMode = prefs.DefaultMode;
+                var change = new GeneralChange(
+                    defaultMode.SelectedIndex switch { 1 => "plan", 2 => "chat", _ => "agent" },
+                    automatic.IsChecked == true, duringRun.SelectedIndex == 0, tray.IsChecked == true,
+                    notify.IsChecked == true, language.SelectedIndex == 0,
+                    theme.SelectedIndex switch { 1 => "Light", 2 => "Dark", _ => "System" }, searchUrl, config);
+                change.Commit(prefs, db.Save, startup.IsEnabled ? loginEntry : null, original, startup.IsChecked == true);
+                if (mode == previousMode && selected == null && !TemporaryChatActive && !DraftUnavailable &&
+                    string.IsNullOrEmpty(input.Text) && attachments.Count == 0)
+                    mode = prefs.DefaultMode;
                 refreshLayout = true;
                 w.Close();
+            }
+            catch (LoginChanged)
+            {
+                startup.IsEnabled = false;
+                loginWarning.IsVisible = true;
+                loginWarning.Text = info.Text = T("登录启动项已变更，请重新打开设置核对。", "Reopen settings to check the sign-in entry.");
             }
             catch { info.Text = T("设置未保存，请检查系统权限和可用空间。", "Settings not saved. Check permissions and free space."); }
         }, true);
@@ -424,7 +448,7 @@ internal sealed partial class Workbench
         w.KeyDown += (_, args) =>
         {
             if (args.Key != Key.Escape || args.Handled || protocol.IsDropDownOpen ||
-                theme.IsDropDownOpen || language.IsDropDownOpen || duringRun.IsDropDownOpen) return;
+                theme.IsDropDownOpen || language.IsDropDownOpen || duringRun.IsDropDownOpen || defaultMode.IsDropDownOpen) return;
             args.Handled = true;
             if (editor.IsVisible && currentPage == 1) ShowModels();
             else w.Close();
@@ -437,6 +461,15 @@ internal sealed partial class Workbench
         await w.ShowDialog(this);
         if (devices.Child != null) RefreshDevicesInHistory();
         if (refreshLayout) { Program.ApplyTheme(prefs); LayoutApp(); }
+        if (openArchive && !TemporaryChatActive && !closing && !Exiting)
+        {
+            BeginPage();
+            ResetHistory();
+            centerQuery.Text = "";
+            centerPage = CenterPage.Archived;
+            LoadThreads();
+            return;
+        }
         Dispatcher.UIThread.Post(() =>
         {
             if (!IsVisible || OwnedWindows.Any() || DraftKey != draftKey) return;
@@ -471,13 +504,14 @@ internal sealed partial class Workbench
     async Task CheckUpdates(bool manual)
     {
         if (checking || updating || closing || !OperatingSystem.IsWindows() || Program.Smoke) return;
-        if (!manual && (Store.Now - prefs.LastCheck < 86400000 || app.Active != null || !IsVisible)) return;
+        if (!GeneralChange.ShouldCheck(prefs, manual, Store.Now, app.Active != null, IsVisible)) return;
         checking = true;
         try
         {
             using var limit = new CancellationTokenSource(TimeSpan.FromMinutes(12));
             string? version = await app.Updates.CheckAsync(limit.Token);
             if (Exiting) return;
+            if (!manual && !prefs.AutoCheckUpdates) return;
             prefs.LastCheck = Store.Now; db.Save(prefs);
             if (version == null) { if (manual) Notice(T("已是最新版本。", "Up to date.")); return; }
             if (app.Active != null) { Notice(T("任务结束后可以更新。", "Update after the current task finishes.")); return; }
