@@ -45,6 +45,8 @@ Check that the plan creates one new file and leaves the budget unconfirmed. Ask 
 
 Local confirmation applies to that revision. Unsent additions in the composer stay in the draft. Review file paths and commands if a separate approval appears. Once execution finishes, open `handoff.md` and check that `brief.txt` still contains the original two lines.
 
+**Return to a running task.** From another regular conversation, Task center, Space or Creative, select the task status in the top bar. If several tasks are running in the background on Linux, select the number and choose by project and title. Your regular conversation keeps its draft and attachments. Returning to a task leaves any question or approval request open for you to handle.
+
 ## 4. Find the sentence again
 
 In a long conversation, choose **Load Earlier Messages** at the top. Use **Latest message** to return to the current reply. Browsing earlier pages does not resend those messages to the model.
