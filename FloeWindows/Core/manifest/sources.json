@@ -9,7 +9,9 @@
      "src": "FloeAgent/Sources/FloeCore/ASRConfiguration.swift",
      "dest": "Sources/FloeCore/ASRConfiguration.swift",
      "sha256": "e49ddc0e35eb68375f53d7c85b8922515a3f18cf36e514f1a1daf4ff8bc41b19",
-     "patches": []
+     "patches": [
+      "windows-network-import"
+     ]
     },
     {
      "src": "FloeAgent/Sources/FloeCore/AgentPromptOverlay.swift",
@@ -99,7 +101,9 @@
      "src": "FloeAgent/Sources/FloeCore/DesignCanvasMetadata.swift",
      "dest": "Sources/FloeCore/DesignCanvasMetadata.swift",
      "sha256": "0db6e380f8766ace81a5b147354bbe503bba781baea5e97c53299df787631da2",
-     "patches": []
+     "patches": [
+      "windows-cf-import"
+     ]
     },
     {
      "src": "FloeAgent/Sources/FloeCore/DesignCanvasService.swift",
@@ -329,7 +333,9 @@
      "src": "FloeAgent/Sources/FloeCore/WidgetTaskSnapshot.swift",
      "dest": "Sources/FloeCore/WidgetTaskSnapshot.swift",
      "sha256": "2b14d9d4d487d3fb3e2e14af4dda9e9223441f6c9b5509b7d6d86fb4c6ba03c4",
-     "patches": []
+     "patches": [
+      "windows-no-app-group"
+     ]
     }
    ]
   },
@@ -1394,7 +1400,9 @@
      "src": "FloeAgent/Sources/FloeProviders/Speech/AlibabaSpeechAdapter.swift",
      "dest": "Sources/FloeProviders/Speech/AlibabaSpeechAdapter.swift",
      "sha256": "db31fe70274a9bb504091f52a050657bdc187852414549fb0cf65e4659b16a8e",
-     "patches": []
+     "patches": [
+      "windows-network-import"
+     ]
     },
     {
      "src": "FloeAgent/Sources/FloeProviders/Speech/AppleSpeechSource.swift",
@@ -1412,7 +1420,9 @@
      "src": "FloeAgent/Sources/FloeProviders/Speech/OpenAITranscriptionAdapter.swift",
      "dest": "Sources/FloeProviders/Speech/OpenAITranscriptionAdapter.swift",
      "sha256": "4e9cc4b1b2cf0d646bbf255a737c9ab96607696870e7503eadd8caace5e61feb",
-     "patches": []
+     "patches": [
+      "windows-network-import"
+     ]
     },
     {
      "src": "FloeAgent/Sources/FloeProviders/Speech/SpeechAdapters.swift",
@@ -1430,7 +1440,9 @@
      "src": "FloeAgent/Sources/FloeProviders/Speech/SpeechTransport.swift",
      "dest": "Sources/FloeProviders/Speech/SpeechTransport.swift",
      "sha256": "190f0f3cf8715245c52d2c2f16f2edea6c87ab513269ac664d43666a28ddee7a",
-     "patches": []
+     "patches": [
+      "windows-cf-import"
+     ]
     },
     {
      "src": "FloeAgent/Sources/FloeProviders/Speech/VolcengineASRFrame.swift",

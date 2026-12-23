@@ -59,7 +59,11 @@ internal sealed partial class Workbench
     {
         if (!OperatingSystem.IsWindows()) return false;
         using var k = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run", set != null);
-        if (set == true) k!.SetValue("FloeAgent", "\"" + Environment.ProcessPath + "\" --tray");
+        if (set == true)
+        {
+            var current = Path.Combine(Floe.Windows.Updates.UpdateOptions.Default.InstallRoot, "current", "FloeAgent.exe");
+            k!.SetValue("FloeAgent", "\"" + current + "\" --tray");
+        }
         if (set == false) k!.DeleteValue("FloeAgent", false);
         return k?.GetValue("FloeAgent") != null;
     }
@@ -201,7 +205,7 @@ internal sealed partial class Workbench
             if (app.Link is not { } service) return;
             foreach (var peer in service.Peers)
             {
-                devices.Children.Add(Text(peer.Name, 15, true));
+                devices.Children.Add(Text(string.IsNullOrWhiteSpace(peer.Name) ? T("已配对设备", "Paired device") : peer.Name, 15, true));
                 devices.Children.Add(Plain(peer.Id));
                 devices.Children.Add(Row(ButtonOf(peer.Trusted ? T("取消远程控制", "Disable control") : T("允许远程控制", "Allow control"), async () =>
                 {

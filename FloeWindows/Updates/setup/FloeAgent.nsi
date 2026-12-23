@@ -57,6 +57,7 @@ InstallDir "$LOCALAPPDATA\${APP_NAME}"
 VIProductVersion "1.0.0.1"
 VIFileVersion "1.0.0.1"
 VIAddVersionKey "ProductName" "Floe Agent"
+VIAddVersionKey "FileDescription" "Floe Agent for Windows"
 VIAddVersionKey "FileVersion" "${APP_VERSION}"
 VIAddVersionKey "ProductVersion" "${APP_VERSION}+${APP_BUILD}"
 VIAddVersionKey "CompanyName" "Floe"
@@ -64,8 +65,8 @@ VIAddVersionKey "LegalCopyright" "Floe"
 
 Page instfiles
 
-UninstallPage uninstConfirm
-UninstallPage instfiles
+UninstPage uninstConfirm
+UninstPage instfiles
 
 ; Neutralise the built-in /D install-dir override: the root is fixed so the
 ; application and the updater always resolve the same installation.
@@ -224,7 +225,7 @@ Section "Uninstall"
 
   Delete "$SMPROGRAMS\${APP_NAME}.lnk"
   Delete "$DESKTOP\${APP_NAME}.lnk"
-  DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "${APP_NAME}"
+  DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "FloeAgent"
 
   ; Remove the current junction WITHOUT recursing into its target.
   IfFileExists "$INSTDIR\current\*.*" 0 +3

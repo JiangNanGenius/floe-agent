@@ -329,7 +329,10 @@ public sealed partial class ShellTools
         public TimeSpan? HardTimeout { get; init; }
 
         public string ApprovalText =>
-            $"exec.shell host={Host} cwd={DisplayCwd}\n{Command}";
+            $"exec.shell host={Host} cwd={DisplayCwd}\n{WorkingDirectory}\n{Command}" +
+            (Background ? "\n[background]" : "") +
+            (Environment.Count > 0 ? "\n[env] " + System.Text.Json.JsonSerializer.Serialize(Environment) : "") +
+            (Stdin is null ? "" : "\n[stdin] " + System.Text.Json.JsonSerializer.Serialize(Stdin));
 
         internal static string FirstLine(string command)
         {

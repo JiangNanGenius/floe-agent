@@ -1,0 +1,10 @@
+        #if os(Windows)
+        return nil
+        #else
+        guard let container = fileManager.containerURL(
+            forSecurityApplicationGroupIdentifier: appGroupIdentifier
+        ) else {
+            return nil
+        }
+        return WidgetTaskSnapshotStore(containerURL: container)
+        #endif

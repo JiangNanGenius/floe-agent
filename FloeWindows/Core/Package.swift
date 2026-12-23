@@ -137,8 +137,7 @@ let package = Package(
         .target(
             name: "FloeWindowsCore",
             dependencies: [
-                "FloeCore", "FloeModels", "FloeProviders", "FloeTools",
-                "FloePersistence", "FloeSecurity", "FloeAgentRuntime",
+                "FloeCore", "FloeModels", "FloeProviders", "FloePersistence",
             ],
             path: "Sources/FloeWindowsCore",
             swiftSettings: strictSettings
@@ -158,3 +157,9 @@ let package = Package(
     ],
     swiftLanguageModes: [.v6]
 )
+
+#if os(Windows)
+// Native tools and approvals belong to the .NET desktop host. Keep the
+// POSIX tool store and its dependent runtime out of Windows test builds.
+package.targets.removeAll { ["FloeTools", "FloeAgentRuntime"].contains($0.name) }
+#endif

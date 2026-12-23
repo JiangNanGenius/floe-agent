@@ -63,7 +63,9 @@ jobs:
         if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
         run: |
           $dir = "$env:GITHUB_WORKSPACE\FloeWindows\App\bin\Release\net10.0-windows\win-x64"
-          makensis.exe /V2 "/XSetCompress off" "/DOUT_DIR=$env:RUNNER_TEMP" "/DPUBLISH_DIR=$dir" FloeWindows/Updates/setup/FloeAgent.nsi
+          $sample = New-Item -ItemType Directory "$env:RUNNER_TEMP\setup-check"
+          Copy-Item "$dir\FloeAgent.exe" $sample
+          makensis.exe /V2 "/DOUT_DIR=$env:RUNNER_TEMP" "/DPUBLISH_DIR=$sample" FloeWindows/Updates/setup/FloeAgent.nsi
           if ($LASTEXITCODE) { throw 'Setup compiler check failed' }
       - name: Cache Windows native dependencies
         if: ${{ !cancelled() && hashFiles('FloeWindows/Link/native/floe-link-native/Cargo.toml') != '' }}

@@ -68,6 +68,7 @@ internal sealed partial class Workbench
                         throw new InvalidOperationException("Stale remote operation");
                     samples.Add(new JsonObject{["request"]=req,["response"]=response});
                 }
+                await app.CheckLiveActions(t, samples);
                 File.WriteAllText(Path.Combine(output,"control.json"),samples.ToJsonString());
             }
             db.Delete(t.Id);
@@ -80,5 +81,55 @@ internal sealed partial class Workbench
             File.WriteAllText(Path.Combine(Program.DataPath, "failure.log"), e.ToString());
         }
         finally { Exit(); }
+    }
+}
+
+internal sealed partial class Runtime
+{
+    internal async Task CheckLiveActions(Conversation t, JsonArray samples)
+    {
+        if (!Program.Smoke || Active != null || Link != null) throw new InvalidOperationException();
+        var run = Guid.NewGuid().ToString();
+        Active = t with { Run = run, Outcome = "running" };
+        started = Store.Now;
+        Db.Put(Active);
+        cancel = new();
+        async Task<JsonObject> Exchange(string name, JsonObject? fields = null)
+        {
+            var req = fields ?? new();
+            req["version"] = 1;
+            req["operation"] = name;
+            req["conversationID"] = t.Id;
+            req["runID"] = run;
+            req["operationID"] = Guid.NewGuid().ToString();
+            var result = await HandleRemote("paired", req);
+            samples.Add(new JsonObject { ["request"] = req, ["response"] = result });
+            return result;
+        }
+        try
+        {
+            Pending = new("approval", "Confirm", "Test only", false, started);
+            await Exchange("taskDetail");
+            await Exchange("resolveApproval", new() { ["callID"] = "approval", ["decision"] = new JsonObject { ["allow"] = true } });
+            if (!Pending.Answer.Task.IsCompletedSuccessfully || Pending.Answer.Task.Result != "allow") throw new Exception("Approval");
+            var request = Guid.NewGuid().ToString();
+            Pending = new(request, "Question", "Test?", true, started);
+            await Exchange("taskDetail");
+            await Exchange("answerQuestion", new()
+            {
+                ["target"] = new JsonObject { ["conversationID"] = t.Id, ["runID"] = run, ["requestID"] = request,
+                    ["questionID"] = request, ["expectedRevision"] = 1 },
+                ["answer"] = new JsonObject { ["selectedOptionIDs"] = new JsonArray(), ["freeText"] = "ok" }
+            });
+            if (!Pending.Answer.Task.IsCompletedSuccessfully || Pending.Answer.Task.Result != "ok") throw new Exception("Question");
+            Pending = null;
+            await Exchange("stop");
+            if (!Stopping) throw new Exception("Stop");
+        }
+        finally
+        {
+            cancel.Dispose(); cancel = null; Active = null; Pending = null;
+            Db.Put(t);
+        }
     }
 }
