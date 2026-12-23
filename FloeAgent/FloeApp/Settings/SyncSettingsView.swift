@@ -306,7 +306,7 @@ private struct DeviceHistorySyncSection: View {
             if center.enabled {
                 NavigationLink {
                     DeviceHistorySyncSettings(center: center, showsEnableControl: false)
-                        .navigationTitle(Text("settings.sync.device_history.devices"))
+                        .navigationTitle(FloeL10n.l("settings.sync.device_history.devices") + " · Beta")
                 } label: {
                     HStack {
                         Label("settings.sync.device_history.devices", systemImage: "laptopcomputer.and.iphone")
@@ -334,7 +334,7 @@ private struct DeviceHistorySyncSection: View {
                     .foregroundStyle(.secondary)
             }
         } header: {
-            Text("settings.sync.device_history")
+            Text(FloeL10n.l("settings.sync.device_history") + " · Beta")
         } footer: {
             Text("settings.sync.device_history.footer")
         }

@@ -2,6 +2,7 @@
 
 #if canImport(UIKit)
 import SwiftUI
+import FloeCore
 import FloeDeviceSync
 
 struct RemoteTaskCenterButton: View {
@@ -13,7 +14,7 @@ struct RemoteTaskCenterButton: View {
     var body: some View {
         if center.enabled {
             Button { presented = true } label: {
-                Label(remoteLabel("远程任务", "Remote tasks"), systemImage: "desktopcomputer")
+                Label(remoteLabel("远程任务", "Remote tasks") + " · Beta", systemImage: "desktopcomputer")
             }
             .accessibilityIdentifier("taskCenter.remote")
             .sheet(isPresented: $presented) {
@@ -87,7 +88,7 @@ struct RemoteWorkDevices: View {
                     .accessibilityIdentifier("remote.routes")
                     NavigationLink {
                         DeviceHistorySyncSettings(center: center, showsEnableControl: false)
-                            .navigationTitle(Text("settings.sync.device_history.devices"))
+                            .navigationTitle(FloeL10n.l("settings.sync.device_history.devices") + " · Beta")
                     } label: {
                         Label("settings.sync.device_history.devices", systemImage: "laptopcomputer.and.iphone")
                     }
@@ -99,7 +100,7 @@ struct RemoteWorkDevices: View {
                 Text(remoteLabel("跨设备同步已关闭", "Device sync is off"))
             }
         }
-        .navigationTitle(remoteLabel("远程任务", "Remote tasks"))
+        .navigationTitle(remoteLabel("远程任务", "Remote tasks") + " · Beta")
         .navigationBarTitleDisplayMode(.inline)
         .onChange(of: center.peers.map(\.id), initial: true) { _, ids in
             do {

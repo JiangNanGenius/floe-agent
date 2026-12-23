@@ -442,7 +442,7 @@ private struct AssistantActivityView: View {
 
     @ViewBuilder private var following: some View {
         if let sync = workspace.environment.deviceHistorySync?.center, sync.enabled, !sync.peers.isEmpty, !projects.isEmpty {
-            Section(copyForAssistant("交给已配对电脑", "Continue on a paired Mac")) {
+            Section(copyForAssistant("交给已配对电脑", "Continue on a paired Mac") + " · Beta") {
                 ForEach(projects) { record in
                     NavigationLink {
                         PairedDraftProjectsView(project: record, workspace: workspace, sync: sync)

@@ -4,7 +4,7 @@ import FloeToolboxCore
 // MARK: - Unit conversion
 
 public enum EverydayUnitCategory: String, CaseIterable, Codable, Sendable, Identifiable {
-    case length, area, volume, temperature, pressure, mass, speed
+    case length, area, volume, temperature, pressure, mass, speed, time, dataSize
     public var id: String { rawValue }
 }
 
@@ -48,10 +48,28 @@ public enum EverydayUnitConverter {
         case .mass:
             return [unit("mg", .mass, "mg", 0.000001), unit("g", .mass, "g", 0.001), unit("kg", .mass, "kg", 1),
                     unit("t", .mass, "t", 1000), unit("oz", .mass, "oz", 0.028349523125), unit("lb", .mass, "lb", 0.45359237)]
+        case .time:
+            return [unit("s", .time, "s", 1), unit("min", .time, "min", 60),
+                    unit("h", .time, "h", 3600), unit("day", .time, "d", 86400),
+                    unit("millisecond", .time, "ms", 0.001), unit("week", .time, "wk", 604800)]
+        case .dataSize:
+            return [unit("MB", .dataSize, "MB", 1_000_000), unit("MiB", .dataSize, "MiB", 1_048_576),
+                    unit("B", .dataSize, "B", 1), unit("kB", .dataSize, "kB", 1000),
+                    unit("KiB", .dataSize, "KiB", 1024), unit("GB", .dataSize, "GB", 1_000_000_000),
+                    unit("GiB", .dataSize, "GiB", 1_073_741_824), unit("TB", .dataSize, "TB", 1_000_000_000_000),
+                    unit("TiB", .dataSize, "TiB", 1_099_511_627_776)]
         case .speed:
             return [unit("ms", .speed, "m/s", 1), unit("kmh", .speed, "km/h", 1.0 / 3.6), unit("mph", .speed, "mph", 0.44704),
                     unit("kn", .speed, "kn", 0.514444), unit("fts", .speed, "ft/s", 0.3048)]
         }
+    }
+
+    /// Preserve the full result rather than parsing the rounded calculator display.
+    public static func input(for result: Double, locale: Locale) -> String? {
+        guard result.isFinite else { return nil }
+        let raw = String(result)
+        return (raw.hasSuffix(".0") ? String(raw.dropLast(2)) : raw)
+            .replacingOccurrences(of: ".", with: locale.decimalSeparator ?? ".")
     }
 
     private static func unit(_ id: String, _ category: EverydayUnitCategory, _ symbol: String, _ factor: Double) -> EverydayUnit {

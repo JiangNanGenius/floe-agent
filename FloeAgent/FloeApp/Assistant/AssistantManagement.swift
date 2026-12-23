@@ -32,7 +32,7 @@ struct AssistantManagementSections: View {
                                value: assistant.profile.paused ? labelText("已暂停", "Paused") : String(assistant.profile.notes.count))
             }.accessibilityIdentifier("assistant.notes")
         }
-        Section(labelText("项目与设备", "Projects and devices")) {
+        Section(labelText("项目与设备", "Projects and devices") + " · Beta") {
             if let host = workspace.environment.deviceHistorySync {
                 NavigationLink {
                     AssistantComputers(assistant: assistant, center: host.center)
@@ -227,7 +227,7 @@ private struct AssistantComputers: View {
                 Text(labelText("断开连接不会停止已接单的任务。请先停止跟进，或在原电脑上撤销授权。",
                                "Disconnecting leaves accepted tasks running. Stop them first or revoke access on the original computer."))
             }
-        }.navigationTitle(labelText("在电脑上跟进", "Follow on computer"))
+        }.navigationTitle(labelText("在电脑上跟进", "Follow on computer") + " · Beta")
     }
 }
 

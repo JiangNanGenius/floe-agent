@@ -758,6 +758,7 @@ final class HomeLaunchpadViewModel: ObservableObject {
             initialPolicy: draftPolicy,
             newConversationID: draftConversationID,
             designLaunchBinding: designLaunchBinding,
+            localComposer: designLaunchBinding == nil,
             startOrigin: .explicitUserAction
         )
         return started.conversationID

@@ -2356,11 +2356,13 @@ final class ConversationCenter: ObservableObject {
 
     /// RAM materializations belong to one main run, not to the shared
     /// provider adapter used by titles, memory or delegated children.
+    let settingRequests = LocalSettingsRequests()
     private var modelInputProjections: [UUID: ModelUserInputProjection] = [:]
     private var modelInputProjectionOwners: [UUID: UUID] = [:]
     private var serviceModelInputProjections: [UUID: ModelUserInputProjection] = [:]
 
     private func clearModelInputProjection(_ runID: UUID) {
+        settingRequests.end(runID)
         modelInputProjections.removeValue(forKey: runID)?.clear()
         serviceModelInputProjections.removeValue(forKey: runID)?.clear()
         modelInputProjectionOwners[runID] = nil
@@ -4454,6 +4456,11 @@ final class ConversationCenter: ObservableObject {
         if personalThread && !UserDefaults.standard.bool(forKey: ProactiveAssistantCenter.enabledKey) {
             throw CancellationError()
         }
+        let canOfferSettings = !isTemporary && !personalThread && !isNotesAssistant
+            && runSurface == .ordinary && executionMode == .agent && linuxCacheCleanupProfile == nil
+            && conversationRecord?.purpose == .ordinary && conversationRecord?.editorOwnership == nil
+            && settingRequests.admitted(runID: runID, conversationID: conversationID)
+        if !canOfferSettings { allowedToolNames?.remove(LocalSettingsTool.name) }
         if !personalThread || isTemporary || executionMode != .agent || runSurface != .ordinary {
             allowedToolNames?.remove(AssistantChatTool.name)
         }
@@ -4875,6 +4882,7 @@ final class ConversationCenter: ObservableObject {
                     skills.instructions,
                     authoringInstructions,
                     personalThread && executionMode == .agent ? AssistantChatTool.instructions : nil,
+                    canOfferSettings && allowedToolNames?.contains(LocalSettingsTool.name) == true ? LocalSettingsTool.instructions : nil,
                     studioContext,
                     experienceGuidance,
                     latexContext,
@@ -4988,8 +4996,10 @@ final class ConversationCenter: ObservableObject {
         let usesConfiguredReviewer = mode == .automatic && !primaryIsOnDevice
             && !(offline && localBackend != nil)
         let reviewer = usesConfiguredReviewer ? reviewBackend(modelID: modelPreferences.approvalModelID, kind: .action) : nil
-        return TaskApprovalPolicyFactory.make(mode: mode, primaryIsOnDevice: primaryIsOnDevice,
+        let base = TaskApprovalPolicyFactory.make(mode: mode, primaryIsOnDevice: primaryIsOnDevice,
             isOffline: offline, reviewer: reviewer, localReviewer: localBackend?.backend, packageReviewer: packageBackend)
+        guard settingRequests.hasLocalTurn(taskPolicy.conversationID) else { return base }
+        return LocalSettingsRouting(base: base)
     }
 
     private struct LocalApprovalRoute {
@@ -5429,6 +5439,7 @@ final class ConversationCenter: ObservableObject {
         executionEnvironmentID: String? = nil,
         expectedGoal: (id: UUID, revision: Int)? = nil,
         planExecutionHandoffID: UUID? = nil,
+        localComposer: Bool = false,
         startOrigin: ContinuedProcessingStartOrigin
     ) async throws -> StartedConversationRun {
         if let owner = planExecutionHandoffs[conversationID] {
@@ -5440,7 +5451,7 @@ final class ConversationCenter: ObservableObject {
         guard !compactingConversations.contains(conversationID) else {
             throw FloeError.validationFailed(FloeL10n.l("remote.conversation_center.the_context_is_being_compacted_send"))
         }
-        let ingress = SecretIngressScanner.scan(goal)
+        let ingress = LocalCredentialIntent.ingress(goal, local: localComposer && executionMode == .agent)
         let trimmed = ingress.sanitizedText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
             throw FloeError.validationFailed("Goal must not be empty")
@@ -5658,6 +5669,12 @@ final class ConversationCenter: ObservableObject {
         // The durable run already exists. Return its identity immediately and
         // perform auxiliary image understanding off the send path so a photo
         // never leaves the composer apparently stuck in "preparing".
+        if localComposer, executionMode == .agent, runSurface == .ordinary, !launchIsTemporary,
+           newRunID == nil, reusingUserMessageID == nil, planExecutionHandoffID == nil,
+           DesignLaunchBindingStore.load(conversationID: conversationID) == nil {
+            settingRequests.admit(runID: runID, conversationID: conversationID,
+                                  messageID: prepared.userMessage.id, text: trimmed, captures: ingress.captures)
+        }
         return startDeferredTaskService(
             prepared: prepared,
             launchToken: launchToken,
@@ -5709,9 +5726,10 @@ final class ConversationCenter: ObservableObject {
         /// leaves this nil.
         chatReasoningDraftOwnerID: UUID? = nil,
         preferredModeForNewConversation: AgentExecutionMode? = nil,
+        localComposer: Bool = false,
         startOrigin: ContinuedProcessingStartOrigin
     ) async throws -> StartedConversationTask {
-        let ingress = SecretIngressScanner.scan(goal)
+        let ingress = LocalCredentialIntent.ingress(goal, local: localComposer && executionMode == .agent)
         let trimmed = ingress.sanitizedText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
             throw FloeError.validationFailed("Goal must not be empty")
@@ -5862,6 +5880,10 @@ final class ConversationCenter: ObservableObject {
         // transaction above already made the conversation/run durable, so
         // return that identity now and let the run task preprocess images in
         // the background before its first provider request.
+        if localComposer, executionMode == .agent, newRunID == nil, designLaunchBinding == nil {
+            settingRequests.admit(runID: prepared.run.id, conversationID: prepared.conversation.id,
+                                  messageID: prepared.userMessage.id, text: trimmed, captures: ingress.captures)
+        }
         let run = startDeferredTaskService(
             prepared: prepared,
             launchToken: launchToken,
