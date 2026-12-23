@@ -11,26 +11,34 @@ namespace Floe.Windows;
 
 internal sealed partial class Workbench
 {
-    private Window? taskBrowser;
-    private void CloseTaskBrowser() => taskBrowser?.Close();
+    private Grid? taskBrowser;
+    private Action? disposeReader;
+    private void CloseTaskBrowser()
+    {
+        if (taskBrowser == null) return;
+        taskBrowser = null;
+        disposeReader?.Invoke();
+        disposeReader = null;
+        inspector.Content = null;
+        ResizeStage();
+    }
 
     private Task OpenTaskBrowser()
     {
-        if (TemporaryChatActive || closing || updating || Exiting || selected == null || !compose.IsVisible) return Task.CompletedTask;
-        if (taskBrowser != null)
-        {
-            taskBrowser.WindowState = WindowState.Normal;
-            taskBrowser.Activate();
-            return Task.CompletedTask;
-        }
+        if (OnPage || TemporaryChatActive || closing || updating || Exiting || selected == null || !compose.IsVisible) return Task.CompletedTask;
+        if (taskBrowser != null) return Task.CompletedTask;
+        CloseFiles();
         var reader = new TaskBrowserReader();
         var owner = (DraftKey, project, selected?.Run, input);
-        var window = new Window {
-            Title = T("只读网页", "Read-only web"), Icon = Icon,
-            WindowStartupLocation = WindowStartupLocation.CenterOwner, Background = Surface,
-            Width = Math.Clamp(Bounds.Width - 80, 360, 840), Height = Math.Clamp(Bounds.Height - 80, 360, 680),
-            MinWidth = 360, MinHeight = 340
-        };
+        var window = GridOf("*","52,*");
+        void Return()
+        {
+            if (taskBrowser != window) return;
+            CloseTaskBrowser();
+            FocusComposer();
+        }
+        var header = Place(window, Row(Do(T("返回","Back"), Return), Single(T("只读网页","Read-only web"),15,true)));
+        header.Margin = new(14,0);
         bool Current() => taskBrowser == window && !Exiting && !closing && !updating &&
             owner == (DraftKey, project, selected?.Run, input) && input.IsAttachedToVisualTree();
         var pages = new List<Page>();
@@ -38,7 +46,7 @@ internal sealed partial class Workbench
         CancellationTokenSource? pending = null;
         var layout = GridOf("*", "Auto,Auto,*,Auto");
         layout.Margin = new(14);
-        window.Content = layout;
+        Place(window, layout, 0, 1);
         var tools = Place(layout, GridOf("Auto,Auto,*,Auto"));
         Button Nav(string path, string label)
         {
@@ -282,7 +290,7 @@ internal sealed partial class Workbench
             var quote = "> " + chosen.ReplaceLineEndings("\n> ");
             input.Text = draft + (draft.Length == 0 ? "" : "\n\n") + quote + "\n" + T("来源", "Source") + " · " + source;
             input.SelectionStart = input.SelectionEnd = input.CaretIndex = input.Text.Length;
-            window.Close();
+            Return();
             Activate();
             FocusComposer();
         }
@@ -313,18 +321,17 @@ internal sealed partial class Workbench
         };
         window.KeyDown += (_, e) =>
         {
-            if (e.Key == Key.Escape) { if (pending == null) window.Close(); else StopLoading(); }
+            if (e.Key == Key.Escape) { e.Handled = true; if (pending == null) Return(); else StopLoading(); }
             if (e.Key == Key.L && (e.KeyModifiers & (KeyModifiers.Control | KeyModifiers.Meta)) != 0)
             {
                 e.Handled = true; address.Focus(); address.SelectAll();
             }
         };
         var editor = input;
-        void Detached(object? sender, VisualTreeAttachmentEventArgs args) => window.Close();
-        window.Closed += (_, _) =>
+        void Detached(object? sender, VisualTreeAttachmentEventArgs args) { if (taskBrowser == window) CloseTaskBrowser(); }
+        disposeReader = () =>
         {
             editor.DetachedFromVisualTree -= Detached;
-            if (taskBrowser == window) taskBrowser = null;
             CancelRead();
             ForgetRetry();
             pages.Clear();
@@ -334,7 +341,8 @@ internal sealed partial class Workbench
         taskBrowser = window;
         editor.DetachedFromVisualTree += Detached;
         ShowPage();
-        window.Show(this);
+        inspector.Content = window;
+        ResizeStage();
         address.Focus();
         return Task.CompletedTask;
     }

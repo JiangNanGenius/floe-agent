@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 using Avalonia.Automation;
 using Avalonia.Input;
+using Avalonia.VisualTree;
 using Avalonia.Platform;
 
 namespace Floe.Windows;
@@ -24,6 +25,7 @@ internal sealed partial class Workbench
     {
         string lines = name switch
         {
+            "creative" => "M15 4H4V20H20V12 M9 15L10 11L19 2L22 5L13 14Z",
             "space" => "M3 3H10V10H3Z M14 3H21V10H14Z M3 14H10V21H3Z M14 14H21V21H14Z",
             "calc" => "M5 2H19V22H5Z M8 6H16V9H8Z M8 13H9 M12 13H13 M16 13H17 M8 17H9 M12 17H13 M16 17H17",
             "units" => "M3 7H21L16 2 M21 17H3L8 22",
@@ -102,7 +104,7 @@ internal sealed partial class Workbench
         b.Content = content;
         b.HorizontalAlignment = b.HorizontalContentAlignment = HorizontalAlignment.Stretch;
         b.Padding = new(12, 8);
-        b.MinHeight = 41;
+        b.MinHeight = 44;
         b.CornerRadius = new(22);
         b.Background = highlight ? Blue : Brushes.Transparent;
         Hint(b, label);
@@ -148,12 +150,14 @@ internal sealed partial class Workbench
     {
         collapsed = hide;
         sidebar.IsVisible = !hide;
+        pageExpand.IsVisible = hide;
         shell.ColumnDefinitions[0].Width = new GridLength(hide ? 0 : 220);
     }
 
     private void FindTask()
     {
         SetSidebar(false);
+        if (inCenter) { centerQuery.Focus(); centerQuery.SelectAll(); return; }
         search.IsVisible = true;
         search.Focus();
         search.SelectAll();
@@ -161,11 +165,29 @@ internal sealed partial class Workbench
 
     private void Shortcuts(object? sender, KeyEventArgs e)
     {
-        if (e.Handled || closing || Exiting || OwnedWindows.Any(w => w != taskBrowser)) return;
-        if (e.KeyModifiers == (KeyModifiers.Control | KeyModifiers.Alt) && e.Key == Key.D0 && !TemporaryChatActive)
+        if (e.Handled || closing || Exiting || OwnedWindows.Count != 0) return;
+        if (inCreative || inSpace && spaceTools)
+        {
+            var query = detail.GetVisualDescendants().OfType<TextBox>().FirstOrDefault(t =>
+                AutomationProperties.GetAutomationId(t) is "tools.search" or "creative.search");
+            if (query!=null && e.Key == Key.Escape && !search.IsFocused && !string.IsNullOrEmpty(query.Text))
+            { query.Clear(); query.Focus(); e.Handled=true; return; }
+            if (query!=null && e.Key == Key.F && e.KeyModifiers==KeyModifiers.Control)
+            { query.Focus(); query.SelectAll(); e.Handled=true; return; }
+        }
+        if (e.Key == Key.Escape && (OnPage || workspaceBrowser != null) && !search.IsFocused)
+        {
+            if (workspaceBrowser != null && fileBack?.Invoke() == true) { e.Handled=true; return; }
+            if (inCreative) ReturnFromCreative(); else ReturnToTask(); e.Handled=true; return;
+        }
+        if (inSpace && e.Key == Key.Tab && e.KeyModifiers == KeyModifiers.Control)
+        {
+            e.Handled=true; SwitchSpace(!spaceTools); return;
+        }
+        if (!OnPage && e.KeyModifiers == (KeyModifiers.Control | KeyModifiers.Alt) && e.Key == Key.D0 && !TemporaryChatActive)
         {
             e.Handled = true;
-            if (workspaceBrowser == null) _ = ProjectFilesShortcut();
+            _ = ProjectFilesShortcut();
             return;
         }
         if (e.KeyModifiers != KeyModifiers.Control) return;
@@ -175,7 +197,7 @@ internal sealed partial class Workbench
             case Key.OemComma: _ = SettingsDialog(); break;
             case Key.F: FindTask(); break;
             case Key.B: SetSidebar(!collapsed); break;
-            case Key.OemPeriod when !TemporaryChatActive && ViewingRun && !app.Stopping: app.Stop(); break;
+            case Key.OemPeriod when !OnPage && !TemporaryChatActive && ViewingRun && !app.Stopping: app.Stop(); break;
             default: return;
         }
         e.Handled = true;
@@ -210,13 +232,16 @@ internal sealed partial class Workbench
         var destinations = Place(side, new StackPanel { Margin = new(8, 1, 8, 6), Spacing = 2 }, 0, 3);
         remoteFilter = Do("", ToggleTaskCenter);
         destinations.Children.Add(remoteFilter);
-        var space = Nav("space", T("空间", "Space"), OpenToolbox);
+        space = Nav("space", T("空间", "Space"), () => ShowSpace());
         AutomationProperties.SetAutomationId(space, "sidebar.space");
         destinations.Children.Add(space);
+        creative=Nav("creative",T("创意模式","Creative"),OpenCreative);
+        AutomationProperties.SetAutomationId(creative,"sidebar.creative");
+        destinations.Children.Add(creative);
         var group = sectionBar = Place(side, GridOf("*,Auto"), 0, 4);
         group.Margin = new(16, 8, 10, 0);
         Place(group, new Border { Height = 1, VerticalAlignment = VerticalAlignment.Top, Background = Edge }).Margin = new(0,0,-6,0);
-        var spaces = Place(group, ButtonOf("", () => BrowseWorkspace("")));
+        var spaces = Place(group, ButtonOf("", () => ShowSpace()));
         spaces.Content = Caption(T("工作区", "Workspaces"));
         spaces.Padding = new(0, 6); spaces.Margin = new(0,10,0,0);
         Hint(spaces, T("浏览工作区", "Browse workspaces"));
@@ -229,6 +254,7 @@ internal sealed partial class Workbench
         Place(footer, new Border { Background = Edge });
         var settings = Place(footer, IconAction("settings", T("设置", "Settings"), SettingsDialog), 0, 1);
         settings.Width = settings.Height = 44;
+        settings.Content = Glyph("settings", Ink, 21);
         settings.Margin = new(16, 0);
         settings.HorizontalAlignment = HorizontalAlignment.Left;
         AutomationProperties.SetAutomationId(settings, "sidebar.settings");
@@ -340,7 +366,7 @@ internal sealed partial class Workbench
         var greet = new StackPanel { Spacing = 11, VerticalAlignment = VerticalAlignment.Center,
             HorizontalAlignment = HorizontalAlignment.Center };
         greet.Children.Add(new Image { Source = Mark.Value, Width = 52, Height = 52 });
-        greet.Children.Add(Text(T("今天想让 Floe 完成什么？", "What would you like Floe to do today?"), 16, true));
+        greet.Children.Add(Text(T("今天想让 Floe 完成什么？", "What would you like Floe to do today?"), 17, true));
         Place(body, greet, 0, 1);
     }
 }

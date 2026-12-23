@@ -10,16 +10,16 @@ internal sealed partial class Workbench
 {
     private Window? toolboxWindow;
 
-    private async Task OpenToolbox()
+    private async Task OpenToolbox(int index)
     {
         if (toolboxWindow != null || closing || Exiting) return;
         DiscardTemporaryChat();
         CloseTaskBrowser();
         LoadThreads();
-        var panel = new ToolboxPane(this);
+        var panel = new ToolboxPane(this,index);
         toolboxWindow = panel.Window;
         try { await panel.Window.ShowDialog(this); }
-        finally { toolboxWindow = null; FocusComposer(); }
+        finally { toolboxWindow = null; }
     }
 
     // Each page keeps its own edits only for the lifetime of this window.
@@ -45,10 +45,10 @@ internal sealed partial class Workbench
             return control;
         }
 
-        internal ToolboxPane(Workbench owner)
+        internal ToolboxPane(Workbench owner,int index)
         {
             w = owner;
-            Window = w.Dialog(L("空间", "Space"), new Border(), 840, 632);
+            Window = w.Dialog(L("工具箱", "Toolbox"), new Border(), 840, 632);
             Window.MinWidth = 690; Window.MinHeight = 480;
             var root = GridOf("192,*");
             Place(root, new Border { Background = w.PanelColor, Child = new ScrollViewer { Content = rail } });
@@ -57,14 +57,14 @@ internal sealed partial class Workbench
             heading = Place(main, w.Text("", 21, true));
             heading.Margin = new(24, 23, 24, 15);
             Place(main, new ScrollViewer { Content = content }, 0, 1);
-            InstallSpace(root);
+            Window.Content = root;
             Calculator(Page("calc", L("计算器", "Calculator")));
             Units(Page("units", L("单位换算", "Unit converter")));
             TextTools(Page("json", L("JSON 格式化", "JSON formatter")), true);
             TextTools(Page("codec", L("文本编码", "Text encoding")), false);
             Checksum(Page("checkfile", L("文件校验", "Checksum")));
             Qr(Page("qr", L("二维码", "QR code")));
-            Navigate(0);
+            Navigate(index);
             Window.KeyDown += (_, e) =>
             {
                 if (!e.Handled && e.Key == Key.Escape) { e.Handled = true; Window.Close(); }

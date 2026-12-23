@@ -9,7 +9,7 @@ import uuid
 
 app, output = [Path(x).resolve() for x in sys.argv[1:]]
 output.mkdir(parents=True, exist_ok=True)
-for language in ('zh','en'):
+for language in ('zh','zh-compact','en'):
     with tempfile.TemporaryDirectory() as temp:
         profile = uuid.uuid4().hex
         root = Path(temp)/('FloeSmoke-'+profile)

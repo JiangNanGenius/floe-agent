@@ -104,7 +104,7 @@ internal sealed partial class Workbench
                 }
                 return;
             }
-            if (host.selected == null || Composing(editor) || Composing(query)) return;
+            if (host.OnPage || !host.conversation.IsVisible || host.selected == null || Composing(editor) || Composing(query)) return;
             if (e.Key == Key.F && e.KeyModifiers == (KeyModifiers.Control | KeyModifiers.Shift))
             {
                 e.Handled = true;

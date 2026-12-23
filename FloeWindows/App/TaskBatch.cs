@@ -104,6 +104,6 @@ internal sealed partial class Workbench
             await dialog.ShowDialog(this);
         });
         AutomationProperties.SetAutomationId(button,"center.batch");
-        projects.Children.Add(button);
+        centerActions.Children.Add(button);
     }
 }

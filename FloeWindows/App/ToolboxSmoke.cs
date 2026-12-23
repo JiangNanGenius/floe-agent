@@ -19,7 +19,8 @@ internal sealed partial class Workbench
         var center = button.TranslatePoint(new Rect(button.Bounds.Size).Center, window)!.Value;
         var hit = window.InputHitTest(center);
         if (hit != button && (hit as Control)?.FindLogicalAncestorOfType<Button>() != button &&
-            button.GetVisualDescendants().All(x => x != hit)) throw new InvalidDataException("Hit test missed " + AutomationProperties.GetName(button));
+            button.GetVisualDescendants().All(x => x != hit)) throw new InvalidDataException("Hit test missed " + AutomationProperties.GetName(button) +
+                " at " + center + " (" + hit?.GetType().Name + ")");
         var pointer = new Pointer(Avalonia.Input.Pointer.GetNextFreeId(), PointerType.Mouse, true);
         button.RaiseEvent(new PointerPressedEventArgs(button, pointer, window, center, 1,
             new PointerPointProperties(RawInputModifiers.LeftMouseButton, PointerUpdateKind.LeftButtonPressed), KeyModifiers.None));
@@ -55,7 +56,12 @@ internal sealed partial class Workbench
         input.Text = "Keep this draft";
         capture("space" + suffix, this);
         await Pointer(this.GetLogicalDescendants().OfType<Button>().Single(b => AutomationProperties.GetAutomationId(b) == "sidebar.space"));
-        await Wait("space", () => toolboxWindow?.IsVisible == true);
+        await Wait("space", () => inSpace);
+        Button PageAction(string key) => this.GetLogicalDescendants().OfType<Button>()
+            .Single(b => AutomationProperties.GetAutomationId(b) == key);
+        await Pointer(PageAction("space.tools"));
+        await Pointer(PageAction("space.calc"));
+        await Wait("calculator", () => toolboxWindow?.IsVisible == true);
         var win = toolboxWindow!;
         if (!zh) { win.Width = win.MinWidth; win.Height = win.MinHeight; }
         T Get<T>(string name) where T : Control => win.GetLogicalDescendants().OfType<T>()
@@ -63,7 +69,7 @@ internal sealed partial class Workbench
         Task Click(string id) => Pointer(Get<Button>(id));
         TextBox Box(string id) => Get<TextBox>(id);
         await Task.Delay(240);
-        await Click("space-tools");
+
         var calc = Box("expression");
         calc.Text = "2+3*4";
         calc.RaiseEvent(new KeyEventArgs { RoutedEvent = KeyDownEvent, Key = Key.Enter });

@@ -104,7 +104,11 @@ internal sealed partial class Workbench : Window
         db.PrepareQueue();
         queuePreference = db.InputPolicies();
         KeyDown += Shortcuts;
-        Title = "Floe Agent"; Width = 1180; Height = 800; MinWidth = 930; MinHeight = 600;
+        AddHandler(KeyDownEvent, (_,e) =>
+        {
+            if (inSpace && e.Key == Key.Tab && e.KeyModifiers==KeyModifiers.Control) Shortcuts(this,e);
+        }, Avalonia.Interactivity.RoutingStrategies.Tunnel);
+        Title = "Floe Agent"; Width = 1180; Height = 800; MinWidth = 740; MinHeight = 600;
         Icon = new WindowIcon(AssetLoader.Open(new Uri("avares://FloeAgent/Floe.ico")));
         (selected, project) = db.RestoreSelection();
         mode = selected?.Mode ?? "agent";
@@ -200,6 +204,8 @@ internal sealed partial class Workbench : Window
         draftClock.Stop();
         DiscardTemporaryChat();
         CloseTextFlow();
+        CloseFiles();
+        CloseCreativePanel();
         Exiting = true; periodic.Stop(); StopSchedules();
         try { await app.DisposeAsync(); }
         finally { ((IClassicDesktopStyleApplicationLifetime)Application.Current!.ApplicationLifetime!).Shutdown(Program.Result); }
@@ -212,15 +218,19 @@ internal sealed partial class Workbench : Window
         CloseTaskBrowser();
         var draft = input.Text; var query = search.Text;
         Background = Surface; Foreground = Ink;
+        CloseFiles();
+        detail.Content=null;
         shell = GridOf("220,*");
         SidePanel(query);
-        var column = Place(shell, GridOf("*", "52,*"), 1);
+        BuildStage();
+        var column = conversation;
         var top = GridOf("Auto,*,Auto,Auto,Auto,Auto");
         top.MaxWidth = 800;
         var openSide = Place(top, IconAction("side", T("显示侧栏", "Show sidebar"), () => { SetSidebar(false); return Task.CompletedTask; }));
         sidebar.PropertyChanged += (_, e) => { if (e.Property == IsVisibleProperty) openSide.IsVisible = collapsed; };
         openSide.IsVisible = collapsed;
         title = Place(top, Single("", 15, true), 1);
+        title.FontWeight = FontWeight.Bold;
         delegationView = null;
         subagents = Place(top, ButtonOf(T("子代理", "Subagents"), ShowDelegations), 2);
         subagents.Foreground = Accent;
@@ -282,7 +292,7 @@ internal sealed partial class Workbench : Window
         input.LostFocus += (_, _) => compose.BorderBrush = Edge;
         input.AddHandler(KeyDownEvent, async (sender, e) =>
         {
-            if (e.Key != Key.Enter || e.KeyModifiers != KeyModifiers.Control || sender != input) return;
+            if (e.Key != Key.Enter || e.KeyModifiers != KeyModifiers.Control || sender != input || OnPage || !conversation.IsVisible) return;
             e.Handled = true;
             if (!compose.IsVisible || prefs.Current() == null || app.Active != null && !ViewingRun) return;
             try { await Submit(); } catch (Exception ex) { Notice(ex.Message, true); }
@@ -290,7 +300,7 @@ internal sealed partial class Workbench : Window
         Composer(bottom);
         Place(body, bottom, 0, 4);
         BindTextFlow(body);
-        Content = shell; displayed = null; running = false;
+        Content = shell; RestorePage(); displayed = null; running = false;
         LoadThreads(); ReadHistory(); Refresh();
         RestoreTemporaryChat();
     }
@@ -301,9 +311,10 @@ internal sealed partial class Workbench : Window
         DiscardTemporaryChat();
         if (next != null && next.Id == selected?.Id && next.Run == selected.Run)
         {
-            LoadThreads(); FocusComposer(); return;
+            LeavePage(); LoadThreads(); FocusComposer(); return;
         }
         if (!leavingTemporary && !FlushDraft()) return;
+        LeavePage();
         CloseTextFlow();
         if (selected == null)
         {

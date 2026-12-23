@@ -13,10 +13,13 @@ internal sealed partial class Workbench
     {
         if (!Program.Smoke) throw new InvalidOperationException();
         bool zh=stage.StartsWith("zh");
-        prefs.Chinese=zh; prefs.Theme=zh?"Light":"Dark";
+        prefs.Chinese=zh; prefs.Theme=zh?"Dark":"Light";
         Program.ApplyTheme(prefs);
         LayoutApp();
-        if (!zh) { Width=MinWidth; Height=MinHeight; }
+        // On the Mac test host the window manager reserves 27 points of
+        // the 978-point work area. Measure the same client area on both runs.
+        if (OperatingSystem.IsMacOS()) SystemDecorations = Avalonia.Controls.SystemDecorations.None;
+        Width=stage.StartsWith("zh-edit") || stage.StartsWith("zh-reopen") ? 1150 : 740; Height=978;
         await Task.Delay(350);
         var output=Path.Combine(db.DirectoryPath,stage+".log");
         void Expect(bool ok,string test)
@@ -53,6 +56,16 @@ internal sealed partial class Workbench
             await Click(form,T("保存","Save"));
             await Wait("saved",()=>OwnedWindows.Count==0);
         }
+        const string boardName="Studio board", caption="Morning notes";
+        bool Loaded(string label) => inCreative && creativePane?.View.IsEnabled==true &&
+            detail.GetVisualDescendants().OfType<Button>().Any(b=>b.IsEffectivelyEnabled &&
+                (b.Content as string==label || AutomationProperties.GetName(b)==label));
+        Border? Tile() => detail.GetVisualDescendants().OfType<Border>()
+            .FirstOrDefault(b=>AutomationProperties.GetName(b)==caption && b.Parent is Canvas);
+        bool LayerOrder() => Tile()?.Parent is Canvas c && c.Children.Count==2 &&
+            c.Children[0] is Border { Child: Image } && c.Children[1]==Tile() &&
+            Tile()?.Child is TextBlock { Text: caption };
+        File.AppendAllText(output,$"CLIENT {Bounds.Width}x{Bounds.Height}\n");
         var root=Path.Combine(db.DirectoryPath,"Projects");
         string alpha=Path.Combine(root,"Alpha"), beta=Path.Combine(root,"Beta");
         if (stage.EndsWith("reopen"))
@@ -64,7 +77,26 @@ internal sealed partial class Workbench
             Expect(File.ReadAllText(Path.Combine(beta,"brief.txt"))=="Beta only","original intact");
             Expect(db.Load().Current()?.Model=="sample" && !db.HasKey(db.Load().Current()!.Id),"model restored without credentials");
             Expect(attachments.Count==1 && input.SelectedText=="Draft","selection and attachment after restart");
-            capture(stage,this); return;
+            capture(stage,this);
+            await Click(this,"sidebar.creative");
+            await Wait("reloaded list",()=>Loaded(boardName));
+            capture(stage+"-list",this);
+            await Click(detail,boardName);
+            await Wait("reloaded board",LayerOrder);
+            Expect(LayerOrder() && Canvas.GetLeft(Tile()!)==45,"restart reloads canvas order, text and position");
+            await Click(projects,"Plan A");
+            for (int n=0;n<4;n++)
+            {
+                await ShowSpace(alpha);
+                SwitchSpace(true);
+                await OpenCreative();
+                ToggleTaskCenter();
+                centerQuery.Text="Plan "+n;
+            }
+            Expect(inCenter && !conversation.IsVisible && workspaceBrowser==null,"rapid navigation releases inspectors");
+            search.Text="exit while search is queued";
+            centerQuery.Text="exit without yielding";
+            return;
         }
         Directory.CreateDirectory(alpha); Directory.CreateDirectory(beta);
         File.WriteAllText(Path.Combine(alpha,"brief.txt"),"Alpha only");
@@ -75,21 +107,33 @@ internal sealed partial class Workbench
         var personal=db.New("Personal","","chat");
         db.Append(a.Id,new("user","Review the red sample"));
         db.Append(b.Id,new("user","Review the blue sample"));
-        Select(b,beta); input.Text="Draft B";
-        Select(a,alpha); input.Text="Draft A";
+        LoadThreads();
+        await PressDesktopButton(newTask);
+        await Task.Delay(200);
+        capture(stage+"-home",this);
+        Keypress(this,Key.B,KeyModifiers.Control);
+        await Wait("collapsed",()=>!sidebar.IsVisible);
+        capture(stage+"-collapsed",this);
+        await Click(this,T("显示侧栏","Show sidebar"));
+        await Click(projects,"Plan B");
+        input.Text="Draft B";
+        await Task.Delay(160);
+        await Click(projects,"Plan A"); input.Text="Draft A";
         input.SelectionStart=0; input.SelectionEnd=5;
         AttachFiles([Path.Combine(alpha,"brief.txt")]);
         await Task.Delay(260);
         bool Safe() => selected?.Id==a.Id && project==alpha && input.Text=="Draft A" &&
             attachments.SequenceEqual(new[]{Path.Combine(alpha,"brief.txt")}) && app.Active==null;
         capture(stage+"-main",this);
+        await PressDesktopButton(remoteFilter);
+        await Wait("center",()=>inCenter && !conversation.IsVisible);
+        capture(stage+"-all",this);
         await Click(this,"sidebar.space");
-        await Wait("space",()=>toolboxWindow?.IsVisible==true);
-        var space=toolboxWindow!;
-        if (!zh) { space.Width=space.MinWidth; space.Height=space.MinHeight; await Task.Delay(240); }
-        capture(stage+"-files",space);
-        await Click(space,"Beta");
-        await Wait("workspace",()=>workspaceBrowser?.IsVisible==true);
+        await Wait("space",()=>inSpace && workspaceBrowser!=null);
+        Expect(!conversation.IsVisible && sidebar.IsVisible && OwnedWindows.Count==0,"space replaces task within main window");
+        capture(stage+"-files",this);
+        await Flyout(By(this,"space.roots"),"Beta");
+        await Wait("workspace",()=>workspaceBrowser!=null);
         var browser=workspaceBrowser!;
         var entries=browser.GetLogicalDescendants().OfType<ListBox>().Single();
         await Wait("listing",()=>entries.ItemCount==1);
@@ -97,27 +141,82 @@ internal sealed partial class Workbench
         await Wait("read",()=>browser.GetLogicalDescendants().OfType<SelectableTextBlock>().Any(t=>t.Text=="Beta only"));
         Expect(Safe() && !browser.GetLogicalDescendants().OfType<Button>().Any(b=>AutomationProperties.GetAutomationId(b)=="workspace.attach"),
             "other project preview is detached");
-        capture(stage+"-preview",browser);
-        await Click(browser,"workspace.done");
-        await Wait("back",()=>workspaceBrowser==null);
-        await Click(space,"tool.space-tools");
-        await Click(space,"tool.units");
-        await Task.Delay(170);
-        capture(stage+"-tools",space);
-        Keypress(space,Key.Tab,KeyModifiers.Control);
-        await Wait("files after Ctrl+Tab",()=>space.GetLogicalDescendants().OfType<Button>().Any(b=>AutomationProperties.GetName(b)=="Alpha"));
-        await Click(space,"Alpha");
-        await Wait("workspace A",()=>workspaceBrowser?.IsVisible==true);
+        capture(stage+"-preview",this);
+        await Click(this,"space.tools");
+        await Wait("toolbox",()=>spaceTools && workspaceBrowser==null);
+        capture(stage+"-tools",this);
+        var toolSearch=detail.GetVisualDescendants().OfType<TextBox>().Single();
+        toolSearch.Focus(); toolSearch.Text="JSON";
+        await Wait("tool search",()=>!By(detail,"space.calc").IsEffectivelyVisible);
+        Expect(By(detail,"space.json").IsEffectivelyVisible,"tool search isolates JSON");
+        Keypress(toolSearch,Key.Escape);
+        await Wait("tool search escape",()=>inSpace && spaceTools && By(detail,"space.calc").IsEffectivelyVisible);
+        await Click(this,"sidebar.creative");
+        await Wait("list from toolbox",()=>Loaded(T("新建画布","New canvas")));
+        await Click(this,"creative.back");
+        await Wait("back to toolbox",()=>inSpace && spaceTools);
+        capture(stage+"-back-tools",this);
+        Expect(Safe(),"creative list returns to toolbox");
+        Keypress(this,Key.Tab,KeyModifiers.Control);
+        await Wait("files after Ctrl+Tab",()=>!spaceTools && workspaceBrowser!=null && spaceRoot==beta);
+        await Flyout(By(this,"space.roots"),"Alpha");
+        await Wait("workspace A",()=>workspaceBrowser!=null);
         browser=workspaceBrowser!;
         entries=browser.GetLogicalDescendants().OfType<ListBox>().Single();
         await Wait("listing A",()=>entries.ItemCount==1);
         entries.SelectedIndex=0;
         await Wait("read A",()=>browser.GetLogicalDescendants().OfType<SelectableTextBlock>().Any(t=>t.Text=="Alpha only"));
-        Keypress(browser,Key.Escape);
-        await Wait("return",()=>workspaceBrowser==null);
-        await Click(space,"tool.space-back");
-        await Wait("return to A",()=>toolboxWindow==null);
+        await Click(this,"space.tools");
+        await Click(this,"sidebar.creative");
+        await Wait("creative",()=>Loaded(T("新建画布","New canvas")));
+        Expect(OwnedWindows.Count==0 && !conversation.IsVisible,"embedded creative");
+        capture(stage+"-creative",this);
+        await Click(detail,T("新建画布","New canvas"));
+        await SaveName(boardName);
+        await Wait("board",()=>Loaded(T("添加文字","Add text")));
+        await Click(detail,T("添加文字","Add text"));
+        await SaveName(caption);
+        await Wait("text",()=>Tile()!=null && Loaded(T("添加图片","Add image")));
+        var picture=Path.Combine(db.DirectoryPath,"sample.png");
+        using (var brand=Avalonia.Platform.AssetLoader.Open(new Uri("avares://FloeAgent/FloeBrand.png")))
+        using (var file=File.Create(picture)) brand.CopyTo(file);
+        await creativePane!.ImportFile(false,picture,CancellationToken.None);
+        await Wait("picture",LayerOrder);
+        var tile=Tile()!;
+        var image=((Canvas)tile.Parent!).Children[0];
+        Expect(Canvas.GetLeft(image)>=Canvas.GetLeft(tile)+tile.Width,"new picture clear of original text");
+        tile.Focus();
+        Keypress(tile,Key.Right);
+        await Wait("moved",()=>Loaded(T("添加图片","Add image")) && Tile() is {} moved && Canvas.GetLeft(moved)==45);
+        var currentTile=Tile();
+        await Click(this,"sidebar.space");
+        await Wait("away from editor",()=>inSpace && workspaceBrowser!=null);
+        await Click(this,"sidebar.creative");
+        await Wait("back in editor",LayerOrder);
+        Expect(currentTile==Tile() && Safe(),"retained active layer, text and conversation");
+        Expect(Tile()!.IsFocused,"restored canvas keyboard focus");
+        capture(stage+"-canvas",this);
+        await Click(detail,T("‹ 画布列表","‹ Canvases"));
+        await Wait("saved board visible",()=>Loaded(boardName));
+        capture(stage+"-creative-list",this);
+        Expect(Loaded(boardName),"list populated after save");
+        var filter=detail.GetVisualDescendants().OfType<TextBox>().Single();
+        filter.Text="nonexistent";
+        await Wait("no matching canvas",()=>!By(detail,boardName).IsEffectivelyVisible);
+        filter.Text="morning";
+        await Wait("match on body",()=>By(detail,boardName).IsEffectivelyVisible);
+        Expect(!boardName.Contains("morning") && Loaded(boardName),"canvas body match");
+        filter.Text="studio";
+        await Task.Delay(170);
+        Expect(By(detail,boardName).IsEffectivelyVisible,"canvas title match");
+        Keypress(filter,Key.Escape);
+        Expect(inCreative && string.IsNullOrEmpty(filter.Text),"escape clears canvas search");
+        await Click(this,"creative.back");
+        await Wait("back to files",()=>inSpace && !spaceTools && workspaceBrowser!=null);
+        await Click(projects,"Plan A");
+        await Wait("return to A",()=>conversation.IsVisible && !OnPage);
         Expect(Safe() && input.SelectedText=="Draft" && !prefs.Executor && !prefs.Bridge,"return keeps project draft, selection and file");
+        capture(stage+"-return",this);
         Expect(db.Grants(grant.Peer).SequenceEqual(new[]{grant}),"no implicit grant or file access");
         Keypress(this,Key.D0,KeyModifiers.Control | KeyModifiers.Alt);
         await Wait("files shortcut",()=>workspaceBrowser?.IsVisible==true);
@@ -126,9 +225,42 @@ internal sealed partial class Workbench
         await Wait("task files",()=>entries.ItemCount==1);
         entries.SelectedIndex=0;
         await Wait("task attach available",()=>browser.GetLogicalDescendants().OfType<Button>().Any(b=>AutomationProperties.GetAutomationId(b)=="workspace.attach"));
-        Keypress(browser,Key.Escape);
+        Expect(conversation.IsVisible==(this.stage.Bounds.Width>=760),"responsive inspector");
+        capture(stage+"-inspector",this);
+        await Click(browser,"workspace.back");
+        if (this.stage.Bounds.Width<760) Expect(workspaceBrowser==null,"one back returns to narrow task");
+        if (workspaceBrowser!=null) await Click(browser,"workspace.back");
         await Wait("files exit",()=>workspaceBrowser==null);
         Expect(Safe(),"task files shortcut retains original scope");
+        async Task<Grid> OpenReader()
+        {
+            await Flyout(more,T("浏览网页","Browse web"));
+            await Wait("browser replaces task",()=>taskBrowser!=null && !conversation.IsVisible && OwnedWindows.Count==0);
+            var reader=taskBrowser!;
+            reader.GetLogicalDescendants().OfType<TextBox>().Single().Text="https://example.invalid/reference";
+            await Click(reader,T("前往","Go"));
+            return reader;
+        }
+        var sheet=await OpenReader();
+        await Wait("fixture page",()=>sheet.GetLogicalDescendants().OfType<TextBox>().Any(t=>t.IsReadOnly && t.Text?.Contains("Second")==true));
+        capture(stage+"-reader",this);
+        await Click(sheet,T("返回","Back"));
+        Expect(taskBrowser==null && conversation.IsVisible && Safe(),"browser returns to task without affecting draft");
+        browserBlocked=new(TaskCreationOptions.RunContinuationsAsynchronously);
+        browserCancelled=new(TaskCreationOptions.RunContinuationsAsynchronously);
+        await OpenReader();
+        await Wait("pending read",()=>browserBlocked.Task.IsCompleted);
+        await Click(this,"sidebar.space");
+        await Wait("cancelled reader",()=>browserCancelled.Task.IsCompleted && taskBrowser==null);
+        browserBlocked=null; browserCancelled=null;
+        await Click(projects,"Plan A");
+        Expect(Safe() && conversation.IsVisible,"cancelled page cannot replace task or draft");
+        await Click(this,"sidebar.settings");
+        await Wait("early settings",()=>OwnedWindows.Count==1);
+        capture(stage+"-preferences",OwnedWindows.Single());
+        Keypress(OwnedWindows.Single(),Key.Escape);
+        await Wait("early close",()=>OwnedWindows.Count==0);
+        Expect(Safe(),"preferences preserves task");
         await Click(this,"history.actions."+b.Id);
         await Wait("row actions",()=>By(projects,"Plan B").ContextMenu?.IsOpen==true);
         MenuClick(By(projects,"Plan B"),T("重命名","Rename"));
@@ -140,16 +272,16 @@ internal sealed partial class Workbench
         await SaveName("Studio B");
         Expect(Safe() && WorkspaceLabel(beta)=="Studio B" && db.Grants(grant.Peer).SequenceEqual(new[]{grant}),"project display name only");
         MenuClick(By(projects,"Studio B"),T("项目任务","Project tasks"));
-        Expect(centerRoot==beta && threads.GetLogicalDescendants().OfType<Button>().Any(x=>AutomationProperties.GetName(x)=="Plan B2") &&
-            !threads.GetLogicalDescendants().OfType<Button>().Any(x=>AutomationProperties.GetName(x)=="Plan A"),"project-scoped task center");
+        Expect(centerRoot==beta && centerRows.GetLogicalDescendants().OfType<Button>().Any(x=>AutomationProperties.GetName(x)=="Plan B2") &&
+            !centerRows.GetLogicalDescendants().OfType<Button>().Any(x=>AutomationProperties.GetName(x)=="Plan A"),"project-scoped task center");
         await Task.Delay(180);
         capture(stage+"-center",this);
-        await Click(projects,T("所有项目","All projects"));
+        await Click(centerFilters,T("所有项目","All projects"));
         await PressDesktopButton(remoteFilter);
         Keypress(this,Key.F,KeyModifiers.Control);
-        search.Text="blue sample";
+        centerQuery.Text="blue sample";
         await Task.Delay(250);
-        await Click(projects,"Plan B2");
+        await Click(centerRows,"Plan B2");
         Expect(selected?.Id==b.Id && input.Text=="Draft B" && attachments.Count==0,"search body and switch without leaking files");
         await Task.Delay(230);
         await Click(projects,"Plan A");
@@ -161,8 +293,8 @@ internal sealed partial class Workbench
         Expect(db.HistoryFlags().GetValueOrDefault(b.Id)=="archived" && Safe(),"archive B from A");
         await PressDesktopButton(remoteFilter);
         await Task.Delay(150);
-        await Click(projects,T("归档","Archived"));
-        await Click(threads,T("恢复 Plan B2","Restore Plan B2"));
+        await Click(centerFilters,T("已归档","Archived"));
+        await Click(centerRows,T("恢复 Plan B2","Restore Plan B2"));
         Expect(selected?.Id==b.Id && input.Text=="Draft B","restore B with its draft");
         await Task.Delay(230);
         await Click(projects,"Plan A");
@@ -263,16 +395,17 @@ internal sealed partial class Workbench
         Expect(!db.ChangeArchive([c,d with { Run="changed" }],false) && db.HistoryFlags().Count==0,"stale batch rejected");
         await PressDesktopButton(remoteFilter);
         Keypress(this,Key.F,KeyModifiers.Control);
-        search.Text="Batch";
+        centerQuery.Text="Batch";
         await Task.Delay(260);
         foreach (bool restore in new[]{false,true})
         {
             if (restore)
             {
-                await Click(projects,T("归档","Archived"));
+                await Click(centerFilters,T("已归档","Archived"));
                 await Task.Delay(200);
             }
-            await Click(projects,"center.batch");
+            capture(stage+(restore?"-restore-before":"-archive-before"),this);
+            await Click(centerActions,"center.batch");
             await Wait("bulk chooser",()=>OwnedWindows.Count==1);
             var form=OwnedWindows.Single();
             await Click(form,T("全选","Select all"));
@@ -285,7 +418,7 @@ internal sealed partial class Workbench
             Expect((restore?flags.Count==0:flags.Count==2 && flags.ContainsKey(c.Id) && flags.ContainsKey(d.Id)) && Safe(),"filtered batch "+restore);
         }
         db.Delete(c.Id); db.Delete(d.Id);
-        ResetHistory(); LoadThreads(); FocusComposer();
+        ReturnToTask();
         Expect(Safe() && FlushDraft(),"batch leaves current task intact");
     }
 }

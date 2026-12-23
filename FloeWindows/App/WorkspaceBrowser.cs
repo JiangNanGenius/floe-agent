@@ -11,7 +11,7 @@ internal sealed partial class Workbench
 {
     private sealed record WorkspaceAttachment(WorkspaceFolder Folder, string Relative, string Hash);
     private readonly Dictionary<(string Draft, string Path), WorkspaceAttachment> workspaceAttachments = [];
-    private Window? workspaceBrowser;
+    private Grid? workspaceBrowser;
 
     private void RememberWorkspace(string root)
     {
@@ -80,65 +80,28 @@ internal sealed partial class Workbench
             workspaceAttachments.Remove(key);
     }
 
-    private async Task BrowseWorkspace(string root, Window? browseFrom = null)
+    private async Task BrowseWorkspace(string root, bool detached=false)
     {
-        if (closing || updating || Exiting) return;
-        if (workspaceBrowser != null) { workspaceBrowser.Activate(); return; }
-        bool detached = browseFrom != null;
-        if (detached && root.Length == 0) return;
-        if (root.Length == 0)
+        if (closing || updating || Exiting || (!detached && OnPage)) return;
+        CloseTaskBrowser();
+        if (!detached && workspaceBrowser!=null) { CloseFiles(); FocusComposer(); return; }
+        if (root.Length==0)
         {
-            string pickerOwner = DraftKey;
-            var body = new StackPanel { Spacing = 6 };
-            var picker = Dialog(T("工作区", "Workspaces"), body, 580, 440);
-            var roots = WorkspaceRoots();
-            if (roots.Count == 0) body.Children.Add(Text(T("暂无工作区", "No workspaces yet")));
-            foreach (string path in roots)
-            {
-                var row = Do("", () => picker.Close(path));
-                row.HorizontalAlignment = HorizontalAlignment.Stretch;
-                row.HorizontalContentAlignment = HorizontalAlignment.Left;
-                row.Content = new StackPanel { Children = { Text(WorkspaceLabel(path), 14, true), Text(path, 12) } };
-                body.Children.Add(row);
-            }
-            workspaceBrowser = picker;
-            string? choice;
-            try { choice = await picker.ShowDialog<string?>(this); }
-            finally { workspaceBrowser = null; }
-            if (!closing && !Exiting && !updating && pickerOwner == DraftKey && choice != null && roots.Contains(choice))
-            {
-                RememberWorkspace(choice);
-                remoteOnly = false;
-                Select(null, choice);
-            }
+            if (!detached) await ShowSpace();
             return;
         }
-
-        if (!WorkspaceFolder.LocalName(root, out var normalized)) return;
-        bool MatchesProject() => WorkspaceFolder.LocalName(project, out var current) &&
-                                 WorkspaceFolder.Paths.Equals(normalized, current);
-        if (detached)
-        {
-            if (!WorkspaceRoots().Contains(normalized, WorkspaceFolder.Paths)) return;
-        }
-        else if (!MatchesProject())
-        {
-            if (!WorkspaceRoots().Contains(normalized, WorkspaceFolder.Paths)) return;
-            remoteOnly = false;
-            Select(null, normalized);
-            RememberWorkspace(normalized);
-        }
-        string draft = DraftKey, store = db.DirectoryPath;
-        string? owner = detached ? null : selected?.Id;
-        var window = new Window {
-            Title = WorkspaceLabel(normalized), Icon = Icon,
-            Width = 920, Height = 600, MinWidth = 610, MinHeight = 390,
-            WindowStartupLocation = WindowStartupLocation.CenterOwner,
-            Background = Surface, Foreground = Ink
-        };
+        if (!WorkspaceFolder.LocalName(root,out var normalized)) return;
+        bool MatchesProject() => WorkspaceFolder.LocalName(project,out var current) &&
+            WorkspaceFolder.Paths.Equals(normalized,current);
+        if (detached ? !inSpace || spaceTools || !WorkspaceRoots().Contains(normalized,WorkspaceFolder.Paths) : !MatchesProject()) return;
+        CloseFiles();
+        string draft=DraftKey, store=db.DirectoryPath;
+        string? owner=detached ? null : selected?.Id;
         var grid = GridOf("*", "Auto,*,Auto");
         grid.Margin = new(16);
-        window.Content = grid;
+        workspaceBrowser = grid;
+        if (detached) detail.Content=grid; else inspector.Content=grid;
+        ResizeStage();
         var toolbar = Place(grid, GridOf("Auto,*,Auto"));
         var crumb = Place(toolbar, Text("", 14, true), 1);
         crumb.Margin = new(8, 0);
@@ -154,11 +117,19 @@ internal sealed partial class Workbench
         var view = Place(preview, new ContentControl { Margin = new(0, 8),
             HorizontalContentAlignment = HorizontalAlignment.Stretch,
             VerticalContentAlignment = VerticalAlignment.Stretch }, 0, 1);
+        var empty=Caption(T("选择文件以预览","Select a file to preview"));
+        empty.HorizontalAlignment=HorizontalAlignment.Center;
+        empty.VerticalAlignment=VerticalAlignment.Center;
         var actions = Place(preview, new WrapPanel(), 0, 2);
         var footer = Place(grid, GridOf("*,Auto"), 0, 2);
         var info = Place(footer, Text("", 12));
         info.Foreground = Muted;
-        var done = Place(footer, Do(detached ? T("返回", "Back") : T("完成", "Done"), () => window.Close()), 1);
+        var done = Place(footer, Do(T("关闭", "Close"), () =>
+        {
+            if (stage.Bounds.Width < 760 && fileBack?.Invoke() == true) return;
+            CloseFiles(); FocusComposer();
+        }), 1);
+        done.IsVisible=!detached;
         AutomationProperties.SetAutomationId(done, "workspace.done");
         AutomationProperties.SetAutomationId(list, "workspace.entries");
         AutomationProperties.SetAutomationId(view, "workspace.preview");
@@ -170,7 +141,7 @@ internal sealed partial class Workbench
         CancellationTokenSource? loading = null;
         List<WorkspaceFolder.Item> rows = [];
         bool Current() => !closed && !Exiting && !closing && !updating && DraftKey == draft &&
-            (detached ? browseFrom!.IsVisible : MatchesProject());
+            workspaceBrowser==grid && (detached ? inSpace && !spaceTools : !OnPage && MatchesProject());
         CancellationToken Begin()
         {
             loading?.Cancel();
@@ -198,13 +169,59 @@ internal sealed partial class Workbench
                           "Item changed, restricted, damaged or too large. Refresh and try again.");
         }
 
-        Button up = null!, filesButton = null!, changesButton = null!;
-        up = Place(toolbar, ButtonOf(T("上一级", "Up"), () => Load(Path.GetDirectoryName(folder) is { Length: > 0 } p ? p : ".", false)));
+        Button up = null!, filesButton = null!, changesButton = null!, refresh = null!;
+        bool showing=false;
+        bool Compact() => grid.Bounds.Width<570;
+        bool Back()
+        {
+            if (showing && Compact())
+            {
+                showing=false;
+                list.SelectedIndex=-1;
+                Begin();
+                Adapt();
+                list.Focus();
+                return true;
+            }
+            return false;
+        }
+        fileBack=Back;
+        async Task Up()
+        {
+            if (!detached && stage.Bounds.Width < 760 && (showing || folder == "."))
+            {
+                CloseFiles(); FocusComposer(); return;
+            }
+            if (Back()) return;
+            if (!changes && folder!=".") await Load(Path.GetDirectoryName(folder) is {Length:>0} p?p:".",false);
+            else if (!detached) { CloseFiles(); FocusComposer(); }
+        }
+        up = Place(toolbar, ButtonOf(T("上一级","Up"),Up));
+        AutomationProperties.SetAutomationId(up,"workspace.back");
         filesButton = ButtonOf(T("文件", "Files"), () => Load(folder, false));
         changesButton = ButtonOf(T("变更", "Changes"), () => Load(folder, true));
         changesButton.IsVisible = owner != null;
-        var refresh = ButtonOf(T("刷新", "Refresh"), () => Load(folder, changes));
+        refresh = ButtonOf(T("刷新", "Refresh"), () => Load(folder, changes));
         Place(toolbar, Row(filesButton, changesButton, refresh), 2);
+        void Adapt()
+        {
+            bool compact=Compact();
+            if (!showing) view.Content=empty;
+            list.IsVisible=!compact || !showing;
+            preview.IsVisible=!compact || showing;
+            preview.Margin=compact ? new(0) : new(16,0,0,0);
+            panes.ColumnDefinitions[0].Width=compact ? new GridLength(showing?0:1,GridUnitType.Star) : new GridLength(2,GridUnitType.Star);
+            panes.ColumnDefinitions[1].Width=compact ? new GridLength(showing?1:0,GridUnitType.Star) : new GridLength(3,GridUnitType.Star);
+            filesButton.IsVisible=owner!=null && (!compact || changes);
+            changesButton.IsVisible=owner!=null && (!compact || !changes);
+            up.IsEnabled=compact && showing || folder!="." || !detached;
+            up.Content=compact && showing || !detached && folder=="." ? T("返回","Back") : T("上一级","Up");
+            up.IsVisible=up.IsEnabled;
+            done.IsVisible=!detached && showing && compact;
+            done.Content=stage.Bounds.Width < 760 ? T("文件列表","File list") : T("关闭","Close");
+            foreach (var button in new[]{up,filesButton,changesButton,refresh}) button.Padding = compact ? new(5,6) : new(10,8);
+        }
+        grid.SizeChanged+=(_,_)=>Adapt();
         AutomationProperties.SetAutomationId(changesButton, "workspace.changes");
         AutomationProperties.SetAutomationId(refresh, "workspace.refresh");
 
@@ -216,10 +233,11 @@ internal sealed partial class Workbench
             rows = [];
             folder = relative;
             changes = journal;
-            up.IsEnabled = !journal && folder != ".";
+            showing=false;
+            Adapt();
             filesButton.Background = journal ? Brushes.Transparent : Tint;
             changesButton.Background = journal ? Tint : Brushes.Transparent;
-            crumb.Text = journal ? selected?.Title : relative == "." ? window.Title : relative;
+            crumb.Text = journal ? selected?.Title : relative == "." ? WorkspaceLabel(normalized) : relative;
             ToolTip.SetTip(crumb, journal ? selected?.Title : Path.Combine(normalized, relative));
             info.Text = T("正在读取…", "Loading…");
             try
@@ -245,6 +263,8 @@ internal sealed partial class Workbench
         {
             if (!Current() || source is not { } current) return;
             var token = Begin();
+            showing=true;
+            Adapt();
             label.Text = Path.GetFileName(item.Relative);
             ToolTip.SetTip(label, item.Relative);
             if (item.Directory)
@@ -304,7 +324,7 @@ internal sealed partial class Workbench
                             draftVersions.Remove((draft, doc.Path));
                             ScheduleDraft();
                             Refresh();
-                            window.Close();
+                            CloseFiles(); FocusComposer();
                         }
                         else Process.Start(new ProcessStartInfo(doc.Path) { UseShellExecute = true, Verb = "open" });
                     }
@@ -335,25 +355,18 @@ internal sealed partial class Workbench
             if (index >= 0 && index < rows.Count && rows[index].Directory) await Load(rows[index].Relative, false);
         }
         list.DoubleTapped += async (_, _) => await Enter();
-        window.KeyDown += async (_, e) =>
+        grid.KeyDown += async (_, e) =>
         {
-            if (e.Key == Key.Escape) { e.Handled = true; window.Close(); }
-            else if (e.Key == Key.F5) { e.Handled = true; await Load(folder, changes); }
-            else if (e.Key == Key.Enter && list.IsFocused) { e.Handled = true; await Enter(); }
+            if (e.Key == Key.F5) { e.Handled = true; await Load(folder, changes); }
+            else if (e.Key == Key.Enter && list.IsKeyboardFocusWithin) { e.Handled = true; await Enter(); }
         };
-        var ownerWatch = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(200) };
-        ownerWatch.Tick += (_, _) => { if (!Current() && !closed) window.Close(); };
-        window.Opened += async (_, _) => { ownerWatch.Start(); await Load(".", false); };
-        window.Closed += (_, _) =>
+        disposeBrowser=() =>
         {
-            closed = true;
-            ownerWatch.Stop();
+            closed=true;
             loading?.Cancel();
             loading?.Dispose();
             ClearPreview();
         };
-        workspaceBrowser = window;
-        try { await window.ShowDialog(browseFrom ?? this); }
-        finally { workspaceBrowser = null; }
+        await Load(".",false);
     }
 }

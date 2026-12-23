@@ -1,0 +1,336 @@
+// SPDX-License-Identifier: MPL-2.0
+using Avalonia.Automation;
+using Avalonia.Controls.Primitives;
+using Avalonia.Input;
+using Avalonia.Platform.Storage;
+
+namespace Floe.Windows;
+
+internal sealed partial class Workbench
+{
+    private Grid stage = new(), conversation = new(), page = new();
+    private ContentControl detail = new(), pageHeader = new(), inspector = new();
+    private Button pageExpand = new(), space = new();
+    private GridSplitter divider = new();
+    private bool inSpace, spaceTools;
+    private bool inCreative;
+    private Button creative=new();
+    private (bool Space,bool Tools,CenterPage Center,string? Root,string Query) previous;
+    private bool OnPage => inSpace || inCenter || inCreative;
+    private Task OpenCreative()
+    {
+        if (inCreative || closing || Exiting) return Task.CompletedTask;
+        previous=(inSpace,spaceTools,centerPage,centerRoot,centerQuery.Text??"");
+        BeginPage();
+        inCreative=true;
+        DisplayCreative();
+        LoadThreads();
+        return Task.CompletedTask;
+    }
+    private void DisplayCreative()
+    {
+        var back=Do(T("返回","Back"),ReturnFromCreative);
+        AutomationProperties.SetAutomationId(back,"creative.back");
+        pageHeader.Content=Row(back,Text(T("创意模式","Creative"),16,true));
+        pageHeader.VerticalContentAlignment=VerticalAlignment.Center;
+        detail.Content=CreateCreativePanel();
+        ResizeStage();
+    }
+    private void ReturnFromCreative()
+    {
+        if (!inCreative || creativePane?.BackToLibrary()==true) return;
+        BeginPage();
+        if (previous.Space) { inSpace=true; SwitchSpace(previous.Tools); }
+        else if (previous.Center!=CenterPage.None)
+        {
+            centerPage=previous.Center; centerRoot=previous.Root; centerQuery.Text=previous.Query;
+        }
+        else { ReturnToTask(); return; }
+        LoadThreads();
+    }
+    private string? spaceRoot;
+    private double inspectorWidth = 340;
+    private Action? disposeBrowser;
+    private Func<bool>? fileBack;
+    private StackPanel centerRows = new(), centerActions = new();
+    private TextBox centerQuery = new();
+    private WrapPanel centerFilters = new();
+    private Grid centerView = new(), centerHeader = new();
+    private static ContentControl FillPanel() => new()
+    {
+        HorizontalContentAlignment = HorizontalAlignment.Stretch,
+        VerticalContentAlignment = VerticalAlignment.Stretch
+    };
+
+    private void BuildStage()
+    {
+        stage=Place(shell,GridOf("*,0,0"),1);
+        conversation=Place(stage,GridOf("*","52,*"));
+        page=Place(stage,GridOf("*","52,*"));
+        Grid.SetColumnSpan(page,3);
+        var bar=GridOf("Auto,*");
+        pageExpand=Place(bar,IconAction("side",T("显示侧栏","Show sidebar"),() =>
+        { SetSidebar(false); return Task.CompletedTask; }));
+        pageExpand.IsVisible=collapsed;
+        pageHeader=Place(bar,FillPanel(),1);
+        Place(page,new Border { Child=bar, Padding=new(16,0), BorderThickness=new(0,0,0,1), BorderBrush=Edge });
+        detail=Place(page,FillPanel(),0,1);
+        divider=Place(stage,new GridSplitter { Background=Edge,ResizeDirection=GridResizeDirection.Columns,
+            ResizeBehavior=GridResizeBehavior.PreviousAndNext,HorizontalAlignment=HorizontalAlignment.Stretch },1);
+        inspector=Place(stage,FillPanel(),2);
+        divider.DragCompleted+=(_,_)=>{ if (divider.IsVisible) inspectorWidth=stage.ColumnDefinitions[2].ActualWidth; };
+        stage.SizeChanged+=(_,_)=>ResizeStage();
+        centerView=GridOf("*,Auto","Auto,Auto,*");
+        centerView.Margin=new(12,8);
+        var barCenter=Place(centerView,GridOf("Auto,*,Auto"));
+        Grid.SetColumnSpan(barCenter,2);
+        centerQuery=Place(barCenter,new TextBox { Watermark=T("搜索任务或消息","Search tasks or messages"),
+            VerticalAlignment=VerticalAlignment.Center,CornerRadius=new(8),Padding=new(9,5),Margin=new(6,0) },1);
+        AutomationProperties.SetName(centerQuery,centerQuery.Watermark);
+        centerQuery.TextChanged+=(sender,_)=>{ if (sender==centerQuery && inCenter) LoadThreads(); };
+        centerFilters=Place(barCenter,new WrapPanel { VerticalAlignment=VerticalAlignment.Center });
+        centerActions=Place(barCenter,new StackPanel { Orientation=Orientation.Horizontal,Spacing=4 },2);
+        centerRows=new StackPanel { Spacing=2 };
+        var results=Place(centerView,new ScrollViewer { Content=centerRows, Margin=new(0,8,0,0) },0,2);
+        Grid.SetColumnSpan(results,2);
+        centerHeader=GridOf("*");
+        Place(centerHeader,Single(T("任务中心","Task center"),16,true)).VerticalAlignment=VerticalAlignment.Center;
+        barCenter.RowDefinitions=new("Auto,Auto");
+        barCenter.SizeChanged+=(_,_) =>
+        {
+            bool compact=barCenter.Bounds.Width<820 || centerRoot!=null;
+            Grid.SetRow(centerFilters,compact?1:0);
+            Grid.SetColumnSpan(centerFilters,compact?3:1);
+            Grid.SetColumn(centerQuery,compact?0:1);
+            Grid.SetColumnSpan(centerQuery,compact?2:1);
+            centerFilters.MaxWidth=compact ? barCenter.Bounds.Width : 372;
+        };
+    }
+
+    private void ResizeStage()
+    {
+        double width=stage.Bounds.Width;
+        bool inspect=(workspaceBrowser!=null || taskBrowser!=null) && !OnPage;
+        bool split=inspect && taskBrowser==null && width>=760;
+        if (notifications != null)
+        {
+            notifications.Position = OnPage || inspect
+                ? Avalonia.Controls.Notifications.NotificationPosition.BottomRight
+                : Avalonia.Controls.Notifications.NotificationPosition.TopRight;
+            notifications.Margin = OnPage || inspect ? new(0,0,0,60) : new(0,52,0,0);
+        }
+        page.IsVisible=OnPage;
+        inspector.IsVisible=inspect;
+        divider.IsVisible=split;
+        conversation.IsVisible=!OnPage && (!inspect || split);
+        var columns=stage.ColumnDefinitions;
+        columns[0].MinWidth=split?430:0;
+        columns[0].Width=inspect && !split ? new GridLength(0) : GridLength.Star;
+        columns[1].Width=new GridLength(split?6:0);
+        columns[2].MinWidth=0;
+        columns[2].MaxWidth=split?Math.Min(520,width-436):double.PositiveInfinity;
+        if (split) columns[2].MinWidth=280;
+        columns[2].Width=split ? new GridLength(Math.Clamp(inspectorWidth,280,columns[2].MaxWidth)) :
+            inspect ? GridLength.Star : new GridLength(0);
+    }
+    private void CloseFiles()
+    {
+        disposeBrowser?.Invoke();
+        disposeBrowser=null; fileBack=null;
+        if (detail.Content==workspaceBrowser) detail.Content=null;
+        if (workspaceBrowser!=null) inspector.Content=null;
+        workspaceBrowser=null;
+        if (stage.ColumnDefinitions.Count==3) ResizeStage();
+    }
+    private void BeginPage()
+    {
+        DiscardTemporaryChat();
+        CloseTaskBrowser();
+        CloseFiles();
+        inCreative=false;
+        inSpace=false;
+        centerPage=CenterPage.None;
+        centerRoot=null;
+        detail.Content=null;
+        pageHeader.Content=null;
+    }
+    private void LeavePage()
+    {
+        CloseTaskBrowser();
+        CloseFiles();
+        inCreative=false;
+        inSpace=false;
+        centerPage=CenterPage.None;
+        centerRoot=null;
+        centerQuery.Text="";
+        pageHeader.Content=null; detail.Content=null;
+        ResizeStage();
+    }
+    private void ReturnToTask()
+    {
+        LeavePage(); LoadThreads(); FocusComposer();
+    }
+    private void RestorePage()
+    {
+        if (inCreative) DisplayCreative();
+        else if (inSpace) SwitchSpace(spaceTools);
+        else ResizeStage();
+    }
+    private void ShowCenter()
+    {
+        if (detail.Content!=centerView)
+        {
+            pageHeader.Content=centerHeader;
+            detail.Content=centerView;
+        }
+        ResizeStage();
+    }
+
+    private Task ShowSpace(string? root=null)
+    {
+        if (closing || updating || Exiting) return Task.CompletedTask;
+        BeginPage();
+        inSpace=true;
+        spaceRoot=root ?? spaceRoot ?? project;
+        SwitchSpace(false);
+        LoadThreads();
+        return Task.CompletedTask;
+    }
+
+    private void SwitchSpace(bool tools)
+    {
+        if (!inSpace) return;
+        CloseFiles();
+        spaceTools=tools;
+        var header=GridOf("Auto,*,Auto,Auto");
+        pageHeader.Content=header;
+        var files=Do(T("文件","Files"),()=>SwitchSpace(false),!tools);
+        var toolbox=Do(T("工具箱","Toolbox"),()=>SwitchSpace(true),tools);
+        AutomationProperties.SetAutomationId(files,"space.files");
+        AutomationProperties.SetAutomationId(toolbox,"space.tools");
+        files.Width=toolbox.Width=84;
+        files.Padding=toolbox.Padding=new(4,6);
+        var segments=Row(files,toolbox);
+        segments.Spacing=0;
+        Place(header,Box(segments,PanelColor,3,11)).VerticalAlignment=VerticalAlignment.Center;
+        Place(header,Nav("creative",T("画布","Canvas"),OpenCreative),3);
+        if (tools)
+        {
+            var group=GridOf("*","Auto,*");
+            group.Margin=new(18,12);
+            var filter=Place(group,new TextBox { Watermark=T("查找工具","Find tools"),Width=330,
+                HorizontalAlignment=HorizontalAlignment.Left,CornerRadius=new(8) });
+            AutomationProperties.SetName(filter,filter.Watermark);
+            AutomationProperties.SetAutomationId(filter,"tools.search");
+            var items=new StackPanel { Spacing=9 };
+            var heading=Text(T("全部工具","All tools"),18,true);
+            heading.Margin=new(0,18,0,10);
+            var quick=new StackPanel { Spacing=8,Margin=new(0,18,0,0) };
+            quick.Children.Add(Text(T("快捷工具","Quick tools"),18,true));
+            var cards=new WrapPanel();
+            quick.Children.Add(cards);
+            var list=new StackPanel { Children={ quick,heading,items } };
+            var empty=Caption(T("无匹配结果","No matches"));
+            empty.IsVisible=false;
+            list.Children.Add(empty);
+            var labels=new[] { ("calc",T("计算器","Calculator")), ("units",T("单位换算","Unit converter")),
+                ("json",T("JSON 格式化","JSON formatter")), ("codec",T("文本编码","Text encoding")),
+                ("checkfile",T("文件校验","Checksum")), ("qr",T("二维码","QR code")) };
+            var groups=new[] { (T("日常工具","Everyday"),new[]{0,1,5}),
+                                (T("数据与文件","Data and files"),new[]{2,3,4}) };
+            var buckets=new List<(TextBlock Label,WrapPanel Rows)>();
+            foreach (var (name,indices) in groups)
+            {
+                var title=Caption(name);
+                items.Children.Add(title);
+                var rows=new WrapPanel();
+                items.Children.Add(rows);
+                buckets.Add((title,rows));
+                foreach (int index in indices)
+                {
+                    var (icon,label)=labels[index];
+                    var button=Nav(icon,label,()=>OpenToolbox(index));
+                    button.CornerRadius=new(8);
+                    button.Tag=index;
+                    AutomationProperties.SetAutomationId(button,"space."+icon);
+                    rows.Children.Add(button);
+                }
+            }
+            foreach (int index in new[]{0,1,2,5})
+            {
+                var (icon,label)=labels[index];
+                var card=ButtonOf(label,()=>OpenToolbox(index));
+                Hint(card,label);
+                card.Content=new StackPanel { Spacing=8,Children={ Glyph(icon),Single(label,14,true),Caption(T("打开","Open")) } };
+                card.Background=PanelColor; card.Width=198; card.Margin=new(3);
+                card.HorizontalContentAlignment=HorizontalAlignment.Left;
+                card.Padding=new(15,12); card.CornerRadius=new(11);
+                AutomationProperties.SetAutomationId(card,"quick."+icon);
+                cards.Children.Add(card);
+            }
+            list.SizeChanged+=(_,_) =>
+            {
+                double width=list.Bounds.Width;
+                foreach (var bucket in buckets)
+                    foreach (var button in bucket.Rows.Children)
+                        button.Width=Math.Max(1,Math.Floor(width/(width>=620?2:1))-1);
+            };
+            filter.TextChanged+=(_,_) =>
+            {
+                string query=filter.Text?.Trim()??"";
+                quick.IsVisible=query.Length==0;
+                foreach (var (title,rows) in buckets)
+                {
+                    foreach (var child in rows.Children.OfType<Button>())
+                    {
+                        var (icon,label)=labels[(int)child.Tag!];
+                        child.IsVisible=label.Contains(query,StringComparison.OrdinalIgnoreCase) ||
+                                        icon.Contains(query,StringComparison.OrdinalIgnoreCase);
+                    }
+                    title.IsVisible=rows.IsVisible=rows.Children.Any(b=>b.IsVisible);
+                }
+                empty.IsVisible=!buckets.Any(b=>b.Rows.IsVisible);
+            };
+            Place(group,new ScrollViewer { Content=list },0,1);
+            detail.Content=group;
+        }
+        else
+        {
+            var roots=WorkspaceRoots();
+            if (spaceRoot==null || !roots.Contains(spaceRoot,WorkspaceFolder.Paths))
+                spaceRoot=roots.Contains(project,WorkspaceFolder.Paths)?project:null;
+            var options=roots.Select(r=>
+            {
+                var item=Item(WorkspaceLabel(r),()=>
+                {
+                    if (inSpace && !spaceTools && pageHeader.Content==header)
+                    { spaceRoot=r; SwitchSpace(false); }
+                    return Task.CompletedTask;
+                });
+                ToolTip.SetTip(item,r);
+                return item;
+            }).ToArray();
+            var chip=Place(header,Menu(Chip("folder",spaceRoot==null?T("选择工作区","Workspace"):WorkspaceLabel(spaceRoot),
+                ()=>Task.CompletedTask,230),options),1);
+            chip.Margin=new(10,0,0,0);
+            chip.IsVisible=options.Length>0;
+            AutomationProperties.SetAutomationId(chip,"space.roots");
+            var add=Place(header,IconAction("plus",T("添加工作区","Add workspace"),async ()=>
+            {
+                var result=await StorageProvider.OpenFolderPickerAsync(new() { AllowMultiple=false });
+                if (!inSpace || pageHeader.Content!=header || result.FirstOrDefault()?.TryGetLocalPath() is not { } path) return;
+                if (!WorkspaceFolder.LocalName(path,out var root)) { Notice(T("请选择本地文件夹。","Choose a local folder."),true); return; }
+                db.RememberLocalRoot(root); spaceRoot=root; SwitchSpace(false); LoadThreads();
+            }),2);
+            if (spaceRoot!=null) _=BrowseWorkspace(spaceRoot,true);
+            else
+            {
+                var empty=new StackPanel { Spacing=10,VerticalAlignment=VerticalAlignment.Center, HorizontalAlignment=HorizontalAlignment.Center };
+                empty.Children.Add(Text(T("选择工作区","Choose a workspace"),18,true));
+                if (roots.Count==0) empty.Children.Add(Text(T("点击 + 添加项目文件夹。","Use + to add a project folder.")));
+                detail.Content=empty;
+            }
+        }
+        ResizeStage();
+    }
+}

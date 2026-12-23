@@ -38,6 +38,7 @@ internal sealed partial class Workbench
 
     private void FocusComposer()
     {
+        if (OnPage || !conversation.IsVisible) return;
         if (TemporaryChatActive) { temporary?.Editor?.Focus(); return; }
         if (displayed == null) input.Focus();
         else if (displayed.Question && answerBox is { } box)
@@ -206,8 +207,10 @@ internal sealed partial class Workbench
         var label = T("任务中心", "Task center");
         if (active != null) label += "  ·  " + StateOf(active);
         else if (outstanding.Count > 0) label += T("  ·  需核对", "  ·  Review needed");
-        NavStyle(newTask, "new", T("新建任务", "New task"), selected == null && project == "" && !inCenter && !TemporaryChatActive);
+        NavStyle(newTask, "new", T("新建任务", "New task"), selected == null && project == "" && !OnPage && !TemporaryChatActive);
         NavStyle(remoteFilter, "list", label, inCenter && !TemporaryChatActive);
+        NavStyle(space, "space", T("空间", "Space"), inSpace);
+        NavStyle(creative,"creative",T("创意模式","Creative"),inCreative);
         if (!inCenter) return;
         CenterCategories();
         if (!remoteOnly) return;
@@ -217,7 +220,7 @@ internal sealed partial class Workbench
             var alert = Text(unresolved.Project + "  ·  " + unresolved.Device + "\n" +
                 T("操作结果待核对。请检查记录和文件，避免重复执行。",
                   "Outcome unknown. Check history and files before repeating an action."), 12);
-            threads.Children.Add(Box(alert, Tint, 9));
+            centerRows.Children.Add(Box(alert, Tint, 9));
         }
     }
 
@@ -227,6 +230,7 @@ internal sealed partial class Workbench
     {
         DiscardTemporaryChat();
         Reveal();
+        BeginPage();
         centerRoot = null;
         centerPage = CenterPage.Remote;
         SetSidebar(false);

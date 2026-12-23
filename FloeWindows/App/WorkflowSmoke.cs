@@ -87,7 +87,7 @@ internal sealed partial class Workbench
         await Wait("workspace listing", () => list.Items.Contains("keep.txt"));
         list.SelectedIndex = list.Items.IndexOf("keep.txt");
         await Wait("preview", () => browser.GetLogicalDescendants().OfType<Button>().Any(b => AutomationProperties.GetAutomationId(b) == "workspace.attach"));
-        capture("workspace", browser);
+        capture("workspace", this);
         await Pointer(browser.GetLogicalDescendants().OfType<Button>().Single(b => AutomationProperties.GetAutomationId(b) == "workspace.attach"));
         await Wait("workspace closed", () => workspaceBrowser == null);
         Require(workspaceAttachments.Count == 1 && attachments.Single() == FileIn("keep.txt"), "main window preview attaches inspected bytes");
@@ -212,17 +212,17 @@ internal sealed partial class Workbench
         ((MenuItem)row.ContextMenu!.Items[1]!).RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
         Require(db.HistoryFlags()[a.Id] == "archived", "archive keeps history");
         await Pointer(remoteFilter);
-        await Pointer(Named(projects, "归档"));
+        await Pointer(Named(centerFilters, "已归档"));
         await Task.Delay(250);
         capture("archive", this);
-        await Pointer(Named(threads, "恢复 " + a.Title));
+        await Pointer(Named(centerRows, "恢复 " + a.Title));
         Require(selected?.Id == a.Id && input.Text == "Unsaved\n\nfirst" && db.Waiting(a.Id).Count == 1 && db.HistoryFlags().Count == 0,
             "restore opens original draft and unsent queue");
         await Pointer(remoteFilter);
-        await Pointer(Named(projects, "需核对"));
+        await Pointer(Named(centerFilters, "需核对"));
         await Task.Delay(220);
         capture("task-center", this);
-        await Pointer(Named(threads, a.Title));
+        await Pointer(Named(centerRows, a.Title));
         await Task.Delay(220);
         capture("grouped", this);
         var settingsButton = this.GetLogicalDescendants().OfType<Button>().Single(b => AutomationProperties.GetAutomationId(b) == "sidebar.settings");
@@ -246,7 +246,7 @@ internal sealed partial class Workbench
         Esc();
         await Wait("return to task", () => OwnedWindows.Count == 0 && input.IsFocused);
         Require(input.Text == "Unsaved\n\nfirst" && selected?.Id == a.Id, "settings return to same conversation with draft and focus");
-        async Task<Window> ReadFixture()
+        async Task<Grid> ReadFixture()
         {
             var browse = ((MenuFlyout)more.Flyout!).Items.OfType<MenuItem>().Single(i => i.Header is "浏览网页");
             browse.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
@@ -262,7 +262,7 @@ internal sealed partial class Workbench
         article.SelectionStart = article.Text!.IndexOf("Second", StringComparison.Ordinal);
         article.SelectionEnd = article.SelectionStart + 6;
         await Task.Delay(130);
-        capture("browser", web);
+        capture("browser", this);
         await Pointer(Named(web, "引用选文"));
         await Wait("quote", () => taskBrowser == null);
         Require(input.Text == "Unsaved\n\nfirst\n\n> Second\n来源 · https://example.invalid/reference" && app.Active == null,
@@ -275,7 +275,7 @@ internal sealed partial class Workbench
             await Wait("browser blocked", () => browserBlocked.Task.IsCompleted);
         }
         await BeginRead();
-        taskBrowser!.Close();
+        CloseTaskBrowser();
         await Wait("browser close cancelled", () => browserCancelled!.Task.IsCompleted);
         await BeginRead();
         Select(other, "");
@@ -362,7 +362,7 @@ internal sealed partial class Workbench
         Reveal();
         await Task.Delay(300);
         await Pointer(remoteFilter);
-        await Pointer(Named(projects, "定时任务"));
+        await Pointer(Named(centerActions, "定时任务"));
         await Wait("schedule dialog", () => scheduleListWindow != null);
         var plans = scheduleListWindow!;
         var preview = plans.GetLogicalDescendants().OfType<Expander>().Single();
@@ -571,7 +571,7 @@ internal sealed partial class Workbench
         await pointer(remoteFilter);
         check(!TemporaryChatActive && preview.Turns.Count == 0 && preview.Draft == "" && inCenter && attachments.Count == 1,
             "task center clears transient identity and keeps project file");
-        await pointer(remoteFilter);
+        ReturnToTask();
         var blocked = await Enter("scratch-blocked");
         KeyTo(blocked.Editor!, Key.Enter, KeyModifiers.Control);
         await wait("blocked request", () => File.Exists(Path.Combine(root, "scratch-ready")));
@@ -633,7 +633,7 @@ internal sealed partial class Workbench
             editor.Text = next;
             var extension = Path.GetExtension(file);
             await Task.Delay(200);
-            capture("edit-" + extension[1..], win);
+            capture("edit-" + extension[1..], this);
             await pointer(ById<Button>("document.save")!);
             await wait("save " + file, () => ById<TextBlock>("document.status")?.Text?.StartsWith("已另存并核对") == true);
             check(editor.Text == old && File.Exists(Path.Combine(root, file)), "clean original after Save a Copy " + extension);
@@ -643,10 +643,10 @@ internal sealed partial class Workbench
             list.SelectedIndex = list.Items.IndexOf(copy);
             await wait("reopen " + copy, () => ById<TextBox>("document.value")?.Text == next);
             await Task.Delay(170);
-            capture("reopened-" + extension[1..], win);
+            capture("reopened-" + extension[1..], this);
             check(ById<Button>("document.save")?.IsEnabled == false, "reopened edited copy " + extension);
         }
-        win.Close();
+        CloseFiles();
         await wait("office closed", () => workspaceBrowser == null);
         check(project == root && attachments.Count == 0 && app.Active == null && db.Threads().Count == baseline,
             "local Office edit creates no task or implicit attachment");
