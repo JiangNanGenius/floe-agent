@@ -392,11 +392,48 @@ import FloeHeavyEditorsHostAdapter
             // Reopen the saved original again: no bare revision is appended.
             let reopened = try await GISProjectSession.open(id: record.id, directory: location.url)
             let reopenedOwner = try reopened.beginPresentation()
+            await reopened.loadExportHistory()
+            #expect(reopened.exportHistory.count == 3 && !reopened.incompleteHistory)
+            #expect(reopened.exportHistory.allSatisfy { reopened.isCurrent($0) && $0.revision == 5 })
+            let restored = try #require(reopened.exportHistory.first { $0.receipt.name.hasSuffix(".geojson") })
+            #expect(throws: (any Error).self) { try reopened.exportFile(restored.receipt) }
+            let snapshot = try await reopened.share(restored)
+            defer { snapshot.finish() }
+            #expect(try String(contentsOf: snapshot.url, encoding: .utf8) == geoText)
             #expect(reopened.controller.document == saved.document)
             #expect(await reopened.flushForClose(reopenedOwner))
             #expect(try GISProjectOriginal.read(id: record.id, directory: location.url).document.revision == 5)
         } catch { await cleanup(); throw error }
         await cleanup()
+    }
+
+    @Test func exportHistoryRejectsForeignDamagedAndLinkedArtifacts() throws {
+        let root = try makeRoot(), project = UUID()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let gis = root.appendingPathComponent("GIS", isDirectory: true)
+        try FileManager.default.createDirectory(at: gis, withIntermediateDirectories: false)
+        let url = gis.appendingPathComponent("Document.json")
+        try Data("test-original".utf8).write(to: url)
+        let pin = try PersonalPreviewFile(root: root, url: url, maximumBytes: 128)
+        let digest = try pin.sha256()
+        let artifact = try HeavyEditorArtifact(name: "海岸.csv", mediaType: "text/csv", data: Data("xy".utf8))
+        let (item, file) = try GISExportRecord.save(root: root, project: project, revision: 3, digest: digest,
+                                                   artifact: artifact, original: pin)
+        #expect(try GISExportRecord.history(root: root, project: project).items.map(\.id) == [item.id])
+        #expect(try GISExportRecord.history(root: root, project: UUID()).items.isEmpty)
+        #expect(!item.belongsTo(revision: 4, digest: digest))
+        #expect(!item.belongsTo(revision: 3, digest: String(repeating: "0", count: 64)))
+        try Data("xx".utf8).write(to: file.url)
+        #expect(try GISExportRecord.history(root: root, project: project).items.isEmpty)
+        try FileManager.default.removeItem(at: file.url)
+        let twin = root.appendingPathComponent("other.csv")
+        try artifact.data.write(to: twin)
+        try FileManager.default.createSymbolicLink(at: file.url, withDestinationURL: twin)
+        #expect(try GISExportRecord.history(root: root, project: project).items.isEmpty)
+        #expect(throws: (any Error).self) {
+            try item.copyForShare(root: root, project: project, to: root.appendingPathComponent("share.csv"))
+        }
+        try pin.verifyHash(digest)
     }
 
     @Test func unmodifiedMapCloseAdoptsExternalReplacementAndSelfRefreshKeepsLivePage() async throws {

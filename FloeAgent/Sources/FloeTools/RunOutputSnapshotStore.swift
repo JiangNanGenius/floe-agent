@@ -243,6 +243,72 @@ public enum RunOutputSnapshotStore {
 
     // MARK: - Publication
 
+    /// Advisory only. Plan slots before rendering and optionally supply the
+    /// resulting metadata before publishing. Never reserve, repair or publish.
+    public static func preflight(
+        slots: [String], entries: [RunOutputPublicationEntry]? = nil,
+        using context: ToolContext, caps: RunOutputCaps = .standard, artifactRoot: URL? = nil
+    ) throws {
+        try context.cancellation.throwIfCancelled()
+        let call = (context.toolCallID ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard context.conversationID != nil,
+              RunOutputFile.isValidBoundedField(call, maximumCharacters: RunOutputFile.maximumProducerCallIDCharacters)
+        else { throw RunOutputSnapshotError.bindingMissing("A real task and tool call are required") }
+        guard !context.temporaryReadOnly else { throw RunOutputSnapshotError.policyRefused("Temporary session") }
+        guard slots.count <= caps.perRunFiles else { throw RunOutputSnapshotError.overCap(cap: "file count") }
+        guard !slots.isEmpty, Set(slots).count == slots.count,
+              slots.allSatisfy({ RunOutputFile.isValidBoundedField($0, maximumCharacters: RunOutputFile.maximumSlotCharacters) }),
+              entries == nil || entries?.map(\.slot) == slots else {
+            throw RunOutputSnapshotError.identityInvalid("Missing, invalid or duplicate output slot")
+        }
+        let base = try artifactRoot ?? FloeArtifactStore.root()
+        let run = base.appendingPathComponent(ArtifactNamespace.runOutputs.rawValue, isDirectory: true)
+            .appendingPathComponent(context.runID.uuidString, isDirectory: true)
+        try assertOwnedNamespace(from: base, upTo: run)
+        try withRunPublicationLock(key: resolvedPath(run)) {
+            try context.cancellation.throwIfCancelled()
+            let ledger = try loadLedger(at: run.appendingPathComponent(publicationLedgerName), caps: caps)
+            var count = 0, bytes = 0
+            for (i, slot) in slots.enumerated() {
+                try context.cancellation.throwIfCancelled()
+                let id = RunOutputFile.derivedOutputID(runID: context.runID, producerCallID: call, slot: slot)
+                let directory = run.appendingPathComponent(id, isDirectory: true)
+                try assertOwnedNamespace(from: base, upTo: directory)
+                let proposed = entries?[i]
+                if let proposed {
+                    guard (0...caps.perFileBytes).contains(proposed.byteCount) else {
+                        throw RunOutputSnapshotError.overCap(cap: "single output size")
+                    }
+                    guard RunOutputFile.isValidDisplayName(proposed.displayName),
+                          RunOutputFile.isValidSHA256Hex(proposed.sha256) else {
+                        throw RunOutputSnapshotError.identityInvalid("Invalid output name or digest")
+                    }
+                }
+                // An identical retry needs no new quota, even after ledger loss.
+                // Only publish() may verify, adopt or repair the original bytes.
+                let committed = try committedSnapshotFiles(in: directory)
+                if ledger[id] != nil || !committed.isEmpty {
+                    guard let previous = ledger[id] ?? loadPublicationRecord(in: directory),
+                          committed.count == 1, committed.first?.lastPathComponent == previous.displayName,
+                          previous.slot == slot, proposed == nil || previous == proposed else {
+                        throw RunOutputSnapshotError.conflict(displayName: proposed?.displayName ?? "output")
+                    }
+                    continue
+                }
+                let size = proposed?.byteCount ?? 0
+                guard size <= caps.perRunBytes - bytes else {
+                    throw RunOutputSnapshotError.overCap(cap: "run output bytes")
+                }
+                count += 1
+                bytes += size
+            }
+            if count > 0 {
+                try enforceRunCaps(runNamespace: run, addingBytes: bytes, addingFiles: count, caps: caps)
+            }
+            try context.cancellation.throwIfCancelled()
+        }
+    }
+
     /// Publishes the committed bytes as this run's immutable snapshot and
     /// returns the well-formed draft receipt for
     /// `ToolExecutionOutput.outputFiles`. The runtime seal is still required
@@ -1030,6 +1096,7 @@ public enum RunOutputSnapshotStore {
     private static func enforceRunCaps(
         runNamespace: URL,
         addingBytes: Int,
+        addingFiles: Int = 1,
         caps: RunOutputCaps
     ) throws {
         var existingCount = 0
@@ -1055,17 +1122,17 @@ public enum RunOutputSnapshotStore {
                       Self.isRegularFile(info) else { continue }
                 existingCount += 1
                 existingBytes += Int(info.st_size)
-                if existingCount + 1 > caps.perRunFiles || existingBytes + addingBytes > caps.perRunBytes {
+                if existingCount + addingFiles > caps.perRunFiles || existingBytes > caps.perRunBytes - addingBytes {
                     break
                 }
             }
         }
-        guard existingCount + 1 <= caps.perRunFiles else {
+        guard existingCount + addingFiles <= caps.perRunFiles else {
             throw RunOutputSnapshotError.overCap(
                 cap: "a run owns at most \(caps.perRunFiles) output files"
             )
         }
-        guard existingBytes + addingBytes <= caps.perRunBytes else {
+        guard existingBytes <= caps.perRunBytes - addingBytes else {
             throw RunOutputSnapshotError.overCap(
                 cap: "run outputs are limited to \(caps.perRunBytes) bytes total"
             )

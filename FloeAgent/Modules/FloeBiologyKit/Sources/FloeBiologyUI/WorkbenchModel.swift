@@ -116,8 +116,15 @@ public enum BiologyLabels {
     @ObservationIgnored private var refreshGeneration:UInt64=0
     private var undo:[UUID:[BiologyAssetPayload]] = [:]
     private var redo:[UUID:[BiologyAssetPayload]] = [:]
-    public var canUndo:Bool {selectedID.map{!(undo[$0] ?? []).isEmpty} ?? false}
-    public var canRedo:Bool {selectedID.map{!(redo[$0] ?? []).isEmpty} ?? false}
+    // Both stacks belong to the last locally committed version of this item.
+    // A project-wide version would also invalidate edits to unrelated items.
+    private var historyRevision:[UUID:UInt64] = [:]
+    private var historySelection:BiologyAsset? {
+        guard let asset=selected,historyRevision[asset.id]==asset.revision else{return nil}
+        return asset
+    }
+    public var canUndo:Bool {historySelection.map{undo[$0.id]?.last != nil} ?? false}
+    public var canRedo:Bool {historySelection.map{redo[$0.id]?.last != nil} ?? false}
     public init(service:BiologyService,projectID:UUID) {self.service=service;self.projectID=projectID}
     public func refresh() async {
         refreshGeneration &+= 1
@@ -126,6 +133,13 @@ public enum BiologyLabels {
             let latest=try await service.project(projectID)
             guard !Task.isCancelled,generation==refreshGeneration else{return}
             if let project,project.revision>latest.revision {return}
+            if !historyRevision.isEmpty {
+                var stale=Set(historyRevision.keys)
+                for asset in latest.assets where historyRevision[asset.id]==asset.revision {
+                    stale.remove(asset.id)
+                }
+                for id in stale {clearUndo(for:id)}
+            }
             project=latest
             if !latest.assets.contains(where:{$0.id==selectedID}) {
                 // A saved result can outlive its source. Keep its source nil,
@@ -205,6 +219,12 @@ public enum BiologyLabels {
         await refresh()
     }
     public func rememberUndo(_ asset:BiologyAsset) {
+        // A successful replacement increments the guarded revision exactly once.
+        guard asset.revision < UInt64.max else {clearUndo(for:asset.id);return}
+        let next=asset.revision+1
+        if let current=project?.assets.first(where:{$0.id==asset.id}),current.revision>next {return}
+        if historyRevision[asset.id] != asset.revision {clearUndo(for:asset.id)}
+        historyRevision[asset.id]=next
         undo[asset.id,default:[]].append(asset.payload)
         if undo[asset.id]!.count>16 {undo[asset.id]!.removeFirst()}
         redo[asset.id]=[]
@@ -212,19 +232,24 @@ public enum BiologyLabels {
     /// A deleted dataset has no live payload stack; removal recovery goes
     /// through the project's durable version history instead.
     public func clearUndo(for assetID:UUID) {
+        historyRevision.removeValue(forKey:assetID)
         undo.removeValue(forKey:assetID);redo.removeValue(forKey:assetID)
     }
     public func undoEdit() async {
-        guard let a=selected,let payload=undo[a.id]?.last else {return}
+        guard let a=historySelection,a.revision<UInt64.max,let payload=undo[a.id]?.last else {return}
         await perform {
             try await service.replacePayload(projectID,assetID:a.id,expectedAssetRevision:a.revision,payload:payload)
+            guard historyRevision[a.id]==a.revision else{return}
+            historyRevision[a.id]=a.revision+1
             undo[a.id]?.removeLast();redo[a.id,default:[]].append(a.payload)
         }
     }
     public func redoEdit() async {
-        guard let a=selected,let payload=redo[a.id]?.last else {return}
+        guard let a=historySelection,a.revision<UInt64.max,let payload=redo[a.id]?.last else {return}
         await perform {
             try await service.replacePayload(projectID,assetID:a.id,expectedAssetRevision:a.revision,payload:payload)
+            guard historyRevision[a.id]==a.revision else{return}
+            historyRevision[a.id]=a.revision+1
             redo[a.id]?.removeLast();undo[a.id,default:[]].append(a.payload)
         }
     }

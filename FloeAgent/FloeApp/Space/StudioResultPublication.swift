@@ -15,6 +15,10 @@ nonisolated struct StudioPublishedResult: Sendable {
 }
 
 @MainActor enum StudioResultPublication {
+    nonisolated static func fileSlot(action: String, name: String) -> String {
+        "studio-" + action + "-file-" + FloeDigest.sha256Hex(Data(name.utf8))
+    }
+
     /// The caller owns the real Studio location/use lease. Publication uses
     /// only its runtime context, never a model path or invented task binding.
     static func publish(file url: URL, projectRoot: URL, action: String, fileKey: String? = nil, context: ToolContext,
@@ -39,7 +43,7 @@ nonisolated struct StudioPublishedResult: Sendable {
             guard fileKey == original.url.lastPathComponent, RunOutputFile.isValidDisplayName(fileKey) else {
                 throw FloeError.validationFailed("A result file key must match its safe original basename")
             }
-            slot = "studio-" + action + "-file-" + FloeDigest.sha256Hex(Data(fileKey.utf8))
+            slot = fileSlot(action: action, name: fileKey)
         } else { slot = "studio-" + action }
         let request = RunOutputSnapshotRequest(producerTool: producer, slot: slot,
             commit: .init(sourceURL: original.url, sha256: hash, byteCount: Int(original.identity.size),

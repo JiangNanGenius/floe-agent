@@ -263,11 +263,17 @@ nonisolated struct BuildingQuantityOverview: Codable, Sendable, Equatable {
 
     func csv() -> String {
         func cell(_ value: String) -> String {
-            value.contains(",") || value.contains("\"") || value.contains("\n")
+            value.contains(",") || value.contains("\"") || value.contains("\n") || value.contains("\r")
                 ? "\"" + value.replacingOccurrences(of: "\"", with: "\"\"") + "\"" : value
         }
+        func text(_ value: String) -> String {
+            // Escape formula-like labels, never negative elevations or other numeric cells.
+            guard let first = value.trimmingCharacters(in: .whitespacesAndNewlines).first,
+                  "=+-@".contains(first) else { return value }
+            return "'" + value
+        }
         func number(_ value: Double) -> String {
-            value.formatted(.number.grouping(.never).precision(.fractionLength(0...3)))
+            value.formatted(.number.locale(Locale(identifier: "en_US_POSIX")).grouping(.never).precision(.fractionLength(0...3)))
         }
         let zh = Locale.preferredLanguages.first?.hasPrefix("zh") == true
         var rows = [[zh ? "楼层" : "Floor", zh ? "标高(mm)" : "Elevation (mm)", zh ? "层高(mm)" : "Height (mm)",
@@ -277,17 +283,17 @@ nonisolated struct BuildingQuantityOverview: Codable, Sendable, Equatable {
                      zh ? "构件明细" : "Component counts"].map(cell).joined(separator: ",")]
         for floor in floors {
             let counts = floor.countsByKind.sorted { $0.key < $1.key }.map { "\($0.key):\($0.value)" }.joined(separator: "; ")
-            rows.append([floor.name, number(floor.elevationMM), number(floor.heightMM), number(floor.wallLengthM),
+            rows.append([text(floor.name), number(floor.elevationMM), number(floor.heightMM), number(floor.wallLengthM),
                          number(floor.wallNetAreaM2), number(floor.openingAreaM2), number(floor.slabAreaM2),
-                         number(floor.spaceAreaM2), number(floor.structureVolumeM3), counts].map(cell).joined(separator: ","))
+                         number(floor.spaceAreaM2), number(floor.structureVolumeM3), text(counts)].map(cell).joined(separator: ","))
         }
         rows.append([zh ? "合计" : "Total", "", "", number(totalWallLengthM), number(totalWallNetAreaM2), "",
                      number(totalSlabAreaM2), "", number(totalStructureVolumeM3),
-                     totalsByKind.sorted { $0.key < $1.key }.map { "\($0.key):\($0.value)" }.joined(separator: "; ")].map(cell).joined(separator: ","))
+                     text(totalsByKind.sorted { $0.key < $1.key }.map { "\($0.key):\($0.value)" }.joined(separator: "; "))].map(cell).joined(separator: ","))
         rows.append("")
         rows.append([zh ? "清单计量类型" : "BOM quantity kind", zh ? "数量" : "Quantity"].map(cell).joined(separator: ","))
         for (kind, value) in bom.totalsByKind.sorted(by: { $0.key < $1.key }) {
-            rows.append([kind, number(value)].map(cell).joined(separator: ","))
+            rows.append([text(kind), number(value)].map(cell).joined(separator: ","))
         }
         rows.append([zh ? "已计数条目" : "Counted BOM items", "\(bom.countedItemCount)"].map(cell).joined(separator: ","))
         rows.append([zh ? "未计数条目" : "Uncounted BOM items", "\(bom.uncountedItemCount)"].map(cell).joined(separator: ","))

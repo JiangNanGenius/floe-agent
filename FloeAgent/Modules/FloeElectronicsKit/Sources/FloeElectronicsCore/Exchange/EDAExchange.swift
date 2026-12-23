@@ -18,6 +18,44 @@ public struct EDAExchangeBundle:Sendable {
     public let files:[EDAExchangeFile]
     public let limitations:[String]
 }
+/// Nil IDs select all sheets. Explicit selections belong to exactly one revision.
+public struct EDASchematicExport: Sendable {
+    public static let maximumPages = 500
+    public let revision: UInt64
+    public let sheetIDs: [UUID]?
+
+    public init(revision: UInt64, sheetIDs: [UUID]? = nil) {
+        self.revision = revision
+        self.sheetIDs = sheetIDs
+    }
+
+    public func pages(in project: EDAProject) throws -> [(index: Int, name: String)] {
+        guard revision == project.revision else {
+            throw EDAError.staleRevision(expected: revision, actual: project.revision)
+        }
+        let count = sheetIDs?.count ?? project.sheets.count
+        guard count <= Self.maximumPages else { throw EDAError.invalid("schematic page limit") }
+        let filter = sheetIDs.map { Set($0) }
+        if let filter {
+            guard !filter.isEmpty else { throw EDAError.invalid("empty sheet selection") }
+            guard filter.count == count else { throw EDAError.duplicate("sheet selection") }
+        }
+        var pages: [(index: Int, name: String)] = []
+        for (index, sheet) in project.sheets.enumerated() {
+            if let filter, !filter.contains(sheet.id) { continue }
+            // Include the ordered page number, never use a drawing title as a path.
+            let safe = sheet.name.unicodeScalars.prefix(40).map {
+                CharacterSet.alphanumerics.contains($0) || $0 == "-" || $0 == "_" ? String($0) : "_"
+            }.joined()
+            let ordinal = String(format: "%03d", index + 1)
+            let name = "Sheet-" + ordinal + (safe.isEmpty ? "" : "-" + safe) + ".svg"
+            pages.append((index, name))
+        }
+        guard pages.count == count else { throw EDAError.missing("selected sheet") }
+        return pages
+    }
+}
+
 public enum EDAExchange {
     /// Backward-compatible v1 envelope: `assets` is omitted entirely when no
     /// verified model bytes are embedded, so legacy exports keep exact bytes.
@@ -79,7 +117,9 @@ public enum EDAExchange {
     }
     public static func export(_ project:EDAProject,format:EDAExportFormat,boardID:UUID?=nil,
                                variant:String="Default",gerberLayers:[String]?=nil,assets:[EDAProjectAsset]?=nil,
+                               schematic: EDASchematicExport? = nil,
                                cancelled:@Sendable ()->Bool={false}) throws -> EDAExchangeBundle {
+        guard schematic == nil || format == .schematicSVG else { throw EDAError.invalid("sheet selection requires schematicSVG") }
         if format == .gerberTechnical {return try EDAManufacturing.technical(project,boardID:boardID,layers:gerberLayers,cancelled:cancelled)}
         guard gerberLayers == nil else{throw EDAError.invalid("gerberLayers requires gerberTechnical")}
         if format == .gerber || format == .excellon {
@@ -133,18 +173,18 @@ public enum EDAExchange {
             if board.zones.contains(where:{$0.fillRevision != project.revision}){limitations.append("Unfilled or stale copper zones are shown as boundaries only.")}
             if board.footprints.contains(where:{instance in project.footprints.first{$0.id==instance.definitionID}?.pads.contains{$0.shape == .roundRectangle && $0.roundRectangleRadius == nil} == true}){limitations.append("Round-rectangle pads without an explicit radius retain only their measured outer extent.")}
         case .schematicSVG:
-            for (index, sheet) in project.sheets.enumerated() {
+            let scope = schematic ?? EDASchematicExport(revision: project.revision)
+            let pages = try scope.pages(in: project)
+            var remaining = 128 * 1024 * 1024
+            for page in pages {
                 guard !cancelled() else { throw EDAError.cancelled }
-                // Include the ordered page number, never use a drawing title as a path.
-                let safe = sheet.name.unicodeScalars.prefix(40).map {
-                    CharacterSet.alphanumerics.contains($0) || $0 == "-" || $0 == "_" ? String($0) : "_"
-                }.joined()
-                let ordinal = String(format: "%03d", index + 1)
-                let name = "Sheet-" + ordinal + (safe.isEmpty ? "" : "-" + safe) + ".svg"
-                files.append(.init(name:name,mimeType:"image/svg+xml",data:Data(try svg(project,sheet:sheet,cancelled:cancelled).utf8)))
+                let xml = try svg(project, sheet: project.sheets[page.index], byteLimit: remaining, cancelled: cancelled)
+                guard !cancelled() else { throw EDAError.cancelled }
+                remaining -= xml.utf8.count
+                files.append(.init(name: page.name, mimeType: "image/svg+xml", data: Data(xml.utf8)))
             }
         }
-        guard files.count<=500,files.reduce(0,{$0+$1.data.count})<=128*1024*1024 else{throw EDAError.invalid("export byte budget")}
+        guard files.count<=EDASchematicExport.maximumPages,files.reduce(0,{$0+$1.data.count})<=128*1024*1024 else{throw EDAError.invalid("export byte budget")}
         return .init(projectID:project.id,revision:project.revision,files:files,limitations:limitations)
     }
     private static func number(_ value:Double)->String{String(format:"%.6f",locale:Locale(identifier:"en_US_POSIX"),value)}
@@ -164,21 +204,27 @@ public enum EDAExchange {
             return "\""+safe.replacingOccurrences(of:"\"",with:"\"\"")+"\""
         }.joined(separator:",")}.joined(separator:"\r\n")+"\r\n"
     }
-    private static func svg(_ project:EDAProject,board:EDABoard?=nil,sheet:EDASheet?=nil,cancelled:@Sendable ()->Bool) throws ->String {
+    private static func svg(_ project:EDAProject,board:EDABoard?=nil,sheet:EDASheet?=nil,byteLimit:Int=128*1024*1024,cancelled:@Sendable ()->Bool) throws ->String {
         var body:[String]=[],points:[EDAPoint]=[];var count=0
+        var remaining = byteLimit
+        func append(_ fragment: String) throws {
+            guard fragment.utf8.count <= remaining else { throw EDAError.invalid("export byte budget") }
+            remaining -= fragment.utf8.count
+            body.append(fragment)
+        }
         func check() throws {count+=1;if cancelled(){throw EDAError.cancelled};if count>100_000{throw EDAError.invalid("drawing object budget")}}
         func line(_ p:[EDAPoint],color:String="black",width:Double=0.2,closed:Bool=false,fill:String="none") throws {
             try check();guard p.count<=100_000 else{throw EDAError.invalid("drawing point budget")};points+=p
             let values=p.map{number($0.x)+","+number(-$0.y)}.joined(separator:" ")
-            body.append("<\(closed ? "polygon":"polyline") points=\"\(values)\" fill=\"\(fill)\" stroke=\"\(color)\" stroke-width=\"\(number(width))\" stroke-linejoin=\"round\" stroke-linecap=\"round\"/>")
+            try append("<\(closed ? "polygon":"polyline") points=\"\(values)\" fill=\"\(fill)\" stroke=\"\(color)\" stroke-width=\"\(number(width))\" stroke-linejoin=\"round\" stroke-linecap=\"round\"/>")
         }
-        func circle(_ p:EDAPoint,radius:Double,color:String,fill:String="none") throws {try check();points += [p + .init(-radius,-radius),p + .init(radius,radius)];body.append("<circle cx=\"\(number(p.x))\" cy=\"\(number(-p.y))\" r=\"\(number(radius))\" stroke=\"\(color)\" stroke-width=\"0.15\" fill=\"\(fill)\"/>")}
+        func circle(_ p:EDAPoint,radius:Double,color:String,fill:String="none") throws {try check();points += [p + .init(-radius,-radius),p + .init(radius,radius)];try append("<circle cx=\"\(number(p.x))\" cy=\"\(number(-p.y))\" r=\"\(number(radius))\" stroke=\"\(color)\" stroke-width=\"0.15\" fill=\"\(fill)\"/>")}
         func text(_ value:String,_ p:EDAPoint,height:Double=1.8,angle:Double=0,mirrored:Bool=false) throws {
             try check()
             let extent=min(100_000,Double(value.count)*height*0.7)
             points += [EDAPoint.zero,.init(extent,0),.init(extent,height),.init(0,height)].map{$0.transformed(origin:p,angle:angle,mirrored:mirrored)}
             let transform="translate(\(number(p.x)) \(number(-p.y))) rotate(\(number(-angle)))"+(mirrored ? " scale(1 -1)":"")
-            body.append("<text transform=\"\(transform)\" font-family=\"sans-serif\" font-size=\"\(number(height))\">\(xml(value))</text>")
+            try append("<text transform=\"\(transform)\" font-family=\"sans-serif\" font-size=\"\(number(height))\">\(xml(value))</text>")
         }
         func graphics(_ g:[EDAGraphic],transform:(EDAPoint)->EDAPoint={ $0 }) throws {
             for item in g {switch item {
@@ -210,7 +256,7 @@ public enum EDAExchange {
                     func point(_ p:EDAPoint)->String {number(p.x)+" "+number(-p.y)}
                     let r=number(hole.diameter/2)
                     let d="M "+point(corners[0])+" L "+point(corners[1])+" A "+r+" "+r+" 0 0 1 "+point(corners[2])+" L "+point(corners[3])+" A "+r+" "+r+" 0 0 1 "+point(corners[0])+" Z"
-                    body.append("<path d=\"\(d)\" fill=\"white\" stroke=\"black\" stroke-width=\"0.15\"/>")
+                    try append("<path d=\"\(d)\" fill=\"white\" stroke=\"black\" stroke-width=\"0.15\"/>")
                 } else {try circle(hole.position,radius:hole.diameter/2,color:"black",fill:"white")}
             }
             for fp in board.footprints {
@@ -270,6 +316,8 @@ public enum EDAExchange {
         }
         let minX=(points.map(\.x).min() ?? 0)-5,maxX=(points.map(\.x).max() ?? 100)+5,minY=(points.map(\.y).min() ?? 0)-5,maxY=(points.map(\.y).max() ?? 80)+5
         let title = sheet.map { project.title + " — " + $0.name } ?? project.title
-        return "<?xml version=\"1.0\" encoding=\"UTF-8\"?><svg xmlns=\"http://www.w3.org/2000/svg\" width=\"\(number(maxX-minX))mm\" height=\"\(number(maxY-minY))mm\" viewBox=\"\(number(minX)) \(number(-maxY)) \(number(maxX-minX)) \(number(maxY-minY))\"><title>\(xml(title))</title>"+body.joined()+"</svg>"
+        let header = "<?xml version=\"1.0\" encoding=\"UTF-8\"?><svg xmlns=\"http://www.w3.org/2000/svg\" width=\"\(number(maxX-minX))mm\" height=\"\(number(maxY-minY))mm\" viewBox=\"\(number(minX)) \(number(-maxY)) \(number(maxX-minX)) \(number(maxY-minY))\"><title>\(xml(title))</title>"
+        guard header.utf8.count + 6 <= remaining else { throw EDAError.invalid("export byte budget") }
+        return header + body.joined() + "</svg>"
     }
 }

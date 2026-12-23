@@ -5,6 +5,43 @@ import FloeElectronicsCore
 @testable import FloeElectronicsUI
 
 @MainActor final class EDSheetTests: XCTestCase {
+    func testSchematicSelectionUsesProjectOrderAndValidatesBeforeDrawing() throws {
+        var project = EDAProject(title: "电路 & 调试")
+        project.sheets = (1...501).map { EDASheet(name: "图页\($0)") }
+        let first = project.sheets[0].id, last = project.sheets[500].id
+        project.sheets[500].labels = [.init(name: "输出 & VCC", position: .init(7, 11))]
+        let before = project
+        func draw(_ ids: [UUID], revision: UInt64 = 0) throws -> EDAExchangeBundle {
+            try EDAExchange.export(project, format: .schematicSVG,
+                                   schematic: .init(revision: revision, sheetIDs: ids))
+        }
+        XCTAssertThrowsError(try EDAExchange.export(project, format: .schematicSVG)) { error in
+            XCTAssertEqual(error as? EDAError, .invalid("schematic page limit"))
+        }
+        XCTAssertThrowsError(try draw([]))
+        XCTAssertThrowsError(try draw([last, last]))
+        XCTAssertThrowsError(try draw([last, UUID()]))
+        let scope = EDASchematicExport(revision: 0, sheetIDs: [last])
+        XCTAssertThrowsError(try EDAExchange.export(project, format: .boardSVG, schematic: scope))
+        XCTAssertThrowsError(try EDAExchange.export(project, format: .schematicSVG, schematic: scope,
+                                                     cancelled: { true })) { error in
+            XCTAssertEqual(error as? EDAError, .cancelled)
+        }
+        let single = try draw([last])
+        XCTAssertEqual(single.files.map(\.name), ["Sheet-501-图页501.svg"])
+        let xml = String(decoding: try XCTUnwrap(single.files.first).data, as: UTF8.self)
+        XCTAssertTrue(xml.contains("电路 &amp; 调试 — 图页501") && xml.contains("输出 &amp; VCC"))
+        XCTAssertEqual(try draw([last, first]).files.map(\.name), ["Sheet-001-图页1.svg", "Sheet-501-图页501.svg"])
+        XCTAssertEqual(project, before)
+        project.sheets.swapAt(0, 500)
+        project.revision += 1
+        XCTAssertThrowsError(try draw([last]))
+        XCTAssertEqual(try draw([first, last], revision: 1).files.map(\.name),
+                       ["Sheet-001-图页501.svg", "Sheet-501-图页1.svg"])
+        project.sheets.removeLast()
+        XCTAssertEqual(try EDAExchange.export(project, format: .schematicSVG).files.count, 500)
+    }
+
     func testMultiSheetEditingConnectivityAndReopen() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("floe-eda-pages-" + UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
@@ -56,6 +93,22 @@ import FloeElectronicsCore
         XCTAssertTrue(safe.name.utf8.count < 240)
         XCTAssertTrue(String(decoding: safe.data, as: UTF8.self).contains("&lt;Main&gt;"))
         XCTAssertTrue(svg.files.allSatisfy { String(decoding: $0.data, as: UTF8.self).contains("PWM") })
+
+        let previousRevision = reopened.revision
+        let pageSelection = EDASchematicExport(revision: previousRevision, sheetIDs: [first])
+        let selected = try await reopened.export(format: .schematicSVG, boardID: nil, variant: "Default",
+                                                 schematic: pageSelection)
+        XCTAssertEqual(selected.files, [svg.files[1]])
+        XCTAssertEqual(reopened.revision, previousRevision)
+        try await reopened.transaction(expectedRevision: previousRevision) { value in
+            try EDSheetAction.rename(first, "Power renamed").perform(in: &value)
+        }
+        do {
+            _ = try await reopened.export(format: .schematicSVG, boardID: nil, variant: "Default", schematic: pageSelection)
+            XCTFail("An old selection must not be regenerated")
+        } catch EDAError.staleRevision { }
+        try await reopened.undo()
+        XCTAssertEqual(reopened.project.sheets.map(\.name), ["Logic", "Power"])
     }
 
     func testDeleteOnlyEmptyUnlinkedAndRejectDuplicateNames() async throws {

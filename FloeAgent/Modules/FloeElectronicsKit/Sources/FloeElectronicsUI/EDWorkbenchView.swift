@@ -436,7 +436,7 @@ public struct EDWorkbenchView: View {
         case .checks:
             EDAChecksView(session: session, onFocus: { session.requestFocus($0) })
         case .outputs:
-            EDAOutputsView(session: session, onExportPreview: onExportPreview)
+            EDAOutputsView(session: session, currentSheetID: currentSheet?.id, onExportPreview: onExportPreview)
         case .threeD:
             let board = currentBoard
             let boardSelection: Set<UUID> = {

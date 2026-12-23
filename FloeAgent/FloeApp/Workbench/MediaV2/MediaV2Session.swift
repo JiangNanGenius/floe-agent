@@ -174,8 +174,17 @@ import FloeTools
                                "Apply or cancel the current perspective or distort adjustment before editing or exporting.")
     }
     func reload() async throws {
-        _ = try await coordinator.reloadDocument(id: id)
-        let next = try await coordinator.loadProjectSnapshot(id:id)
+        let previous = exportedFile
+        let next: MediaProject
+        do {
+            _ = try await coordinator.reloadDocument(id: id)
+            next = try await coordinator.loadProjectSnapshot(id:id)
+        } catch {
+            // A commit may already be durable. Do not offer an unverified
+            // export, or clear a newer publication that finished while awaiting.
+            if exportedFile == previous { exportedFile = nil }
+            throw error
+        }
         if next.revision != project.revision {
             stopPlayback()
             // A previous download remains on disk but no longer represents

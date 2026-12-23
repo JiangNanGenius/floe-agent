@@ -241,8 +241,13 @@ public struct EDWorkbenchFailure: Error, Hashable, Sendable {
     public func cancelExport() { exportTask?.cancel() }
     /// Own the bounded worker in the document session, preserve the saved
     /// source and fence both native edits and independent original writers.
-    public func export(format:EDAExportFormat,boardID:UUID?,variant:String,gerberLayers:[String]?=nil) async throws -> EDAExchangeBundle {
-        try requireOpen()
+    public func export(format:EDAExportFormat,boardID:UUID?,variant:String,gerberLayers:[String]?=nil,
+                       schematic: EDASchematicExport? = nil) async throws -> EDAExchangeBundle {
+        try requireOpen(expectedRevision: schematic?.revision)
+        if let schematic {
+            guard format == .schematicSVG else { throw EDAError.invalid("sheet selection requires schematicSVG") }
+            _ = try schematic.pages(in: project)
+        }
         guard !isExporting else{throw EDAError.invalid("an export is already running")}
         isExporting=true;defer{exportTask=nil;isExporting=false}
         try Task.checkCancellation()
@@ -254,7 +259,7 @@ public struct EDWorkbenchFailure: Error, Hashable, Sendable {
             portableAssets = try await portableAssetLoader(snapshot)
             try Task.checkCancellation()
         } else { portableAssets = nil }
-        let task=Task.detached(priority:.userInitiated){try EDAExchange.export(snapshot,format:format,boardID:boardID,variant:variant,gerberLayers:gerberLayers,assets:portableAssets,cancelled:{Task.isCancelled})}
+        let task=Task.detached(priority:.userInitiated){try EDAExchange.export(snapshot,format:format,boardID:boardID,variant:variant,gerberLayers:gerberLayers,assets:portableAssets,schematic:schematic,cancelled:{Task.isCancelled})}
         exportTask=task
         let result=try await withTaskCancellationHandler(operation:{try await task.value},onCancel:{task.cancel()})
         try Task.checkCancellation()
@@ -504,6 +509,8 @@ public struct EDWorkbenchFailure: Error, Hashable, Sendable {
             message = chinese ? "这条路径违反间距、板边或禁布规则，请调整走线。" : "This route violates a clearance, board-edge or keepout rule. Adjust the path."
         } else if case EDAError.invalid(let reason) = error, reason.hasPrefix("annotation_blocker:") {
             message = String(reason.dropFirst("annotation_blocker:".count))
+        } else if case EDAError.invalid("export byte budget") = error {
+            message = chinese ? "文件过大，请减少导出内容。" : "Output too large. Export a smaller selection."
         } else if case EDAError.invalid(let reason) = error, reason == "net label" {
             message = chinese ? "请先输入非空网络名称，再点按画布放置标签。" : "Enter a non-empty net name before tapping the canvas to place a label."
         } else if case EDAError.invalid(let reason) = error, reason == "hole diameter" {

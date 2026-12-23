@@ -3,6 +3,7 @@
 import Foundation
 import CoreFoundation
 import ImageIO
+import UniformTypeIdentifiers
 import FloeCore
 import FloeModels
 import FloeTools
@@ -120,7 +121,7 @@ import FloeElectronicsUI
         guard StudioElectronicsContract.runActions.contains(action) else { throw FloeError.validationFailed("Read electronicsCapabilities.runActions for implemented operations") }
         let allowed: Set<String>
         switch action {
-        case "eda.export": allowed = ["expectedRevision", "boardID", "format", "variant", "gerberLayers"]
+        case "eda.export": allowed = ["expectedRevision", "boardID", "format", "variant", "gerberLayers", "sheetIDs"]
         case "eda.backAnnotation": allowed = ["expectedRevision", "boardID", "preview", "references", "values", "footprintAssignments", "previewSourceSHA256", "offset", "limit"]
         case "eda.drc", "eda.forwardAnnotation", "eda.refillCopper": allowed = ["expectedRevision", "boardID"]
         default: allowed = ["expectedRevision"]
@@ -227,6 +228,7 @@ import FloeElectronicsUI
             }
             format = value
         } else { format = nil }
+        let schematic = try schematicScope(input.object, format: format, project: source.project)
         let gerberLayers:[String]?
         if let raw=input.object["gerberLayers"]{
             guard let values=raw as? [String],(1...8).contains(values.count) else{throw FloeError.validationFailed("inputJSON.gerberLayers must be 1...8 supported layer IDs")}
@@ -253,7 +255,15 @@ import FloeElectronicsUI
             case "eda.export":
                 guard let format else { throw PersonalContentError.invalidProject }
                 do {
-                    let result = try EDAExchange.export(source.project, format: format, boardID: boardID, variant: variant, gerberLayers: gerberLayers, cancelled: cancelled)
+                    if let schematic {
+                        let pages = try schematic.pages(in: source.project)
+                        try preflightPages(pages.map(\.name), context: context)
+                    }
+                    let result = try EDAExchange.export(source.project, format: format, boardID: boardID, variant: variant,
+                                                        gerberLayers: gerberLayers, schematic: schematic, cancelled: cancelled)
+                    if schematic != nil {
+                        try preflightPages(result.files.map(\.name), rendered: result.files, context: context)
+                    }
                     return .init(files: result.files, summary: ["format": format.rawValue, "files": String(result.files.count), "boardID": boardID?.uuidString ?? ""], limitations: result.limitations)
                 } catch let failure as EDAManufacturingFailure {
                     let details = String(decoding: try encoded(failure.issues), as: UTF8.self)
@@ -447,6 +457,50 @@ import FloeElectronicsUI
         }
         return value.intValue
     }
+    private nonisolated static func schematicScope(_ input: [String: Any], format: EDAExportFormat?,
+                                                  project: EDAProject) throws -> EDASchematicExport? {
+        guard format == .schematicSVG else {
+            guard input["sheetIDs"] == nil else {
+                throw FloeError.validationFailed("sheetIDs requires schematicSVG")
+            }
+            return nil
+        }
+        let ids: [UUID]?
+        if let raw = input["sheetIDs"] {
+            guard let values = raw as? [String], !values.isEmpty else {
+                throw FloeError.validationFailed("Provide one or more sheet UUIDs, or omit sheetIDs for all pages")
+            }
+            ids = try values.map {
+                guard let id = UUID(uuidString: $0) else { throw FloeError.validationFailed("Invalid sheet UUID") }
+                return id
+            }
+        } else { ids = nil }
+        guard (ids?.count ?? project.sheets.count) <= RunOutputCaps.standard.perRunFiles else {
+            throw FloeError.validationFailed("Select fewer sheets. One run supports up to \(RunOutputCaps.standard.perRunFiles) outputs including previous files.")
+        }
+        // options() and the original's revision have already been checked.
+        return EDASchematicExport(revision: project.revision, sheetIDs: ids)
+    }
+
+    private nonisolated static func preflightPages(_ names: [String], rendered: [EDAExchangeFile]? = nil,
+                                                  context: ToolContext) throws {
+        try Task.checkCancellation()
+        let slots = names.map { StudioResultPublication.fileSlot(action: "eda.export", name: $0) }
+        let entries = try rendered?.enumerated().map { index, file in
+            try context.cancellation.throwIfCancelled()
+            try Task.checkCancellation()
+            let type = UTType(filenameExtension: (file.name as NSString).pathExtension)
+            return RunOutputPublicationEntry(displayName: file.name, slot: slots[index],
+                mimeType: type?.preferredMIMEType ?? "application/octet-stream", uti: type?.identifier,
+                byteCount: file.data.count, sha256: file.sha256)
+        }
+        do {
+            try RunOutputSnapshotStore.preflight(slots: slots, entries: entries, using: context)
+        } catch RunOutputSnapshotError.overCap {
+            throw FloeError.validationFailed("Not enough output capacity. Select fewer sheets or use a new run if this run is full.")
+        }
+    }
+
     private static func options(_ json: String?, allowed: Set<String>) throws -> (revision: String, object: [String: Any]) {
         guard let json, json.utf8.count <= 256 * 1_024,
               let object = try JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any], Set(object.keys).isSubset(of: allowed) else {

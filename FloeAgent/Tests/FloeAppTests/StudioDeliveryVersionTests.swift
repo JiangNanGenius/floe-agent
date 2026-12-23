@@ -115,6 +115,41 @@ struct StudioDeliveryVersionTests {
         return target
     }
 
+    @Test func deliveryHistoryCombinesKindAndTextWithoutChangingOrderOrScope() {
+        let project = UUID(), board = UUID(), other = UUID()
+        func row(_ draft: Bool, _ kept: Bool, _ name: String, _ note: String?, _ id: UUID?) -> StudioDeliveryBatch {
+            let request = StudioDeliveryRequest(projectID: project, area: .pcb, boardID: id, variant: "V2")
+            let review = StudioDeliveryReview(request: request, revision: "prior", findings: [])
+            return StudioDeliveryBatch(id: UUID(), date: Date(), review: review, draft: draft,
+                members: [.init(kind: .file, name: name, bytes: 1, sha256: String(repeating: "a", count: 64))],
+                operationKey: nil, inputRevision: nil, pinned: kept, note: note)
+        }
+        let target = row(true, true, "验证.dxf", "中文校样", board)
+        let formal = row(false, true, "Board.DXF", nil, other)
+        let unknown = row(true, false, "Draft-Layout.csv", nil, nil)
+        let source = [target, formal, unknown]
+        var filter = StudioDeliveryHistoryFilter()
+        #expect(filter.matching(source) == source)
+        filter.kind = .kept
+        #expect(filter.matching(source) == [target, formal])
+        filter.query = "  中文 "
+        #expect(filter.matching(source) == [target])
+        filter.kind = .formal
+        #expect(filter.matching(source).isEmpty)
+        filter.query = ".dxf"
+        #expect(filter.matching(source) == [formal])
+        filter.kind = .drafts
+        #expect(filter.matching(source) == [target])
+        filter.query = "  "
+        #expect(filter.matching(source) == [target, unknown])
+        let available = [board: "主板", other: "副板"]
+        #expect(StudioHistoryBoard.resolve(target, available: available) == StudioHistoryBoard(id: board, name: "主板", variant: "V2"))
+        #expect(StudioHistoryBoard.resolve(formal, available: available)?.name == "副板")
+        #expect(StudioHistoryBoard.resolve(target, available: [other: "副板"])?.name == nil)
+        #expect(StudioHistoryBoard.resolve(unknown, available: [board: "主板"])?.name == nil)
+        #expect(source.first?.draft == true && source.first?.review.revision == "prior")
+    }
+
     @Test(.timeLimit(.minutes(2))) func formalPersistsDraftCachesAndLegacyReceiptsRemainReadable() async throws {
         try await withCADWork(title: "存储与旧包 " + UUID().uuidString.prefix(6)) { record, directory in
         let formal = try await deliver(record, directory: directory, draft: false)
@@ -165,8 +200,18 @@ struct StudioDeliveryVersionTests {
         try await withCADWork(title: "Rotation " + UUID().uuidString.prefix(6)) { record, directory in
             let first = try await deliver(record, directory: directory)
             let pinned = try await StudioDeliveryCenter.shared.setPinned(first, pinned: true)
+            // A repeat delivery reuses the package. Rotate six distinct saved revisions.
+            let repeated = try await deliver(record, directory: directory)
+            #expect(repeated.id == first.id)
+            try await editCAD(record, directory: directory, distance: 9, wall: nil)
             let second = try await deliver(record, directory: directory)
-            for _ in 0..<5 { _ = try await deliver(record, directory: directory) }
+            var deliveries: Set<UUID> = [first.id, second.id]
+            for distance in 10...14 {
+                try await editCAD(record, directory: directory, distance: Double(distance), wall: nil)
+                let fresh = try await deliver(record, directory: directory)
+                deliveries.insert(fresh.id)
+            }
+            #expect(deliveries.count == 7)
             let old = try StudioDeliveryBatch.load(record.id, id: second.id)
             #expect(old.snapshot == nil && old.snapshotIssue == "expired")
             #expect(old.members == second.members)
@@ -325,6 +370,10 @@ struct StudioDeliveryVersionTests {
         _ = try await store.save(project, expectedRevision: saved.project.revision, expectedDigest: saved.digest)
 
         let batch = try await deliver(record, directory: directory, area: .pcb, draft: true)
+        let scope = try #require(StudioHistoryBoard.resolve(batch, available: [:]))
+        #expect(scope.id == project.boards[0].id)
+        #expect(scope.name == project.boards[0].name)
+        #expect(scope.variant == (project.variants.contains("Default") ? "Default" : project.variants.first ?? "Default"))
         let snapshot = try #require(batch.snapshot)
         #expect(snapshot.format == "floeeda" && snapshot.kind == .electronics)
         try await batch.verifyAll()

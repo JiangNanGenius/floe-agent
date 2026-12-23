@@ -57,6 +57,43 @@ struct ElectronicsOutputPublicationTests {
         return try #require(FileManager.default.attributesOfItem(atPath: url.path)[.modificationDate] as? Date)
     }
 
+    @Test("Assistant publishes just the selected sheet and rejects ambiguous or stale requests")
+    func selectedSchematicOutput() async throws {
+        let directory = try scratch(), binding = context()
+        defer {
+            try? FileManager.default.removeItem(at: directory)
+            if let root = try? runRoot(binding) { try? FileManager.default.removeItem(at: root) }
+        }
+        var draft = project()
+        draft.sheets = (1...501).map { EDASheet(name: "测量\($0)") }
+        let original = draft
+        let store = try await EDAProjectStore.create(root: directory.appendingPathComponent("Electronics"), project: original)
+        let saved = try ElectronicsSavedSnapshot(id: original.id, directory: directory)
+        let id = original.sheets[500].id
+        func run(_ ids: [String]?, _ revision: String = "7") async throws -> ToolExecutionOutput {
+            var value: [String: Any] = ["format": "schematicSVG", "expectedRevision": revision]
+            if let ids { value["sheetIDs"] = ids }
+            let json = String(decoding: try JSONSerialization.data(withJSONObject: value), as: UTF8.self)
+            return try await StudioElectronicsRuntime.run(record: record(original), directory: directory,
+                action: "eda.export", inputJSON: json, context: binding) { try saved.validate() }
+        }
+        for ids: [String]? in [nil, [], ["invalid"], [UUID().uuidString], [id.uuidString, id.uuidString]] {
+            do { _ = try await run(ids); Issue.record("Invalid selection succeeded") } catch { }
+        }
+        do { _ = try await run([id.uuidString], "6"); Issue.record("Stale selection succeeded") } catch { }
+        let path = try runRoot(binding).path
+        #expect(!FileManager.default.fileExists(atPath: path))
+        let actual = try await run([id.uuidString])
+        let expected = try EDAExchange.export(original, format: .schematicSVG,
+                                              schematic: .init(revision: 7, sheetIDs: [id]))
+        #expect(actual.outputFiles.count == 1)
+        try exact(try #require(actual.outputFiles.first), file: try #require(expected.files.first), context: binding)
+        let repeated = try await run([id.uuidString])
+        #expect(repeated.outputFiles == actual.outputFiles)
+        #expect(try await store.load().project == original)
+        #expect(try await store.history().isEmpty)
+    }
+
     @Test("The actual Host exports all native files and replays one call without changing the saved original")
     func multiFileRuntimePreservesSourceAndReplaysTheSameCall() async throws {
         let directory = try scratch(), original = project()

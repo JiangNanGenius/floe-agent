@@ -2,6 +2,7 @@
 #if canImport(UIKit) && canImport(FloeBuildingEditor)
 import SwiftUI
 import CryptoKit
+import Darwin
 import FloeCAD
 import FloeBuildingEditor
 import FloeBuildingRecords
@@ -120,14 +121,46 @@ private extension CADBuildingStorey {
             blockedDrafts: records.drafts.filter { $0.blockedCount > 0 }.count)
     }
 
-    static func writeQuantityCSV(_ overview: BuildingQuantityOverview, projectID: UUID) throws -> URL {
-        let folder = FileManager.default.temporaryDirectory
-            .appendingPathComponent("FloeBuildingQuantities", isDirectory: true)
-            .appendingPathComponent(projectID.uuidString.lowercased(), isDirectory: true)
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        let url = folder.appendingPathComponent("Quantities-r\(Int(Date().timeIntervalSince1970)).csv")
-        try Data(overview.csv().utf8).write(to: url, options: .withoutOverwriting)
-        return url
+    /// An export is a snapshot of the open project, not a saved CAD revision.
+    nonisolated static func writeQuantityCSV(_ overview: BuildingQuantityOverview, projectID: UUID) throws -> URL {
+        try Task.checkCancellation()
+        let project = projectID.uuidString.lowercased()
+        let root = FileManager.default.temporaryDirectory.standardizedFileURL.resolvingSymlinksInPath()
+        // A not-yet-created directory may resolve as a file URL without a trailing slash.
+        // Anchor both creation and cleanup to the opened directory, never following links.
+        let flags = O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW
+        var directory = Darwin.open(root.path, flags)
+        guard directory >= 0 else { throw PersonalContentError.changedDocument }
+        defer { Darwin.close(directory) }
+        var folder = root
+        for part in ["FloeBuildingQuantities", project] {
+            if mkdirat(directory, part, 0o700) != 0, errno != EEXIST {
+                throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+            }
+            let child = openat(directory, part, flags)
+            guard child >= 0 else { throw PersonalContentError.changedDocument }
+            Darwin.close(directory)
+            directory = child
+            folder.appendPathComponent(part, isDirectory: true)
+        }
+        let name = "Quantities-\(project.prefix(8))-\(UUID().uuidString.lowercased()).csv"
+        let url = folder.appendingPathComponent(name)
+        let bytes = Data(overview.csv().utf8)
+        try Task.checkCancellation()
+        let file = openat(directory, name, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0o600)
+        guard file >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+        do {
+            let handle = FileHandle(fileDescriptor: file, closeOnDealloc: true)
+            try handle.write(contentsOf: bytes)
+            try handle.close()
+            let saved = try PersonalPreviewFile(root: root, url: url, maximumBytes: bytes.count)
+            guard try saved.data() == bytes else { throw PersonalContentError.changedDocument }
+            try Task.checkCancellation()
+            return url
+        } catch {
+            unlinkat(directory, name, 0)
+            throw error
+        }
     }
 }
 
@@ -149,6 +182,7 @@ private extension CADBuildingStorey {
     @State private var addingComponent = false
     @State private var csvURL: URL?
     @State private var shareCSV = false
+    @State private var csvTask: Task<Void, Never>?
 
     private func t(_ zh: String, _ en: String) -> String { locale.language.languageCode?.identifier == "zh" ? zh : en }
 
@@ -189,7 +223,13 @@ private extension CADBuildingStorey {
                     }
                 } else {
                     ToolbarItem(placement: .primaryAction) {
-                        Button { Task { await exportCSV() } } label: { Image(systemName: "square.and.arrow.up").frame(minWidth: 44, minHeight: 44) }
+                        Button {
+                            guard csvTask == nil else { return }
+                            csvTask = Task { @MainActor in
+                                defer { csvTask = nil }
+                                await exportCSV()
+                            }
+                        } label: { Image(systemName: "square.and.arrow.up").frame(minWidth: 44, minHeight: 44) }
                             .disabled(busy || quantities == nil)
                             .accessibilityLabel(t("导出数量 CSV", "Export quantities CSV"))
                             .accessibilityIdentifier("building.quantities.export")
@@ -226,7 +266,8 @@ private extension CADBuildingStorey {
                     }
                 }
             }
-            .sheet(isPresented: $shareCSV) {
+            .onDisappear { csvTask?.cancel() }
+            .sheet(isPresented: $shareCSV, onDismiss: { csvURL = nil }) {
                 if let csvURL { NavigationStack { ShareLink(item: csvURL) { Label(csvURL.lastPathComponent, systemImage: "doc") }.navigationTitle(t("数量导出", "Quantity export")) } }
             }
             .task { await reload() }
@@ -397,14 +438,37 @@ private extension CADBuildingStorey {
 
     private func exportCSV() async {
         guard !busy else { return }
-        busy = true; error = nil
+        busy = true; error = nil; csvURL = nil
         defer { busy = false }
         do {
-            let overview = try await BuildingFloorComponentService.quantities(context: context)
-            quantities = overview
-            csvURL = try BuildingFloorComponentService.writeQuantityCSV(overview, projectID: context.projectID.rawValue)
-            shareCSV = true
-        } catch { self.error = error.localizedDescription }
+            try Task.checkCancellation()
+            let (snapshot, walls) = try BuildingFloorComponentService.snapshot(context: context)
+            let records = try await context.recordsSnapshot()
+            try Task.checkCancellation()
+            let current = try context.wallSnapshot()
+            guard records.project.id == context.projectID, current.changeCount == walls.changeCount,
+                  current.wallRevision == walls.wallRevision else {
+                throw BuildingFloorQuantityError.stale(expected: walls.changeCount, actual: current.changeCount)
+            }
+            let overview = BuildingQuantityEngine.overview(model: snapshot, bom: BuildingFloorComponentService.bomQuantity(records))
+            let project = context.projectID.rawValue
+            let file = try await personalPreviewOffMain {
+                try BuildingFloorComponentService.writeQuantityCSV(overview, projectID: project)
+            }
+            do {
+                try Task.checkCancellation()
+                let latest = try context.wallSnapshot()
+                guard latest.changeCount == current.changeCount, latest.wallRevision == current.wallRevision else {
+                    throw BuildingFloorQuantityError.stale(expected: current.changeCount, actual: latest.changeCount)
+                }
+                quantities = overview; csvURL = file; shareCSV = true
+            } catch {
+                if file.resolvingSymlinksInPath() == file { try? FileManager.default.removeItem(at: file) }
+                throw error
+            }
+        } catch is CancellationError {
+            return
+        } catch { if !Task.isCancelled { self.error = error.localizedDescription } }
     }
 }
 

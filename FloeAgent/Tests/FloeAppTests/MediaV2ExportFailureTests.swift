@@ -36,6 +36,34 @@ import FloeWorkbench
         #expect(!FileManager.default.fileExists(atPath: root.appendingPathComponent("Exports").path))
     }
 
+    @Test func failedReloadWithdrawsCaptionShareWithoutDeletingExport() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("caption-share-\(UUID())")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = MediaProjectStore(directory: root.appendingPathComponent("Projects"))
+        let project = MediaProject(kind: .video, name: "Captions", canvas: .init(width: 160, height: 90, frameRate: 30), videoTimeline: .init())
+        try await store.save(project)
+        let session = try await MediaV2Session.open(projectID: project.id, root: root, store: store, upgrade: true)
+        defer { session.stopPlayback() }
+        let actions = try session.captionImportActions("1\n00:00:00,500 --> 00:00:01,500\nA\n")
+        _ = try await session.apply(actions.map { .init(action: $0) })
+        let saved = try await session.exportCaptions(.srt)
+        let original = try Data(contentsOf: saved)
+        try await session.reload()
+        #expect(session.exportedFile == saved)
+
+        let file = store.projectURL(id: project.id), held = root.appendingPathComponent("held")
+        try FileManager.default.moveItem(at: file, to: held)
+        await #expect(throws: (any Error).self) { try await session.reload() }
+        #expect(session.exportedFile == nil)
+        try FileManager.default.moveItem(at: held, to: file)
+        try await session.reload()
+        #expect(session.exportedFile == nil)
+        let fresh = try await session.exportCaptions(.vtt)
+        #expect(session.exportedFile == fresh && fresh != saved)
+        #expect(try Data(contentsOf: saved) == original)
+        #expect(try MediaV2SubtitleCodec.parse(String(contentsOf: fresh, encoding: .utf8)).map(\.text) == ["A"])
+    }
+
     @Test func assistantEditInvalidatesShareWithoutRemovingPreviouslySavedFile() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("media-revision-\(UUID())")
         defer { try? FileManager.default.removeItem(at: root) }

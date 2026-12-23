@@ -14,6 +14,83 @@ extension StudioDeliveryArea {
     }
 }
 
+/// A presentation-only projection. Never use its first match as the review,
+/// comparison base, or input to the next export.
+nonisolated struct StudioDeliveryHistoryFilter: Equatable {
+    enum Kind: Hashable { case all, kept, formal, drafts }
+    var kind: Kind = .all
+    var query = ""
+    private var term: String { query.trimmingCharacters(in: .whitespacesAndNewlines) }
+    var active: Bool { kind != .all || !term.isEmpty }
+
+    func matching(_ batches: [StudioDeliveryBatch]) -> [StudioDeliveryBatch] {
+        guard active else { return batches }
+        let search = term
+        return batches.filter { batch in
+            switch kind {
+            case .kept: guard batch.pinned else { return false }
+            case .formal: guard !batch.draft else { return false }
+            case .drafts: guard batch.draft else { return false }
+            case .all: break
+            }
+            return search.isEmpty || batch.note?.localizedStandardContains(search) == true ||
+                batch.members.contains { $0.name.localizedStandardContains(search) }
+        }
+    }
+}
+
+/// A single-board export can have a nil board in the request. Only its
+/// verified manifest can supply the implicit board and variant from that time.
+nonisolated struct StudioHistoryBoard: Equatable, Sendable {
+    let id: UUID?
+    let name: String?
+    let variant: String?
+
+    static func resolve(_ batch: StudioDeliveryBatch, available: [UUID: String]) -> Self? {
+        let request = batch.review.request
+        guard request.area == .pcb else { return nil }
+        let names = ["PCBProduction.json", "Draft-Manifest.json"]
+        let entries = batch.members.filter { $0.kind == .file && names.contains($0.name) }
+        if entries.isEmpty {
+            return Self(id: request.boardID, name: request.boardID.flatMap { available[$0] }, variant: request.variant)
+        }
+        guard entries.count == 1, let file = entries.first,
+              file.name == (batch.draft ? names[1] : names[0]),
+              file.bytes <= 1_048_576, let url = try? batch.verified(file),
+              let source = try? PersonalPreviewFile(root: url.deletingLastPathComponent(), url: url, maximumBytes: 1_048_576),
+              let data = try? source.data(expectedSHA256: file.sha256),
+              let saved = try? JSONDecoder().decode(StudioPCBDelivery.Manifest.self, from: data),
+              saved.format == "org.floe.electronics.delivery", saved.version == 1,
+              saved.projectID == request.projectID, saved.draft == batch.draft,
+              request.boardID == nil || request.boardID == saved.boardID,
+              request.variant == nil || request.variant == saved.variant else { return nil }
+        let name = saved.boardID.flatMap { saved.boardName ?? available[$0] }
+        return Self(id: saved.boardID, name: name, variant: saved.variant)
+    }
+}
+
+private struct StudioHistoryBoardLabel: View {
+    let batch: StudioDeliveryBatch
+    let names: [UUID: String]
+    @State private var saved: StudioHistoryBoard?
+
+    var body: some View {
+        let name = saved?.name?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let variant = saved?.variant?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let board = name.isEmpty ? IDELanguageRunText.t("电路板未确认", "Board unconfirmed")
+            : IDELanguageRunText.t("电路板：", "Board: ") + name
+        let suffix = variant.isEmpty ? "" : IDELanguageRunText.t(" · 装配版本：", " · Variant: ") + variant
+        Text(verbatim: board + suffix)
+            .font(.footnote).fixedSize(horizontal: false, vertical: true)
+            .accessibilityIdentifier("studio.delivery.boardScope")
+            .task(id: names) { [batch, names] in
+                let value = try? await personalPreviewOffMain { StudioHistoryBoard.resolve(batch, available: names) }
+                guard !Task.isCancelled else { return }
+                saved = value
+            }
+    }
+}
+
 struct StudioDeliveryPanel: View {
     let record: PersonalContentRecord
     let batchID: UUID?
@@ -26,11 +103,16 @@ struct StudioDeliveryPanel: View {
     @State private var area: StudioDeliveryArea
     private struct Board: Identifiable, Sendable { let id: UUID; let name: String }
     @State private var boards: [Board] = []
+    private var boardNames: [UUID: String] {
+        Dictionary(grouping: boards, by: \.id).compactMapValues { $0.count == 1 ? $0.first?.name : nil }
+    }
     @State private var variants: [String] = []
     @State private var boardID: UUID?
     @State private var variant: String?
     @State private var scopeSelected = false
     @State private var review: StudioDeliveryReview?
+    @State private var historyFilter = StudioDeliveryHistoryFilter()
+    @State private var filterExpanded = false
     @State private var batches: [StudioDeliveryBatch] = []
     @State private var busy = false
     @State private var message: String?
@@ -170,16 +252,7 @@ struct StudioDeliveryPanel: View {
                     }
                 }
                 if let review, !review.findings.isEmpty { issues(review) }
-                if !batches.isEmpty {
-                    Section {
-                        EmptyView()
-                    } header: {
-                        Text(t("历史版本与交付文件", "Versions & deliverables"))
-                    }
-                }
-                ForEach(batches) { batch in
-                    batchSection(batch)
-                }
+                deliveryHistory
             }
             .disabled(busy)
             .navigationTitle(t("检查与交付", "Review & deliver"))
@@ -187,6 +260,8 @@ struct StudioDeliveryPanel: View {
             .toolbar { Button(t("完成", "Done")) { dismiss() }.disabled(busy) }
             .task(id: area) {
                 review = nil
+                historyFilter = .init()
+                filterExpanded = false
                 batches = []
                 compareBase = nil
                 await execute(.review)
@@ -293,8 +368,44 @@ struct StudioDeliveryPanel: View {
         Button(t("重新检查", "Check again"), systemImage: "arrow.clockwise") { run(.review) }
     }
 
+    @ViewBuilder private var deliveryHistory: some View {
+        if !batches.isEmpty {
+            let results = historyFilter.matching(batches)
+            Section {
+                if batches.count > 1 || historyFilter.active {
+                    DisclosureGroup(isExpanded: $filterExpanded) {
+                        Picker(t("类型", "Type"), selection: $historyFilter.kind) {
+                            Text(t("全部", "All")).tag(StudioDeliveryHistoryFilter.Kind.all)
+                            Text(t("已保留", "Kept")).tag(StudioDeliveryHistoryFilter.Kind.kept)
+                            Text(t("正式交付", "Formal deliveries")).tag(StudioDeliveryHistoryFilter.Kind.formal)
+                            Text(t("草稿", "Drafts")).tag(StudioDeliveryHistoryFilter.Kind.drafts)
+                        }.pickerStyle(.menu).accessibilityIdentifier("studio.delivery.filter.kind")
+                        TextField(t("备注或文件名", "Note or filename"), text: $historyFilter.query)
+                            .textInputAutocapitalization(.never).autocorrectionDisabled()
+                            .accessibilityIdentifier("studio.delivery.filter.query")
+                    } label: {
+                        Label(t("筛选", "Filter") + " · " + String(results.count), systemImage: "line.3.horizontal.decrease.circle")
+                    }.accessibilityIdentifier("studio.delivery.filter")
+                    if historyFilter.active {
+                        Button(t("清除筛选", "Clear filters")) { historyFilter = .init() }
+                            .accessibilityIdentifier("studio.delivery.filter.clear")
+                    }
+                    if results.isEmpty {
+                        Text(t("没有匹配的历史版本", "No matching versions")).foregroundStyle(.secondary)
+                    }
+                }
+            } header: {
+                Text(t("历史版本与交付文件", "Versions & deliverables"))
+            }
+            ForEach(results) { batch in batchSection(batch) }
+        }
+    }
+
     @ViewBuilder private func batchSection(_ batch: StudioDeliveryBatch) -> some View {
         Section {
+            if batch.review.request.area == .pcb {
+                StudioHistoryBoardLabel(batch: batch, names: boardNames).id(batch.id)
+            }
             if batch.review.request != review?.request || batch.review.revision != review?.revision {
                 Text(t("这是先前生成的文件，使用前请核对版本。", "Earlier files. Check the version before use."))
                     .font(.caption).foregroundStyle(.secondary)
@@ -501,6 +612,7 @@ struct StudioDeliveryPanel: View {
                         }
                     }
                 batches.removeAll { $0.id == batch.id }
+                historyFilter = .init()
                 batches.insert(batch, at: 0)
                 message = t("已保留当前版本快照。", "Current version snapshot kept.")
             } catch {
@@ -673,6 +785,7 @@ struct StudioDeliveryPanel: View {
             }
             if let batch = result.batch {
                 batches.removeAll { $0.id == batch.id }
+                historyFilter = .init()
                 batches.insert(batch, at: 0)
                 if result.reused {
                     message = t("已核验并复用当前版本的交付文件。", "Verified and reused the current version's delivery files.")
