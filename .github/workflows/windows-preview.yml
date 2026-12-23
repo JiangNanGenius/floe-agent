@@ -6,7 +6,7 @@ on:
       - '.github/workflows/windows-preview.yml'
       - 'FloeWindows/**'
       - '!FloeWindows/feed/**'
-    branches: [main]
+    branches: [main, codex/windows-preview-1]
 permissions:
   contents: read
 concurrency:
@@ -42,3 +42,19 @@ jobs:
           swiftc Probe.swift -o Probe.exe
           if ($LASTEXITCODE) { throw 'Native Swift compile failed' }
           ./Probe.exe
+      - name: Cache Windows native dependencies
+        if: hashFiles('FloeWindows/Link/native/floe-link-native/Cargo.toml') != ''
+        uses: actions/cache@v5
+        with:
+          path: |
+            ~/.cargo/registry
+            FloeWindows/Link/native/floe-link-native/target
+          key: win-x64-iroh-v1-${{ hashFiles('FloeWindows/Link/native/floe-link-native/Cargo.*', 'FloeWindows/Link/native/floe-link-native/src/*.rs') }}
+          restore-keys: win-x64-iroh-v1-
+      - name: Compile authenticated Windows device transport
+        if: hashFiles('FloeWindows/Link/native/floe-link-native/Cargo.toml') != ''
+        working-directory: FloeWindows/Link/native/floe-link-native
+        run: |
+          cargo build --release -j 4
+          if ($LASTEXITCODE) { throw 'Transport build failed' }
+          cargo test --release -j 4
