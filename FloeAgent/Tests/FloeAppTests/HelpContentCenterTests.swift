@@ -87,7 +87,7 @@ final class HelpContentCenterTests: XCTestCase {
         let installedCenter = try center(installed: { equal })
         await installedCenter.prepare()
         XCTAssertEqual(try installedCenter.snapshot(language: .english).manifest.title["en"], "Installed guide")
-        let older = try package("1.0.0")
+        let older = try package("1.4.0")
         let upgraded = try center(installed: { older })
         await upgraded.prepare()
         XCTAssertEqual(upgraded.selectedVersion, HelpBundleMetadata.bundledVersion)

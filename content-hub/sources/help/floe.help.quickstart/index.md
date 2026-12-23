@@ -1,4 +1,4 @@
-# Floe Help (floe.help.quickstart 1.4.0)
+# Floe Help (floe.help.quickstart 1.5.0)
 
 This is the offline document package for the built-in Floe help center. Read it in the App under Settings > Help with contents, search and images.
 
@@ -11,13 +11,13 @@ This guide covers iOS / iPadOS. Check the selected release for its actual capabi
 - Complete an AI task
 - Run code on your device
 - Create and save a 3D model
-- Try a work in Space (newer builds)
+- Create and reopen a work in Space
 - Choose the right Bridge
 - Save, recover and get help
 
 ## Models, tasks and files
 
-These workflows apply to both editions of Floe. Installation, menu locations, device access, local models and editors are covered by each platform's own guide. A shared workflow does not mean every platform has the same 
+From installation to your first result
 
 - Overview
 - 1. Connect a cloud model
@@ -60,13 +60,13 @@ This guide covers iOS/iPadOS. Start with From installation to your first result.
 
 - Overview
 - Which build do I need?
-- 1. Space: your files and works — 1.8.5
-- 2. Meetings: record, transcribe, minutes — 1.8.5
-- 3. Music projects — 1.8.5
-- 4. Diagrams and the mixed canvas — 1.8.5
-- 5. Manufacturing and 3D printing — 1.8.5
-- 6. Network toolbox — 1.8.5
-- 7. Chemistry projects — 1.8.5
+- 1. Space: your files and works
+- 2. Meetings: record, transcribe, minutes
+- 3. Music projects
+- 4. Diagrams and the mixed canvas
+- 5. Manufacturing and 3D printing
+- 6. Network toolbox
+- 7. Chemistry projects
 - 8. Additional workbenches and build requirements
 - Saving, exporting and help
 
@@ -96,4 +96,4 @@ Adjust how much memory the shared Linux runtime may use.
 
 ---
 External links open the public floe-agent repository and need a network connection.
-Source revision: de32aca14c13b555b4e8819e5b14c51cd3b55c7c
+Source revision: 5de45860cd23f0179cb8dd8c0ccb60d028b2fcdf

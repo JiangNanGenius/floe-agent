@@ -1,4 +1,4 @@
-# Ajuda Floe (floe.help.quickstart 1.4.0)
+# Ajuda Floe (floe.help.quickstart 1.5.0)
 
 Este é o pacote de documentos offline para o centro de ajuda integrado Floe. Leia-o no aplicativo em Configurações > Ajuda com conteúdo, pesquisa e imagens.
 
@@ -11,13 +11,13 @@ Este guia cobre iOS / iPadOS. Verifique a versão selecionada para seus recursos
 - Complete uma tarefa de IA
 - Execute o código no seu dispositivo
 - Crie e salve um modelo 3D
-- Experimente um trabalho no espaço (novas construções)
+- Criar e reabrir um trabalho no Espaço
 - Escolha a ponte certa
 - Economize, recupere e obtenha ajuda
 
 ## Modelos, tarefas e arquivos
 
-Esses fluxos de trabalho se aplicam a ambas as edições do Floe. Instalação, locais de menu, acesso ao dispositivo, modelos locais e editores são cobertos pelo próprio guia de cada plataforma. Um fluxo de trabalho compartilhado não significa que todas as plataformas têm o mesmo
+Da instalação ao seu primeiro resultado
 
 - Visão geral
 - 1. Conecte um modelo de nuvem
@@ -60,13 +60,13 @@ Este guia aborda iOS/iPadOS. Comece com Da instalação para o seu primeiro resu
 
 - Visão geral
 - Qual construção eu preciso?
-- 1. Espaço: seus arquivos e trabalhos — 1.8.5
-- 2. Reuniões: gravar, transcrever, minutos — 1.8.5
-- 3. Projetos musicais — 1.8.5
-- 4. Diagramas e a tela mista — 1.8.5
-- 5. Fabricação e impressão 3D — 1.8.5
-- 6. Caixa de ferramentas de rede — 1.8.5
-- 7. Projetos de química — 1.8.5
+- 1. Espaço: seus arquivos e trabalhos
+- 2. Reuniões: gravar, transcrever, criar atas
+- 3. Projetos musicais
+- 4. Diagramas e a tela mista
+- 5. Fabricação e impressão 3D
+- 6. Caixa de ferramentas de rede
+- 7. Projetos de química
 - 8. Bancadas de trabalho adicionais e requisitos de construção
 - Economizando, exportando e ajudando
 
@@ -96,4 +96,4 @@ Ajuste quanta memória o tempo de execução compartilhado do Linux pode usar.
 
 ---
 Links externos abrem o repositório público floe-agent e precisam de uma conexão de rede.
-Revisão da fonte: de32aca14c13b555b4e8819e5b14c51cd3b55c7c
+Revisão da fonte: 5de45860cd23f0179cb8dd8c0ccb60d028b2fcdf

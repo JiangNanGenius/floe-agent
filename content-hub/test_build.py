@@ -39,6 +39,7 @@ STAGED_IDS = set()
 # equality applies again. A downgrade, an unapproved candidate, or a
 # same-version rewrite is rejected.
 STAGED_VERSIONS = {
+    "floe.help.quickstart": ("1.4.0", "1.5.0"),
     "floe.providers.compatibility": ("1.1.2", "1.1.6"),
     "floe.search.providers": ("1.1.0", "1.5.0"),
 }
@@ -337,12 +338,12 @@ class ContentHubBuildTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "must be newer"):
             build.validate_staged_sources(
                 entries, published, EXPECTED_IDS, STAGED_IDS,
-                {identifier: ("1.1.3", "1.1.2")},
+                {**STAGED_VERSIONS, identifier: ("1.1.3", "1.1.2")},
             )
         with self.assertRaisesRegex(ValueError, "is not the approved staged candidate"):
             build.validate_staged_sources(
                 entries, published, EXPECTED_IDS, STAGED_IDS,
-                {identifier: ("1.1.2", "1.1.4")},
+                {**STAGED_VERSIONS, identifier: ("1.1.2", "1.1.4")},
             )
         with self.assertRaisesRegex(ValueError, "must be newer"):
             build.validate_staged_sources(

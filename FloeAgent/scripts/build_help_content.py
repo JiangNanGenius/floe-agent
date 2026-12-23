@@ -44,8 +44,8 @@ from typing import Dict, List, Optional, Sequence, Tuple
 from documentation_catalog import load_catalog, select_documents
 
 PACKAGE_ID = "floe.help.quickstart"
-PACKAGE_VERSION = "1.4.0"
-PACKAGE_SOURCE_REVISION = "de32aca14c13b555b4e8819e5b14c51cd3b55c7c"
+PACKAGE_VERSION = "1.5.0"
+PACKAGE_SOURCE_REVISION = "5de45860cd23f0179cb8dd8c0ccb60d028b2fcdf"
 PLATFORM = "ios"
 MANIFEST_PATH = "help/manifest.json"
 MAX_FILE_BYTES = 1_048_576
@@ -241,10 +241,12 @@ CATEGORY_ENTRIES = {
         ("quickstart", None),
         ("shared-basics", None),
         ("user-manual", "section-1"),
+        ("user-manual", "section-1-2"),
         ("user-manual", "section-2"),
     ],
     "models-settings": [
         ("user-manual", "section-2"),
+        ("user-manual", "section-2-5"),
         ("input.keyboard", None),
         ("voice.output", None),
         ("user-manual", "section-16"),
@@ -253,6 +255,8 @@ CATEGORY_ENTRIES = {
         ("user-manual", "section-3"),
         ("user-manual", "section-4"),
         ("user-manual", "section-5"),
+        ("user-manual", "section-6-1"),
+        ("user-manual", "section-12-1"),
         ("user-manual", "section-19"),
     ],
     "notes-files": [
@@ -265,6 +269,8 @@ CATEGORY_ENTRIES = {
         ("user-manual", "section-15"),
         ("user-manual", "section-22"),
         ("user-manual", "section-14"),
+        ("workspaces", "section-5"),
+        ("workspaces", "section-8-5"),
     ],
     "development-connections": [
         ("user-manual", "section-9"),
@@ -272,10 +278,12 @@ CATEGORY_ENTRIES = {
         ("user-manual", "section-11"),
         ("user-manual", "section-12"),
         ("user-manual", "section-13"),
+        ("workspaces", "section-6-2"),
         ("environment.memory", None),
     ],
     "troubleshooting": [
         ("user-manual", "section-20"),
+        ("user-manual", "section-17"),
         ("user-manual", "section-21"),
         ("quickstart", "section-7"),
     ],
@@ -285,7 +293,7 @@ CATEGORY_ENTRIES = {
 SECTION_ALIASES = {
     "user-manual": {
         "section-2": {"en": ["provider", "api key", "model configuration"], "zh-Hans": ["模型配置", "服务商", "密钥"]},
-        "section-2-2": {"en": ["mac bridge", "bridge"], "zh-Hans": ["桥", "mac 桥"]},
+        "section-1-3": {"en": ["mac bridge", "bridge"], "zh-Hans": ["桥", "mac 桥"]},
         "section-7": {"en": ["apple pencil", "applepencil", "pencil", "handwriting", "notes"], "zh-Hans": ["笔记", "手写", "书写", "pencil", "applepencil"]},
         "section-8": {"en": ["office", "excel", "word", "ppt"], "zh-Hans": ["办公", "表格", "文档"]},
         "section-9": {"en": ["terminal", "linux", "performance"], "zh-Hans": ["终端", "linux", "性能"]},
@@ -631,6 +639,15 @@ def build_guide_article(article_id: str, locale: str, source_revision: str) -> A
             current.blocks.append(block)
     if not sections:
         raise BuildError(f"guide has no sections: {path}")
+
+    # 1.4.0 linked to shared-basics#overview. The shared source now starts
+    # with chapter 1. Keep the old destination as an offline iOS guide menu.
+    if article_id == "shared-basics" and not preamble:
+        for guide in ("quickstart", "user-manual", "workspaces"):
+            filename = f"{GUIDE_SOURCES[guide]}{suffix}.md"
+            heading = next(block for block in parse_markdown(os.path.join(DOCS_DIR, filename))
+                           if block.kind == "h" and block.level == 1)
+            preamble.append(Block("p", inlines=[Inline("link", inline_plain_text(heading.inlines), filename)]))
 
     # Introductory text before the first chapter must stay readable and
     # searchable, so it becomes a real shared "overview" section instead of
@@ -1068,8 +1085,8 @@ def content_json(source_revision: str, localized_titles: Dict[str, str]) -> dict
         "requiredCapabilities": [],
         "dependencies": [],
         "releaseNotes": {
-            "en": "Find the right workbench and follow illustrated steps for Canvas, Notes, editing, and export.",
-            "zh-Hans": "新增工作台用途对照与实测插图，补充画布、手记、编辑和导出步骤。",
+            "en": "Set up the assistant, manage remote tasks, recover files and check multi-sheet PCB projects.",
+            "zh-Hans": "新增主动助理、远程任务、文件恢复和 PCB 多页原理图教程，更新额度、切片和串口操作。",
         },
         "title": localized_titles,
         "documents": {locale: legacy_path(locale) for locale in LOCALES},

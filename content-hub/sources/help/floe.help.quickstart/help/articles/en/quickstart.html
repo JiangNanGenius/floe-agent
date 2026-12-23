@@ -15,7 +15,7 @@
 <li class="lv2"><a href="#section-2">Complete an AI task</a></li>
 <li class="lv2"><a href="#section-3">Run code on your device</a></li>
 <li class="lv2"><a href="#section-4">Create and save a 3D model</a></li>
-<li class="lv2"><a href="#section-5">Try a work in Space (newer builds)</a></li>
+<li class="lv2"><a href="#section-5">Create and reopen a work in Space</a></li>
 <li class="lv2"><a href="#section-6">Choose the right Bridge</a></li>
 <li class="lv2"><a href="#section-7">Save, recover and get help</a></li>
 </ul></nav>
@@ -33,11 +33,12 @@
 <p><strong>Prepare:</strong> an iOS/iPadOS release with the native 3D workbench. Imported meshes do not gain native parametric history, and supported operations vary by format.</p>
 <ol><li>Create a native 3D model through the creative workflow, beginning with simple geometry.</li><li>Refine dimensions, holes or fillets in the same model. When using the assistant, identify the current model and the intended change.</li><li>Check geometry, materials and views; save the <code>.floecad</code> file and reopen it.</li><li>Export an image or supported 3D format for the intended use, then check it in the receiving tool.</li></ol>
 <p><strong>If it fails:</strong> preserve read-only imports rather than treating successful import as editable support. Undo a failed geometry change to a recoverable state. See the <a href="user-manual.html#section-15-3">native 3D manual</a>.</p>
-<h2 id="section-5">Try a work in Space (newer builds)</h2>
-<p><strong>Prepare:</strong> an installer that includes Space; see the <a href="workspaces.html">workspace guide</a> for the required build and <a href="https://github.com/JiangNanGenius/floe-agent/blob/main/docs/CURRENT_STATUS.md" class="external">channel status</a> for availability. GitHub IPAs need your own signing.</p>
+<h2 id="section-5">Create and reopen a work in Space</h2>
+<p>Use Space to keep a work after deleting a chat. To edit a project file, open the original in the IDE.</p>
 <ol><li>Open <strong>Space</strong> from the sidebar and switch to Files. Tap <strong>New</strong> and create a drawing or a document; name it.</li><li>Edit the work, then close it and reopen it from Continue working to confirm it saved.</li><li>Open the work&#x27;s assistant and ask it to summarize or continue the work; review any proposal before accepting it.</li><li>Delete the test work and restore it from Recently Deleted to learn recovery.</li></ol>
-<p><strong>If it fails:</strong> confirm the build supports Space (Settings → Diagnostics &amp; About). See <a href="workspaces.html">Space and specialist workbenches</a> for meetings, music, printing and the toolbox.</p>
+<p>If the work is missing, check Space → Files and Recently Deleted. See the <a href="workspaces.html">workbench guide</a>.</p>
 <h2 id="section-6">Choose the right Bridge</h2>
+<p>To send work to a paired computer, see <a href="user-manual.html#section-12-1">Remote tasks</a>. No Bridge installation is required for this route.</p>
 <div class="table-wrap"><table><tr><th>Product</th><th>Purpose</th><th>Before connecting</th></tr><tr><td>Floe Bridge · Mac</td><td>Terminal, files and MCP for Floe on the same Mac</td><td>Both apps run on one Mac and confirm the same pairing code; this is not an iPad-to-Mac remote bridge</td></tr><tr><td>Floe iOS Bridge</td><td>A standalone local automation bridge for iPhone and iPad</td><td>Required signing capabilities, device preparation and pairing; version 1.0 does not integrate with the main Floe app</td></tr></table></div>
 <p>Mac Bridge: install a <a href="https://www.floe-agent.com/en/releases?platform=bridge" class="external">selected release</a>, open the menu-bar app, and connect from Floe on the same Mac. Compare the code and approve both prompts. Check the directory and read a test file before starting work. Commands are not replayed after disconnection. If the menu-bar icon is missing, relaunch the app; if pairing fails, check both versions and confirmations.</p>
 <p>iOS Bridge: start with the <a href="https://github.com/JiangNanGenius/floe-agent/blob/floe-ios-bridge-v1.0.0/FloeIOSBridge/INSTALL.md" class="external">versioned installation instructions</a>. Version 1.0 requires signing with Network Extension capabilities; arbitrary re-signing setups are not guaranteed. Complete preparation in the app and approve client pairing on the device. Access is local by default; enable LAN access only when needed. Read the screen after an action; do not automatically repeat a tap when its result is unconfirmed.</p>

@@ -15,7 +15,7 @@
 <li class="lv2"><a href="#section-2">完成一個 AI 任務</a></li>
 <li class="lv2"><a href="#section-3">在裝置端執行程式碼</a></li>
 <li class="lv2"><a href="#section-4">建立並儲存一個 3D 模型</a></li>
-<li class="lv2"><a href="#section-5">在空間試用一個作品（較新構建）</a></li>
+<li class="lv2"><a href="#section-5">在空間建立並重開作品</a></li>
 <li class="lv2"><a href="#section-6">區分兩種 Bridge</a></li>
 <li class="lv2"><a href="#section-7">儲存、恢復與反饋</a></li>
 </ul></nav>
@@ -33,11 +33,12 @@
 <p><strong>準備：</strong> 已提供原生 3D 工作臺的 iOS/iPadOS 版本。匯入的網格不自動擁有原生引數化歷史；不同格式支援的操作不同。</p>
 <ol><li>在創作流程中建立原生 3D 模型，先用簡單幾何建立可編輯成果。</li><li>在同一模型中繼續調整尺寸、孔或圓角；使用 AI 時明確當前模型及所需修改。</li><li>核對幾何、材質和檢視，儲存 <code>.floecad</code>，關閉後重開確認。</li><li>按用途匯出圖片或受支援的 3D 格式，使用接收方工具再核對。</li></ol>
 <p><strong>遇到問題：</strong> 格式只讀時保留原檔案，不把匯入成功當作可編輯證明；幾何失敗先撤銷到可恢復狀態。詳見<a href="user-manual.html#section-15-3">原生 3D 手冊</a>。</p>
-<h2 id="section-5">在空間試用一個作品（較新構建）</h2>
-<p><strong>準備：</strong> 包含空間功能的安裝包，適用版本見<a href="workspaces.html">工作臺教程</a>，渠道可用性見<a href="https://github.com/JiangNanGenius/floe-agent/blob/main/docs/CURRENT_STATUS.md" class="external">版本狀態</a>。GitHub IPA 下載後需自行簽名。</p>
+<h2 id="section-5">在空間建立並重開作品</h2>
+<p>想在刪除聊天後保留作品，可在空間建立。要繼續編輯專案裡的檔案，請在 IDE 打開原件。</p>
 <ol><li>從側欄開啟<strong>空間</strong>，切換到“檔案”。點<strong>新建</strong>建立一個繪畫或文件作品並命名。</li><li>編輯作品後關閉，再從“繼續使用”重新開啟，確認儲存成功。</li><li>開啟該作品的助手，請它總結或繼續處理；採納前核對每項建議。</li><li>刪除測試作品，再從“最近刪除”恢復，熟悉恢復流程。</li></ol>
-<p><strong>遇到問題：</strong> 先確認構建支援空間（設定 → 診斷與關於）。會議、音樂、列印和工具箱見<a href="workspaces.html">空間與專用工作臺</a>。</p>
+<p>找不到作品時，檢視空間的「檔案」和「最近刪除」。參閱<a href="workspaces.html">工作臺教程</a>。</p>
 <h2 id="section-6">區分兩種 Bridge</h2>
+<p>要交給配對電腦處理，請看<a href="user-manual.html#section-12-1">遠端任務</a>。這個入口無需另裝 Bridge。</p>
 <div class="table-wrap"><table><tr><th>產品</th><th>用途</th><th>連線前檢查</th></tr><tr><td>Floe Bridge · Mac</td><td>為同一臺 Mac 上的 Floe 提供本機終端、檔案和 MCP</td><td>兩個應用在同一臺 Mac，雙方確認同一配對碼；不是 iPad 到 Mac 的遠端橋</td></tr><tr><td>Floe iOS Bridge</td><td>獨立的 iPhone/iPad 本機自動化橋</td><td>自行簽名所需能力、裝置設定與授權；1.0 不接入主 Floe App</td></tr></table></div>
 <p>Mac Bridge：從<a href="https://www.floe-agent.com/releases?platform=bridge" class="external">對應版本</a>安裝，啟動選單欄應用，再在同一 Mac 的 Floe 中發起連線；雙方核對驗證碼並確認。先檢查目錄、讀取一個測試檔案，再開始任務。斷開後不自動重放命令。沒有圖示時重新啟動應用；拒絕連線時檢查兩端版本與配對確認。</p>
 <p>iOS Bridge：先閱讀<a href="https://github.com/JiangNanGenius/floe-agent/blob/floe-ios-bridge-v1.0.0/FloeIOSBridge/INSTALL.zh-CN.md" class="external">固定版本安裝說明</a>。1.0 的簽名材料需要 Network Extension 能力，不承諾任意重籤方式相容。按應用嚮導完成裝置準備，在裝置上批准客戶端配對；預設只訪問本機，需要時才開啟區域網。操作後重新讀屏核對，遇到“結果未確認”不要自動重複點選。</p>

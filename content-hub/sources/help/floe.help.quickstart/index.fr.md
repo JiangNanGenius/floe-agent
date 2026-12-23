@@ -1,4 +1,4 @@
-# Aide de Floe (floe.help.quickstart 1.4.0)
+# Aide de Floe (floe.help.quickstart 1.5.0)
 
 Il s'agit du paquet de documents hors ligne pour le centre d'aide Floe intégré. Lisez-le dans l'application sous Paramètres > Aide avec le contenu, la recherche et les images.
 
@@ -11,13 +11,13 @@ Ce guide couvre iOS / iPadOS. Vérifiez la version sélectionnée pour ses capac
 - Compléter une tâche d'IA
 - Exécutez le code sur votre appareil
 - Créer et enregistrer un modèle 3D
-- Essayez un travail dans l'espace (constructions plus récentes)
+- Créer et rouvrir une création dans Espace
 - Choisissez le bon pont
 - Économisez, récupérez et obtenez de l'aide
 
 ## Modèles, tâches et fichiers
 
-Ces flux de travail s'appliquent aux deux éditions de Floe. L'installation, l'emplacement des menus, l'accès aux appareils, les modèles locaux et les éditeurs sont couverts par le guide de chaque plate-forme. Un flux de travail partagé ne signifie pas que chaque plate-forme a la même
+De l'installation à votre premier résultat
 
 - Vue d’ensemble
 - 1. Connectez un modèle de cloud
@@ -60,13 +60,13 @@ Ce guide couvre iOS/iPadOS. Commencez par De l'installation à votre premier ré
 
 - Vue d’ensemble
 - De quelle construction ai-je besoin ?
-- 1. Espace : vos fichiers et travaux - 1.8.5
-- 2. Réunions : enregistrement, transcription, procès-verbaux - 1.8.5
-- 3. Projets musicaux - 1.8.5
-- 4. Diagrammes et toile mixte - 1.8.5
-- 5. Fabrication et impression 3D - 1.8.5
-- 6. Boîte à outils réseau - 1.8.5
-- 7. Projets de chimie - 1.8.5
+- 1. Espace : vos fichiers et travaux
+- 2. Réunions : enregistrement, transcription, procès-verbaux
+- 3. Projets musicaux
+- 4. Diagrammes et toile mixte
+- 5. Fabrication et impression 3D
+- 6. Boîte à outils réseau
+- 7. Projets de chimie
 - 8. Établis supplémentaires et exigences de construction
 - Épargner, exporter et aider
 
@@ -96,4 +96,4 @@ Ajustez la quantité de mémoire que l’environnement d’exécution Linux part
 
 ---
 Les liens externes ouvrent le référentiel public floe-agent et ont besoin d'une connexion réseau.
-Révision de la source : de32aca14c13b555b4e8819e5b14c51cd3b55c7c
+Révision de la source : 5de45860cd23f0179cb8dd8c0ccb60d028b2fcdf

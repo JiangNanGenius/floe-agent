@@ -1,4 +1,4 @@
-# Ayuda Floe (floe.help.quickstart 1.4.0)
+# Ayuda Floe (floe.help.quickstart 1.5.0)
 
 Este es el paquete de documentos sin conexión para el centro de ayuda integrado Floe. Léalo en la aplicación en Configuración > Ayuda con contenido, búsqueda e imágenes.
 
@@ -11,13 +11,13 @@ Esta guía cubre iOS / iPadOS. Compruebe la versión seleccionada para sus capac
 - Completar una tarea de IA
 - Ejecutar código en su dispositivo
 - Crea y guarda un modelo 3D
-- Prueba un trabajo en el espacio (construcciones más nuevas)
+- Crear y reabrir una obra en Espacio
 - Elige el puente correcto
 - Ahorre, recupere y obtenga ayuda
 
 ## Modelos, tareas y archivos
 
-Estos flujos de trabajo se aplican a ambas ediciones de Floe. La instalación, las ubicaciones de los menús, el acceso al dispositivo, los modelos locales y los editores están cubiertos por la propia guía de cada plataforma. Un flujo de trabajo compartido no significa que todas las plataformas tengan lo mismo
+Desde la instalación hasta su primer resultado
 
 - Descripción general
 - 1. Conectar un modelo de nube
@@ -60,13 +60,13 @@ Esta guía cubre iOS/iPadOS. Comience con Desde la instalación hasta su primer 
 
 - Descripción general
 - ¿Qué construcción necesito?
-- 1. Espacio: sus archivos y obras — 1.8.5
-- 2. Reuniones: registro, transcripción, actas — 1.8.5
-- 3. Proyectos musicales — 1.8.5
-- 4. Diagramas y el lienzo mixto — 1.8.5
-- 5. Fabricación e impresión 3D — 1.8.5
-- 6. Caja de herramientas de red — 1.8.5
-- 7. Proyectos de química — 1.8.5
+- 1. Espacio: sus archivos y obras
+- 2. Reuniones: registro, transcripción, actas
+- 3. Proyectos musicales
+- 4. Diagramas y el lienzo mixto
+- 5. Fabricación e impresión 3D
+- 6. Caja de herramientas de red
+- 7. Proyectos de química
 - 8. Bancos de trabajo adicionales y requisitos de construcción
 - Ahorro, exportación y ayuda
 
@@ -96,4 +96,4 @@ Ajusta cuánta memoria puede usar el entorno de ejecución Linux compartido.
 
 ---
 Los enlaces externos abren el repositorio público floe-agent y necesitan una conexión de red.
-Revisión de la fuente: de32aca14c13b555b4e8819e5b14c51cd3b55c7c
+Revisión de la fuente: 5de45860cd23f0179cb8dd8c0ccb60d028b2fcdf
