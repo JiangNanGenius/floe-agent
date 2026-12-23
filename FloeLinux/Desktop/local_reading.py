@@ -80,10 +80,12 @@ def append_preview(root, project, task, path, snapshot, span, saved):
     result = appended(saved["content"], value[start:end])
     check(len(result.encode()) <= 16384, "tooLarge")
 
+    store = Store(root)
+
     def verify(db, origin, grant):
         # Full hash checked off the GTK thread. Fence replacement or access
         # changes in the same transaction as the draft revision check.
-        info = details(db, origin)
+        info = details(store, db, origin)
         check(not info["archived"] and not info.get("modelChanged") and (info["follow"] or info["canStop"]))
         excluded(db, grant, path)
         with parent(grant, path) as (fd, leaf):
@@ -93,7 +95,7 @@ def append_preview(root, project, task, path, snapshot, span, saved):
             check([st.st_dev, st.st_ino, st.st_ctime_ns, st.st_mtime_ns] == snapshot["stamp"][1])
 
     change = dict(saved, content=result, anchor=len(result), cursor=len(result), operationID=uid())
-    return draft(Store(root), project, task, change, verify=verify)
+    return draft(store, project, task, change, verify=verify)
 
 
 def publish(db, grant, target, directory, data, active):

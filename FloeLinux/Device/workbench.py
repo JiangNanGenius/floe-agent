@@ -309,6 +309,7 @@ def state(store, db, native=False, target=None, project=None, desktop=False):
     result = dict(platform="linux", device=cfg["name"], projects=[], tasks=[])
     if desktop:
         result["ordinaryTasks"] = True
+        result["planExecution"] = True
         result["bulkArchive"] = True
         result["taskModes"] = list(modes.MODES)
         result["modelBinding"] = cfg["binding"]
@@ -342,6 +343,7 @@ def state(store, db, native=False, target=None, project=None, desktop=False):
         # Filter before LIMIT so private turns cannot displace WebUI results.
         web_filter = "" if desktop or native else (
             "AND coalesce(json_extract(CAST(body AS TEXT), '$.taskMode'), 'agent')='agent' "
+            "AND json_type(CAST(body AS TEXT), '$.sourcePlan') IS NULL "
         )
         for row in db.execute(
             "SELECT tasks.body FROM tasks LEFT JOIN grants USING(peer,project,grantID) "
@@ -352,7 +354,7 @@ def state(store, db, native=False, target=None, project=None, desktop=False):
             (LOCAL, modes.ORDINARY if desktop or native else None, modes.ORDINARY),
         ):
             t = decode(row[0])
-            if not (desktop or native) and t.get("taskMode", "agent") != "agent":
+            if not (desktop or native) and not web_visible(t):
                 continue
             if t.get("workbench") and (t["grant"] in valid or (desktop or native) and modes.is_ordinary(t)):
                 if native and (not target or target == t["id"]) and (not project or project == modes.project_id(t)):
@@ -383,6 +385,10 @@ def state(store, db, native=False, target=None, project=None, desktop=False):
                         brief["stopping"] = True
                 result["tasks"].append(brief)
     return {} if native else result
+
+
+def web_visible(task):
+    return "sourcePlan" not in task and not modes.is_ordinary(task) and modes.mode(task) == "agent"
 
 
 def create(
@@ -421,6 +427,18 @@ def create(
             for item in attachments:
                 library.excluded(db, permission, text(item["path"], 1024))
         verify(permission, attachments)
+    t = queued_task(db, project, grant, prompt, task_mode, cfg["binding"], ordinary)
+    if attachments:
+        t["attachments"] = attachments
+    save(db, t)
+    db.execute("INSERT INTO local_ops VALUES(?,NULL,?,?)", (op, fingerprint, encode(dict(task=t["id"]))))
+    if draft_revision is not None:
+        consume_home(db, grant, draft_revision, op, prompt, attachments, task_mode)
+    return t
+
+
+def queued_task(db, project, grant, prompt, task_mode, model_binding, ordinary):
+    """Construct a first turn after the caller validated its native or browser request."""
     check(db.execute("SELECT count(*) FROM tasks WHERE phase='queued'").fetchone()[0] < 32, "busy")
     t = dict(
         id=uid(),
@@ -431,7 +449,7 @@ def create(
         grantPeer=LOCAL,
         workbench=True,
         taskMode=task_mode,
-        modelBinding=cfg["binding"],
+        modelBinding=model_binding,
         localOnly=True,
         version=0,
         phase="queued",
@@ -444,12 +462,6 @@ def create(
     )
     if ordinary:
         t["ordinary"] = True
-    if attachments:
-        t["attachments"] = attachments
-    save(db, t)
-    db.execute("INSERT INTO local_ops VALUES(?,NULL,?,?)", (op, fingerprint, encode(dict(task=t["id"]))))
-    if draft_revision is not None:
-        consume_home(db, grant, draft_revision, op, prompt, attachments, task_mode)
     return t
 
 
@@ -462,7 +474,7 @@ def api(store, method, path, body, *, native=False):
         match = re.fullmatch(r"/api/tasks/([0-9a-fA-F-]{36})(/stop)?", path)
         check(match and method == ("POST" if match[2] else "GET"), "notFound")
         t = get_task(store, db, match[1])
-        check(native or (not modes.is_ordinary(t) and modes.mode(t) == "agent"), "notShared")
+        check(native or web_visible(t), "notShared")
         if match[2]:
             fields(body, "operationID")
             cancel_private(db, t, uid(body["operationID"]))

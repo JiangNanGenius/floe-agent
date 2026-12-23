@@ -133,6 +133,7 @@ class Modes(unittest.TestCase):
     def native(self, **req):
         server = object.__new__(host.Host)
         server.store = self.store
+        server.temporary_epoch = uid()
         left, right = socket.socketpair()
         with left, right:
             left.settimeout(3)

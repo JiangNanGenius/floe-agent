@@ -18,6 +18,7 @@ from host import query
 import desktop_preferences as prefs
 import reading_panel
 import message_menu
+import plan_execution
 import task_selection
 from store import Reject, Store, uid
 from workbench import LOCAL, draft
@@ -411,10 +412,11 @@ class Window:
         self.answer = label("", "answer", True, selectable=True)
         self.plan_title = label(tr("Proposed plan", "建议计划"), "section")
         self.plan = label("", "answer", True, selectable=True)
+        self.plan_actions = plan_execution.PlanActions(self, sys.modules[__name__])
         self.phase = label("", "small")
         self.prompt_row = message_menu.regular(self, sys.modules[__name__], self.prompt, "prompt")
         self.answer_row = message_menu.regular(self, sys.modules[__name__], self.answer, "answer")
-        for w in (self.prompt_row, self.plan_title, self.plan, self.answer_row, self.phase):
+        for w in (self.prompt_row, self.plan_title, self.plan, self.plan_actions.row, self.answer_row, self.phase):
             thread.append(w)
         self.actions = box(spacing=8)
         thread.append(self.actions)
@@ -667,6 +669,7 @@ class Window:
                 if model is not None:
                     self.model_name = model
                 if self.state == state and self.snapshot == detail and self.edit is not None:
+                    self.plan_actions.awaiting = None
                     return
                 for item in state["tasks"]:
                     # Older daemons do not publish native thread actions.
@@ -717,6 +720,7 @@ class Window:
                 self.buf.set_text("")
             self.sidebar()
             self.render()
+            self.plan_actions.recovered()
 
         self.async_call(read, finish)
         return True
@@ -794,6 +798,7 @@ class Window:
         if page != "temporary" and self.temp:
             self.temp.discard()
         if page != self.page:
+            self.plan_actions.awaiting = None
             if self.reader.origin:
                 self.reader.close()
             if self.page == "files":
@@ -1434,6 +1439,7 @@ class Window:
         self.plan.set_text(plan or "")
         self.plan_title.set_visible(bool(plan))
         self.plan.set_visible(bool(plan))
+        self.plan_actions.render(t)
         self.phase.set_text("")
         self.banner.set_text(
             self.state.get("notice", "")

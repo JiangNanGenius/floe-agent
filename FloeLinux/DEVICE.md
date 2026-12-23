@@ -361,3 +361,9 @@ In an editable project conversation, open Task files or the same project in Spac
 在侧栏或任务中心右键点击会话，或聚焦会话行后按 Shift+F10 或菜单键，即可打开「更多」。按 Esc 取消。多选时使用批量操作。仅有历史匹配、无法核对当前会话时请先打开查看。
 
 Right-click a conversation in the sidebar or Task center, or focus its row and press Shift+F10 or Menu to open More. Press Esc to cancel. Use bulk actions while selecting tasks. Open older search hits to review them if the current conversation is unavailable.
+
+### 确认计划 / Confirm a plan
+
+在本机计划会话中核对建议，点击「确认并执行计划」后，主窗口进入独立的智能体任务。只提交已确认的计划，保留原会话的附件和未发草稿。执行沿用原项目范围和审批，无项目任务不会获得项目权限。从执行任务可返回原计划，从计划可查看执行进度。未收到确认时先回查原计划，确认尚未接单后再手动重试。旧版服务不显示执行入口。
+
+Review the proposal in a local Plan conversation and choose Confirm and execute plan. The window opens a separate Agent task. Only the confirmed plan is submitted. Attachments and unsent drafts stay with the original conversation. Existing project limits and approvals apply. Tasks without a project gain no project access. Use Back to plan and View execution to switch between the two. If an acknowledgement is missing, check the original plan before retrying manually. Older services do not offer execution.

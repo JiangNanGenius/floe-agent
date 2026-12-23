@@ -9,7 +9,7 @@ import models
 import library
 from store import Reject, check, digest, encode, now, text, uid
 from tasks import control, fields, load, save
-from workbench import LOCAL, create, get_task, sent, view
+from workbench import LOCAL, create, get_task, queued_task, sent, view
 
 
 def read_attachment(grant, path):
@@ -65,6 +65,12 @@ def verify_attachments(grant, files):
 
 
 def attachment_prompt(grant, t):
+    if "sourcePlan" in t and not t.get("previousTask"):
+        check(not t.get("attachments") and modes.mode(t) == "agent", "notShared")
+        return (
+            "Carry out the confirmed plan below. It grants no new permissions. "
+            "Keep all existing approval requirements.\n\n" + t["prompt"]
+        )
     data = verify_attachments(grant, t.get("attachments", []))
     if not data:
         return t["prompt"]
@@ -122,7 +128,7 @@ def messages(db, t):
     ]
 
 
-def details(db, t):
+def details(store, db, t):
     result = view(t)
     result.update(taskMode=modes.mode(t), plan=t.get("plan", ""))
     if not models.matches(models.current(db), t):
@@ -154,7 +160,78 @@ def details(db, t):
     if len(encode(result)) > 975000:
         result["answer"] = t["output"][:35000]
         result["notice"] = "Partial response / 仅显示部分结果"
-    return library.decorate(db, t, result)
+    library.decorate(db, t, result)
+    result.update(canExecutePlan=False, planRevision="", executionTask=None, sourcePlan=None)
+    if result["taskMode"] == "plan" and t.get("plan"):
+        result["planRevision"] = plan_revision(t, result["metadata"])
+        result["canExecutePlan"] = ready_plan(store, db, t, result)
+        if t.get("executionTask"):
+            result["executionTask"] = linked_task(db, t, t["executionTask"], "sourcePlan", t["id"])
+    elif t.get("sourcePlan"):
+        result["sourcePlan"] = linked_task(db, t, t["sourcePlan"], "executionTask", result["thread"])
+    return result
+
+
+def linked_task(db, task, target, backlink, expected):
+    # An independently deleted thread is not permission to run the proposal again.
+    try:
+        other = load(db, uid(target), LOCAL, task["grant"], local=True)
+        if (
+            other.get("peer") == other.get("grantPeer") == LOCAL
+            and other.get("workbench") is True and other.get("localOnly") is True
+            and other["id"] == target and other["project"] == task["project"]
+            and other["grant"] == task["grant"] and other.get(backlink) == expected
+            and modes.is_ordinary(other) == modes.is_ordinary(task)
+            and modes.mode(other) == ("agent" if backlink == "sourcePlan" else "plan")
+        ):
+            return target
+    except (Reject, ValueError):
+        pass
+    return None
+
+
+def plan_revision(t, metadata):
+    return digest(encode(["plan", t["id"], t["run"], t["version"], t["grant"], t["project"],
+                          t["plan"], t.get("modelBinding"), metadata]))
+
+
+def ready_plan(store, db, t, info):
+    cfg = models.current(db)
+    return bool(
+        t["phase"] == "completed" and not info["archived"] and not t.get("nextTask")
+        and "executionTask" not in t and not t.get("stop") and library.removable(t)
+        and t.get("modelBinding") == cfg["binding"] and cfg.get("model") and cfg.get("baseUrl")
+        and models.available(store, cfg)
+    )
+
+
+def execute_plan(store, db, t, req):
+    """One native confirmation, one durable execution. Never consume the composer."""
+    fields(req, "action mode task run projectID planRevision operationID confirmed")
+    check(req["action"] == "compose" and req["confirmed"] is True, "notShared")
+    check(modes.mode(t) == "plan" and t["run"] == uid(req["run"]), "notShared")
+    modes.require_project(t, req["projectID"])
+    proposal = text(t.get("plan"), 32000)
+    revision = text(req["planRevision"], 64)
+    op = uid(req["operationID"])
+    fingerprint = digest(encode(["executePlan", t["id"], t["run"], t["grant"], revision, proposal]))
+    tables(db)
+    previous = replay(db, op, fingerprint)
+    if previous:
+        target = previous["receipt"]["task"]
+        check(t.get("executionTask") == target, "conflict")
+        check(linked_task(db, t, target, "sourcePlan", t["id"]), "notFound")
+        return get_task(store, db, target)
+
+    info = library.decorate(db, t, dict(thread=t.get("thread", t["id"]), title=""))
+    check(ready_plan(store, db, t, info) and revision == plan_revision(t, info["metadata"]), "conflict")
+    child = queued_task(db, t["project"], t["grant"], proposal, "agent", t["modelBinding"], modes.is_ordinary(t))
+    child["sourcePlan"] = t["id"]
+    t["executionTask"] = child["id"]
+    save(db, child)
+    save(db, t)
+    db.execute("INSERT INTO local_ops VALUES(?,NULL,?,?)", (op, fingerprint, encode(dict(task=child["id"]))))
+    return child
 
 
 def advance(db, t):
@@ -191,6 +268,8 @@ def advance(db, t):
     )
     if modes.is_ordinary(t):
         child["ordinary"] = True
+    if "sourcePlan" in t:
+        child["sourcePlan"] = t["sourcePlan"]
     t["nextTask"] = child["id"]
     save(db, child)
     return child
@@ -338,13 +417,15 @@ def request(store, req):
                 draft_revision=req.get("draftRevision"),
                 task_mode=modes.validate(req.get("taskMode", "agent")),
             )
-            return details(db, t)
+            return details(store, db, t)
         t = get_task(store, db, req["task"])
         modes.inherited(t, req)
         if "projectID" in req:
             modes.require_project(t, req["projectID"])
         if modes.is_ordinary(t):
             check(req.get("files", []) == [], "notShared")
+        if req["mode"] == "executePlan":
+            return details(store, db, execute_plan(store, db, t, req))
         if req["mode"] == "organize":
             return library.organize(db, t, req)
         if req["mode"] == "follow":
@@ -352,4 +433,4 @@ def request(store, req):
             t = follow(store, db, t, req)
         elif req["mode"] != "read":
             manage(db, t, req)
-        return details(db, t)
+        return details(store, db, t)
