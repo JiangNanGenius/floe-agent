@@ -330,6 +330,8 @@ def state(store, db, native=False, target=None, project=None, desktop=False, loc
         result["planExecution"] = True
         result["goalExecution"] = True
         result["bulkArchive"] = True
+        from conversation_move import eligible
+        result["moveThread"] = True
         result["taskModes"] = list(modes.MODES)
         result["modelBinding"] = cfg["binding"]
         result["setup"] = not (
@@ -395,6 +397,7 @@ def state(store, db, native=False, target=None, project=None, desktop=False, loc
                 if desktop:
                     brief.update(thread=t.get("thread", t["id"]), title=t.get("threadTitle", brief["title"]))
                     library.decorate(db, t, brief)
+                    brief["canMove"] = not brief["archived"] and eligible(t)
                     brief["taskMode"] = modes.mode(t)
                     brief["run"] = t["run"]
                     brief["version"] = t["version"]

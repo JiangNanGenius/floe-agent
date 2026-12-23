@@ -5,6 +5,7 @@ import os
 from continuation import replay, tables
 from files import DENY, parent, read_file
 import conversation_mode as modes
+import conversation_move
 import goal
 import models
 import library
@@ -398,6 +399,8 @@ def request(store, req):
             check("ordinary" not in req, "notShared")
         if req["mode"] in ("goalStart", "goalControl"):
             return details(store, db, goal.request(store, db, req))
+        if req["mode"] in ("moveOptions", "moveThread"):
+            return conversation_move.request(store, db, req)
         if req["mode"] == "bulkOrganize":
             return bulk_organize(store, db, req)
         if req["mode"] == "search":

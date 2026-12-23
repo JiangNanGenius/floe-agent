@@ -319,7 +319,8 @@ class Window:
         frame.append(bar)
         titlebar(self.win, frame, True)
         self.pages = gtk.Stack(hhomogeneous=False, vhomogeneous=False, hexpand=True, vexpand=True)
-        main.append(self.pages)
+        self.page_overlay = gtk.Overlay(child=self.pages, hexpand=True, vexpand=True)
+        main.append(self.page_overlay)
         self.split = gtk.Paned(orientation=gtk.Orientation.HORIZONTAL)
         self.split.set_resize_start_child(True)
         self.split.set_resize_end_child(False)
@@ -607,18 +608,23 @@ class Window:
             self.banner.set_text(tr("Draft not saved. Copy it before leaving.", "草稿未保存，离开前请先复制。"))
             return False
 
-    def load_draft(self):
+    def load_draft(self, *, moved=False):
         self.files = []
         self.task_mode = "agent"
         self.mode = "enqueue"
         self.edit = None
-        self.buf.set_text("")
+        if not moved:
+            self.buf.set_text("")
         try:
             row = draft(Store(self.root), self.project, self.task)
         except (OSError, ValueError, Reject, sqlite3.Error):
+            self.buf.set_text("")
             return
         row = dict(row, taskMode=prefs.draft_mode(row, self.task, self.task_modes(), self.preferences))
-        self.buf.set_text(row["content"])
+        # A move changes ownership, not the editor. Clearing identical text
+        # can release X11 PRIMARY while the destination dialog closes.
+        if not moved or self.contents() != row["content"]:
+            self.buf.set_text(row["content"])
         self.buf.select_range(
             self.buf.get_iter_at_offset(row["cursor"]), self.buf.get_iter_at_offset(row["anchor"])
         )

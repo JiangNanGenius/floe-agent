@@ -6,6 +6,7 @@ from pathlib import PurePosixPath
 
 from store import Reject
 
+import move_panel
 import local_reading
 import reading_panel
 import transfer_panel
@@ -438,6 +439,9 @@ class Library:
             )
         col.append(ui.button(tr("Rename", "重命名"), rename, "document-edit"))
         if task:
+            if move_panel.available(w, task):
+                col.append(ui.button(tr("Move to Workspace…", "移到工作区…"),
+                                     lambda: leave(lambda: move_panel.present(w, ui, task)), "folder"))
             if reading_panel.allowed(w, task["projectID"]):
                 col.append(
                     ui.button(

@@ -397,3 +397,13 @@ Pause to edit. Continue starts another cycle in the same conversation without se
 待确认的计划显示在会话顶部。展开「计划详情」可滚动核对全文。右上角关闭按钮只收起当前版本，点「查看待确认计划」可再次打开。收起不会批准计划、执行任务或清空草稿。切换会话后回来仍可查看，新版本重新展示。
 
 Pending plans appear above the conversation. Expand Plan details to read the full plan. Close hides only this revision in the current window. Review Plan reopens it. Closing never approves the plan, starts a task or clears the draft. A new revision appears automatically.
+
+### 移到工作区 / Move to Workspace
+
+在侧栏或任务中心打开会话的「更多」，也可以右键或按 Shift+F10。选择「移到工作区…」，点选已有项目或「个人任务」即可移动。同名项目显示目录后缀。移动保留各轮正文、顺序、标题、置顶、模式和文字草稿。文件不会移动，项目授权不会复制。再次发送时使用新位置已有的权限。个人任务没有项目文件或命令权限。
+
+仅支持本机已完成、未归档的纯文字智能体和聊天会话。整条会话中有附件、文件工具、未处理请求、排队、计划、目标或网页来源时不能移动。确认前若草稿、版本或授权变化，请核对原会话后重新选择。网页和远程设备无法移动或读取这些本机会话。
+
+From a conversation in the sidebar or Task center, open More, right-click or press Shift+F10. Choose Move to Workspace, then select an existing project or Personal Task to move immediately. Folder suffixes distinguish matching project names. All turns keep their text, order, title, pin, mode and text drafts. Files stay in place and project permissions are never copied. The next message uses the destination’s existing permissions. Personal tasks have no project file or command access.
+
+Only completed, unarchived local text conversations in Agent or Chat mode are eligible. Attachments, file tools, pending requests, queued work, plans, goals or web origins anywhere in the conversation prevent a move. If a draft, revision or permission changes, check the conversation and choose again. Browsers and remote devices cannot move or read these local conversations.
