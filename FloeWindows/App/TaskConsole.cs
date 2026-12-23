@@ -9,11 +9,11 @@ internal sealed partial class Workbench
     private Button remoteFilter = new();
     private TextBlock taskContext = new();
     private Dictionary<string, DeviceOrigin> origins = [];
-    private readonly Dictionary<string, (string Text, string[] Files)> drafts = [];
+    private readonly Dictionary<string, (string Text, string[] Files, string Mode)> drafts = [];
     private Prompt? lastPrompt;
     private bool stopping;
     private string? lastFinishedRemote;
-    private string DraftKey => selected?.Id ?? "new/" + project;
+    private string DraftKey => selected?.Id ?? "new/";
     private bool ViewingRun => app.Active is { } active && selected?.Id == active.Id && selected.Run == active.Run;
 
     private Border compose = new();
@@ -207,38 +207,57 @@ internal sealed partial class Workbench
     private void UpdateRunAction()
     {
         var active = app.Active;
-        var mine = ViewingRun;
-        // A pointer press begun on Send must never turn into a Stop or
-        // Open for another run while the pointer is down.
-        var target = (active?.Id, active?.Run, mine);
+        bool mine = ViewingRun, queued = QueueMode;
+        var target = (active?.Id, active?.Run, mine, queued);
         if (!target.Equals(send.Tag) && send.Parent is Grid actions)
         {
             actions.Children.Remove(send);
+            actions.Children.Remove(stopRun);
+            var label = active == null ? T("发送", "Send") : !mine ? T("查看任务", "View task") :
+                queued ? T("加入队列", "Add to queue") : T("立即追加", "Steer now");
             Button action = null!;
-            action = ButtonOf(active == null ? T("发送", "Send") :
-                mine ? T("停止", "Stop") : T("查看任务", "View task"), () => RunAction(action), true);
-            Hint(action, (string)action.Content!);
+            action = ButtonOf(label, async () =>
+            {
+                if (!compose.IsVisible || action != send ||
+                    target != (app.Active?.Id, app.Active?.Run, ViewingRun, QueueMode)) return;
+                if (active != null && !mine) OpenActive();
+                else await Submit();
+            }, true);
+            Hint(action, label);
             if (active == null || mine)
             {
-                action.Content = Glyph(mine ? "stop" : "up", Brushes.White, 18);
-                action.CornerRadius = new(18);
-                action.Padding = new(7);
-                action.Background = mine || !string.IsNullOrWhiteSpace(input.Text) || attachments.Count > 0 ? Blue : Brush.Parse("#677285");
+                action.Content = Glyph(!mine ? "up" : queued ? "queue" : "steer", Brushes.White, 18);
+                action.CornerRadius = new(20);
+                action.Padding = new(10);
             }
             action.Tag = target;
-            send = Place(actions, action, 3);
+            send = Place(actions, action, 4);
+            Button stop = null!;
+            stop = IconAction("stop", T("停止", "Stop"), () =>
+            {
+                if (stopRun == stop && ViewingRun && app.Active == active && compose.IsVisible) app.Stop();
+                return Task.CompletedTask;
+            });
+            stop.Content = Glyph("stop", Dark ? Brushes.Salmon : Brushes.Firebrick, 20);
+            stop.IsVisible = mine;
+            stopRun = Place(actions, stop, 3);
+            delivery.IsVisible = OwnBatch;
+            if (delivery.IsVisible)
+            {
+                string name = queued ? T("排队", "Queue") : T("立即追加", "Steer now");
+                var display = GridOf("22,*");
+                Place(display, Glyph(queued ? "queue" : "steer", Muted, 15));
+                Place(display, Single(name, 12), 1).Foreground = Muted;
+                delivery.Content = display;
+                Hint(delivery, name);
+            }
         }
-        send.IsEnabled = !updating && (!mine || !app.Stopping);
+        stopRun.IsEnabled = !app.Stopping;
+        send.IsEnabled = !updating && (active != null && !mine ||
+            prefs.Current() != null && (!string.IsNullOrWhiteSpace(input.Text) || attachments.Count > 0) && !app.Stopping);
+        send.Background = send.IsEnabled ? Blue : Brush.Parse("#677285");
         retry.IsVisible = active == null && selected != null &&
             (!origins.TryGetValue(selected.Id, out var origin) || origin.Run != selected.Run) && selected.Outcome != "interrupted";
-    }
-
-    private async Task RunAction(Button button)
-    {
-        if (!compose.IsVisible || button != send || button.Tag is not ValueTuple<string?,string?,bool> action) return;
-        if (action != (app.Active?.Id, app.Active?.Run, ViewingRun)) return;
-        if (app.Active == null) await Submit();
-        else if (ViewingRun) app.Stop();
-        else OpenActive();
+        RefreshQueue();
     }
 }

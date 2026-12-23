@@ -13,7 +13,7 @@ internal sealed partial class Workbench
     {
         transcript.Children.Clear();
         if (selected == null) { live = Plain(""); return; }
-        var messages = db.History(selected.Id);
+        var messages = db.DisplayHistory(selected.Id);
         var lastChecklist = messages.LastOrDefault(m => m.Role == "checklist");
         foreach (var m in messages)
         {

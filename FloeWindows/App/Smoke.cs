@@ -129,6 +129,8 @@ internal sealed partial class Workbench
             }
             db.Delete(t.Id);
             if (db.History(t.Id).Count != 0) throw new InvalidOperationException("Delete");
+            if (int.TryParse(Environment.GetEnvironmentVariable("FLOE_TEST_FLOW_PORT"), out int flowPort) &&
+                flowPort is > 1023 and <= 65535) await CheckWorkflow(flowPort, Screenshot);
             if (int.TryParse(Environment.GetEnvironmentVariable("FLOE_TEST_WEB_PORT"), out int webPort) &&
                 webPort is > 1023 and <= 65535) await CheckWeb(webPort, Screenshot);
             if (int.TryParse(Environment.GetEnvironmentVariable("FLOE_TEST_TASK_PORT"), out int taskPort) &&
@@ -138,10 +140,11 @@ internal sealed partial class Workbench
         }
         catch (Exception e)
         {
-            if (app.Active != null && app.OwnedRun != null)
+            if (app.Active != null)
             {
                 app.Stop();
-                await Task.WhenAny(app.OwnedRun, Task.Delay(4000));
+                for (int i = 0; app.Active != null && i < 200; i++) await Task.Delay(20);
+                closing = true;
             }
             Program.Result = 1;
             File.WriteAllText(Path.Combine(Program.DataPath, "failure.log"), e.ToString());

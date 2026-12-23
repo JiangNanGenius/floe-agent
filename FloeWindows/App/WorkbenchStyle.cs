@@ -36,6 +36,9 @@ internal sealed partial class Workbench
             "attach" => "M21 11L12 20C6 26 -2 17 4 11L12 3C17 -2 24 5 19 10L11 18C8 21 4 17 7 14L15 6",
             "model" => "M5 5H19V19H5Z M9 9H15V15H9Z M9 2V5 M15 2V5 M9 19V22 M15 19V22 M2 9H5 M2 15H5 M19 9H22 M19 15H22",
             "mode" => "M4 21L17 8L14 5L1 18Z M10 9L13 12 M19 13V19 M16 16H22 M6 2V6 M4 4H8",
+            "queue" => "M3 5H20 M3 11H13 M3 17H10 M18 13V21 M14 17H22",
+            "steer" => "M4 19V13Q4 8 9 8H21 M15 2L21 8L15 14",
+            "remove" => "M6 6L18 18 M6 18L18 6",
             "stop" => "M6 6H18V18H6Z",
             "retry" => "M4 4V10H10 M4 10A8 8 0 1 1 5 17",
             "up" => "M12 20V4 M5 11L12 4L19 11",
@@ -150,7 +153,8 @@ internal sealed partial class Workbench
         if (e.Handled || OwnedWindows.Count != 0 || e.KeyModifiers != KeyModifiers.Control) return;
         switch (e.Key)
         {
-            case Key.N: remoteOnly = false; Select(null, project); break;
+            case Key.N: remoteOnly = false; Select(null, ""); break;
+            case Key.OemComma: _ = SettingsDialog(); break;
             case Key.F: FindTask(); break;
             case Key.B: SetSidebar(!collapsed); break;
             default: return;
@@ -170,7 +174,7 @@ internal sealed partial class Workbench
             IsVisible = !string.IsNullOrEmpty(query), Margin = new(8, 0, 8, 8), CornerRadius = new(12) }, 0, 1);
         search.TextChanged += (_, _) => LoadThreads();
         search.KeyDown += (_, e) => { if (e.Key == Key.Escape) { search.Text = ""; search.IsVisible = false; FocusComposer(); e.Handled = true; } };
-        newTask = Place(side, Do("", () => { remoteOnly = false; Select(null, project); }), 0, 2);
+        newTask = Place(side, Do("", () => { remoteOnly = false; Select(null, ""); }), 0, 2);
         newTask.Margin = new(8, 7, 8, 2);
         remoteFilter = Place(side, Do("", ToggleRemote), 0, 3);
         remoteFilter.Margin = new(8, 1, 8, 6);
@@ -206,14 +210,13 @@ internal sealed partial class Workbench
 
     private void Composer(StackPanel bottom)
     {
-        var actions = GridOf("Auto,*,Auto,Auto");
+        var actions = GridOf("Auto,*,Auto,Auto,Auto");
         Place(actions, IconAction("attach", T("附件", "Attach"), Attach));
         Place(actions, input, 1);
         retry = Place(actions, IconAction("retry", T("重试", "Retry"), Retry), 2);
         send = Place(actions, new Button(), 3);
-        input.TextChanged += (_, _) => {
-            if (app.Active == null) send.Background = string.IsNullOrWhiteSpace(input.Text) && attachments.Count == 0 ? Brush.Parse("#677285") : Blue;
-        };
+        stopRun = Place(actions, new Button { IsVisible = false }, 4);
+        input.TextChanged += (sender, _) => { if (sender == input) UpdateRunAction(); };
         string ModeTitle(string id) => id switch { "agent" => T("智能体", "Agent"), "plan" => T("计划", "Plan"), _ => T("聊天", "Chat") };
         var modes = Menu(Chip("mode", ModeTitle(mode), () => Task.CompletedTask, 93),
             new[] { "chat", "plan", "agent" }.Select(id => Item(ModeTitle(id), () => { mode = id; LayoutApp(); FocusComposer(); return Task.CompletedTask; })).ToArray());
@@ -228,7 +231,9 @@ internal sealed partial class Workbench
         })).Append(Item(T("配置模型", "Configure models"), ModelSettings)).ToArray());
         var folder = Chip("folder", project == "" ? T("会话文件夹", "Project folder") : Path.GetFileName(project), ChooseFolder);
         if (project != "") ToolTip.SetTip(folder, project);
+        folder.IsVisible = mode != "chat";
         var options = Row(model, folder, modes);
+        delivery = PlaceDelivery(options);
         if (selected == null && prefs.Current() != null)
         {
             var examples = new[] { T("整理一份工作计划", "Make a work plan"), T("梳理项目的目录结构", "Explore this project's structure"),
@@ -242,7 +247,13 @@ internal sealed partial class Workbench
                     return Task.CompletedTask;
                 })).ToArray()));
         }
-        compose = Box(new StackPanel { Spacing = 6, Children = { files, actions, options } }, Surface);
+        queuePanel = new StackPanel { Spacing = 4 };
+        bottom.Children.Add(new ScrollViewer { MaxHeight = 106, Content = queuePanel });
+        var attached = new ScrollViewer { MaxHeight = 96, Content = files };
+        var tools = new ScrollViewer { Content = options,
+            HorizontalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Auto,
+            VerticalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Disabled };
+        compose = Box(new StackPanel { Spacing = 6, Children = { attached, actions, tools } }, Surface);
         compose.BorderThickness = new(1); compose.BorderBrush = Edge; compose.CornerRadius = new(19);
         if (prefs.Current() == null)
         {

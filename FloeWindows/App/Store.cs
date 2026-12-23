@@ -34,7 +34,8 @@ internal sealed class Preferences
 }
 internal record Conversation(string Id, string Title, string Root, string Mode, long Updated,
     string? Run = null, string? Outcome = null);
-internal record Message(string Role, string Content, string[]? Images = null);
+internal record AttachmentSummary(string Text, string[] Names);
+internal record Message(string Role, string Content, string[]? Images = null, AttachmentSummary? Attachments = null);
 
 // One connection and one writer, owned by the application dispatcher.
 // The host transcript is also the history supplied to a newly spawned Swift process.
@@ -70,6 +71,8 @@ internal sealed partial class Store : IDisposable
         CREATE TABLE IF NOT EXISTS preferences(k TEXT PRIMARY KEY,v TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS threads(id TEXT PRIMARY KEY,title TEXT,root TEXT,mode TEXT,updated INTEGER,run TEXT,outcome TEXT);
         CREATE TABLE IF NOT EXISTS messages(seq INTEGER PRIMARY KEY,owner TEXT REFERENCES threads(id) ON DELETE CASCADE,role TEXT,content TEXT,images TEXT);
+        CREATE TABLE IF NOT EXISTS attachment_summaries(
+            seq INTEGER PRIMARY KEY REFERENCES messages(seq) ON DELETE CASCADE, summary TEXT NOT NULL) WITHOUT ROWID;
         CREATE TABLE IF NOT EXISTS web_runs(owner TEXT PRIMARY KEY REFERENCES threads(id) ON DELETE CASCADE,run TEXT NOT NULL);
         CREATE INDEX IF NOT EXISTS transcript ON messages(owner,seq);
         CREATE TABLE IF NOT EXISTS operations(peer TEXT,op TEXT,PRIMARY KEY(peer,op));
@@ -147,9 +150,35 @@ internal sealed partial class Store : IDisposable
             JsonSerializer.Deserialize<string[]>(r.GetString(2))));
         return items;
     }
-    public void Append(string id, Message message) =>
+    public void Append(string id, Message message)
+    {
         Exec("INSERT INTO messages(owner,role,content,images) VALUES (@p0,@p1,@p2,@p3)", id,
             message.Role, message.Content, message.Images == null ? null : JsonSerializer.Serialize(message.Images));
+        // WITHOUT ROWID preserves last_insert_rowid() for the run boundary.
+        if (message.Attachments != null)
+            Exec("INSERT INTO attachment_summaries VALUES(last_insert_rowid(),@p0)", JsonSerializer.Serialize(message.Attachments));
+    }
+
+    internal List<Message> DisplayHistory(string id)
+    {
+        using var cmd = Cmd("""
+            SELECT role, content, summary FROM messages LEFT JOIN attachment_summaries USING(seq)
+            WHERE owner=@p0 ORDER BY seq
+            """, id);
+        using var rows = cmd.ExecuteReader();
+        List<Message> result = [];
+        while (rows.Read())
+        {
+            var role = rows.GetString(0);
+            string content = rows.GetString(1);
+            if (role == "user" && !rows.IsDBNull(2) &&
+                JsonSerializer.Deserialize<AttachmentSummary>(rows.GetString(2)) is { } summary)
+                content = (summary.Text.Length > 0 ? summary.Text + "\n\n" : "") +
+                    string.Join("\n", summary.Names.Select(name => "▤  " + name));
+            result.Add(new(role, content));
+        }
+        return result;
+    }
     public bool Admit(string peer, string op) => Exec("INSERT OR IGNORE INTO operations VALUES (@p0,@p1)", peer, op) == 1;
     public void Dispose() => db.Dispose();
 }

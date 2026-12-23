@@ -1,0 +1,251 @@
+// SPDX-License-Identifier: MPL-2.0
+using System.Text.Json;
+
+namespace Floe.Windows;
+
+internal sealed record WaitingInput(string Owner, string Batch, string Id, string Preview, bool Attached);
+
+internal sealed partial class Store
+{
+    internal void PrepareQueue()
+    {
+        Exec("""
+            CREATE TABLE IF NOT EXISTS pending_inputs(
+                owner TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
+                batch TEXT NOT NULL, id TEXT PRIMARY KEY, preview TEXT NOT NULL,
+                attached INTEGER NOT NULL, payload TEXT NOT NULL, position INTEGER NOT NULL);
+            CREATE INDEX IF NOT EXISTS pending_owner ON pending_inputs(owner);
+            """);
+        // StartRun commits the message and the reserved run id together. A
+        // crash before UI cleanup must not present that message for replay.
+        Exec("""
+            DELETE FROM pending_inputs WHERE EXISTS(
+                SELECT 1 FROM device_runs d WHERE d.owner=pending_inputs.owner AND d.run=pending_inputs.id)
+            """);
+    }
+
+    internal List<WaitingInput> Waiting(string owner)
+    {
+        using var cmd = Cmd("SELECT batch,id,preview,attached FROM pending_inputs WHERE owner=@p0 ORDER BY position", owner);
+        using var r = cmd.ExecuteReader();
+        List<WaitingInput> rows = [];
+        while (r.Read()) rows.Add(new(owner, r.GetString(0), r.GetString(1), r.GetString(2), r.GetBoolean(3)));
+        return rows;
+    }
+
+    internal void QueueInput(WaitingInput row, Message payload) =>
+        Exec("""
+            INSERT INTO pending_inputs VALUES(@p0,@p1,@p2,@p3,@p4,@p5,
+                (SELECT COALESCE(MAX(position),0)+1 FROM pending_inputs WHERE owner=@p0))
+            """,
+            row.Owner, row.Batch, row.Id, row.Preview, row.Attached, JsonSerializer.Serialize(payload));
+
+    internal Message? WaitingMessage(WaitingInput row)
+    {
+        using var cmd = Cmd("""
+            SELECT payload FROM pending_inputs WHERE owner=@p0 AND batch=@p1 AND id=@p2
+            AND NOT EXISTS (SELECT 1 FROM device_runs WHERE owner=@p0 AND run=@p2)
+            """, row.Owner, row.Batch, row.Id);
+        return cmd.ExecuteScalar() is string json ? JsonSerializer.Deserialize<Message>(json) : null;
+    }
+
+    internal void MoveFirst(WaitingInput row) =>
+        Exec("""
+            UPDATE pending_inputs SET position=(SELECT MIN(position)-1 FROM pending_inputs WHERE owner=@p0)
+            WHERE owner=@p0 AND id=@p1
+            """, row.Owner, row.Id);
+
+    internal void EditWaiting(WaitingInput row, string text) =>
+        Exec("UPDATE pending_inputs SET preview=@p2,payload=@p3 WHERE owner=@p0 AND id=@p1 AND attached=0",
+            row.Owner, row.Id, text[..Math.Min(text.Length, 120)], JsonSerializer.Serialize(new Message("user", text)));
+
+    internal bool RemoveWaiting(WaitingInput row) =>
+        Exec("DELETE FROM pending_inputs WHERE owner=@p0 AND batch=@p1 AND id=@p2", row.Owner, row.Batch, row.Id) == 1;
+}
+
+internal sealed partial class Workbench
+{
+    private StackPanel queuePanel = new();
+    private Button delivery = new(), stopRun = new();
+    private readonly Dictionary<string, bool> queuePreference = [];
+    private sealed record Batch(string Owner, string Run, string Id, ModelProfile Model, string Mode, string Root, long Stamp);
+    private Batch? batch;
+    private bool OwnBatch => ViewingRun && batch != null && batch.Owner == app.Active!.Id && batch.Run == app.Active.Run;
+    private bool QueueMode => OwnBatch && queuePreference.GetValueOrDefault(DraftKey, true);
+    private int queueRevision;
+    private string? editingQueue;
+    private (string? Id, string? Run, bool Local, int Revision)? shownQueue;
+    private static long RootStamp(string path) => path.Length == 0 ? 0 : Directory.GetCreationTimeUtc(path).Ticks;
+
+    private Button PlaceDelivery(StackPanel options)
+    {
+        var owner = DraftKey;
+        Task Change(bool queued)
+        {
+            if (DraftKey == owner && OwnBatch)
+            {
+                queuePreference[owner] = queued;
+                UpdateRunAction();
+                FocusComposer();
+            }
+            return Task.CompletedTask;
+        }
+        var button = Menu(Chip("queue", "", () => Task.CompletedTask, 112),
+            Item(T("排队", "Queue"), () => Change(true)), Item(T("立即追加", "Steer now"), () => Change(false)));
+        options.Children.Add(button);
+        return button;
+    }
+
+    private void Enqueue(Conversation active, Message message)
+    {
+        if (!OwnBatch || batch == null || batch.Model != prefs.Current() || batch.Mode != mode ||
+            batch.Root != project || RootStamp(project) != batch.Stamp)
+            throw new InvalidOperationException(T("任务设置已更改，请完成后再发。", "Task settings changed. Send after this run."));
+        if (db.Waiting(active.Id).Count >= 16)
+            throw new InvalidOperationException(T("队列已满。", "Queue full."));
+        var preview = input.Text?.Trim();
+        if (string.IsNullOrEmpty(preview)) preview = Path.GetFileName(attachments.First());
+        db.QueueInput(new(active.Id, batch.Id, Store.Uuid(), RuntimeText(preview, 120), attachments.Count > 0), message);
+        queueRevision++;
+    }
+
+    private async Task RunLocal(Conversation owner, Message message, WaitingInput? queued = null)
+    {
+        string run = queued?.Id ?? Store.Uuid();
+        var group = new Batch(owner.Id, run, run, prefs.Current()!, owner.Mode, owner.Root, RootStamp(owner.Root));
+        for (;;)
+        {
+            batch = group;
+            try
+            {
+                var runningTurn = app.Run(owner, message, group.Run);
+                if (!runningTurn.IsFaulted && queued != null)
+                {
+                    db.RemoveWaiting(queued);
+                    queueRevision++;
+                    RefreshQueue();
+                }
+                await runningTurn;
+            }
+            finally { if (batch == group) batch = null; }
+            if (closing || Exiting || updating || app.Active != null || prefs.Current() != group.Model) return;
+            var finished = db.Threads().FirstOrDefault(t => t.Id == owner.Id);
+            if (finished?.Run != group.Run || finished.Outcome != "completed" || finished.Mode != group.Mode ||
+                finished.Root != group.Root || RootStamp(group.Root) != group.Stamp) return;
+            queued = db.Waiting(owner.Id).FirstOrDefault(q => q.Batch == group.Id);
+            if (queued == null || editingQueue == queued.Id || db.WaitingMessage(queued) is not { } next) return;
+            group = group with { Run = queued.Id };
+            message = next;
+            owner = finished;
+        }
+    }
+
+    private void RefreshQueue()
+    {
+        var key = (selected?.Id, app.Active?.Run, OwnBatch, queueRevision);
+        if (key == shownQueue && queuePanel.Tag != null) return;
+        shownQueue = key;
+        queuePanel.Tag = key;
+        queuePanel.Children.Clear();
+        if (selected == null) return;
+        var panel = queuePanel;
+        var waiting = db.Waiting(selected.Id);
+        foreach (var row in waiting)
+        {
+            bool liveRow = OwnBatch && batch?.Id == row.Batch;
+            var item = GridOf("*,Auto,Auto,Auto");
+            var label = (liveRow ? T("排队中", "Queued") : T("待核对", "Review")) + "  ·  " + row.Preview;
+            Place(item, Single(label, 13));
+            bool Current() => panel == queuePanel && selected?.Id == row.Owner && key == shownQueue;
+            if (liveRow && !row.Attached)
+            {
+                Place(item, ButtonOf(T("立即追加", "Steer now"), async () =>
+                {
+                    if (!Current() || !OwnBatch || app.Pending != null || app.Stopping || preparing ||
+                        db.WaitingMessage(row) is not { } msg || !db.RemoveWaiting(row)) return;
+                    queueRevision++; RefreshQueue();
+                    try { await app.Steer(msg.Content); }
+                    catch
+                    {
+                        // An uncertain delivery must never run again automatically.
+                        db.QueueInput(row with { Batch = Store.Uuid() }, msg);
+                        queueRevision++; RefreshQueue();
+                        throw;
+                    }
+                    if (ViewingRun && selected?.Id == row.Owner) { ReadHistory(); Refresh(); }
+                }), 1);
+            }
+            else if (app.Active == null)
+            {
+                Place(item, ButtonOf(T("发送", "Send"), async () =>
+                {
+                    if (!Current() || selected == null || app.Active != null || updating || preparing ||
+                        prefs.Current() == null || db.WaitingMessage(row) is not { } msg) return;
+                    if (!await Confirm(T("发送未完成的消息？", "Send pending message?"),
+                        T("请先核对上次任务和文件。", "Check the previous task and files first.") + "\n" + row.Preview)) return;
+                    if (Current() && app.Active == null && selected?.Id == row.Owner && db.WaitingMessage(row) != null)
+                        await RunLocal(selected, msg, row);
+                }), 1);
+            }
+            var menu = new List<MenuItem>();
+            if (!row.Attached) menu.Add(Item(T("编辑", "Edit"), async () =>
+            {
+                if (!Current() || db.WaitingMessage(row) is not { } original) return;
+                editingQueue = row.Id;
+                try
+                {
+                    var text = await InputDialog(T("编辑消息", "Edit message"), original.Content);
+                    if (string.IsNullOrWhiteSpace(text) || db.WaitingMessage(row) == null) return;
+                    db.EditWaiting(row, text);
+                    queueRevision++; RefreshQueue();
+                }
+                finally { editingQueue = null; }
+            }));
+            if (liveRow && waiting.First(q => q.Batch == row.Batch) != row)
+                menu.Add(Item(T("移到队首", "Move to front"), () =>
+                {
+                    if (Current()) { db.MoveFirst(row); queueRevision++; RefreshQueue(); }
+                    return Task.CompletedTask;
+                }));
+            if (menu.Count > 0)
+                Place(item, Menu(IconAction("more", T("消息操作", "Message actions"), () => Task.CompletedTask), menu.ToArray()), 2);
+            Place(item, IconAction("remove", T("移除", "Remove") + " " + row.Preview, () =>
+            {
+                if (Current() && db.RemoveWaiting(row)) { queueRevision++; RefreshQueue(); }
+                return Task.CompletedTask;
+            }), 3);
+            panel.Children.Add(item);
+        }
+    }
+
+    private void AttachFiles(IEnumerable<string> paths)
+    {
+        foreach (var path in paths)
+            if (!attachments.Contains(path, StringComparer.OrdinalIgnoreCase)) attachments.Add(path);
+        Refresh();
+        FocusComposer();
+    }
+
+    private void RenderAttachments()
+    {
+        if (files.Tag is string[] old && old.SequenceEqual(attachments)) return;
+        var panel = files;
+        files.Tag = attachments.ToArray();
+        files.Children.Clear();
+        foreach (var path in attachments)
+        {
+            var name = Path.GetFileName(path);
+            var remove = IconAction("remove", T("移除附件 ", "Remove attachment ") + name, () =>
+            {
+                if (files == panel && attachments.Remove(path)) { Refresh(); FocusComposer(); }
+                return Task.CompletedTask;
+            });
+            var label = Single(name, 12);
+            label.MaxWidth = 150;
+            var chip = Box(Row(label, remove), Tint, 4);
+            chip.Margin = new(0, 0, 6, 3);
+            ToolTip.SetTip(chip, path);
+            files.Children.Add(chip);
+        }
+    }
+}

@@ -23,7 +23,8 @@ internal sealed partial class Workbench : Window
     private TextBox search = new(), input = new();
     private StackPanel transcript = new(), threads = new();
     private ScrollViewer scroll = new();
-    private TextBlock status = new(), files = new(), title = new();
+    private TextBlock status = new(), title = new();
+    private WrapPanel files = new();
     private SelectableTextBlock live = new();
     private Border review = new();
     private Button send = new(), retry = new();
@@ -100,6 +101,7 @@ internal sealed partial class Workbench : Window
     public Workbench(Runtime runtime)
     {
         app = runtime;
+        db.PrepareQueue();
         KeyDown += Shortcuts;
         Title = "Floe Agent"; Width = 1180; Height = 800; MinWidth = 930; MinHeight = 600;
         Icon = new WindowIcon(AssetLoader.Open(new Uri("avares://FloeAgent/Floe.ico")));
@@ -222,9 +224,7 @@ internal sealed partial class Workbench : Window
         review = Place(body, new Border { Background = Tint, CornerRadius = new(10), Margin = new(0, 4) }, 0, 3);
         var bottom = new StackPanel { Spacing = 5 };
         status = Text("", 12); status.Foreground = Muted;
-        files = Text("", 12); files.Foreground = Muted;
-        ToolTip.SetTip(files, T("点击清除附件", "Click to remove attachments"));
-        files.PointerPressed += (_, _) => { attachments.Clear(); Refresh(); };
+        files = new WrapPanel();
         input = new TextBox
         {
             AcceptsReturn = true,
@@ -242,15 +242,13 @@ internal sealed partial class Workbench : Window
         input.Resources["TextControlBorderThemeThicknessFocused"] = new Thickness(0);
         input.GotFocus += (_, _) => compose.BorderBrush = Accent;
         input.LostFocus += (_, _) => compose.BorderBrush = Edge;
-        input.KeyDown += async (_, e) =>
+        input.AddHandler(KeyDownEvent, async (sender, e) =>
         {
-            if (e.Key == Key.Enter && e.KeyModifiers == KeyModifiers.None)
-            {
-                e.Handled = true;
-                if (!compose.IsVisible) return;
-                try { await Submit(); } catch (Exception ex) { Notice(ex.Message, true); }
-            }
-        };
+            if (e.Key != Key.Enter || e.KeyModifiers != KeyModifiers.Control || sender != input) return;
+            e.Handled = true;
+            if (!compose.IsVisible || prefs.Current() == null || app.Active != null && !ViewingRun) return;
+            try { await Submit(); } catch (Exception ex) { Notice(ex.Message, true); }
+        }, Avalonia.Interactivity.RoutingStrategies.Tunnel);
         Composer(bottom);
         Place(body, bottom, 0, 4);
         Content = shell; displayed = null; running = false;
@@ -298,14 +296,14 @@ internal sealed partial class Workbench : Window
         {
             LoadThreads(); FocusComposer(); return;
         }
-        if (!string.IsNullOrEmpty(input.Text) || attachments.Count > 0)
-            drafts[DraftKey] = (input.Text ?? "", attachments.ToArray());
+        if (!string.IsNullOrEmpty(input.Text) || attachments.Count > 0 || mode != (selected?.Mode ?? "agent"))
+            drafts[DraftKey] = (input.Text ?? "", attachments.ToArray(), mode);
         else drafts.Remove(DraftKey);
         selected = next; project = root; mode = next?.Mode ?? "agent";
         attachments.Clear();
         if (drafts.Remove(DraftKey, out var saved))
         {
-            input.Text = saved.Text; attachments.AddRange(saved.Files);
+            input.Text = saved.Text; attachments.AddRange(saved.Files); mode = saved.Mode;
         }
         else input.Text = "";
         console.Text = ""; LayoutApp(); FocusComposer();
@@ -349,36 +347,43 @@ internal sealed partial class Workbench : Window
     }
     async Task Attach()
     {
+        var owner = (DraftKey, project, input);
         var result = await StorageProvider.OpenFilePickerAsync(new() { AllowMultiple = true });
-        foreach (var file in result) if (file.TryGetLocalPath() is { } path && !attachments.Contains(path)) attachments.Add(path);
-        Refresh();
+        if (owner != (DraftKey, project, input) || Exiting) return;
+        AttachFiles(result.Select(f => f.TryGetLocalPath()).OfType<string>());
     }
+    private int submission;
     private bool preparing;
     async Task Submit()
     {
         if (preparing || !compose.IsVisible) return;
-        preparing=true;
-        try {await PrepareInput();}
-        finally {preparing=false;}
+        int attempt = ++submission;
+        preparing = true;
+        try { await PrepareInput(); }
+        finally { if (submission == attempt) preparing = false; }
     }
     async Task PrepareInput()
     {
         var text = input.Text?.Trim() ?? "";
         if (updating || closing || text == "" && attachments.Count == 0) return;
-        if (app.Active != null)
+        var active = app.Active;
+        if (active != null && (!ViewingRun || app.Pending != null || app.Stopping)) return;
+        if (active != null && !QueueMode)
         {
-            if (ViewingRun && app.Pending == null && attachments.Count == 0 && text.Length > 0)
+            if (attachments.Count > 0)
             {
-                var box = input;
-                await app.Steer(text);
-                if (input == box && box.Text?.Trim() == text) box.Text = "";
+                Notice(T("请将带附件的消息加入队列。", "Queue messages with attachments."));
+                return;
             }
-            else Notice(T("请先完成当前任务。", "Finish the active task first."));
+            var box = input;
+            await app.Steer(text);
+            if (input == box && box.Text?.Trim() == text) box.Text = "";
+            if (ViewingRun && app.Active == active) { ReadHistory(); Refresh(); }
             return;
         }
         if (prefs.Current() == null) { await ModelSettings(); return; }
         var owner=selected;
-        if (owner != null && origins.TryGetValue(owner.Id, out var from) && from.Run == owner.Run)
+        if (active == null && owner != null && origins.TryGetValue(owner.Id, out var from) && from.Run == owner.Run)
         {
             if (!await Confirm(T("在本机接手？", "Continue locally?"),
                 T("新一轮将使用本机权限。先核对上轮操作和文件，避免重复执行。原项目授权不能访问新一轮。",
@@ -386,6 +391,7 @@ internal sealed partial class Workbench : Window
             if (selected != owner || app.Active != null) return;
         }
         var originalProject=project;
+        var originalMode=mode;
         var chosen=prefs.Current();
         var originalFiles=attachments.ToArray();
         var content = new StringBuilder(text); List<string> images = [];
@@ -413,25 +419,43 @@ internal sealed partial class Workbench : Window
             }
         }
         if (owner!=selected || project!=originalProject || prefs.Current()!=chosen || text!=(input.Text?.Trim()??"") ||
-            !originalFiles.SequenceEqual(attachments) || Exiting || updating || app.Active!=null) return;
-        await Launch(new("user", content.ToString(), images.Count > 0 ? images.ToArray() : null));
+            !originalFiles.SequenceEqual(attachments) || Exiting || updating || app.Active != active || originalMode != mode) return;
+        var message = new Message("user", content.ToString(), images.Count > 0 ? images.ToArray() : null,
+            originalFiles.Length == 0 ? null : new AttachmentSummary(text, originalFiles.Select(f => Path.GetFileName(f)).ToArray()));
+        if (active != null)
+        {
+            if (!QueueMode || !ViewingRun || app.Stopping || app.Pending != null) return;
+            Enqueue(active, message);
+            input.Text = ""; attachments.Clear(); Refresh(); FocusComposer();
+            return;
+        }
+        await Launch(message);
     }
     async Task Retry()
     {
         if (app.Active != null || selected == null || updating || (origins.TryGetValue(selected.Id, out var origin) && origin.Run == selected.Run) || selected.Outcome == "interrupted") return;
         if (db.History(selected.Id, true).LastOrDefault(m => m.Role == "user") is { } message)
-            await Launch(message);
+            await Launch(message, false);
     }
-    async Task Launch(Message message)
+    async Task Launch(Message message, bool consumeDraft = true)
     {
-        if (selected == null)
+        var before = selected;
+        selected = before == null
+            ? new Conversation(Store.Uuid(), RuntimeText(message.Content.Trim().Split('\n')[0], 56), project, mode, Store.Now)
+            : before with { Mode = mode };
+        // StartRun atomically inserts the first message and conversation.
+        var run = RunLocal(selected, message);
+        if (run.IsFaulted)
         {
-            selected = db.New(RuntimeText(message.Content.Trim().Split('\n')[0], 56), project, mode);
-            LayoutApp();
+            selected = before;
+            await run;
+            return;
         }
-        selected = selected with { Mode = mode };
-        var run=app.Run(selected,message);
-        if(!run.IsFaulted) { input.Text=""; attachments.Clear();console.Text="";terminal.IsVisible=false; Refresh(); }
+        if (consumeDraft) { input.Text = ""; attachments.Clear(); }
+        console.Text = ""; terminal.IsVisible = false;
+        if (before == null) LayoutApp(); else Refresh();
+        preparing = false;
+        FocusComposer();
         await run;
     }
     void Refresh()
@@ -459,7 +483,7 @@ internal sealed partial class Workbench : Window
         status.Text = busy && !ViewingRun ? StateOf(app.Active!) + "  ·  " + app.Active!.Title :
             busy && origins.GetValueOrDefault(app.Active!.Id) == null ? StateOf(app.Active!) : "";
         status.IsVisible = status.Text.Length > 0;
-        files.Text = string.Join("   ·   ", attachments.Select(Path.GetFileName)); files.IsVisible = attachments.Count > 0;
+        RenderAttachments();
         if (ViewingRun)
         {
             live.Text = app.Answer.Length > 0 ? app.Answer :
