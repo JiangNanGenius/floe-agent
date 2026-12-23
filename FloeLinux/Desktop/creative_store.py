@@ -603,3 +603,29 @@ class Library:
                                     (work["name"], time.time(), data, work["id"], version))
                 check(update.rowcount == 1, "changed")
         return work, files, version+1, selected, png
+
+    def catalog(self, trash, offset, query):
+        """Read snapshots one at a time, without an additional plaintext index."""
+        needle=query.strip().casefold()
+        results=[]
+        with closing(self.connect()) as db:
+            candidates=db.execute("SELECT id,name,version,modified FROM boards WHERE deleted=? ORDER BY modified DESC,id",
+                                  (trash,))
+            for key,title,version,modified in candidates:
+                self.active()
+                if needle and needle not in title.casefold():
+                    row=db.execute("SELECT payload FROM boards WHERE id=? AND length(payload)<=?",(key,LIMIT)).fetchone()
+                    if not row:
+                        continue
+                    try:
+                        board,_=unpack(row[0])
+                        if not any(needle in n.get("text","").casefold() for n in board["documents"][0]["nodes"]):
+                            continue
+                    except (ValueError,KeyError,TypeError,zipfile.BadZipFile,OSError):
+                        continue
+                if offset:
+                    offset-=1
+                    continue
+                results.append((key,title,version,modified))
+                if len(results)==25: break
+        return results

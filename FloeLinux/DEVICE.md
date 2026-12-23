@@ -284,3 +284,9 @@ The project menu opens files and project tasks and changes the display name. Pin
 New Task, Task Center, Space and Creative share the sidebar. Space starts on Files. Switch to Toolbox in the header. Ctrl+Alt+0 toggles the task file inspector for the current project. Drag its divider or use Back in a narrow window. The composer opens model settings, projects and permissions. Attaching before choosing a project lists only existing file grants. Only Agent execution is available.
 
 Creative requires python3-pil and a supported font. Local canvases live under creative in the state directory. Add text or still PNG/JPEG images, move items, rename, export new files and restore from Trash. Only simple single pages are supported. Compatible Mac snapshots require explicit approval to save a basic copy without native history, sync or receipts. Open complex documents in their original application.
+
+### 桌面查找
+
+任务中心按当前任务和已归档分开，可查标题、提问和回答。空间的工具箱仅列出本机可用工具，按 Esc 清空搜索。创意模式可以按画布名称或画布内文字查找。编辑中先返回画布列表，再返回进入创意模式之前的页面。
+
+Task Center separates current and archived tasks. Search titles, prompts and answers. Space lists installed tools only. Press Escape to clear tool search. Find canvases by title or text. Back returns from the editor to the canvas list, then to the page where you opened Creative.

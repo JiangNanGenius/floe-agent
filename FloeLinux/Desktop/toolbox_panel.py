@@ -147,7 +147,7 @@ class Toolbox:
         names = [
             tr("Calculator", "计算器"),
             tr("Unit converter", "单位换算"),
-            "JSON",
+            tr("JSON formatter", "JSON 格式化"),
             tr("Encoding", "文本编码"),
             tr("File checksum", "文件校验"),
         ]
@@ -238,7 +238,7 @@ class Toolbox:
                 self.selector.set_selected(1)
                 self.number.grab_focus()
 
-        send = ui.button(tr("Convert", "换算"), use, "go-next")
+        send = ui.button(tr("Use in converter", "带入换算"), use, "go-next")
         out.row.append(send)
 
         def reset(*_):
@@ -681,3 +681,88 @@ class Toolbox:
                 status.set_text(tr("Text exceeds 1024 bytes", "文本超过 1024 字节"))
 
         src.connect("insert-text", check_size)
+
+
+class Catalog:
+    """Only installed tools are discoverable. Each opens its native editor."""
+
+    def __init__(self, window, ui):
+        self.window, self.ui = window, ui
+        tr, gtk = ui.tr, ui.gtk
+        self.items = [
+            (tr("Calculator & converter","计算与换算"),tr("Calculate or convert units","计算器、单位换算"),"accessories-calculator"),
+            (tr("Unit converter","单位换算"),tr("Length, time, storage and more","长度、时间、容量等"),"object-flip-horizontal"),
+            (tr("JSON formatter","JSON 格式化"),tr("Format, compact and sort","格式化、压缩、排序"),"text-x-generic"),
+            (tr("Encoding","文本编码"),"Base64 · URL","insert-text"),
+            (tr("File checksum","文件校验"),"SHA-256","document-properties"),
+        ]
+        if tools.has_qr():
+            self.items.append((tr("QR code","二维码"),tr("Generate and save PNG","生成并保存 PNG"),"image-x-generic"))
+        self.layout=ui.margins(ui.box(True,12),14)
+        self.search=gtk.SearchEntry(placeholder_text=tr("Find tools","查找工具"),halign=gtk.Align.START,width_request=300)
+        self.layout.append(self.search)
+        self.results=ui.box(True,8)
+        self.layout.append(ui.scroll(self.results))
+        self.search.connect("search-changed",lambda *_:self.populate())
+        self.search.connect("stop-search",lambda *_:self.search.set_text(""))
+        self.compact=None
+        def resize(layout,_clock):
+            small=layout.get_width()<650
+            if self.compact!=small:
+                self.compact=small
+                self.populate()
+            return True
+        self.layout.add_tick_callback(resize)
+        self.populate()
+
+    def launch(self,index):
+        tool=Toolbox(self.window,self.ui)
+        if index<len(tool.panels):
+            tool.selector.set_selected(index)
+            tool.dialog.set_title(self.items[index][0])
+        else:
+            tool.dialog.close()
+            self.items=self.items[:5]
+            self.populate()
+
+    def populate(self):
+        ui,tr=self.ui,self.ui.tr
+        ui.clear(self.results)
+        q=self.search.get_text().strip().casefold()
+        choices=[i for i,(name,description,_) in enumerate(self.items) if i!=1 and q in (name+" "+description+(" "+self.items[1][1] if i==0 else "")).casefold()]
+        def item(i,quick=False):
+            name,hint,icon=self.items[i]
+            b=ui.button(name,lambda:self.launch(i))
+            row=ui.box(quick,8)
+            row.append(ui.gtk.Image(icon_name=icon+"-symbolic",halign=ui.gtk.Align.START))
+            words=ui.box(True,4,hexpand=True)
+            words.append(ui.label(name))
+            words.append(ui.label(hint,"small"))
+            row.append(words)
+            if quick:
+                row.append(ui.label(tr("Open","打开"),"link-label"))
+                b.add_css_class("quick-card")
+            else:
+                row.append(ui.gtk.Image.new_from_icon_name("go-next-symbolic"))
+            b.set_child(row)
+            b.set_hexpand(True)
+            return b
+        if not choices:
+            self.results.append(ui.label(tr("No matching tools","没有匹配的工具"),"section"))
+            return
+        if not q:
+            self.results.append(ui.label(tr("Quick tools","快捷工具"),"title"))
+            quick = [i for i in (0, 5, 2, 4) if i in choices]
+            cards = ui.gtk.Grid(column_homogeneous=True, column_spacing=10, row_spacing=10)
+            columns = 2 if self.compact else 4
+            for n,i in enumerate(quick):
+                cards.attach(item(i,True),n%columns,n//columns,1,1)
+            self.results.append(cards)
+        self.results.append(ui.label(tr("All tools","全部工具"),"title",margin_top=12))
+        self.results.append(ui.label(tr("Utilities","实用工具"),"section"))
+        grid=ui.gtk.Grid(column_homogeneous=True,column_spacing=12)
+        columns=1 if self.compact else 2
+        group = [i for i in (4,2,3,5,0) if i in choices]
+        for n,i in enumerate(group):
+            grid.attach(item(i),n%columns,n//columns,1,1)
+        self.results.append(grid)

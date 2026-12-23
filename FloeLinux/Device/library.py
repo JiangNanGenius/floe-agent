@@ -164,6 +164,7 @@ def search(store, db, req):
                         id=t["id"],
                         projectID=t["grant"],
                         title=hit["title"],
+                        archived=hit["archived"],
                         excerpt=source[max(0, pos - 36) : pos + 100],
                     )
                 )

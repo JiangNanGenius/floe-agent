@@ -48,3 +48,6 @@ window.floe { background: @canvas; color: @ink; font-size: 14px; }
 .floe button.composer-control image { color: @muted; }
 .floe .rail separator { background: @line; }
 .floe .page-heading { font-size: 16px; font-weight: 700; }
+.floe button.quick-card { padding: 16px; border: 1px solid @line; border-radius: 16px; }
+.floe .link-label { color: @accent; font-weight: bold; }
+.floe .filterbar { padding: 10px 14px; border-bottom: 1px solid @line; }

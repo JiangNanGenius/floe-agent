@@ -36,6 +36,7 @@ class Creative:
         self.closed = False
         self.trash = False
         self.offset = 0
+        self.query = ""
         self.embedded, self.on_close = embedded, on_close
         self.child = self.deferred = None
         self.hidden = False
@@ -160,7 +161,7 @@ class Creative:
             return False
         self.ui.glib.timeout_add(45, poll)
 
-    def show_list(self, trash=False, offset=0):
+    def show_list(self, trash=False, offset=0, *, focus=False):
         def show(rows):
             ui, t = self.ui, self.t
             self.current = self.drag = None
@@ -172,24 +173,42 @@ class Creative:
                 bar.append(ui.button(t("Canvases", "画布"), self.show_list, "go-previous"))
                 bar.append(ui.label(t("Trash", "废纸篓"), "title"))
             else:
-                if self.embedded and self.on_close:
-                    bar.append(ui.button(t("Back to task", "返回任务"), self.leave, "go-previous", only=True))
-                bar.append(ui.button(t("New", "新建"), self.create, "list-add", "primary"))
-                bar.append(ui.button(t("Import", "导入"), lambda: self.pick("import")))
-                bar.append(ui.box(hexpand=True))
-                bar.append(ui.button(t("Trash", "废纸篓"), lambda: self.show_list(True),
-                                     "user-trash", only=True))
+                self.filter=ui.gtk.SearchEntry(placeholder_text=t("Find canvases","查找画布"),hexpand=True)
+                self.filter.set_text(self.query)
+                def changed(entry):
+                    if entry is not self.filter or self.closed or self.hidden or self.pending:
+                        return
+                    if entry.get_text()!=self.query:
+                        self.query=entry.get_text()
+                        self.show_list(False,0,focus=True)
+                self.filter.connect("search-changed",changed)
+                self.filter.connect("stop-search",lambda entry:entry.set_text(""))
+                bar.append(self.filter)
+                bar.append(ui.button(t("Import canvas…", "导入画布…"), lambda: self.pick("import"),"document-open"))
+                bar.append(ui.button(t("Trash", "废纸篓"), lambda: self.show_list(True),"user-trash",only=True))
+                if focus:
+                    self.filter.grab_focus()
+                    self.filter.set_position(-1)
+                self.body.append(ui.label(t("Quick start","快速开始"),"section"))
+                self.body.append(ui.button(t("New canvas","新建画布"),self.create,"document-new"))
+                self.body.append(ui.label(t("Canvases","画布"),"section"))
             column = ui.box(True, 4)
             self.body.append(ui.scroll(column))
             if not rows:
                 column.append(ui.margins(ui.label(t("No canvases", "暂无画布"), "small"), 14))
-            for key, title, version in rows[:24]:
+            for key, title, version, modified in rows[:24]:
                 row = ui.box(spacing=4)
                 column.append(row)
                 if trash:
                     row.append(ui.label(title, hexpand=True))
                 else:
                     btn = ui.button(title, lambda k=key: self.open(k), "image-x-generic")
+                    import time
+                    try:
+                        when = time.strftime("%Y-%m-%d  %H:%M",time.localtime(modified+978307200))
+                    except (ValueError, TypeError, OverflowError, OSError):
+                        when = ""
+                    btn.get_child().append(ui.label(when,"small"))
                     btn.set_hexpand(True)
                     row.append(btn)
 
@@ -206,7 +225,7 @@ class Creative:
                     pages.append(ui.button(t("Previous", "上一页"), lambda: self.show_list(trash, offset-24)))
                 if len(rows) > 24:
                     pages.append(ui.button(t("Next", "下一页"), lambda: self.show_list(trash, offset+24)))
-        self.run(lambda: self.library.rows(trash, offset), show)
+        self.run(lambda: self.library.catalog(trash,offset,"" if trash else self.query), show)
 
     def ask(self, title, value, complete, multiline=False):
         ui, t = self.ui, self.t
@@ -402,6 +421,7 @@ class Creative:
             self.select(key)
 
     def edit(self, result):
+        self.query = ""
         ui, t = self.ui, self.t
         board, files, version, key, png = result
         texture = ui.gdk.Texture.new_from_bytes(ui.glib.Bytes.new(png))

@@ -45,6 +45,17 @@ class CreativeTests(unittest.TestCase):
         fresh.trash(b["id"], fresh.rows(True)[0][2], False)
         self.assertEqual(fresh.load(b["id"])[:2], (b, files))
 
+    def test_search_visible_snapshots(self):
+        board, assets = canvas.blank("Trip")
+        canvas.add(board, assets, text="Floe 旅行")
+        board, _, version, _, _ = self.library.commit(board, assets, 0)
+        for query in ("TRIP", "floe", "旅行"):
+            matches = self.library.catalog(False, 0, query)
+            self.assertEqual([row[:3] for row in matches], [(board["id"], "Trip", version)])
+        self.assertFalse(self.library.catalog(False, 0, "Other"))
+        self.library.trash(board["id"], version, True)
+        self.assertFalse(self.library.catalog(False, 0, "Trip"))
+
     def test_cancel_and_invalid_input(self):
         event = Event()
         event.set()
