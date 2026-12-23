@@ -367,3 +367,9 @@ Right-click a conversation in the sidebar or Task center, or focus its row and p
 在本机计划会话中核对建议，点击「确认并执行计划」后，主窗口进入独立的智能体任务。只提交已确认的计划，保留原会话的附件和未发草稿。执行沿用原项目范围和审批，无项目任务不会获得项目权限。从执行任务可返回原计划，从计划可查看执行进度。未收到确认时先回查原计划，确认尚未接单后再手动重试。旧版服务不显示执行入口。
 
 Review the proposal in a local Plan conversation and choose Confirm and execute plan. The window opens a separate Agent task. Only the confirmed plan is submitted. Attachments and unsent drafts stay with the original conversation. Existing project limits and approvals apply. Tasks without a project gain no project access. Use Back to plan and View execution to switch between the two. If an acknowledgement is missing, check the original plan before retrying manually. Older services do not offer execution.
+
+### 在文件管理器中打开 / Open in File Manager
+
+允许文件访问的项目可从「更多」打开项目目录。在「空间 → 文件」或「任务文件」中预览文件后，可选「显示所在文件夹」。Floe 会复核授权及原文件，只把目录交给系统默认文件管理器。若系统没有目录处理程序，配置后可重试。
+
+For a project with file access, open More → Open in File Manager. After previewing a file in Space → Files or Task files, choose Show Containing Folder. Floe rechecks access and the file version before passing only the directory to the default file manager. If needed, configure a directory handler and try again.

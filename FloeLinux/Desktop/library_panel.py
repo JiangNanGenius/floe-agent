@@ -9,6 +9,7 @@ from store import Reject
 import local_reading
 import reading_panel
 import transfer_panel
+import workspace_reveal
 
 
 class Files:
@@ -219,6 +220,13 @@ class Files:
                             "document-save-as",
                         )
                     )
+                reveal_status = ui.label("", "small", True, visible=False)
+                content.append(
+                    workspace_reveal.button(
+                        w, ui, self.projects[pid], reveal_status, path=file, stamp=reply["stamp"], current=current
+                    )
+                )
+                content.append(reveal_status)
                 if transfer_panel.supported(reply):
                     def transfer():
                         if current():
@@ -414,6 +422,9 @@ class Library:
                 col.append(
                     ui.button(tr("Browse files", "浏览文件"), lambda: leave(lambda: self.space(pid)), "folder")
                 )
+                status = ui.label("", "small", True, visible=False)
+                col.append(workspace_reveal.button(w, ui, project, status, dialog=dialog))
+                col.append(status)
             col.append(ui.button(tr("New task", "新建任务"), lambda: leave(lambda: w.select(pid)), "list-add"))
         else:
             pin = task["pinned"]
