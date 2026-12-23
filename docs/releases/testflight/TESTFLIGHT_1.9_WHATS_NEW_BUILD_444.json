@@ -1,0 +1,4 @@
+{
+  "en-US": "Open a circuit project with multiple schematic sheets. In Outputs, export just the current sheet, then choose several sheets and check the SVG page numbers. Ask the project assistant to export a page. Search delivery history by filename or note. Reopen a map and check recent exports. Export two building quantity tables in quick succession and compare the CSV files.",
+  "zh-Hans": "打开多页原理图工程，在「输出」中先导出当前页，再选几页，检查 SVG 文件的页码。也可请作品助手导出指定图页。用文件名或备注查找交付记录。重开地图工程查看最近导出，连续导出两份建筑数量表并比较 CSV。"
+}
