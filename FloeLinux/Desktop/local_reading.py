@@ -7,6 +7,7 @@ from pathlib import PurePosixPath
 
 import conversation_mode as modes
 import document_preview as docs
+import goal
 import transcript_text as transcript
 from desktop_ops import binding, details, read_attachment
 from files import parent, read_file
@@ -203,30 +204,90 @@ def export(root, project, task, title, leaf, zh, active):
         return publish(db, grant, leaf, directory, data, active), len(data)
 
 
+PAGE = 8
+
+
+def _backward(store, db, project, task, active):
+    """Bounded local display path. Never used to construct a model request."""
+    selected = get_task(store, db, task)
+    first = selected.get("thread", task)
+    seen = set()
+    current, newer = task, None
+    while current:
+        check(current not in seen and len(seen) < transcript.MAX_TURNS and active())
+        row = selected if not newer else load(db, uid(current), LOCAL, selected["grant"], local=True)
+        check(
+            row["id"] == current
+            and row.get("peer") == row.get("grantPeer") == LOCAL
+            and row.get("localOnly") is True and row.get("workbench") is True
+            and row["project"] == selected["project"] and row["grant"] == selected["grant"]
+            and modes.project_id(row) == project
+            and modes.is_ordinary(row) == (project is None)
+            and modes.mode(row) == modes.mode(selected)
+            and row.get("goalLocal") == selected.get("goalLocal")
+            and row.get("thread", current) == first
+            and (not newer or (row.get("nextTask") == newer and goal.past_turn(row)))
+            and (not row.get("previousTask")) == (current == first),
+            "notShared",
+        )
+        seen.add(current)
+        newer, current = current, row.get("previousTask")
+        check(not current or current not in seen)
+        yield row
+
+
+def _answer(row):
+    return (row["plan"] + "\n" if row.get("plan") else "") + row["output"]
+
+
+def history_stamp(store):
+    # Refresh already checks current grant/root and selected task. Skip a second
+    # walk only when SQLite files are unchanged (including WAL if enabled).
+    files = []
+    for path in (store.path, store.path.with_name(store.path.name + "-wal")):
+        try:
+            st = path.lstat()
+        except FileNotFoundError:
+            if path == store.path:
+                raise
+            continue
+        files.append((st.st_dev, st.st_ino, st.st_ctime_ns, st.st_mtime_ns, st.st_size))
+    return tuple(files)
+
+
+def earlier(root, project, task, run, thread_id, recent_ids, page, active):
+    """Page 0 is the usual eight preview turns. Page 1 starts with the ninth predecessor."""
+    check(type(page) is int and 0 < page * PAGE < transcript.MAX_TURNS and len(recent_ids) == PAGE)
+    store = Store(root)
+    rows = []
+    with store.tx() as db:
+        for n, row in enumerate(_backward(store, db, project, task, active)):
+            if n == 0:
+                check(row["run"] == run and row.get("thread", task) == thread_id)
+            elif n <= PAGE:
+                check(row["id"] == recent_ids[-n])
+            elif n > page * PAGE:
+                answer = _answer(row)
+                rows.append(dict(
+                    id=row["id"], prompt=row["prompt"][:2048], answer=answer[:4096],
+                    partial=len(row["prompt"]) > 2048 or len(answer) > 4096,
+                ))
+                if len(rows) == PAGE:
+                    break
+        check(rows and active())
+        get_task(store, db, task)
+        stamp = history_stamp(store)
+    return rows[::-1], rows[-1]["id"] != thread_id, stamp
+
+
 def message(root, project, task, source, field):
     """Read exactly one visible message, including the full version of a clipped prior turn."""
+    check(field in ("prompt", "answer"))
     store = Store(root)
     with store.tx() as db:
-        selected = get_task(store, db, task)
-        check(modes.project_id(selected) == project and field in ("prompt", "answer"))
-        row = selected
-        for _ in range(8):
+        for row in _backward(store, db, project, task, lambda: True):
             if row["id"] == source:
-                break
-            check(row.get("previousTask"))
-            prior = get_task(store, db, row["previousTask"])
-            check(
-                prior.get("nextTask") == row["id"]
-                and prior["phase"] == "completed"
-                and prior["project"] == selected["project"]
-                and modes.project_id(prior) == project
-                and modes.mode(prior) == modes.mode(selected)
-                and prior.get("thread", prior["id"]) == selected.get("thread", task)
-            )
-            row = prior
-        check(row["id"] == source)
-        if field == "prompt":
-            return row["prompt"]
-        if source != task and row.get("plan"):
-            return row["plan"] + "\n" + row["output"]
-        return row["output"]
+                if field == "prompt":
+                    return row["prompt"]
+                return _answer(row) if source != task else row["output"]
+        check(False, "notShared")

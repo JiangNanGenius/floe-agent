@@ -233,7 +233,7 @@ class Reader:
         self.invalidate()
         self.layout.set_visible(False)
         self.entry.set_text("")
-        self.w.feed.set_visible(bool(self.w.task))
+        self.w.earlier.sync()
         self.w.restore_scroll()
 
     def show(self, query="", target=None):
@@ -246,7 +246,7 @@ class Reader:
         self.origin = (w.project, w.task, w.generation)
         self.target = target
         self.layout.set_visible(True)
-        w.feed.set_visible(False)
+        w.earlier.sync()
         self.entry.set_text(query)
         self.entry.grab_focus()
         if not query:

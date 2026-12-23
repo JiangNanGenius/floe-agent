@@ -18,6 +18,7 @@ from host import query
 import desktop_preferences as prefs
 import reading_panel
 import message_menu
+import history_panel
 import plan_execution
 import goal_panel
 import web_projects
@@ -407,6 +408,9 @@ class Window:
         self.body.append(self.feed)
         self.reader = reading_panel.Reader(self,sys.modules[__name__])
         self.body.append(self.reader.layout)
+        self.earlier = history_panel.Earlier(self, sys.modules[__name__])
+        self.body.append(self.earlier.layout)
+        thread.append(self.earlier.start)
         self.past = box(True, 12)
         thread.append(self.past)
         self.last_past = None
@@ -537,6 +541,7 @@ class Window:
             self.flush()
         self.closed = True
         self.reader.cancel.set()
+        self.earlier.cancel.set()
         if self.art:
             self.art.close()
         self.pool.shutdown(wait=False, cancel_futures=True)
@@ -652,6 +657,7 @@ class Window:
         target = (self.project, self.task, self.generation)
 
         last_binding = self.state and self.state.get("modelBinding")
+        review = self.earlier.review()
 
         def read():
             state = self.call(action="desktop")
@@ -668,7 +674,7 @@ class Window:
                     model = self.call(action="provider", mode="read").get("model", "")
                 except (OSError, Reject, ValueError):
                     model = ""
-            return state, detail, model
+            return state, detail, model, not review or (detail and review[0]())
 
         def finish(value):
             self.loading = False
@@ -676,7 +682,9 @@ class Window:
                 self.refresh()
                 return
             if value:
-                state, detail, model = value
+                state, detail, model, valid = value
+                if review:
+                    review[1](valid)
                 if model is not None:
                     self.model_name = model
                 if self.state == state and self.snapshot == detail and self.edit is not None:
@@ -694,6 +702,7 @@ class Window:
                     detail
                     and self.page == "task"
                     and detail["nextTask"]
+                    and not self.earlier.origin
                     and not self.reading_history
                     and not self.contents()
                     and not self.composing
@@ -788,7 +797,7 @@ class Window:
 
     def remember(self):
         if self.page == "task":
-            if self.task:
+            if self.task and not self.earlier.remember() and not self.reader.origin:
                 self.positions[self.task] = self.feed.get_vadjustment().get_value()
             if self.edit:
                 self.saved_selection = (self.edit["operationID"], self.edit["cursor"], self.edit["anchor"])
@@ -1415,24 +1424,16 @@ class Window:
         self.empty.set_visible(not self.task)
         if self.reader.origin and not self.reader.current():
             self.reader.close()
-        self.feed.set_visible(bool(self.task and not self.reader.origin))
+        self.earlier.sync()
         past = t.get("history", []) if t else []
         if self.last_past != (past,bool(t and t.get("follow"))):
             self.last_past = (past,bool(t and t.get("follow")))
             clear(self.past)
             for turn in past:
-                for field in ("prompt", "answer"):
-                    if not turn[field]:
-                        continue
-                    value = label(turn[field], "pill" if field == "prompt" else "answer", True, selectable=True)
-                    self.past.append(message_menu.regular(self, sys.modules[__name__], value, field, turn["id"]))
-                if turn["partial"]:
-                    self.past.append(
-                        button(
-                            tr("View full turn", "查看完整轮次"),
-                            lambda cid=turn["id"]: self.select(self.project, cid, history=True),
-                        )
-                    )
+                history_panel.add_turn(
+                    self, sys.modules[__name__], self.past, turn,
+                    lambda cid: self.select(self.project, cid, history=True),
+                )
             self.past.set_visible(bool(past))
             if past and self.task not in self.positions:
                 target = self.task

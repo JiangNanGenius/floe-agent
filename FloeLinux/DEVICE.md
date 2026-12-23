@@ -413,3 +413,9 @@ Only completed, unarchived local text conversations in Agent or Chat mode are el
 在本机会话的消息或回答中打开「更多」，选择「复制代码」。有多段代码时，先按顺序和语言选择一段。只复制已闭合的非空代码块正文，保留缩进和换行。
 
 Open More on a message or reply in a local conversation and choose Copy code. For multiple blocks, select one by number and language first. Only the contents of a complete, nonempty block are copied, preserving indentation and line breaks.
+
+### 阅读更早消息 / Earlier messages
+
+本机会话超过最近八轮历史时，滚到记录顶部，点「加载更早的消息」。每页最多八轮。用左右箭头翻页，点「最新消息」直达最近一轮。长消息可点「查看完整轮次」。在窗口内切换查找或返回会话时保留阅读位置。翻页不会增加发送给模型的内容。
+
+Scroll to the top of a local conversation with more than eight prior turns and choose Load Earlier Messages. Use the arrows to page through up to eight turns at a time, or choose Latest message to jump to the most recent turn. Choose View full turn for a long message. Your reading position is kept when you search or return in the same window. Paging does not expand the model context.
