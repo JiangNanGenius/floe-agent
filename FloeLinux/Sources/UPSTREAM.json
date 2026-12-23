@@ -1,0 +1,91 @@
+{
+  "schema": "floe-linux-upstream-slices-v1",
+  "description": "Exact upstream FloeAgent source files linked into the FloeCore, FloeModels and FloeProviders slice targets via symlinks. Each entry binds a slice file to its canonical upstream path and SHA-256. Run Scripts/verify-upstream.sh from the package root to confirm byte identity before building or auditing.",
+  "slices": [
+    {
+      "target": "FloeCore",
+      "files": [
+        {
+          "path": "Sources/FloeCore/FloeError.swift",
+          "upstream": "FloeAgent/Sources/FloeCore/FloeError.swift",
+          "sha256": "2478118bb8407c3100dd75157d552e1b767a4d3a14f7c1a86ff80f8a48433c2a"
+        },
+        {
+          "path": "Sources/FloeCore/Digest.swift",
+          "upstream": "FloeAgent/Sources/FloeCore/Digest.swift",
+          "sha256": "4363efbb8aa6d7d3b6e251030ec0a0deaab34bec76ac8e47be24a36949de698f"
+        },
+        {
+          "path": "Sources/FloeCore/LaunchEpochFence.swift",
+          "upstream": "FloeAgent/Sources/FloeCore/LaunchEpochFence.swift",
+          "sha256": "233f9d811bb69ea0eb34d6ce74497a5c08f57e708c447b40a0bb191a64f1ef9f"
+        },
+        {
+          "path": "Sources/FloeCore/LaunchRunRecoveryPolicy.swift",
+          "upstream": "FloeAgent/Sources/FloeCore/LaunchRunRecoveryPolicy.swift",
+          "sha256": "b1d726e036a64e16344a91e0e5b99e73a5e0daec5cd3b24ae0a691697f9e7844"
+        }
+      ]
+    },
+    {
+      "target": "FloeModels",
+      "files": [
+        {
+          "path": "Sources/FloeModels/AgentThread.swift",
+          "upstream": "FloeAgent/Sources/FloeModels/AgentThread.swift",
+          "sha256": "eeffa7a014c2722471ecca7a74da701337946e849cb0f424548b8b8c8704422b"
+        },
+        {
+          "path": "Sources/FloeModels/ToolCall.swift",
+          "upstream": "FloeAgent/Sources/FloeModels/ToolCall.swift",
+          "sha256": "961445a486f21635e099fd9a9122698a520bead415ad071b1274de410ed814e8"
+        },
+        {
+          "path": "Sources/FloeModels/AgentEvent.swift",
+          "upstream": "FloeAgent/Sources/FloeModels/AgentEvent.swift",
+          "sha256": "dbf5ce2e47f59b81109d520db97ba43975c419860ca91ece16608386a0ca6a66"
+        },
+        {
+          "path": "Sources/FloeModels/TaskRunConclusion.swift",
+          "upstream": "FloeAgent/Sources/FloeModels/TaskRunConclusion.swift",
+          "sha256": "d08cd45addaf80ad68b1dd9b37483472ef868403217271a8d8b8bbcd8186f78e"
+        },
+        {
+          "path": "Sources/FloeModels/RunOutputFile.swift",
+          "upstream": "FloeAgent/Sources/FloeModels/RunOutputFile.swift",
+          "sha256": "d3550958bcd06e2e8c93f6fdaed61723164944689bd70212a06cd488aa135fec"
+        },
+        {
+          "path": "Sources/FloeModels/TaskSchedule.swift",
+          "upstream": "FloeAgent/Sources/FloeModels/TaskSchedule.swift",
+          "sha256": "9c1a5636037351c277d214101dc79b1ff9bda2dd04f23b24866e00d910d9f620"
+        }
+      ]
+    },
+    {
+      "target": "FloeProviders",
+      "files": [
+        {
+          "path": "Sources/FloeProviders/OpenAIChatCompletions.swift",
+          "upstream": "FloeAgent/Sources/FloeProviders/Wire/OpenAIChatCompletions.swift",
+          "sha256": "fcd8218055e3201ebb0ce7d75ed9c505fa3e098ee51909b8d98351b9d7bd676e"
+        },
+        {
+          "path": "Sources/FloeProviders/AnthropicMessages.swift",
+          "upstream": "FloeAgent/Sources/FloeProviders/Wire/AnthropicMessages.swift",
+          "sha256": "0141bc5e86fdfe11895a67444a35d4aa4c99a7d61d546ee24d363edfebd31c24"
+        },
+        {
+          "path": "Sources/FloeProviders/SSEParser.swift",
+          "upstream": "FloeAgent/Sources/FloeProviders/SSE/SSEParser.swift",
+          "sha256": "6775a32d2606dc3bf0504cc440ef124daf9f9ff28a4ea183a290132bf9fd3bd0"
+        },
+        {
+          "path": "Sources/FloeProviders/SSEEvent.swift",
+          "upstream": "FloeAgent/Sources/FloeProviders/SSE/SSEEvent.swift",
+          "sha256": "c9b1fcf0167091068779c09ba56791cc99be49e7c93bd9298fc3440bd7e72303"
+        }
+      ]
+    }
+  ]
+}

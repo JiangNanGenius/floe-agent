@@ -1,0 +1,88 @@
+# Floe Linux CLI 1.1.0
+
+在 Linux 终端执行本地任务、连续对话和查询历史。此版本以操作系统账户为信任边界。它不启动监听服务，不接收远程控制，也不把模型文本当作可执行命令。
+
+## 运行
+
+已验证环境为 Ubuntu 24.04 ARM64。将压缩包和校验文件放在同一目录后执行以下命令。保留整个解压目录，动态库随程序一起使用。系统需有 glibc、libstdc++、libcurl 和 CA 证书。
+
+```bash
+sha256sum -c floe-linux-1.1.0-aarch64.tar.gz.sha256
+tar -xzf floe-linux-1.1.0-aarch64.tar.gz
+export PATH="$PWD/floe-linux-1.1.0-aarch64:$PATH"
+floe-linux --help
+```
+
+以下 Bash 示例以同一用户运行。状态目录必须是本人拥有的 0700 目录，不能与工作区相同或相互嵌套。初始化只创建末级目录，不更改现有权限。每个状态目录同一时间运行一个任务。
+
+```bash
+mkdir -p "$HOME/floe-work"
+state=(--mode execution --state-root "$HOME/.floe-state")
+scope=("${state[@]}" --workspace "$HOME/floe-work" --owner "$(id -un)")
+floe-linux task init "${state[@]}"
+floe-linux task run "${scope[@]}" --summary --max-depth 4 --output reports/first.json
+floe-linux task run "${scope[@]}" --command 'printf "Hello from %s\n" "$FLOE_WORKSPACE"'
+floe-linux task list "${state[@]}" --limit 5
+floe-linux bridge digest --mode bridge --input "$HOME/floe-work"
+```
+
+- `--summary` 按文件计算 SHA-256。达到文件数、深度限制或跳过链接时查看 `isComplete`、`omittedCount` 和 `omittedCountIsLowerBound`。导出只创建新文件。Bridge 摘要遇到链接、特殊文件或读取错误会失败。目录清单 v2 包括空目录。结果反映扫描时的观察，扫描期间请避免移动或替换目录。
+- `--command` 由当前账户在工作区内启动 /bin/sh。**工作目录不是沙箱**，只运行自己确认的命令。环境仅传递固定 PATH、LANG、TERM 和 FLOE_TASK_ID、FLOE_RUN_ID、FLOE_WORKSPACE。标准输入关闭。两路输出各限 16 MiB。可用 `--command -` 读取标准输入中的命令。不要把密钥放进命令、提示词、日志或任务名称。
+- 超时默认 300 秒，`--timeout` 接受 1 至 86400 秒。取消、超时、SIGINT 或 SIGTERM 会停止同组进程。另建会话、主动脱离进程组的程序和宿主遭 SIGKILL 不受此保证。不要用它启动守护进程。强制中断后先检查外部影响。
+- `probe --mode bridge` 与 `probe --mode execution` 分开列出入口。Bridge 不打开任务状态。状态目录包括明文会话、输出和日志，请保护好文件权限。`--owner` 是任务标签，不能隔离同一系统账户下的用户。
+
+## 对话
+
+预先配置 FLOE_MODEL、FLOE_ENDPOINT 和服务所需的 FLOE_API_KEY。通过进程环境注入密钥，程序不保存凭据。仅使用可信完整接口 URL，例如自管服务的 https://example.org/v1/chat/completions 或 http://127.0.0.1:8080/v1/chat/completions。仅回环 IP 允许 HTTP。拒绝重定向、URL 凭据和查询参数。显式 `--model`、`--endpoint` 优先，切换服务前请同步切换密钥。
+
+```bash
+floe-linux chat "${scope[@]}" --interactive
+printf '%s' '解释上一段文字' | floe-linux chat "${scope[@]}" --prompt - --stream
+floe-linux chat "${scope[@]}" --resume "$RUN" --prompt '请再精简一些'
+```
+
+默认使用 OpenAI Chat Completions 兼容流，Anthropic Messages 使用 `--api anthropic` 和完整 messages 地址。交互模式逐行发送，支持 `/history`、`/resume UUID`、`/new`、`/quit`。单次模式也可用 `task run --prompt`。服务必须发送完整的 SSE 文本结束事件。流式 JSON Lines 的 delta 只代表增量，最后一条 receipt 确认是否成功。失败时不会把片段当成完整回复。
+
+续聊用上一次成功的运行编号，保留 taskID 并分配新 runID。仅复用校验通过且标签、工作区、接口、协议和模型相符的文本记录。只传入明确输入及所选历史，不自动读取项目或执行工具。每个输入最多 256 KiB，会话最多 64 轮，请求体最多 2 MiB，响应流最多 8 MiB，回复最多 1 MiB。
+
+## 脚本与恢复
+
+将 RUN 设为回执中的 run.runID，对话使用 receipt.run.runID。任务进行期间可在另一终端通过 status 的 tail.run 获取 runID、leaseID 和 epoch。可加 `--compact` 输出单行 JSON。
+
+```bash
+floe-linux task status "${state[@]}"
+floe-linux task events "${state[@]}" --run "$RUN" --after 0 --follow
+floe-linux task wait "${state[@]}" --run "$RUN" --timeout 60
+floe-linux task results "${state[@]}" --run "$RUN" --body
+floe-linux task logs "${state[@]}" --run "$RUN" --stderr
+floe-linux task cancel "${state[@]}" --run "$RUN" --lease "$LEASE"
+```
+
+- events 使用状态目录的全局 sequence，断线后传入最后收到的序号。wait 超时只停止等待。list 支持按 `--owner`、`--workload`、`--task` 筛选。results 默认返回经日志校验的完整结果，`--body` 单独输出结果 JSON。logs 输出命令的原始 stdout 或 stderr，成功执行的捕获文件会核对摘要，失败或取消时只供排查。原始字节可能含终端控制符。
+- 仅对失去持有者的 stale 任务，在人工核对影响后使用 `task recover`，传入与 cancel 相同的参数并加 `--epoch N --reason TEXT`。恢复标为失败且副作用未知，不会自动重跑或覆盖已有结果。有效的历史整体回滚无法靠本地日志链检测。
+- 启动或等待时，0 表示正常，8 表示任务失败，124 表示超时，130 表示取消。参数、模式、目录、日志、失主、占用、未找到、目标存在、取消拒绝、内部错误和输出可能已落盘对应 2、3、4、5、6、7、9、10、11、12、13。查询命令成功读取失败记录仍可返回 0。
+
+## 定时执行
+
+由自己的 cron 或 systemd 定时调用相同的 task run 命令。CLI 不安装后台计时器。为每份计划固定一个 UUID，在修改计划内容时使用新编号。预览使用与 macOS 共享的日历规则，实际执行在状态目录租约下去重。
+
+```bash
+plan=(--schedule 0A6AAF58-58AB-43E4-AE25-3B3B44420B36 --cadence daily --at 2026-12-23T09:00:00+08:00 --timezone Asia/Shanghai)
+floe-linux task schedule "${state[@]}" "${plan[@]}"
+floe-linux task run "${scope[@]}" "${plan[@]}" --summary
+```
+
+支持 once、daily、weekly 及 interval，后者需 `--interval` 秒数。起点按 ISO 8601 指定，日历时区默认 UTC。未到首次时间只返回下次触发时间，错过多次时仅处理最近一次。已领取的同一触发实例不重跑，包括失败实例。计划编号也是 taskID。计划本身保存在调用方，日志不存可重放命令。不可与续聊同时指定。
+
+## 源码构建
+
+从包含 FloeAgent 的完整仓库进入 FloeLinux。需要 Swift 6.2 或以上、Linux 编译工具、Python 3、Git 和已固定的依赖。打包还需要 patchelf 和 binutils。
+
+```bash
+bash Scripts/verify-upstream.sh
+swift test --jobs 6 --force-resolved-versions
+python3 Scripts/test-cli.py .build/debug/floe-linux
+bash Scripts/package-linux.sh /path/to/output
+```
+
+脚本测试使用独立临时目录和回环模型服务，不需要真实密钥。共享部分包括任务与调度类型、摘要、模型协议和 SSE 解析。尚未接入 macOS 完整 Agent 工具循环、系统授权、技能市场、工作台编辑、设备配对及同步。此包仅供本地使用和验收。
