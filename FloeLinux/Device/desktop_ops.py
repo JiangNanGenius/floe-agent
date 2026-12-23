@@ -110,6 +110,14 @@ def messages(db, t):
 
 def details(db, t):
     result = view(t)
+    if t["phase"] == "waiting":
+        card = t["card"]
+        result["pendingID"] = (
+            card["pendingQuestion"]["requestID"]
+            if "pendingQuestion" in card
+            else card["pendingApproval"]["callID"]
+        )
+        result["pending"] = "question" if "pendingQuestion" in card else "approval"
     result.update(
         run=t["run"],
         thread=t.get("thread", t["id"]),

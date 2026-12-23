@@ -210,6 +210,10 @@ class Window:
         self.rail.append(self.search)
         self.new = button(tr("New task", "新建任务"), lambda: self.select(None), "document-new")
         self.rail.append(self.new)
+        self.center = False
+        self.center_name = tr("Task center", "任务中心")
+        self.center_button = button(self.center_name, self.show_center, "view-list")
+        self.rail.append(self.center_button)
         self.nav = box(True)
         self.rail.append(scroll(self.nav))
         gear = button(tr("Settings", "设置"), self.settings, "gear", only=True)
@@ -226,7 +230,6 @@ class Window:
         bar.append(self.show_panel)
         self.title = label("", "title", hexpand=True, margin_start=6)
         bar.append(self.title)
-        bar.append(button(tr("Pending requests", "待处理请求"), self.review, "dialog-question", only=True))
         bar.append(button(tr("Projects", "工作区"), self.show_projects, "folder", only=True))
         bar.set_hexpand(True)
         frame.append(bar)
@@ -242,6 +245,9 @@ class Window:
             return True
 
         main.add_tick_callback(resize)
+        self.overview = box(True, 8, margin_bottom=10)
+        self.overview_scroll = scroll(self.overview)
+        self.body.append(self.overview_scroll)
         self.empty = box(True, 12, valign=gtk.Align.CENTER, halign=gtk.Align.CENTER, vexpand=True)
         logo = gtk.Image.new_from_file(str(HERE.parent / "public/brand.png"))
         logo.set_pixel_size(52)
@@ -316,9 +322,11 @@ class Window:
             "mail-attachment",
             only=True,
         )
-        bottom.append(self.attach)
+        self.attach.set_valign(gtk.Align.START)
+        top.prepend(self.attach)
         self.enlarge = button(tr("Edit draft", "编辑草稿"), self.editor, "view-fullscreen", only=True)
-        bottom.append(self.enlarge)
+        self.enlarge.set_valign(gtk.Align.START)
+        top.insert_child_after(self.enlarge, overlay)
         self.input.set_tooltip_text(tr("Ctrl+Enter to send", "Ctrl+回车发送"))
         self.composer.append(bottom)
         self.body.append(self.composer)
@@ -574,7 +582,11 @@ class Window:
     def sidebar(self):
         clear(self.nav)
         self.new.remove_css_class("active")
-        if not self.task and not self.project:
+        self.center_button.remove_css_class("active")
+        if self.center:
+            self.center_button.add_css_class("active")
+            self.show_overview()
+        elif not self.task and not self.project:
             self.new.add_css_class("active")
         q = self.search.get_text().casefold()
         if not self.state:
@@ -620,12 +632,95 @@ class Window:
                     b.set_margin_start(22)
                     self.nav.append(b)
 
+    def show_center(self):
+        if self.busy or not self.flush():
+            return
+        self.search.set_text("")
+        self.center = True
+        self.generation += 1
+        self.project = self.task = self.snapshot = self.edit = None
+        self.files = []
+        self.buf.set_text("")
+        self.sidebar()
+        self.render()
+        self.refresh()
+
+    def show_overview(self):
+        clear(self.overview)
+        if not self.state:
+            return
+        groups = {
+            "pending": tr("Needs attention", "待处理"),
+            "review": tr("Review needed", "需核对"),
+            "running": tr("Running", "执行中"),
+            "done": tr("Recently completed", "最近完成"),
+            "cancelled": tr("Cancelled", "已取消"),
+        }
+        labels = dict(
+            approval=tr("Review change", "审批变更"),
+            question=tr("Answer", "回答问题"),
+            queued=tr("Queued", "排队中"),
+            running=tr("Running", "执行中"),
+            cancelled=tr("Cancelled", "已取消"),
+            completed=tr("Completed", "已完成"),
+            interrupted=tr("Interrupted", "已中断"),
+            failed=tr("Failed", "失败"),
+            stopping=tr("Stopping", "停止中"),
+        )
+        grouped = {key: [] for key in groups}
+        q = self.search.get_text().casefold()
+        projects = {p["id"]: p for p in self.state["projects"]}
+        for t in self.state["tasks"]:
+            name = self.project_name(projects[t["projectID"]])
+            if q and q not in (name + " " + t["title"]).casefold():
+                continue
+            status = t.get("pending") or ("stopping" if t.get("stopping") else t["status"])
+            group = (
+                "pending"
+                if t.get("pending")
+                else "review"
+                if t["needsReview"]
+                else "running"
+                if status in ("running", "stopping", "queued")
+                else "done"
+                if status == "completed"
+                else "cancelled"
+            )
+            grouped[group].append((t, name, labels[status]))
+        for key, rows in grouped.items():
+            if not rows:
+                continue
+            self.overview.append(label(groups[key], "section"))
+            card = box(True, 1)
+            card.add_css_class("overview-group")
+            self.overview.append(card)
+            for task, project, status in rows:
+                title = " ".join(task["title"].split())
+                entry = button(title, lambda t=task: self.select(t["projectID"], t["id"]), style="overview-item")
+                line = box(spacing=12)
+                text = box(True, 4, hexpand=True)
+                text.append(label(title))
+                text.append(label(project, "small"))
+                line.append(text)
+                line.append(label(status, "small"))
+                line.append(gtk.Image.new_from_icon_name("go-next-symbolic"))
+                entry.set_child(line)
+                entry.update_property([gtk.AccessibleProperty.LABEL], [title + " · " + project + " · " + status])
+                card.append(entry)
+        if not any(grouped.values()) and not self.state.get("notice"):
+            self.overview.append(
+                label(
+                    tr("No matching tasks", "没有匹配的任务") if q else tr("No tasks yet", "暂无任务"), "section"
+                )
+            )
+
     def select(self, project, task=None, *, history=False):
         if self.busy:
             return
         if not self.flush():
             return
         self.generation += 1
+        self.center = False
         self.project, self.task, self.snapshot = project, task, None
         self.reading_history = history
         if project:
@@ -642,12 +737,15 @@ class Window:
         dialog, col = self.modal(tr("Edit draft", "编辑草稿"))
         editor = gtk.TextView(buffer=self.buf, wrap_mode=gtk.WrapMode.WORD_CHAR)
         col.append(scroll(editor))
-        col.append(button(tr("Done", "完成"), dialog.close, style="primary"))
+        done = button(tr("Done", "完成"), dialog.close, style="primary")
+        done.set_halign(gtk.Align.END)
+        col.append(done)
         editor.grab_focus()
 
     def render(self):
         t = self.snapshot
-        self.empty.set_visible(not self.task)
+        self.overview_scroll.set_visible(self.center)
+        self.empty.set_visible(not self.center and not self.task)
         self.feed.set_visible(bool(self.task))
         past = t.get("history", []) if t else []
         if self.last_past != past:
@@ -672,7 +770,9 @@ class Window:
                     return False
 
                 glib.timeout_add(80, latest)
-        self.title.set_text(" ".join(t["title"].split()) if t else tr("New task", "新建任务"))
+        self.title.set_text(
+            self.center_name if self.center else " ".join(t["title"].split()) if t else tr("New task", "新建任务")
+        )
         self.prompt.set_text(t["prompt"] if t else "")
         self.answer.set_text(t["answer"] if t else "")
         self.phase.set_text("")
@@ -696,7 +796,14 @@ class Window:
             self.phase.set_text(names[status] if zh else status.capitalize())
             if status == "waiting":
                 self.actions.append(
-                    button(tr("Review request", "处理请求"), self.review, "dialog-question", "primary")
+                    button(
+                        tr("Answer", "回答问题")
+                        if t.get("pending") == "question"
+                        else tr("Review change", "审批变更"),
+                        self.review,
+                        "dialog-question",
+                        "primary",
+                    )
                 )
             if t["answer"]:
                 self.actions.append(
@@ -712,7 +819,7 @@ class Window:
         self.halt.set_visible(live)
         self.halt.set_sensitive(live and not self.busy)
         editable = not self.task or live or bool(t and t.get("follow"))
-        self.composer.set_visible(editable or bool(self.contents()))
+        self.composer.set_visible(not self.center and (editable or bool(self.contents())))
         self.input.set_editable(bool(self.edit and editable))
         self.enlarge.set_visible(editable)
         self.enlarge.set_sensitive(bool(self.edit and not self.busy))
@@ -731,7 +838,7 @@ class Window:
         )
         self.send.set_tooltip_text(caption + " · Ctrl+Enter")
         self.send.update_property([gtk.AccessibleProperty.LABEL], [caption])
-        if self.state and not self.edit:
+        if self.state and not self.edit and not self.center:
             self.banner.set_text(tr("Draft unavailable", "无法打开草稿"))
         self.enable()
 
@@ -877,7 +984,9 @@ class Window:
                                 dialog.close()
                                 self.mutate(lambda: self.call(action="compose", **data))
 
-                        col.append(button(tr("Save", "保存"), save, style="primary"))
+                        confirm = button(tr("Save", "保存"), save, style="primary")
+                        confirm.set_halign(gtk.Align.END)
+                        col.append(confirm)
                     else:
                         self.mutate(lambda: self.call(action="compose", **data))
 
@@ -1233,6 +1342,9 @@ class Window:
 
     def review(self):
         target = self.project, self.task, self.generation
+        if not self.snapshot or not self.snapshot.get("pendingID"):
+            return
+        expected = self.snapshot["run"], self.snapshot["pendingID"]
 
         def present(pending):
             if target != (self.project, self.task, self.generation):
@@ -1249,13 +1361,17 @@ class Window:
             )
             if not project:
                 return
-            if not self.task:
-                self.select(pending["project"], pending["task"])
-                if self.task != pending["task"]:
-                    return
             args = dict(task=pending["task"], run=pending["run"], id=uid())
             card = pending["card"]
             q = card.get("pendingQuestion")
+            card_id = q["requestID"] if q else card["pendingApproval"]["callID"]
+            if (
+                pending["project"] != self.project
+                or pending["task"] != self.task
+                or (pending["run"], card_id) != expected
+            ):
+                self.refresh()
+                return
             dialog, col = self.modal(
                 tr("Question", "回答问题") if q else tr("Review change", "审批变更"), height=400 if q else 600
             )

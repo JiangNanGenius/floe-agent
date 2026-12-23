@@ -109,7 +109,9 @@ def run():
         meta = call("attach", path="docs/plan.txt")
         start_data = dict(text="hold", files=[meta], operationID=uid())
         t = call("start", **start_data)
-        wait(t["id"], "waiting")
+        waiting = wait(t["id"], "waiting")
+        (entry,) = query(store, action="desktop")["tasks"]
+        assert entry["pending"] == "question" and entry["run"] == waiting["run"] and entry["projectID"] == g
         assert "visible-to-model" in Provider.turns[0][0]
         doc.unlink()
         assert call("start", **start_data)["id"] == t["id"]
@@ -139,6 +141,7 @@ def run():
         assert not restored["guidance"] and restored["backlog"][-1]["text"] == "guide"
         promoted = move(restored, "promote", 2)
         q = query(store, action="pending", task=t["id"])["card"]["pendingQuestion"]
+        assert waiting["pendingID"] == q["requestID"] and "pendingID" not in public
         args = dict(task=t["id"], run=t["run"], request=q["requestID"], id=uid())
 
         def answer(options):
@@ -199,6 +202,11 @@ def run():
         host.service.wait(timeout=10)
         host.start()
         assert not wait(t["id"], "interrupted")["nextTask"]
+        center = query(store, action="desktop")["tasks"]
+        assert len(center) == 3 and sum(row["needsReview"] for row in center) == 2
+        assert next(row for row in center if row["thread"] == parent["id"])["id"] == manual["id"]
+        assert all(not row.get("pending") for row in center)
+        print("PASS task center grouping, original request binding, interrupted and unsent review", flush=True)
         assert len(host.run("tasks")["tasks"]) == 6
         assert len(Provider.turns) == 7
         print("PASS cancel, hard restart, no pending item auto-replayed", flush=True)

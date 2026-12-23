@@ -248,8 +248,15 @@ def state(store, db, native=False, target=None, project=None, desktop=False):
         if not result["projects"]:
             result["notice"] = "Authorize a project with device ui-grant / 请在本机用 device ui-grant 授权项目"
         valid = {p["id"] for p in result["projects"]}
+        priority = (
+            "CASE WHEN phase IN ('waiting','running','queued','cancelling') THEN 0 ELSE 1 END,"
+            if desktop or native
+            else ""
+        )
         for row in db.execute(
-            "SELECT body FROM tasks JOIN grants USING(peer,project,grantID) WHERE peer=? ORDER BY updated DESC LIMIT 100",
+            "SELECT body FROM tasks JOIN grants USING(peer,project,grantID) WHERE peer=? ORDER BY "
+            + priority
+            + "updated DESC LIMIT 100",
             (LOCAL,),
         ):
             t = decode(row[0])
@@ -268,6 +275,14 @@ def state(store, db, native=False, target=None, project=None, desktop=False):
                 brief = view(t, True)
                 if desktop:
                     brief.update(thread=t.get("thread", t["id"]), title=t.get("threadTitle", brief["title"]))
+                    brief["run"] = t["run"]
+                    brief["needsReview"] = t["phase"] in ("blocked", "failed", "interrupted") or bool(
+                        t.get("uncertain") or (not brief["canStop"] and (t.get("backlog") or t.get("queue")))
+                    )
+                    if t["phase"] == "waiting":
+                        brief["pending"] = "question" if "pendingQuestion" in t["card"] else "approval"
+                    if t["phase"] == "cancelling":
+                        brief["stopping"] = True
                 result["tasks"].append(brief)
     return {} if native else result
 
