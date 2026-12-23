@@ -5,7 +5,7 @@ import FloeLinuxCore
 struct Arguments {
     let command: String
     var values: [String: String] = [:]
-    static let flags: Set<String> = ["summary", "interactive", "stream", "follow", "compact", "body", "stderr"]
+    static let flags: Set<String> = ["summary", "interactive", "stream", "follow", "compact", "body", "stderr", "human"]
     static let common = ["mode", "state-root", "compact"]
     static let run = ["workspace", "owner", "name", "timeout"]
     static let schedule = ["schedule", "at", "cadence", "timezone", "interval"]
@@ -46,9 +46,10 @@ struct Arguments {
         default:
             try FloeLinuxModeGate.requireExecution(mode, command: command)
             switch command {
-            case "task init", "task status": break
+            case "task init": break
+            case "task status": allowed += ["human"]
             case "task schedule": allowed += Self.schedule
-            case "task list": allowed += ["limit", "owner", "workload", "task"]
+            case "task list": allowed += ["limit", "owner", "workload", "task", "human"]
             case "task results": allowed += ["run", "body"]
             case "task wait": allowed += ["run", "timeout"]
             case "task logs": allowed += ["run", "stderr"]
@@ -77,6 +78,9 @@ struct Arguments {
                 }
             default: throw FloeLinuxHostError.usage("unknown command, see --help")
             }
+        }
+        if values["human"] != nil && values["compact"] != nil {
+            throw FloeLinuxHostError.usage("--human cannot be combined with --compact")
         }
         if let key = values.keys.sorted().first(where: { !allowed.contains($0) }) {
             throw FloeLinuxHostError.usage("unexpected --\(key) for \(command)")
@@ -143,8 +147,8 @@ Use --mode execution --state-root DIR for every command below.
        [--timezone IANA] [--interval SEC]   Preview / 预览
   Add the same options to task run to run once per due occurrence.
   将相同参数用于 task run，每个到期时间只执行一次。
-  task status                            Current lease / 当前任务和租约
-  task list [--limit N] [--owner ID] [--workload TYPE] [--task TASK]
+  task status [--human]                  Current lease / 当前任务和租约
+  task list [--limit N] [--owner ID] [--workload TYPE] [--task TASK] [--human]
   task events --run RUN [--after N] [--follow]    JSON Lines / 增量事件
   task wait --run RUN [--timeout SEC]     Wait for completion / 等待任务结束
   task logs --run RUN [--stderr]          Raw command output / 命令原始输出

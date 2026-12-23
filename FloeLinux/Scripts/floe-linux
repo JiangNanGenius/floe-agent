@@ -14,7 +14,4 @@ if [ "${1:-}" = device ]; then
     shift
     exec /usr/bin/python3 -IB "$dir/Device/device.py" "$@"
 fi
-if [ "${1:-}" = --help ] || [ "${1:-}" = -h ]; then
-    printf '%s\n' '  tools                                Toolbox / 工具箱' '  desktop                              Workbench / 桌面工作台' '  device --state-root DIR --help       Device Link / 设备与项目任务'
-fi
 exec "$dir/floe-linux-core" "$@"

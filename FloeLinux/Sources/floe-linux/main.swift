@@ -138,11 +138,15 @@ private func display(_ value: String) {
 private func interactive(_ args: Arguments, layout: FloeLinuxStateLayout, host: FloeLinuxTaskHost) async throws -> Int32 {
     var current = args
     var code: Int32 = 0
-    let help = "/new  /history  /resume UUID  /quit\n"
+    let help = "/help  /new  /history  /resume UUID  /quit\n"
     display(help)
     while true {
         display("floe> ")
         guard let line = readLine(), line != "/quit" else { return code }
+        if line == "/help" {
+            display(CommandGuide().interactive)
+            continue
+        }
         if line == "/new" {
             current.values["resume"] = nil
             continue
@@ -226,7 +230,13 @@ private func run(_ args: Arguments) async throws -> Int32 {
     let host = FloeLinuxTaskHost(layout: layout)
     switch args.command {
     case "task schedule": try emit(args.schedule(), compact: compact)
-    case "task status": try emit(await host.status(), compact: compact)
+    case "task status":
+        let report = try await host.status()
+        if args["human"] != nil {
+            try FileHandle.standardOutput.write(contentsOf: Data(CommandGuide().status(report).utf8))
+        } else {
+            try emit(report, compact: compact)
+        }
     case "task list":
         let limit = try args.number("limit", 1...100000, Int.max)
         let task = args["task"] == nil ? nil : try args.uuid("task")
@@ -235,7 +245,13 @@ private func run(_ args: Arguments) async throws -> Int32 {
             (args["owner"] == nil || item.runRef.owner == args["owner"]) &&
             (args["workload"] == nil || item.runRef.workload == args["workload"])
         }
-        try emit(Array(items.suffix(limit)), compact: compact)
+        if args["human"] != nil {
+            try CommandGuide().list(items.suffix(limit)) { line in
+                try FileHandle.standardOutput.write(contentsOf: Data(line.utf8))
+            }
+        } else {
+            try emit(Array(items.suffix(limit)), compact: compact)
+        }
     case "task cancel":
         let id = try args.uuid("run")
         try await host.cancel(runID: id, leaseID: args.uuid("lease"), reason: args["reason"] ?? "requested by operator",
@@ -265,8 +281,8 @@ private func run(_ args: Arguments) async throws -> Int32 {
 do {
     signal(SIGPIPE, SIG_IGN)
     let args = Array(CommandLine.arguments.dropFirst())
-    if args.isEmpty || args == ["help"] || (args.count <= 3 && (args.last == "--help" || args.last == "-h")) {
-        print(usage)
+    if let help = try CommandGuide().help(args) {
+        print(help)
     } else if args == ["--version"] {
         print(FloeLinuxCapabilityReport.version)
     } else {
@@ -274,6 +290,10 @@ do {
     }
 } catch {
     let failure = error as? FloeLinuxHostError ?? .internalError("operation failed")
-    FileHandle.standardError.write(Data(("error: \(failure)\n").utf8))
+    // A rejected flag or mode can include control characters. Keep diagnostics on one line.
+    let detail = String(failure.description.unicodeScalars.filter {
+        !CharacterSet.controlCharacters.contains($0) && !CharacterSet.newlines.contains($0)
+    })
+    FileHandle.standardError.write(Data(("error: \(detail)\n").utf8))
     exit(failure.exitCode)
 }
