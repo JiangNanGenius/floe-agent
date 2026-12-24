@@ -17,6 +17,7 @@ sys.path.insert(0, str(HERE))
 from host import query
 import active_return
 import attachment_selection
+import draft_attachment
 import task_inspector
 import settings_search
 import unsent_drafts
@@ -1978,12 +1979,6 @@ class Window:
         col.append(confirm)
         browse("")
 
-    def remove_attachment(self, item):
-        if not self.busy and item in self.files:
-            self.files.remove(item)
-            self.changed()
-            self.render()
-
     def restore_draft(self):
         if self.busy or self.task or not self.edit or not self.edit.get("legacy") or not self.flush():
             return
@@ -2011,6 +2006,7 @@ class Window:
         self.attach.set_sensitive(
             bool(self.edit and not self.busy and len(self.files) < 4 and (not project or project["files"]))
         )
+        draft_attachment.menu(self.task_files)
         clear(self.chips)
         if project and not self.task and self.edit and self.edit.get("legacy"):
             restore = button(
@@ -2018,11 +2014,8 @@ class Window:
             )
             restore.set_sensitive(not self.busy)
             self.chips.append(restore)
-        for file in self.files:
-            chip = button(file["path"], lambda f=file: self.remove_attachment(f), "window-close")
-            chip.set_tooltip_text(tr("Remove ", "移除 ") + file["path"])
-            chip.set_sensitive(not self.busy)
-            self.chips.append(chip)
+        for index, file in enumerate(self.files):
+            draft_attachment.chip(self, sys.modules[__name__], index, file)
         clear(self.upcoming)
         t = self.snapshot or {}
         queue = t.get("backlog", [])

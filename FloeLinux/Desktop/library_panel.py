@@ -7,6 +7,7 @@ from pathlib import PurePosixPath
 from store import Reject
 
 import attachment_selection as attachments
+import draft_attachment
 import move_panel
 import local_reading
 import reading_panel
@@ -26,7 +27,7 @@ class Files:
         self.owner = None
         self.suspended = self.file = None
         self.projects = {}
-        self.batch = self.filter = None
+        self.attached = self.batch = self.filter = None
         self.page = ui.margins(ui.box(True, 10), 14)
 
     def activate(self, project):
@@ -51,7 +52,7 @@ class Files:
             self.filter.grab_focus()
 
     def reset(self):
-        self.batch = self.filter = None
+        self.attached = self.batch = self.filter = None
         self.generation += 1
         self.ui.clear(self.page)
 
@@ -187,6 +188,10 @@ class Files:
         content = ui.box(True, 4)
         listing = ui.scroll(content)
         self.page.append(listing)
+        if self.fixed and not file and self.owner == (pid, None):
+            self.attached = ui.box(spacing=5)
+            self.page.append(self.attached)
+            draft_attachment.menu(self)
         status = ui.label(tr("Loading…", "正在读取…"), "small", True)
         self.page.append(status)
 
