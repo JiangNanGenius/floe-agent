@@ -89,8 +89,21 @@ def office_quote(path, view):
     return name + "\n\n" + "\n".join("> " + line for line in body.splitlines())
 
 
-def quote_change(path, view, saved):
-    quote = office_quote(path, view)
+def text_quote(path, view, span):
+    """Gtk.Label offsets and the preview are both Unicode, before newline conversion."""
+    name = PurePosixPath(path).name
+    value = view["text"]
+    check(view["kind"] == "text" and not view["truncated"] and name and name.isprintable() and visible(name))
+    start, end = span
+    check(0 <= start < end <= len(value) and visible(value))
+    excerpt = value[start:end]
+    check(excerpt.strip())
+    lines = excerpt.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+    return name + "\n\n" + "\n".join("> " + line for line in lines)
+
+
+def quote_change(path, view, saved, span=None):
+    quote = office_quote(path, view) if span is None else text_quote(path, view, span)
     content = saved["content"]
     cursor, anchor = saved["cursor"], saved["anchor"]
     check(0 <= cursor <= len(content) and 0 <= anchor <= len(content))
@@ -113,8 +126,12 @@ def verify_source(db, grant, path, snapshot):
 
 
 def append_office(root, project, task, run, path, snapshot, saved):
+    return append_quote(root, project, task, run, path, snapshot, saved, None)
+
+
+def append_quote(root, project, task, run, path, snapshot, saved, span):
     check(project and bool(task) == bool(run))
-    change = quote_change(path, snapshot["view"], saved)
+    change = quote_change(path, snapshot["view"], saved, span)
     store = Store(root)
     with store.tx(timeout=0.025) as db:
         grant = binding(store, db, project)

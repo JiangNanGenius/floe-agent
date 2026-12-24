@@ -135,16 +135,20 @@ class Files:
         office = snapshot["view"]["kind"] != "text"
         run = w.snapshot.get("run") if task and w.snapshot else None
 
+        def can_quote():
+            t = w.snapshot
+            return not task or (t and t.get("queueFront") and not t.get("nextTask")
+                                and not t.get("modelChanged") and not t.get("recoveringAnswer"))
+
         def allowed():
             if not (current() and not w.temp and not w.busy and w.edit and generation == w.generation
                     and self.owner == (pid, task) == (w.project, w.task) and w.input.get_editable()):
                 return False
             if not task:
-                return office and attachments.allowed(w, pid)
+                return attachments.allowed(w, pid)
             t = w.snapshot
             return (t and t.get("id") == task and t.get("run") == run and not t.get("archived")
-                    and not t.get("goal") and (not office or (t.get("queueFront") and not t.get("nextTask")
-                    and not t.get("modelChanged") and not t.get("recoveringAnswer"))))
+                    and not t.get("goal") and (not office or can_quote()))
 
         if not allowed() or snapshot["view"]["truncated"] or not value.strip():
             return
@@ -157,25 +161,46 @@ class Files:
         bar = ui.box(spacing=4, homogeneous=True)
         self.page.insert_child_after(bar, status.get_prev_sibling())
 
-        def append(selected):
+        def append(selected, quote=False):
             if (not allowed() or not w.inspector.allowed() or not bar.get_sensitive()
                     or not bar.get_mapped() or not w.flush(timeout=0.025)):
                 return
-            quote = office and not selected
+            if quote and not can_quote():
+                return
             if selected:
                 found, start, end = preview.get_selection_bounds()
                 if not found or not value[start:end].strip():
-                    status.set_text(tr("Select text first", "请先选择文字"))
+                    hint = tr("Select text first", "请先选择文字")
+                    if status.get_text() != hint:
+                        status.set_text(hint)
+
+                        # Gtk.Label has no selection-change signal. Watch only this hint.
+                        deadline = ui.glib.get_monotonic_time() + 3_000_000
+
+                        def clear_hint():
+                            if not current() or not bar.get_mapped() or status.get_text() != hint:
+                                return False
+                            found, a, b = preview.get_selection_bounds()
+                            if ui.glib.get_monotonic_time() < deadline and (not found or not value[a:b].strip()):
+                                return True
+                            status.set_text("")
+                            return False
+
+                        ui.glib.timeout_add(150, clear_hint)
                     return
             else:
                 start, end = 0, len(value)
+            span = None if office else (start, end)
             saved = w.edit.copy()
             try:
                 if quote:
-                    local_reading.quote_change(path, snapshot["view"], saved)
+                    local_reading.quote_change(path, snapshot["view"], saved, span)
                 elif len(local_reading.appended(saved["content"], value[start:end]).encode()) > 16384:
                     raise ValueError()
-            except (Reject, ValueError):
+            except (Reject, ValueError) as exc:
+                if isinstance(exc, Reject) and str(exc) != "tooLarge":
+                    status.set_text(tr("No text available to quote safely.", "没有可安全引用的正文。"))
+                    return
                 status.set_text(tr("Draft too long to insert.", "插入后草稿过长。"))
                 return
             bar.set_sensitive(False)
@@ -189,8 +214,12 @@ class Files:
                     if (not matches or not allowed() or not bar.get_mapped() or not w.inspector.allowed()
                             or saved != w.edit or saved != w.draft_values()):
                         raise ValueError()
+                    if selected and tuple(preview.get_selection_bounds()) != (True, start, end):
+                        raise ValueError()
                     if quote:
-                        row = local_reading.append_office(w.root, pid, task, run, path, snapshot, saved)
+                        if not can_quote():
+                            raise ValueError()
+                        row = local_reading.append_quote(w.root, pid, task, run, path, snapshot, saved, span)
                     else:
                         row = local_reading.append_preview(w.root, pid, task, path, snapshot, (start, end), saved)
                 except (OSError, ValueError, sqlite3.Error, Reject):
@@ -208,15 +237,83 @@ class Files:
 
             w.async_call(lambda: local_reading.matches_preview(w.root, pid, path, snapshot["stamp"]), finish)
 
+        def action(parent, caption, selected, quote=False, menu=None):
+            def activate():
+                if menu:
+                    menu.popdown()
+                append(selected, quote)
+
+            button = ui.button(caption, activate)
+            button.set_focus_on_click(False)
+            if quote and task and not office and self.fixed:
+                button.add_css_class("composer-control")
+            parent.append(button)
+
+        if office:
+            if task:
+                action(bar, tr("Append selection", "追加选文"), True)
+            action(bar, tr("Quote Body", "引用正文"), False, True)
+            return
+
+        if can_quote():
+            action(bar, tr("Quote selection", "引用选文"), True, True)
+            action(bar, tr("Quote full text", "引用全文"), False, True)
+            if self.fixed:
+                self.keep_selection(preview)
         if task:
-            selection = ui.button(tr("Append selection", "追加选文"), lambda: append(True))
-            selection.set_focus_on_click(False)
-            bar.append(selection)
-        full = (
-            tr("Append full text", "追加全文") if snapshot["view"]["kind"] == "text"
-            else tr("Quote Body", "引用正文")
-        )
-        bar.append(ui.button(full, lambda: append(False)))
+            options = bar
+            menu = None
+            if can_quote():
+                bar.set_homogeneous(False)
+                for button in (bar.get_first_child(), bar.get_last_child()):
+                    button.set_hexpand(True)
+                options = ui.box(True, 2)
+                menu = ui.gtk.MenuButton(icon_name="view-more-symbolic")
+                menu.add_css_class("message-more")
+                name = tr("Append without quoting", "原样追加")
+                menu.set_tooltip_text(name)
+                menu.update_property([ui.gtk.AccessibleProperty.LABEL], [name])
+                menu.set_popover(ui.gtk.Popover(child=options))
+                bar.append(menu)
+            action(options, tr("Append selection", "追加选文"), True, menu=menu)
+            action(options, tr("Append full text", "追加全文"), False, menu=menu)
+
+    def keep_selection(self, preview):
+        # X11 PRIMARY can clear the draft selection when the user selects
+        # text in the inspector. Track the range only while the editor is unfocused.
+        w = self.window
+        mark = focus = None
+
+        def restore():
+            if mark and w.saved_selection is mark:
+                w.saved_selection = None
+                if not w.closed and w.edit and w.edit["operationID"] == mark[0]:
+                    w.buf.select_range(w.buf.get_iter_at_offset(mark[1]), w.buf.get_iter_at_offset(mark[2]))
+
+        def sync(*_):
+            nonlocal mark
+            if w.input.has_focus():
+                restore()
+            elif w.edit and not w.saved_selection and w.buf.get_has_selection():
+                row = w.draft_values()
+                mark = w.saved_selection = (row["operationID"], row["cursor"], row["anchor"])
+
+        def enter(*_):
+            nonlocal focus
+            focus = w.input.connect("notify::has-focus", sync)
+            sync()
+
+        def leave(*_):
+            nonlocal focus
+            if focus is not None:
+                w.input.disconnect(focus)
+                focus = None
+            restore()
+
+        preview.connect("map", enter)
+        preview.connect("unmap", leave)
+        if preview.get_mapped():
+            enter()
 
     def open(self, pid, folder="", file=None):
         ui, w, tr = self.ui, self.window, self.ui.tr

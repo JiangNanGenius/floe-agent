@@ -370,9 +370,9 @@ Data & storage shows sizes for local databases, canvases and preferences without
 
 In a local conversation, open Task Inspector → Browser and enter a public HTTPS address. You can also click an underlined address in a message or choose Open link from its menu. With focus in the reader, use Ctrl+F to find text, Enter for the next match and Shift+Enter for the previous one. Back and Forward restore your reading position. Requests use port 443 with up to four redirects, a 1 MiB response limit and a 15-second deadline. Do not enter links containing credentials or personal information. Scripts and signed-in sessions are unavailable. Up to 12 pages stay in the current panel until you close it or switch conversations. For an idle task that supports another turn, choose Quote selection to append text and its source without the query or fragment to your draft. Review it before sending.
 
-在可编辑的项目会话中打开「任务检查器 → 文件」，或从「空间 → 文件」打开同一项目。选择文字后点「追加选文」，也可追加全文或 Office 预览正文。文字加到原草稿末尾，发送前可修改。文件、权限或草稿已变化时请重新核对。截断的预览不能追加。新建页的草稿在项目间共用，请改用项目附件。
+在项目新任务或可编辑的项目会话中，打开「文件」或「空间 → 文件」中的同一项目。文本预览可「引用选文」或「引用全文」，Office 预览可「引用正文」。文件名和逐行引用会追加到草稿末尾，发送前可修改。已有会话中，文本预览的更多菜单可原样追加，Office 预览也可追加选文。新任务文字在项目间共用，附件仍按项目隔离。截断的预览不能引用，文件、权限或草稿变化后请重新核对。
 
-In an editable project conversation, open Task Inspector → Files or the same project in Space → Files. Select text and choose Append selection, or append the full text or Office preview. Review the result at the end of your draft before sending. Recheck any changes to the file, access or draft. Partial previews cannot be appended. For a new task, use a project attachment because the home draft is shared.
+In a new project task or an editable project conversation, open Files or the same project in Space → Files. Choose Quote selection or Quote full text for text files, or Quote Body for Office files. The filename and quoted lines are appended to your draft for review before sending. In existing conversations, the text preview’s More menu also lets you append without quoting. Office previews support Append selection. New tasks share draft text across projects, while attachments stay with their project. Partial previews cannot be quoted. Recheck changes to the file, access or draft.
 
 ### 会话行菜单 / Conversation menus
 
