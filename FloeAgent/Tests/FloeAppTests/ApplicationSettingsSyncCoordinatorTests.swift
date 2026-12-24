@@ -48,6 +48,178 @@ final class ApplicationSettingsSyncCoordinatorTests: XCTestCase {
         _ = try await target.engine.applyRemote(record)
     }
 
+    private func futureSpeech() throws -> ApplicationSettingRecord {
+        let current = try ApplicationSettingRecord.encodeValue(TTSSettingsSnapshot.systemDefault)
+        var json = try XCTUnwrap(try JSONSerialization.jsonObject(with: current) as? [String: Any])
+        json["provider"] = "futureSpeaker"
+        return ApplicationSettingRecord(key: ApplicationSettingPolicy.ttsSelection,
+            value: try JSONSerialization.data(withJSONObject: json))
+    }
+
+    func testOpaqueSpeechRowDoesNotBlockAppearanceOrBecomeDeletion() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let peer = try await fixture()
+        defer { peer.defaults.removePersistentDomain(forName: peer.suite) }
+        await peer.coordinator.start()
+        let appearance = "floe.settings.appearance", key = "defaults." + appearance
+        let speech = try futureSpeech()
+        let record = String(decoding: try ApplicationSettingRecord.encodeValue(speech), as: UTF8.self)
+        for raw in [record, "{"] {
+            let suite = "portable-settings-app." + UUID().uuidString
+            defer { UserDefaults(suiteName: suite)?.removePersistentDomain(forName: suite) }
+            let url = folder.appendingPathComponent(UUID().uuidString)
+            for pass in 0...1 {
+                let local = try await fixture(suite: suite, url: url)
+                if pass == 0 {
+                    try await local.database.writer { db in
+                        try db.execute(sql: "INSERT INTO app_settings(key,value_json,updated_at) VALUES(?,?,?)",
+                            arguments: [speech.storageKey, raw, "2026-01-01T00:00:00Z"])
+                    }
+                }
+                await local.coordinator.start()
+                let mode = pass == 0 ? "dark" : "light"
+                local.defaults.set(mode, forKey: appearance)
+                let ok = await local.coordinator.flush()
+                XCTAssertTrue(ok)
+                XCTAssertTrue(local.coordinator.heldSettings.contains(speech.key))
+                let output = try await local.store.applicationSetting(key: key)
+                if let output {
+                    try await deliver(output, to: peer)
+                    let peerOK = await peer.coordinator.flush()
+                    XCTAssertTrue(peerOK)
+                    XCTAssertEqual(peer.defaults.string(forKey: appearance), mode)
+                } else { XCTFail("Healthy setting did not reach the queue") }
+                let remote = ApplicationSettingRecord(key: speech.key, value: nil)
+                try await deliver(remote, to: local)
+                let kept = try await local.database.reader { db in
+                    try String.fetchOne(db, sql: "SELECT value_json FROM app_settings WHERE key = ?", arguments: [speech.storageKey])
+                }
+                XCTAssertEqual(kept, raw)
+                let metadata = try await local.metadata.metadata(recordType: "ApplicationSetting", recordID: speech.recordID)
+                XCTAssertNil(metadata)
+                try await local.database.close()
+            }
+        }
+        try FileManager.default.removeItem(at: folder)
+    }
+
+    func testRejectedVoiceAndHealthyAppearanceRecoverOnlyWhenResolved() async throws {
+        for resolution in ["delete", "tombstone", "valid"] {
+            let f = try await fixture()
+            defer { f.defaults.removePersistentDomain(forName: f.suite) }
+            await f.coordinator.start()
+            let future = try futureSpeech()
+            try await deliver(future, to: f)
+            let good = ApplicationSettingRecord(key: "defaults.floe.settings.appearance", value: Data("\"dark\"".utf8))
+            try await deliver(good, to: f)
+            let ok = await f.coordinator.flush()
+            XCTAssertTrue(ok)
+            XCTAssertEqual(f.defaults.string(forKey: "floe.settings.appearance"), "dark")
+            let id = CKRecord.ID(recordName: future.recordID)
+            _ = try await f.engine.finishFetchBatch(modifications: [], deletions: [], generation: 0)
+            let before = await f.engine.rejectedRemoteRecordIDs
+            XCTAssertEqual(before, [future.recordID])
+            if resolution == "delete" {
+                _ = try await f.engine.finishFetchBatch(modifications: [], deletions: [("ApplicationSetting", id)], generation: 0)
+            } else {
+                let data = resolution == "valid" ? try ApplicationSettingRecord.encodeValue(TTSSettingsSnapshot.systemDefault) : nil
+                try await deliver(ApplicationSettingRecord(key: future.key, value: data), to: f)
+            }
+            _ = try await f.engine.finishFetchBatch(modifications: [], deletions: [], generation: 0)
+            let after = await f.engine.rejectedRemoteRecordIDs
+            XCTAssertTrue(after.isEmpty, resolution)
+        }
+    }
+
+    func testOptionalSpeechFieldsAndAbsentModelDoNotBlockOtherKeys() async throws {
+        let one = try await fixture(), two = try await fixture()
+        defer {
+            one.defaults.removePersistentDomain(forName: one.suite)
+            two.defaults.removePersistentDomain(forName: two.suite)
+        }
+        let key = ApplicationSettingPolicy.ttsSelection, settings = "voice.output.settings.v1"
+        let profile = TTSSettingsSnapshot(provider: .openAI, modelID: "model-not-installed", voiceID: "not-on-this-device")
+        var object = try XCTUnwrap(try JSONSerialization.jsonObject(with: ApplicationSettingRecord.encodeValue(profile)) as? [String: Any])
+        for field in ["language", "connectionProviderID", "readLinksAloud", "speechPitchSemitones"] {
+            object.removeValue(forKey: field)
+        }
+        let bytes = try JSONSerialization.data(withJSONObject: object)
+        one.defaults.set(bytes, forKey: settings)
+        one.defaults.set("light", forKey: "floe.settings.appearance")
+        await one.coordinator.start()
+        await two.coordinator.start()
+        for record in try await one.store.applicationSettings() { try await deliver(record, to: two) }
+        let ok = await two.coordinator.flush()
+        XCTAssertTrue(ok)
+        XCTAssertTrue(two.coordinator.heldSettings.isEmpty)
+        let copy = try JSONDecoder().decode(TTSSettingsSnapshot.self, from: XCTUnwrap(two.defaults.data(forKey: settings)))
+        XCTAssertEqual(copy.voiceID, profile.voiceID)
+        XCTAssertEqual(copy.modelID, profile.modelID)
+        XCTAssertEqual(two.defaults.string(forKey: "floe.settings.appearance"), "light")
+        let initial = try await two.store.applicationSettings()
+        two.defaults.set("dark", forKey: "floe.settings.appearance")
+        await two.coordinator.flush()
+        let second = try await two.store.applicationSettings()
+        XCTAssertEqual(initial.first { $0.key == key }, second.first { $0.key == key })
+        for record in second { try await deliver(record, to: one) }
+        await one.coordinator.flush()
+        XCTAssertEqual(one.defaults.string(forKey: "floe.settings.appearance"), "dark")
+        XCTAssertEqual(one.defaults.data(forKey: settings), bytes)
+    }
+
+    func testLegacyDuplicateVoiceAndIncompleteSelectionStayLocal() async throws {
+        let f = try await fixture()
+        defer { f.defaults.removePersistentDomain(forName: f.suite) }
+        let profiles = "voice.output.profiles.v1", selection = "voice.output.settings.v1"
+        let values = [
+            "onDevice.payAsYouGo": TTSSettingsSnapshot(provider: .onDevice, modelID: "demo", voiceID: "old"),
+            "onDevice.demo": TTSSettingsSnapshot(provider: .onDevice, modelID: "demo", voiceID: "new")
+        ]
+        let encoded = try ApplicationSettingRecord.encodeValue(values)
+        f.defaults.set(encoded, forKey: profiles)
+        let incomplete = Data(#"{"provider":"apple"}"#.utf8)
+        f.defaults.set(incomplete, forKey: selection)
+        f.defaults.set("light", forKey: "floe.settings.appearance")
+        await f.coordinator.start()
+        let ok = await f.coordinator.flush()
+        XCTAssertTrue(ok)
+        XCTAssertTrue(f.coordinator.heldSettings.contains(ApplicationSettingPolicy.ttsProfilePrefix))
+        XCTAssertTrue(f.coordinator.heldSettings.contains(ApplicationSettingPolicy.ttsSelection))
+        let keys = try await f.store.applicationSettings().map(\.key)
+        XCTAssertFalse(keys.contains { $0.hasPrefix("speech.tts.") })
+        XCTAssertTrue(keys.contains("defaults.floe.settings.appearance"))
+        XCTAssertEqual(f.defaults.data(forKey: profiles), encoded)
+        XCTAssertEqual(f.defaults.data(forKey: selection), incomplete)
+    }
+
+    func testFutureVoiceFieldsAreNeverSilentlyStrippedOrUploaded() async throws {
+        let f = try await fixture()
+        defer { f.defaults.removePersistentDomain(forName: f.suite) }
+        let provider = TTSSettingsSnapshot.systemDefault
+        var voice = try XCTUnwrap(try JSONSerialization.jsonObject(with: ApplicationSettingRecord.encodeValue(provider)) as? [String: Any])
+        voice["futureTuning"] = 5
+        let selection = try JSONSerialization.data(withJSONObject: voice)
+        let profiles = try JSONSerialization.data(withJSONObject: ["apple.payAsYouGo": voice])
+        let names = try ApplicationSettingRecord.encodeValue(Dictionary(uniqueKeysWithValues: (0...256).map { ("voice-\($0)", "Demo") }))
+        f.defaults.set(selection, forKey: "voice.output.settings.v1")
+        f.defaults.set(profiles, forKey: "voice.output.profiles.v1")
+        f.defaults.set(names, forKey: "voice.output.voiceNames.v1")
+        await f.coordinator.start()
+        try await deliver(.init(key: ApplicationSettingPolicy.ttsSelection, value: nil), to: f)
+        try await deliver(.init(key: "defaults.floe.settings.appearance", value: Data("\"dark\"".utf8)), to: f)
+        let ok = await f.coordinator.flush()
+        XCTAssertTrue(ok)
+        XCTAssertEqual(f.defaults.string(forKey: "floe.settings.appearance"), "dark")
+        XCTAssertEqual(f.defaults.data(forKey: "voice.output.settings.v1"), selection)
+        XCTAssertEqual(f.defaults.data(forKey: "voice.output.profiles.v1"), profiles)
+        XCTAssertEqual(f.defaults.data(forKey: "voice.output.voiceNames.v1"), names)
+        XCTAssertTrue(f.coordinator.heldSettings.isSuperset(of: [ApplicationSettingPolicy.ttsSelection,
+            ApplicationSettingPolicy.ttsProfilePrefix, ApplicationSettingPolicy.ttsVoiceNames]))
+        let pending = try await f.store.applicationSettings().filter { $0.key.hasPrefix("speech.tts.") && $0.value != nil }
+        XCTAssertTrue(pending.isEmpty)
+    }
+
     func testSpeechProfileArrivalKeepsSelectionIndependentAndNeverReusesOldOriginKey() async throws {
         let f = try await fixture(); defer { f.defaults.removePersistentDomain(forName: f.suite) }
         let original = try f.asr.addProfile(.openAICompatible(name: "Synthetic local",

@@ -148,6 +148,16 @@ public enum ApplicationSettingPolicy {
             return try ApplicationSettingRecord.encodeValue(decoder.decode(SyncedASRSelection.self, from: data))
         }
         if key == ttsSelection || key.hasPrefix(ttsProfilePrefix) {
+            // Codable ignores extra fields. Re-encoding a newer voice profile
+            // would silently strip them and potentially replace its cloud copy.
+            // Keep that item opaque until this client can round-trip the schema.
+            let known: Set<String> = [
+                "provider", "billingRoute", "alibabaRegion", "openAIBaseURL", "modelID", "voiceID",
+                "speechRateRatio", "speechPitchSemitones", "autoReadEnabled", "allowBargeIn",
+                "readLinksAloud", "connectionProviderID", "language"
+            ]
+            guard let fields = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  fields.keys.allSatisfy(known.contains) else { throw invalid() }
             var value = try decoder.decode(TTSSettingsSnapshot.self, from: data)
             guard value.modelID.utf8.count <= 512, value.voiceID.utf8.count <= 1_024,
                   (value.language?.utf8.count ?? 0) <= 64,

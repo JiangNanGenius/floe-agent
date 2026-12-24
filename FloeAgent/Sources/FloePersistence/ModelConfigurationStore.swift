@@ -34,16 +34,49 @@ public actor ModelConfigurationStore {
         }
     }
 
-    public func applicationSettings() async throws -> [ApplicationSettingRecord] {
+    /// An unreadable row is neither an empty value nor a deletion. Only isolate
+    /// decoding and identity errors. Failures of the database itself still throw.
+    public struct SettingRows: Sendable {
+        public let records: [ApplicationSettingRecord]
+        public let unreadable: Set<String>
+    }
+
+    public enum SettingRowError: Error { case unreadable }
+
+    private static func decodeSetting(_ json: String, key: String) throws -> ApplicationSettingRecord {
+        do {
+            let record = try JSONDecoder().decode(ApplicationSettingRecord.self, from: Data(json.utf8)).validated()
+            guard record.key == key else { throw SettingRowError.unreadable }
+            return record
+        } catch { throw SettingRowError.unreadable }
+    }
+
+    public func settingRows() async throws -> SettingRows {
         try await database.reader { db in
-            try Row.fetchAll(db, sql: "SELECT key, value_json FROM app_settings WHERE key LIKE ? ORDER BY key",
-                arguments: [ApplicationSettingRecord.storagePrefix + "%"]).map { row in
-                    let key: String = row["key"], json: String = row["value_json"]
-                    let record = try JSONDecoder().decode(ApplicationSettingRecord.self, from: Data(json.utf8)).validated()
-                    guard record.storageKey == key else { throw FloeError.storageCorrupted("Application setting identity mismatch") }
-                    return record
+            let prefix = ApplicationSettingRecord.storagePrefix
+            let rows = try Row.fetchAll(db, sql: "SELECT key, value_json FROM app_settings WHERE key LIKE ? ORDER BY key",
+                arguments: [prefix + "%"])
+            var records = [ApplicationSettingRecord]()
+            var unreadable = Set<String>()
+            for row in rows {
+                guard let raw = String.fromDatabaseValue(row["key"]), raw.hasPrefix(prefix) else { continue }
+                let key = String(raw.dropFirst(prefix.count))
+                // Leave future keys untouched. Never feed an arbitrary stored key
+                // to UserDefaults, the settings UI, or a generated tombstone.
+                guard ApplicationSettingPolicy.isAllowed(key) else { continue }
+                guard let json = String.fromDatabaseValue(row["value_json"]),
+                      let value = try? Self.decodeSetting(json, key: key) else {
+                    unreadable.insert(key)
+                    continue
                 }
+                records.append(value)
+            }
+            return SettingRows(records: records, unreadable: unreadable)
         }
+    }
+
+    public func applicationSettings() async throws -> [ApplicationSettingRecord] {
+        try await settingRows().records
     }
 
     /// CAS includes absence. A remote apply/local save that yielded while
@@ -70,8 +103,7 @@ public actor ModelConfigurationStore {
     private static func applicationSettingSnapshot(in db: Database, key: String) throws -> ApplicationSettingDatabaseSnapshot {
         let json = try String.fetchOne(db, sql: "SELECT value_json FROM app_settings WHERE key = ?",
             arguments: [ApplicationSettingRecord.storagePrefix + key])
-        let record = try json.map { try JSONDecoder().decode(ApplicationSettingRecord.self, from: Data($0.utf8)).validated() }
-        guard record == nil || record?.key == key else { throw FloeError.storageCorrupted("Application setting identity mismatch") }
+        let record = try json.map { try decodeSetting($0, key: key) }
         let metadata = try Row.fetchOne(db, sql: "SELECT * FROM config_sync_metadata WHERE record_type=? AND record_id=?",
             arguments: [ApplicationSettingRecord.cloudRecordType, ApplicationSettingRecord.recordPrefix + key])
             .map(ConfigSyncMetadataStore.decode)

@@ -112,7 +112,8 @@ final class ApplicationSettingsSyncCoordinator: ObservableObject {
         defaults.set(try ApplicationSettingRecord.encodeValue(baseline), forKey: Self.baselineKey)
     }
     private func captureLocalChanges(initial: Bool) async throws {
-        let current = try await snapshot()
+        var current = try await snapshot()
+        current.held.formUnion(try await sync.applicationSettingRows().unreadable)
         let pendingImport = Set(defaults.stringArray(forKey: Self.pendingImportKey) ?? [])
         let keys = initial ? Set(current.values.keys) : Set(current.values.keys).union(baseline.keys)
         for key in keys.sorted() where current.values[key] != baseline[key] || (initial && current.values[key] != nil) {
@@ -192,10 +193,14 @@ final class ApplicationSettingsSyncCoordinator: ObservableObject {
         }
         read(Policy.ttsProfilePrefix) {
             guard let data = try storedData(Self.ttsProfilesKey) else { return }
-            let profiles = try decoder.decode([String: TTSSettingsSnapshot].self, from: data)
-            guard profiles.count <= 256 else { throw FloeError.invalidConfiguration("Too many speech profiles") }
-            for value in profiles.values {
-                try put(Policy.ttsProfilePrefix + Policy.ttsBucket(value), ApplicationSettingRecord.encodeValue(value))
+            guard let profiles = try JSONSerialization.jsonObject(with: data) as? [String: [String: Any]],
+                  profiles.count <= 256 else { throw FloeError.invalidConfiguration("Invalid speech profiles") }
+            for fields in profiles.values {
+                // Validate the original fields before Codable can discard a
+                // field added by another version of the app.
+                let raw = try JSONSerialization.data(withJSONObject: fields)
+                let value = try decoder.decode(TTSSettingsSnapshot.self, from: raw)
+                try put(Policy.ttsProfilePrefix + Policy.ttsBucket(value), raw)
             }
         }
         read(Policy.ttsSelection) {
