@@ -352,9 +352,10 @@ internal sealed partial class Workbench
             var roots=WorkspaceRoots();
             if (spaceRoot==null || !roots.Contains(spaceRoot,WorkspaceFolder.Paths))
                 spaceRoot=roots.Contains(project,WorkspaceFolder.Paths)?project:null;
+            var labels = db.LocalLabels(roots);
             var options=roots.Select(r=>
             {
-                var item=Item(WorkspaceLabel(r),()=>
+                var item=Item(labels[r],()=>
                 {
                     if (inSpace && !spaceTools && pageHeader.Content==header)
                         SwitchSpace(false,r);
@@ -363,7 +364,7 @@ internal sealed partial class Workbench
                 ToolTip.SetTip(item,r);
                 return item;
             }).ToArray();
-            var chip=Place(header,Menu(Chip("folder",spaceRoot==null?T("选择工作区","Workspace"):WorkspaceLabel(spaceRoot),
+            var chip=Place(header,Menu(Chip("folder",spaceRoot==null?T("选择工作区","Workspace"):labels[spaceRoot],
                 ()=>Task.CompletedTask,230),options),1);
             chip.Margin=new(10,0,0,0);
             chip.IsVisible=options.Length>0;

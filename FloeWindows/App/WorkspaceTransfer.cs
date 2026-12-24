@@ -9,7 +9,7 @@ namespace Floe.Windows;
 // The preview digest is mandatory. No cross-volume copy/delete and no replacement.
 internal static partial class WorkspaceTransfer
 {
-    internal enum Status { Moved, Recycled, Conflict, Changed, Invalid, Unsupported, Cancelled, Failed, Uncertain }
+    internal enum Status { Moved, Recycled, Conflict, Changed, Invalid, Unsupported, Cancelled, Failed, Uncertain, Created }
     internal sealed record Result(Status State, string? Relative = null);
     internal sealed record Target(string Relative, long Stamp);
     private const FileAttributes Excluded = FileAttributes.ReparsePoint | FileAttributes.Device |

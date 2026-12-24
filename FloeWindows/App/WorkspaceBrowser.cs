@@ -278,7 +278,8 @@ internal sealed partial class Workbench
             var detail = Caption($"{ActionName(item)}  ·  {When(item)}  ·  #{item.Sequence}");
             return new StackPanel { Spacing=4, Margin=new(0,4), Children={name,detail} };
         });
-        Button up = null!, filesButton = null!, changesButton = null!, refresh = null!;
+        WorkspaceTransfer.Target? listedFolder = null;
+        Button up = null!, newFolder = null!, filesButton = null!, changesButton = null!, refresh = null!;
         bool showing=false, choosing=false;
         Button selectBatch = null!;
         Dictionary<WorkspaceFolder.Item,string> seen = [];
@@ -474,7 +475,7 @@ internal sealed partial class Workbench
                     .FirstOrDefault(field => field.IsEffectivelyVisible && !field.IsReadOnly)?.Focus();
                 return Task.CompletedTask;
             }));
-            string name = WorkspaceLabel(normalized);
+            string name = HistoryProject(normalized);
             var text = Single(name,12,true);
             text.Foreground = Accent;
             text.MaxWidth = 120;
@@ -508,7 +509,38 @@ internal sealed partial class Workbench
         changesButton = ButtonOf(T("变更", "Changes"), () => Load(folder, true));
         changesButton.IsVisible = scope != null;
         refresh = ButtonOf(T("刷新", "Refresh"), () => Load(folder, changes));
-        Place(toolbar, Row(filesButton, changesButton, refresh), 2);
+        bool FolderOwner() => !TemporaryChatActive && (detached || owner == null || originalTask != null);
+        async Task CreateFolder()
+        {
+            if (transferringWorkspaceFile || source is not { } current || listedFolder is not { } parent ||
+                loading == null || !listing.IsVisible || blockDocumentExit?.Invoke()==true) return;
+            var token=loading.Token;
+            bool Active()
+            {
+                try
+                {
+                    return Fresh(token) && Editable() && !changes && !choosing && reviewing == null &&
+                        FolderOwner() && (owner == null || db.MaySaveDraft(owner)) && folder == parent.Relative &&
+                        listedFolder == parent && (!detached || WorkspaceFolder.Paths.Equals(normalized,spaceRoot) &&
+                            WorkspaceRoots().Contains(normalized,WorkspaceFolder.Paths));
+                }
+                catch (Microsoft.Data.Sqlite.SqliteException) { return false; }
+            }
+            if (!Active()) return;
+            transferringWorkspaceFile=true;
+            try
+            {
+                var result = await NewFolderDialog(current,parent,token,Active);
+                if (!Active()) return;
+                if (result != null) await Load(result,false,keyboard:true);
+                else if (listing.IsVisible) list.Focus();
+            }
+            finally { transferringWorkspaceFile=false; }
+        }
+        newFolder = IconAction("folderPlus",T("新建文件夹","New Folder"),CreateFolder);
+        ToolTip.SetTip(newFolder,T("新建文件夹","New Folder")+"  Ctrl+Shift+N");
+        AutomationProperties.SetAutomationId(newFolder,"workspace.newFolder");
+        Place(toolbar, Row(filesButton, changesButton, newFolder, refresh), 2);
         void Adapt()
         {
             bool compact=Compact();
@@ -528,6 +560,8 @@ internal sealed partial class Workbench
             selectBatch.IsVisible = !choosing && listing.IsVisible && filter.IsVisible &&
                 !detached && !changes && (owner == null || originalTask != null) && !TemporaryChatActive &&
                 !DraftUnavailable && compose.IsVisible;
+            newFolder.IsVisible = listedFolder != null && listing.IsVisible && !changes && reviewing == null &&
+                !choosing && FolderOwner() && filter.IsVisible;
             UpdateReview();
             done.Content=reviewing != null || stage.Bounds.Width < 760 ? T("文件列表","File list") : T("关闭","Close");
             foreach (var button in new[]{up,filesButton,changesButton,refresh}) button.Padding = compact ? new(5,6) : new(10,8);
@@ -603,13 +637,14 @@ internal sealed partial class Workbench
                 !Path.GetFileName(destination).Contains(filter.Text ?? "",StringComparison.OrdinalIgnoreCase)) filter.Clear();
             list.ItemsSource = null;
             snapshot = rows = [];
+            listedFolder = null;
             folder = relative;
             changes = journal;
             showing=false;
             Adapt();
             filesButton.Background = journal ? Brushes.Transparent : Tint;
             changesButton.Background = journal ? Tint : Brushes.Transparent;
-            crumb.Text = journal ? T("变更","Changes") : relative == "." ? WorkspaceLabel(normalized) : Path.GetFileName(relative);
+            crumb.Text = journal ? T("变更","Changes") : relative == "." ? HistoryProject(normalized) : Path.GetFileName(relative);
             ShowFolderPath();
             ToolTip.SetTip(crumb, journal ? selected?.Title : Path.Combine(normalized, relative));
             info.Text = T("正在读取…", "Loading…");
@@ -618,9 +653,17 @@ internal sealed partial class Workbench
                 var current = source ?? await Task.Run(() => new WorkspaceFolder(normalized), token);
                 if (!Fresh(token)) return;
                 source = current;
-                var result = await Task.Run(() => journal
-                    ? (current.Changes(store, owner!, token), false) : current.List(relative, token), token);
+                WorkspaceTransfer.Target? identity = null;
+                var result = await Task.Run(() =>
+                {
+                    if (journal) return (current.Changes(store,owner!,token),false);
+                    var before = WorkspaceTransfer.FolderIdentity(current,relative);
+                    var entries = current.List(relative,token);
+                    if (before != null && WorkspaceTransfer.FolderIdentity(current,relative)==before) identity=before;
+                    return entries;
+                }, token);
                 if (!Fresh(token)) return;
+                listedFolder = identity;
                 (snapshot, limited) = result;
                 list.ItemTemplate = journal ? recordTemplate : null;
                 filter.IsVisible = !journal;
@@ -1036,6 +1079,13 @@ internal sealed partial class Workbench
         {
             if (e.Handled || closed || workspaceBrowser != grid ||
                 e.Source is TextBox box && TextFlowView.Composing(box)) return;
+            if (e.Key == Key.N && e.KeyModifiers == (KeyModifiers.Control | KeyModifiers.Shift) &&
+                grid.IsKeyboardFocusWithin && newFolder.IsEffectivelyVisible)
+            {
+                e.Handled=true;
+                await CreateFolder();
+                return;
+            }
             if (e.Key == Key.D && e.KeyModifiers == KeyModifiers.Control &&
                 grid.IsKeyboardFocusWithin && FocusManager?.GetFocusedElement() is not TextBox &&
                 !choosing && duplicateFile is { } duplicate)
@@ -1067,7 +1117,7 @@ internal sealed partial class Workbench
         grid.AttachedToVisualTree += (_,_) =>
         {
             if (!Dirty() || !Current()) return;
-            if (folder == ".") crumb.Text = WorkspaceLabel(normalized);
+            if (folder == ".") crumb.Text = HistoryProject(normalized);
             else ShowFolderPath();
         };
         blockDocumentExit = () =>
