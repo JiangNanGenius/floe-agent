@@ -29,6 +29,7 @@ for language in ("zh", "en"):
         (root / f"Notes{suffix}.md").write_bytes(b"Existing")
         expected = {p: p.read_bytes() for p in root.rglob("*") if p.is_file()}
         expected[root / f"Notes{suffix} 2.md"] = "\ufeff第一行\r\nFinal 🌿\r\n".encode()
+        expected[root / f"Notes{suffix} 2{suffix}.md"] = "\ufeffSecond\r\nRevision\r\n".encode()
         expected[root / "Nested" / f"Data{suffix}.txt"] = b"New"
         expected[root / f"Keep{suffix}.txt"] = b"Plain\nLine"
 
@@ -47,7 +48,7 @@ for language in ("zh", "en"):
                     for table in ("device_runs", "pending_inputs", "messages"):
                         assert db.execute(f"SELECT count(*) FROM {table}").fetchone() == (0,)
                 db.close()
-                print("PASS", language, phase, "three copies only, all originals and SQLite intact, no run, input queue or messages")
+                print("PASS", language, phase, "four copies only, all originals and SQLite intact, no run, input queue or messages")
             finally:
                 log = store / (phase + ".log")
                 if log.exists():

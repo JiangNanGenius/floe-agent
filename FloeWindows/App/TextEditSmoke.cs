@@ -90,6 +90,7 @@ internal sealed partial class Workbench
             return Editor()!;
         }
         string copy=zh ? "Notes 副本 2.md" : "Notes copy 2.md";
+        string second=zh ? "Notes 副本 2 副本.md" : "Notes copy 2 copy.md";
         string path=Path.Combine(root,"Notes.md");
         string updated="第一行\nFinal 🌿\n";
         if (phase=="reopen")
@@ -177,26 +178,66 @@ internal sealed partial class Workbench
         await Press("text.reset");
         Check(editor.Text!.ReplaceLineEndings("\n")=="第一行\nDraft\n" && !Btn("text.save")!.IsEnabled,"explicit reset");
         editor.Text=updated;
+        editor.SelectionStart=updated.IndexOf("Final",StringComparison.Ordinal);
+        editor.SelectionEnd=editor.SelectionStart+5;
         var old=Btn("text.save")!;
         await Press("text.save");
         old.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
         await Wait("verified sibling",()=>!transferringWorkspaceFile && Name()==copy &&
-            Btn("edit")?.IsEffectivelyVisible==true && (string?)List().SelectedItem==copy);
+            Editor() is { IsEffectivelyVisible:true } next && next!=editor && (string?)List().SelectedItem==copy);
+        var savedEditor=Editor()!;
+        Check(savedEditor.IsFocused && savedEditor.SelectedText=="Final" &&
+            !Btn("text.save")!.IsEnabled && Btn("text.done")!.IsEnabled,
+            $"continue editing confirmed copy with CRLF selection (focus {FocusManager?.GetFocusedElement()?.GetType().Name}, range {savedEditor.SelectionStart}-{savedEditor.SelectionEnd})");
         Check(Safe() && File.ReadAllBytes(path).SequenceEqual(fileBytes) &&
             File.ReadAllBytes(Path.Combine(root,copy)).SequenceEqual(System.Text.Encoding.UTF8.GetBytes(
                 "\uFEFF"+updated.ReplaceLineEndings("\r\n"))),"new sibling tracked, UTF-8 BOM and CRLF preserved");
         capture(stage+"-saved",this);
+        string firstPath=Path.Combine(root,copy);
+        var firstBytes=File.ReadAllBytes(firstPath);
+        savedEditor.Text="Second\nRevision\n";
+        try
+        {
+            File.WriteAllText(firstPath,"Changed independently");
+            await Press("text.save");
+            await Wait("new baseline mismatch",()=>!transferringWorkspaceFile &&
+                Status()==T("原件已变更，已保留编辑。","Original changed. Your edits are still here."));
+            Check(Editor()==savedEditor && savedEditor.Text=="Second\nRevision\n" &&
+                !File.Exists(Path.Combine(root,second)) && File.ReadAllText(firstPath)=="Changed independently",
+                "second edit verifies the copy, not the initial file");
+            capture(stage+"-second-conflict",this);
+        }
+        finally { File.WriteAllBytes(firstPath,firstBytes); }
+        savedEditor.CaretIndex=9;
+        await Press("text.save");
+        await Wait("second verified sibling",()=>Name()==second && !transferringWorkspaceFile &&
+            Editor() is { IsEffectivelyVisible:true } next && next!=savedEditor);
+        old.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        await Task.Delay(180);
+        Check(Editor() is { IsFocused:true, CaretIndex:10 } last && last.Text=="Second\r\nRevision\r\n" &&
+            (string?)List().SelectedItem==second && !Btn("text.save")!.IsEnabled && Safe() &&
+            File.ReadAllBytes(path).SequenceEqual(fileBytes) && File.ReadAllBytes(firstPath).SequenceEqual(firstBytes),
+            $"second copy tracks caret and leaves originals alone (focus {FocusManager?.GetFocusedElement()?.GetType().Name}, caret {Editor()?.CaretIndex})");
+        capture(stage+"-continued",this);
+        await Press("text.done");
+        await Wait("done on copy",()=>Editor()==null && Btn("edit")?.IsEffectivelyVisible==true && Name()==second);
+        Check((string?)List().SelectedItem==second && Safe(),"done returns to the second copy preview");
+        capture(stage+"-done",this);
         ReturnToTask();
         await Wait("return",()=>workspaceBrowser==null && selected?.Id==review.Id);
         await ChooseInspectorAction("files");
         await Preview("Keep.txt");
         var field=await Edit();
         field.Text="Plain\nLine";
+        field.SelectionStart=6;
+        field.SelectionEnd=10;
         var key=new KeyEventArgs { RoutedEvent=KeyDownEvent, Key=Key.S,
             KeyModifiers=KeyModifiers.Control|KeyModifiers.Shift, Source=field };
         field.RaiseEvent(key);
         string plain=zh ? "Keep 副本.txt" : "Keep copy.txt";
-        await Wait("shortcut",()=>Name()==plain && !transferringWorkspaceFile && Btn("edit")?.IsEffectivelyVisible==true);
+        await Wait("shortcut",()=>Name()==plain && !transferringWorkspaceFile && Editor() is { IsEffectivelyVisible:true } next && next!=field);
+        Check(Editor() is { IsFocused:true,SelectedText:"Line" } && !Btn("text.save")!.IsEnabled,
+            "keyboard save follows the LF copy and preserves the range");
         Check(key.Handled && Safe() && File.ReadAllText(keep)=="Keep" &&
             File.ReadAllBytes(Path.Combine(root,plain)).SequenceEqual("Plain\nLine"u8.ToArray()),"shortcut saves LF copy only");
         capture(stage+"-shortcut",this);

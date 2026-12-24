@@ -626,7 +626,7 @@ internal sealed partial class Workbench
         }
 
         async Task Load(string relative, bool journal, FileReference? review = null, bool keyboard = false,
-            WorkspaceTransfer.VerifiedFile? saved = null)
+            WorkspaceTransfer.VerifiedFile? saved = null, WorkspaceTextEdit.Selection? resumeEdit = null)
         {
             if (!Current() || journal && scope == null || blockDocumentExit?.Invoke() == true) return;
             var previousFocus = keyboard ? FocusManager?.GetFocusedElement() : null;
@@ -686,7 +686,7 @@ internal sealed partial class Workbench
                 try { list.SelectedIndex = index; }
                 finally { binding = false; }
                 if (saved != null) list.ScrollIntoView(index);
-                await Preview(rows[index], review, saved);
+                await Preview(rows[index], review, saved, resumeEdit);
             }
             catch (Exception e) when (e is not OutOfMemoryException)
             {
@@ -700,7 +700,8 @@ internal sealed partial class Workbench
                 ? T("已重命名，未能重新核对 · ","Renamed, but could not verify · ")
                 : T("已另存，未能重新核对 · ", "Saved, but could not reopen and verify · ")) + Path.GetFileName(copy.Relative);
 
-        async Task Preview(WorkspaceFolder.Item item, FileReference? review = null, WorkspaceTransfer.VerifiedFile? saved = null)
+        async Task Preview(WorkspaceFolder.Item item, FileReference? review = null,
+            WorkspaceTransfer.VerifiedFile? saved = null, WorkspaceTextEdit.Selection? resumeEdit = null)
         {
             if (!Current() || source is not { } current || !rows.Contains(item) ||
                 changes != (item.RecordedHash != null)) return;
@@ -1038,16 +1039,22 @@ internal sealed partial class Workbench
                             }
                             catch (Microsoft.Data.Sqlite.SqliteException) { return false; }
                         }
+                        void BeginEdit(WorkspaceTextEdit.Selection? position)
+                        {
+                            if (!actions.IsEnabled || !Live() || HasEdits()) return;
+                            probeExternal = null;
+                            textDirty = EditWorkspaceText(view,actions,info,current,parent,item.Relative,
+                                doc,token,Live,position,(copy,next) => Load(folder,false,saved:copy,resumeEdit:next));
+                        }
                         ActionButton("edit",T("编辑文本","Edit Text"), () =>
                         {
-                            if (actions.IsEnabled && Live() && !transferringWorkspaceFile && !HasEdits())
-                            {
-                                probeExternal = null;
-                                textDirty = EditWorkspaceText(view,actions,info,current,parent,item.Relative,
-                                    doc,token,Live,copy => Load(folder,false,saved:copy));
-                            }
+                            if (!transferringWorkspaceFile) BeginEdit(null);
                             return Task.CompletedTask;
                         });
+                        // This preview was reopened from the verified copy, never from
+                        // the old editor buffer. A normal duplicate stays in preview.
+                        if (saved?.Kind == WorkspaceTransfer.ChangeKind.TextCopy && resumeEdit is { } position)
+                            BeginEdit(position);
                     }
                     Button? rename=null;
                     if (listedFolder!=null && MayDuplicate())
@@ -1062,7 +1069,7 @@ internal sealed partial class Workbench
                         duplicateFile = Duplicate;
                         var duplicate = ActionButton("duplicate",T("制作副本","Duplicate"),Duplicate);
                         ToolTip.SetTip(duplicate,T("制作副本","Duplicate") + "  Ctrl+D");
-                        if (saved is {Kind: WorkspaceTransfer.ChangeKind.Duplicate or WorkspaceTransfer.ChangeKind.Rename or WorkspaceTransfer.ChangeKind.TextCopy} && FocusManager?.GetFocusedElement() is not TextBox)
+                        if (saved is {Kind: WorkspaceTransfer.ChangeKind.Duplicate or WorkspaceTransfer.ChangeKind.Rename} && FocusManager?.GetFocusedElement() is not TextBox)
                         {
                             // Wait for the newly selected row to be realized. The list itself
                             // need not be focusable, and another pane may already own focus.

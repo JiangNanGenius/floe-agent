@@ -24,13 +24,24 @@ internal static class WorkspaceTextEdit
     internal static string Body(WorkspaceFolder.Document doc) =>
         doc.Text!.StartsWith('\uFEFF') ? doc.Text[1..] : doc.Text;
 
+    // Avalonia counts UTF-16 offsets in the editor. The saved document
+    // may use CRLF even when the pasted text used single LF characters.
+    internal readonly record struct Selection(int Start, int End, bool Focus);
+
+    private static string DiskText(WorkspaceFolder.Document doc, string value) =>
+        value.Replace("\r\n","\n").Replace('\r','\n').Replace("\n",doc.Text!.Contains("\r\n") ? "\r\n" : "\n");
+
+    internal static Selection SavedSelection(WorkspaceFolder.Document doc, string value, int start, int end, bool focus)
+    {
+        int Offset(int index) => DiskText(doc,value[..Math.Clamp(index,0,value.Length)]).Length;
+        return new(Offset(start),Offset(end),focus);
+    }
+
     internal static byte[] Encode(WorkspaceFolder.Document original, string edited)
     {
         if (!Supports(original) || edited.Length > Limit ||
             edited.Any(c => char.IsControl(c) && c is not ('\r' or '\n' or '\t'))) throw new InvalidDataException();
-        string eol = original.Text!.Contains("\r\n") ? "\r\n" : "\n";
-        string body = edited.Replace("\r\n","\n").Replace('\r','\n').Replace("\n",eol);
-        var bytes = Utf8.GetBytes((original.Text.StartsWith('\uFEFF') ? "\uFEFF" : "") + body);
+        var bytes = Utf8.GetBytes((original.Text!.StartsWith('\uFEFF') ? "\uFEFF" : "") + DiskText(original,edited));
         if (bytes.Length > Limit || bytes.AsSpan().SequenceEqual(original.Bytes)) throw new InvalidDataException();
         return bytes;
     }
@@ -40,7 +51,8 @@ internal sealed partial class Workbench
 {
     private Func<bool> EditWorkspaceText(ContentControl view, WrapPanel actions, TextBlock info,
         WorkspaceFolder folder, WorkspaceTransfer.Target parent, string relative, WorkspaceFolder.Document doc,
-        CancellationToken token, Func<bool> current, Func<WorkspaceTransfer.VerifiedFile,Task> follow)
+        CancellationToken token, Func<bool> current, WorkspaceTextEdit.Selection? position,
+        Func<WorkspaceTransfer.VerifiedFile,WorkspaceTextEdit.Selection,Task> follow)
     {
         var previous = view.Content;
         var panel = GridOf("*","*,Auto");
@@ -101,10 +113,21 @@ internal sealed partial class Workbench
             if (save.IsEnabled) await Save();
         };
         actions.IsVisible = actions.IsEnabled = false;
-        info.Text = "";
+        if (position == null) info.Text = "";
         view.Content = panel;
         RefreshEditor();
-        Dispatcher.UIThread.Post(() => { if (Active() && current()) editor.Focus(); }, DispatcherPriority.Loaded);
+        if (position is { } range)
+        {
+            editor.CaretIndex = Math.Min(original.Length,range.End);
+            editor.SelectionStart = Math.Min(original.Length,range.Start);
+            editor.SelectionEnd = Math.Min(original.Length,range.End);
+        }
+        Dispatcher.UIThread.Post(() =>
+        {
+            if (!Active() || !current() || position is { Focus:false }) return;
+            if (position != null && FocusManager?.GetFocusedElement() is { } target && target != editor) return;
+            editor.Focus();
+        }, DispatcherPriority.Loaded);
         return Dirty;
 
         async Task Save()
@@ -129,9 +152,11 @@ internal sealed partial class Workbench
                     if (Active()) info.Text = T("已另存 · ","Saved · ") + Path.GetFileName(copy.Relative);
                     return;
                 }
+                var next = WorkspaceTextEdit.SavedSelection(doc,text,editor.SelectionStart,editor.SelectionEnd,
+                    panel.IsKeyboardFocusWithin || FocusManager?.GetFocusedElement() == null);
                 view.Content = previous;
                 actions.IsVisible = actions.IsEnabled = true;
-                await follow(copy);
+                await follow(copy,next);
             }
             catch (Exception error) when (error is not OutOfMemoryException)
             {
