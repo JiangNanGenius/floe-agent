@@ -3013,9 +3013,10 @@
       ],
       "authStyle": "bearer",
       "availability": "available",
-      "baseURL": "https://api.together.xyz/v1",
+      "baseURL": "https://api.together.ai/v1",
       "defaultProtocol": "openai-chat-completions",
       "domains": [
+        "api.together.ai",
         "api.together.xyz"
       ],
       "kind": "custom",
@@ -6077,6 +6078,314 @@
       "toolNameCompatibility": false,
       "unsupportedReason": null,
       "upstreamID": "alibaba-token-plan"
+    },
+    {
+      "aliases": [
+        "月之暗面中国",
+        "Kimi 中国",
+        "Moonshot China",
+        "Kimi 国内",
+        "api.moonshot.cn"
+      ],
+      "authStyle": "bearer",
+      "availability": "available",
+      "baseURL": "https://api.moonshot.cn/v1",
+      "defaultProtocol": "openai-chat-completions",
+      "domains": [
+        "api.moonshot.cn"
+      ],
+      "kind": "custom",
+      "modelMetadata": {
+        "kimi-k3.1-pro": {
+          "output": [
+            "text"
+          ]
+        },
+        "kimi-k3.1-pro-highspeed": {
+          "output": [
+            "text"
+          ]
+        }
+      },
+      "models": [
+        "kimi-k3.1-pro",
+        "kimi-k3.1-pro-highspeed"
+      ],
+      "name": "Kimi (China)",
+      "presetID": "moonshot-cn",
+      "toolNameCompatibility": false,
+      "unsupportedReason": null,
+      "upstreamID": "moonshot-cn-official"
+    },
+    {
+      "aliases": [
+        "MiniMax 中国",
+        "MiniMax 国内",
+        "稀宇科技中国",
+        "MiniMax CN",
+        "api.minimax.cn"
+      ],
+      "authStyle": "bearer",
+      "availability": "available",
+      "baseURL": "https://api.minimax.cn/v1",
+      "defaultProtocol": "openai-chat-completions",
+      "domains": [
+        "api.minimax.cn"
+      ],
+      "kind": "custom",
+      "modelMetadata": {
+        "MiniMax-M3.1-Flash": {
+          "output": [
+            "text"
+          ]
+        },
+        "MiniMax-M4": {
+          "output": [
+            "text"
+          ]
+        },
+        "MiniMax-M4-Highspeed": {
+          "output": [
+            "text"
+          ]
+        }
+      },
+      "models": [
+        "MiniMax-M3.1-Flash",
+        "MiniMax-M4",
+        "MiniMax-M4-Highspeed"
+      ],
+      "name": "MiniMax (China)",
+      "presetID": "minimax-cn",
+      "toolNameCompatibility": false,
+      "unsupportedReason": null,
+      "upstreamID": "minimax-cn-official"
+    },
+    {
+      "aliases": [
+        "智谱国际",
+        "Z.AI 国际",
+        "ZAI",
+        "GLM Global",
+        "Z.AI",
+        "api.z.ai"
+      ],
+      "authStyle": "bearer",
+      "availability": "available",
+      "baseURL": "https://api.z.ai/api/paas/v4",
+      "defaultProtocol": "openai-chat-completions",
+      "domains": [
+        "api.z.ai"
+      ],
+      "kind": "custom",
+      "modelMetadata": {
+        "glm-5.4": {
+          "output": [
+            "text"
+          ]
+        }
+      },
+      "models": [
+        "glm-5.4"
+      ],
+      "name": "Z.AI (International)",
+      "presetID": "zai",
+      "toolNameCompatibility": false,
+      "unsupportedReason": null,
+      "upstreamID": "zai-official"
+    },
+    {
+      "aliases": [
+        "百炼新加坡",
+        "阿里云国际",
+        "通义千问国际",
+        "DashScope Singapore",
+        "Qwen Singapore",
+        "百炼国际",
+        "dashscope-intl.aliyuncs.com"
+      ],
+      "authStyle": "bearer",
+      "availability": "available",
+      "baseURL": "https://dashscope-intl.aliyuncs.com/compatible-mode/v1",
+      "defaultProtocol": "openai-chat-completions",
+      "domains": [
+        "dashscope-intl.aliyuncs.com"
+      ],
+      "kind": "custom",
+      "modelMetadata": {
+        "qwen4-max": {
+          "output": [
+            "text"
+          ]
+        }
+      },
+      "models": [
+        "qwen4-max"
+      ],
+      "name": "Alibaba Cloud (Singapore)",
+      "presetID": "alibaba-sg",
+      "toolNameCompatibility": false,
+      "unsupportedReason": null,
+      "upstreamID": "alibaba-sg-official"
+    },
+    {
+      "aliases": [
+        "硅基流动国际",
+        "硅基国际",
+        "SiliconFlow Global",
+        "api.siliconflow.com"
+      ],
+      "authStyle": "bearer",
+      "availability": "available",
+      "baseURL": "https://api.siliconflow.com/v1",
+      "defaultProtocol": "openai-chat-completions",
+      "domains": [
+        "api.siliconflow.com"
+      ],
+      "kind": "custom",
+      "modelMetadata": {
+        "deepseek-ai/DeepSeek-R1": {
+          "output": [
+            "text"
+          ]
+        }
+      },
+      "models": [
+        "deepseek-ai/DeepSeek-R1"
+      ],
+      "name": "SiliconFlow (International)",
+      "presetID": "siliconflow-intl",
+      "toolNameCompatibility": false,
+      "unsupportedReason": null,
+      "upstreamID": "siliconflow-intl-official"
+    },
+    {
+      "aliases": [
+        "腾讯混元",
+        "腾讯云",
+        "腾讯云大模型",
+        "混元",
+        "Hunyuan",
+        "TokenHub"
+      ],
+      "authStyle": "bearer",
+      "availability": "available",
+      "baseURL": "https://tokenhub.tencentmaas.com/v1",
+      "defaultProtocol": "openai-chat-completions",
+      "domains": [
+        "tokenhub.tencentmaas.com"
+      ],
+      "kind": "custom",
+      "modelMetadata": {
+        "hy3": {
+          "output": [
+            "text"
+          ]
+        }
+      },
+      "models": [
+        "hy3"
+      ],
+      "name": "Tencent Cloud TokenHub",
+      "presetID": "tencent-tokenhub",
+      "toolNameCompatibility": false,
+      "unsupportedReason": null,
+      "upstreamID": "tencent-tokenhub-official"
+    },
+    {
+      "aliases": [
+        "百度",
+        "百度智能云",
+        "百度千帆",
+        "千帆",
+        "文心",
+        "ERNIE",
+        "Qianfan"
+      ],
+      "authStyle": "bearer",
+      "availability": "available",
+      "baseURL": "https://qianfan.baidubce.com/v2",
+      "defaultProtocol": "openai-chat-completions",
+      "domains": [
+        "qianfan.baidubce.com"
+      ],
+      "kind": "custom",
+      "modelMetadata": {
+        "deepseek-v3.2": {
+          "output": [
+            "text"
+          ]
+        }
+      },
+      "models": [
+        "deepseek-v3.2"
+      ],
+      "name": "Baidu Qianfan",
+      "presetID": "baidu-qianfan",
+      "toolNameCompatibility": false,
+      "unsupportedReason": null,
+      "upstreamID": "baidu-qianfan-official"
+    },
+    {
+      "aliases": [
+        "英伟达",
+        "英伟达 NIM",
+        "NVIDIA",
+        "NIM",
+        "NVIDIA API Catalog"
+      ],
+      "authStyle": "bearer",
+      "availability": "available",
+      "baseURL": "https://integrate.api.nvidia.com/v1",
+      "defaultProtocol": "openai-chat-completions",
+      "domains": [
+        "integrate.api.nvidia.com"
+      ],
+      "kind": "custom",
+      "modelMetadata": {
+        "openai/gpt-oss-120b": {
+          "output": [
+            "text"
+          ]
+        }
+      },
+      "models": [
+        "openai/gpt-oss-120b"
+      ],
+      "name": "NVIDIA NIM",
+      "presetID": "nvidia-nim",
+      "toolNameCompatibility": false,
+      "unsupportedReason": null,
+      "upstreamID": "nvidia-nim-official"
+    },
+    {
+      "aliases": [
+        "Deep Infra",
+        "DeepInfra API"
+      ],
+      "authStyle": "bearer",
+      "availability": "available",
+      "baseURL": "https://api.deepinfra.com/v1/openai",
+      "defaultProtocol": "openai-chat-completions",
+      "domains": [
+        "api.deepinfra.com"
+      ],
+      "kind": "custom",
+      "modelMetadata": {
+        "deepseek-ai/DeepSeek-V4-Flash-0731": {
+          "output": [
+            "text"
+          ]
+        }
+      },
+      "models": [
+        "deepseek-ai/DeepSeek-V4-Flash-0731"
+      ],
+      "name": "DeepInfra",
+      "presetID": "deepinfra",
+      "toolNameCompatibility": false,
+      "unsupportedReason": null,
+      "upstreamID": "deepinfra-official"
     }
   ],
   "schemaVersion": 1,

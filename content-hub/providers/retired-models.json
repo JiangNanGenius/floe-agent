@@ -63,7 +63,7 @@
         "openai/gpt-oss-120b": "2026-12-09",
         "thinkingmachines/Inkling": "2026-12-09"
       },
-      "baseURL": "https://api.together.xyz/v1"
+      "baseURL": "https://api.together.ai/v1"
     },
     "anthropic": {
       "reference": "https://platform.claude.com/docs/en/about-claude/model-deprecations",

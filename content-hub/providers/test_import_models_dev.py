@@ -177,7 +177,7 @@ REVIEWED_PROVIDER_DIGESTS = {
     'xai': '446c2d012b31704fd25980138c98a16ff3c23c3561a40cb5d41afa40b53e82a7',
     'groq': 'b9c4bdf7674f893cd7e37e6449cb96ae51045f12e61fbc653ec671130bd52ec2',
     'mistral': 'c71087f5ca621b660677ee511b028800c372cf0438e20ff59162e3e366b3b72c',
-    'together': '2fdaa6aa9ecb83766a9ff2fe719ba2ea396335f4284531b749e6987ab8fb795b',
+    'together': 'b05dc5c17250cd18d49c037d21f5921005cfa3db842659126589ce3ffd0ae52a',
     'openrouter': 'e1d61e4a41398c633842c6ebf5d265b4b468de4dc249fcc09344f0e427e0d593',
     'fireworks': '684f57abd19e1c2b1ad923ab597c2dcd33ad3fdaf2825c407da948681d931083',
     'siliconflow': 'e90065dab2f7ab6b5b34903d35e01558a7c08680342ef28b183ffcdc70a37db0',
@@ -329,9 +329,57 @@ class CommittedCatalogTests(unittest.TestCase):
             if provider["availability"] == "available":
                 offered += 1
                 self.assertIsNotNone(provider["baseURL"])
-        self.assertEqual(offered, 19)
-        self.assertEqual(model_count, 560)
-        self.assertEqual(metadata_count, 401)
+        self.assertEqual(offered, 28)
+        self.assertEqual(model_count, 572)
+        self.assertEqual(metadata_count, 413)
+
+    def test_regional_chat_entries_keep_distinct_endpoints_and_old_aliases(self):
+        providers = self.providers()
+        endpoints = {
+            "moonshot-cn": ("api.moonshot.cn/v1", "Kimi 中国", "moonshot"),
+            "minimax-cn": ("api.minimax.cn/v1", "MiniMax 中国", "minimax"),
+            "zai": ("api.z.ai/api/paas/v4", "智谱国际", "zhipu"),
+            "alibaba-sg": ("dashscope-intl.aliyuncs.com/compatible-mode/v1", "百炼国际", "alibaba"),
+            "siliconflow-intl": ("api.siliconflow.com/v1", "硅基流动国际", "siliconflow"),
+            "tencent-tokenhub": ("tokenhub.tencentmaas.com/v1", "腾讯混元", None),
+            "baidu-qianfan": ("qianfan.baidubce.com/v2", "百度千帆", None),
+            "nvidia-nim": ("integrate.api.nvidia.com/v1", "英伟达", None),
+            "deepinfra": ("api.deepinfra.com/v1/openai", "Deep Infra", None),
+        }
+        self.assertEqual(list(providers)[23:], list(endpoints))
+        for key, (endpoint, alias, original) in endpoints.items():
+            with self.subTest(key=key):
+                row = providers[key]
+                host = endpoint.split("/")[0]
+                self.assertEqual(row["baseURL"], "https://" + endpoint)
+                self.assertEqual(row["domains"], [host])
+                self.assertIn(alias, row["aliases"])
+                if original:
+                    self.assertIn(host, providers[original]["domains"])
+                    self.assertNotEqual(row["baseURL"], providers[original]["baseURL"])
+                    self.assertIn(host, row["aliases"])
+                self.assertEqual(row["defaultProtocol"], "openai-chat-completions")
+                self.assertEqual(row["authStyle"], "bearer")
+                self.assertEqual(row["kind"], "custom")
+                self.assertEqual(row["availability"], "available")
+                self.assertNotIn("serviceOffers", row)
+                self.assertTrue(row["models"])
+                for model in row["models"]:
+                    self.assertEqual(row["modelMetadata"][model]["output"], ["text"])
+        self.assertEqual(providers["tencent-tokenhub"]["models"], ["hy3"])
+
+    def test_together_endpoint_and_retirement_scope_stay_paired(self):
+        row = self.providers()["together"]
+        self.assertEqual(row["baseURL"], "https://api.together.ai/v1")
+        self.assertEqual(row["domains"], ["api.together.ai", "api.together.xyz"])
+        rules, _ = imp.retirement_policy()
+        self.assertEqual(rules["together"]["baseURL"], row["baseURL"])
+        model = next(iter(rules["together"]["dates"]))
+        official = dict(presetID="together", baseURL=row["baseURL"], models=[model, "manual"])
+        legacy = dict(official, baseURL="https://api.together.xyz/v1")
+        imp.apply_retirements([official, legacy], rules)
+        self.assertEqual(official["models"], ["manual"])
+        self.assertEqual(legacy["models"], [model, "manual"])
 
     def test_gemini_conversation_identity_and_legacy_image_offer_agree(self):
         providers = self.providers()
@@ -560,10 +608,10 @@ class CommittedCatalogTests(unittest.TestCase):
         self.assertEqual(source["documentSHA256"], PIN)
         self.assertEqual(source["fetchedAt"], "2026-10-15T12:36:41Z")
         self.assertEqual(source["providerCount"], len(document["providers"]))
-        self.assertEqual(source["availableCount"], 19)
+        self.assertEqual(source["availableCount"], 28)
         self.assertEqual(source["unsupportedCount"], 4)
-        self.assertEqual(source["modelEntryCount"], 560)
-        self.assertEqual(source["modelMetadataEntryCount"], 401)
+        self.assertEqual(source["modelEntryCount"], 572)
+        self.assertEqual(source["modelMetadataEntryCount"], 413)
         self.assertEqual(source["serviceOfferCount"], 7)
         self.assertEqual(source["serviceOfferModelEntryCount"], 27)
         self.assertEqual(source["generatedBy"], "content-hub/providers/import_models_dev.py")
@@ -580,13 +628,13 @@ class CommittedCatalogTests(unittest.TestCase):
         self.assertEqual(curated["sha256"], hashlib.sha256(overrides_raw).hexdigest())
         self.assertEqual(curated["revision"], overrides["revision"])
         self.assertEqual(curated["upstreamDocumentSHA256"], PIN)
-        self.assertEqual(curated["additionalProviderCount"], 3)
+        self.assertEqual(curated["additionalProviderCount"], 12)
         self.assertEqual(curated["patchedProviderCount"], 3)
         self.assertIn("not models.dev", curated["note"])
 
     def test_content_source_version_and_plan_mappings(self):
         content = json.loads(CONTENT.read_text(encoding="utf-8"))
-        self.assertEqual(content["version"], "1.1.7")
+        self.assertEqual(content["version"], "1.1.8")
         self.assertEqual(content["minimumAppVersion"], "1.7.69")
         self.assertEqual(content["id"], "floe.providers.compatibility")
         self.assertEqual(content["kind"], "providers")
@@ -610,7 +658,7 @@ class DeclarativeOverrideTests(unittest.TestCase):
     def test_config_is_versioned_pinned_and_provenanced(self):
         overrides, raw = self.load()
         self.assertEqual(overrides["schemaVersion"], 1)
-        self.assertEqual(overrides["revision"], "2026-12-24.1")
+        self.assertEqual(overrides["revision"], "2026-12-24.2")
         self.assertEqual(overrides["upstreamPin"]["documentSHA256"], PIN)
         self.assertEqual(overrides["upstreamPin"]["fetchedAt"], "2026-10-15T12:36:41Z")
         expected = set(overrides["providerPatches"]) | {
@@ -630,7 +678,7 @@ class DeclarativeOverrideTests(unittest.TestCase):
 
         built = json.loads(first)
         providers = {provider["presetID"]: provider for provider in built["providers"]}
-        self.assertEqual(list(providers)[-2:], ["volcengine-agent-plan", "alibaba-token-plan"])
+        self.assertEqual(list(providers)[21:23], ["volcengine-agent-plan", "alibaba-token-plan"])
         agent = providers["volcengine-agent-plan"]
         self.assertEqual(agent["models"], AGENT_PLAN_MODELS)
         self.assertEqual(agent["serviceOffers"], [

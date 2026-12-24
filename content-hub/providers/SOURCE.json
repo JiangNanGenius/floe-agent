@@ -4,18 +4,18 @@
     "Floe curates, filters and maps the data to its own provider kinds, protocols and auth styles.",
     "No upstream code, JS SDK content, API keys or user credentials are copied.",
     "Merged upstream ids are listed in each provider's upstreamIDs field.",
-    "Official Google Gemini conversation candidates, Volcengine Agent Plan / Alibaba Token Plan entries and patched PAYG media rows are first-party Floe review facts declared in curated-overrides.json; they are not models.dev content."
+    "Official conversation and regional templates, plan entries and patched PAYG media rows are first-party Floe review facts declared in curated-overrides.json; they are not models.dev content."
   ],
-  "availableCount": 19,
+  "availableCount": 28,
   "canonicalProject": "anomalyco/models.dev",
   "curatedOverrides": {
-    "additionalProviderCount": 3,
+    "additionalProviderCount": 12,
     "note": "Official conversation, plan and PAYG media entries come from first-party Floe review, not models.dev. The models.dev documentSHA256 pin covers the upstream baseline only.",
     "patchedProviderCount": 3,
     "path": "content-hub/providers/curated-overrides.json",
     "reviewedAt": "2026-12-24T00:00:00Z",
-    "revision": "2026-12-24.1",
-    "sha256": "ee73302ef1e1c5bf4e101f8f788187db925ebcf0eab546f5f26f10c2d4491c8c",
+    "revision": "2026-12-24.2",
+    "sha256": "b93bd4a406636b34539e29bcb188f1694c495183317e1d88151060d646aa5788",
     "upstreamDocumentSHA256": "4f5cb775b475a8f3dc0253c986223ca8dcd55a21f29ab3e036e397e560879eef"
   },
   "documentSHA256": "4f5cb775b475a8f3dc0253c986223ca8dcd55a21f29ab3e036e397e560879eef",
@@ -29,18 +29,18 @@
   ],
   "license": "MIT",
   "licenseURL": "https://github.com/sst/models.dev/blob/dev/LICENSE",
-  "modelEntryCount": 560,
-  "modelMetadataEntryCount": 401,
+  "modelEntryCount": 572,
+  "modelMetadataEntryCount": 413,
   "pinPolicy": "canonical pin is documentSHA256 of the served api.json; the recorded repository revision is informational and not assumed byte-identical to the served response",
   "project": "sst/models.dev",
-  "providerCount": 23,
+  "providerCount": 32,
   "repositoryRevisionAtFetchTime": "883c97dce87c7557c04afdbb5833c694560615f1",
   "repositoryRevisionDate": "2026-10-15T11:26:58Z",
   "retiredModels": {
     "count": 56,
     "path": "content-hub/providers/retired-models.json",
     "reviewedAt": "2026-12-24",
-    "sha256": "15c74fbbda568be74f9def4a789708325e6239f78c03d0108fdd90a48058f7a9"
+    "sha256": "971da2eeef4ac659fb9f08b9562b6ec6242a9b121f9fe27c8d40438b350cb36b"
   },
   "serviceOfferCount": 7,
   "serviceOfferModelEntryCount": 27,

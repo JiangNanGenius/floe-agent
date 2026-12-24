@@ -244,7 +244,9 @@ CURATED = [
         presetID="together", upstream=["togetherai"], name="Together AI",
         aliases=["Together", "Together AI"],
         kind="custom", defaultProtocol="openai-chat-completions",
-        baseURL="https://api.together.xyz/v1", domains=["api.together.xyz"],
+        # https://docs.together.ai/docs/openai-api-compatibility
+        # Only the global template changes. Keep the legacy host searchable.
+        baseURL="https://api.together.ai/v1", domains=["api.together.ai", "api.together.xyz"],
         authStyle="bearer", availability="available", unsupportedReason=None,
         toolNameCompatibility=False, modelFilter=None,
     ),
@@ -1355,7 +1357,7 @@ def make_source_record(raw, document, fetched_at, overrides=None,
             "Floe curates, filters and maps the data to its own provider kinds, protocols and auth styles.",
             "No upstream code, JS SDK content, API keys or user credentials are copied.",
             "Merged upstream ids are listed in each provider's upstreamIDs field.",
-            "Official Google Gemini conversation candidates, Volcengine Agent Plan / Alibaba Token Plan entries and patched PAYG media rows are first-party Floe review facts declared in curated-overrides.json; they are not models.dev content.",
+            "Official conversation and regional templates, plan entries and patched PAYG media rows are first-party Floe review facts declared in curated-overrides.json; they are not models.dev content.",
         ],
     }
     if revision is None:
