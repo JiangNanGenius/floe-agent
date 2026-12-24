@@ -27,7 +27,7 @@ public actor FloeMacOfficialCatalogs {
         // These are the built-in content versions used by the iPad app.
         var bundledVersion: String {
             switch self {
-            case .models: "1.1.7"
+            case .models: "1.1.8"
             case .webSearch: "1.5.0"
             }
         }
