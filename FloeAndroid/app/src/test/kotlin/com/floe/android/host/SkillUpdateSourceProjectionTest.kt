@@ -25,6 +25,34 @@ class SkillUpdateSourceProjectionTest {
     }
 
     @Test
+    fun onlyTheVerifiedGuideCanOfferAnUpdateToItsExactSeed() {
+        val page = checkNotNull(IntegrationsWire.decodeSkillsSnapshot(Json.parseToJsonElement("""
+            {"skills":[{"id":"floe-pdf","version":"1.0.0","bundled":true,"revision":{"version":"digest"}}],
+             "catalog":{"packages":[
+               {"id":"floe-pdf","version":"1.3.1","compatible":true,"bundledRevision":"digest"},
+               {"id":"floe-pdf","version":"1.3.1","compatible":false,"bundledRevision":"digest"},
+               {"id":"floe-pdf","version":"1.3.1","compatible":"true","bundledRevision":"digest"},
+               {"id":"floe-pdf","version":"1.3.1","compatible":true},
+               {"id":"floe-pdf","version":"1.3.1","bundledRevision":"digest"}]}}
+        """)))
+        val row = page.installed.single()
+        val guide = page.catalogEntries.first()
+        assertEquals("1.3.1", guide.updateVersion(row))
+        assertEquals(CatalogCardStateUi.UpdateTo("1.3.1"), guide.cardState(row, "source", "version"))
+        assertNull(guide.updateVersion(row.copy(revision = "edited")))
+        assertNull(guide.updateVersion(row.copy(sourceKind = SkillSourceKindUi.CREATOR)))
+        assertNull(guide.updateVersion(row.copy(skillId = "other")))
+        assertNull(guide.updateVersion(row.copy(version = "1.3.1")))
+        assertNull(guide.updateVersion(row.copy(isBundledReadOnlyGuide = true)))
+        for (entry in page.catalogEntries.drop(1)) {
+            assertNull(entry.updateVersion(row))
+            assertTrue(entry.cardState(row, "source", "version") is CatalogCardStateUi.Unavailable)
+        }
+        assertEquals(CatalogCardStateUi.Unavailable("version"),
+            page.catalogEntries[1].cardState(null, "source", "version"))
+    }
+
+    @Test
     fun restoringGuidesRequiresDefiniteOutcomesForEveryReportedGuide() {
         assertTrue(IntegrationsWire.bundledRestoreSucceeded(Json.parseToJsonElement("""
             {"outcomes":{"floe-pdf":"installed","floe-shell":"unchanged","local":"userManaged"}}

@@ -822,12 +822,15 @@ class IntegrationsHostController internal constructor(
     private fun withUpdateVersions(
         rows: List<SkillInstalledRowUi>,
     ): List<SkillInstalledRowUi> {
-        val catalogVersionById: Map<String, String> =
-            snapshotCatalogEntries.associate { it.id to it.version } +
-                curatedCardAccumulated.associate { it.id to it.version }
+        val guides = snapshotCatalogEntries.associateBy { it.id }
+        val curated = curatedCardAccumulated.associateBy { it.id }
         return rows.map { row ->
-            val entry = catalogVersionById[row.skillId]
-            row.copy(updateAvailableVersion = IntegrationsWire.catalogUpdateVersion(row, entry))
+            val guide = guides[row.skillId]
+            val version = if (guide != null) guide.updateVersion(row) else {
+                val card = curated[row.skillId]?.takeIf { it.offer == "installable" }
+                IntegrationsWire.catalogUpdateVersion(row, card?.version)
+            }
+            row.copy(updateAvailableVersion = version)
         }
     }
 
@@ -857,7 +860,10 @@ class IntegrationsHostController internal constructor(
         val sourceMismatch = actionString(com.floe.android.feature.integrations.R.string.skills_catalog_source_conflict)
         val legacyCards = snapshotCatalogEntries.map { entry ->
             val row = installedById[entry.id]
-            val state = IntegrationsWire.catalogCardState(row, entry.version, sourceMismatch)
+            val state = entry.cardState(
+                row, sourceMismatch,
+                actionString(com.floe.android.feature.integrations.R.string.plugins_requires_newer_app),
+            )
             SkillCatalogCardUi(
                 skillId = entry.id,
                 name = entry.id,
@@ -1819,12 +1825,16 @@ class IntegrationsHostController internal constructor(
         destinationState.value.skills.installed
             .firstOrNull { it.skillId == skillId }
             ?.let { row ->
+                // A bundled row receives an update hint only from the signed
+                // guide channel, bound to this exact installed revision.
+                val guideUpdate = row.sourceKind == SkillSourceKindUi.BUNDLED &&
+                    row.updateAvailableVersion != null
                 SkillUpgradeUi(
                     skillId = row.skillId,
                     skillName = row.name,
                     installedVersion = row.version,
-                    isOfficial = row.sourceKind == SkillSourceKindUi.OFFICIAL_HUB,
-                    isBundled = row.sourceKind == SkillSourceKindUi.BUNDLED,
+                    isOfficial = row.sourceKind == SkillSourceKindUi.OFFICIAL_HUB || guideUpdate,
+                    isBundled = row.sourceKind == SkillSourceKindUi.BUNDLED && !guideUpdate,
                     savedSource = row.savedSource,
                     // Catalog metadata is an update hint, not a staged
                     // review. Only a completed check can enable Apply.
@@ -3412,7 +3422,25 @@ internal object IntegrationsWire {
         val id: String,
         val version: String,
         val releaseNotes: Map<String, String>,
-    )
+        val compatible: Boolean,
+        private val bundledRevision: String?,
+    ) {
+        fun updateVersion(row: SkillInstalledRowUi): String? {
+            if (!compatible || row.skillId != id) return null
+            if (row.sourceKind != SkillSourceKindUi.BUNDLED) return catalogUpdateVersion(row, version)
+            return version.takeIf {
+                !row.isBundledReadOnlyGuide && row.revision.isNotEmpty() &&
+                    row.revision == bundledRevision && isNewerVersion(it, row.version)
+            }
+        }
+
+        fun cardState(row: SkillInstalledRowUi?, sourceMismatch: String, incompatible: String): CatalogCardStateUi =
+            when {
+                !compatible -> CatalogCardStateUi.Unavailable(incompatible)
+                row != null && updateVersion(row) != null -> CatalogCardStateUi.UpdateTo(version)
+                else -> catalogCardState(row, version, sourceMismatch)
+            }
+    }
 
     /** One verified schemaVersion-3 full-catalog card from `curated.cards`.
      *  Display text is the feed's bilingual name/description; offer state is
@@ -3561,6 +3589,8 @@ internal object IntegrationsWire {
             CatalogEntry(
                 id = id,
                 version = obj.string("version") ?: "",
+                compatible = obj["compatible"] == JsonPrimitive(true),
+                bundledRevision = obj.string("bundledRevision"),
                 releaseNotes = (obj["releaseNotes"] as? JsonObject)
                     ?.mapNotNull { (key, note) ->
                         val text = (note as? JsonPrimitive)?.contentOrNull

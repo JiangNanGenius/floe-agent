@@ -357,7 +357,8 @@ public enum SkillsRemoteTransportRouting {
     public static func isOfficialHubSource(_ source: GitHubSkillSource) -> Bool {
         if source.owner == OfficialSkillHub.owner,
            source.repository == OfficialSkillHub.repository {
-            return source.path == OfficialSkillHub.catalogPath
+            // An old official link must never start using connector credentials.
+            return source.path == OfficialSkillHub.catalogPath || source.path == "skill-hub/catalog.json"
         }
         if source.owner == CuratedSkillHub.owner,
            source.repository == CuratedSkillHub.repository {

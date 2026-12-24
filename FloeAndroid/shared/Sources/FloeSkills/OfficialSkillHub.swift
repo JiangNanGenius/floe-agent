@@ -7,7 +7,10 @@ import FloeCore
 public enum OfficialSkillHub {
     public static let owner = "JiangNanGenius"
     public static let repository = "floe-agent"
-    public static let catalogPath = "skill-hub/catalog.json"
+    // The four reserved Android guides have their own immutable publication.
+    // They never use the iOS archives or the separate curated skill channel.
+    public static let catalogPath = "skill-hub/android/catalog.json"
+    public static let signaturePath = "skill-hub/android/catalog.sig"
     public static let skillIDs: Set<String> = ["floe-pdf", "floe-office", "floe-network", "floe-video"]
     /// App-signed bundles may advance an unmodified official install offline.
     /// This does not authorize imports, downgrades, or same-version rewrites.
@@ -22,8 +25,8 @@ public enum OfficialSkillHub {
               url.host == "github.com", url.user == nil, url.password == nil,
               url.query == nil, url.fragment == nil, url.port == nil else { return false }
         let parts = url.path.split(separator: "/").map(String.init)
-        return parts.count == 6 && parts[0] == owner && parts[1] == repository
-            && parts[2] == "blob" && parts[4] == "skill-hub" && parts[5] == "catalog.json"
+        return parts.count == 7 && parts[0] == owner && parts[1] == repository
+            && parts[2] == "blob" && parts.dropFirst(4).joined(separator: "/") == catalogPath
     }
     public static func source() throws -> GitHubSkillSource {
         try GitHubSkillSource(owner: owner, repository: repository, ref: "main", path: catalogPath)
@@ -32,6 +35,7 @@ public enum OfficialSkillHub {
     public struct Catalog: Codable, Sendable {
         public let schemaVersion: Int
         public let publisher: String
+        public let platform: String
         public let packages: [Package]
     }
     public struct Package: Codable, Sendable {
@@ -43,6 +47,9 @@ public enum OfficialSkillHub {
         public let contentDigest: String
         public let minimumAppVersion: String
         public let releaseNotes: [String: String]
+        public let platforms: [String]
+        public let guideOnly: Bool
+        public let executionVerified: Bool
     }
     public struct Signature: Codable, Sendable {
         public let keyID: String
@@ -88,13 +95,14 @@ public enum OfficialSkillHub {
         } catch {
             throw Failure.catalog
         }
-        guard [1, 2].contains(catalog.schemaVersion), catalog.publisher == owner,
+        guard catalog.schemaVersion == 3, catalog.platform == "android", catalog.publisher == owner,
               catalog.packages.count == skillIDs.count,
               Set(catalog.packages.map(\.id)) == skillIDs else { throw Failure.catalog }
         for package in catalog.packages {
             guard (try? SignedContentVersion(package.version)) != nil,
                   (try? SignedContentVersion(package.minimumAppVersion)) != nil,
-                  package.path == "skill-hub/packages/\(package.id)/\(package.version)/\(package.id).zip",
+                  package.platforms == ["android"], package.guideOnly, !package.executionVerified,
+                  package.path == "skill-hub/android/packages/\(package.id)/\(package.version)/\(package.id).zip",
                   (1...8_388_608).contains(package.size),
                   [package.sha256, package.contentDigest].allSatisfy({ $0.count == 64 && $0.allSatisfy(\.isHexDigit) }),
                   package.releaseNotes["zh-Hans"]?.isEmpty == false,
@@ -125,13 +133,13 @@ public enum OfficialSkillHub {
         let commit = try await resolve(source)
         guard commit.count == 40, commit.allSatisfy(\.isHexDigit) else { throw SkillUpgradeError.invalidCommit }
         let catalog = try await fetch(source, commit, catalogPath)
-        let signature = try await fetch(source, commit, "skill-hub/catalog.sig")
+        let signature = try await fetch(source, commit, signaturePath)
         let package = try verifiedPackage(catalog: catalog, signature: signature, id: id,
                                           appVersion: appVersion, trustedKeys: trustedKeys)
         guard installed.package.manifest.id == id else { throw Failure.catalog }
         let zip = try await fetch(source, commit, package.path)
         guard zip.count == package.size, digest(zip) == package.sha256.lowercased() else { throw SkillUpgradeError.hashMismatch(package.path) }
-        let proposed = try unpack(zip, at: root)
+        let proposed = try unpackAndroidGuide(zip, at: root)
         do {
             guard proposed.package.manifest.id == id, proposed.package.manifest.version == package.version,
                   proposed.package.canonicalSHA256 == package.contentDigest.lowercased() else { throw Failure.catalog }
@@ -140,6 +148,21 @@ public enum OfficialSkillHub {
             try? FileManager.default.removeItem(at: root)
             throw error
         }
+    }
+
+    /// Only the reserved guide channel carries this policy. Curated packages
+    /// continue to use their reviewed resource and runtime profiles.
+    public static func unpackAndroidGuide(_ zip: Data, at root: URL) throws -> SkillContentSnapshot {
+        let snapshot = try unpack(zip, at: root)
+        let manifest = snapshot.package.manifest
+        guard skillIDs.contains(manifest.id), manifest.platforms == ["android", "linux"],
+              manifest.scriptRuntime == .none, manifest.pythonPackages.isEmpty,
+              manifest.capabilities.isEmpty,
+              !snapshot.files.keys.contains(where: { $0.lowercased().hasPrefix("scripts/") }) else {
+            try? FileManager.default.removeItem(at: root)
+            throw Failure.catalog
+        }
+        return snapshot
     }
 
     /// Bounded in-memory extraction validates every entry before creating files.

@@ -600,6 +600,7 @@ public actor SkillsDomain {
     private var verifiedCuratedAuthorities: [String: CuratedSkillHub.Receipt] = [:]
     private var stagingReceipts: [String: StagedFolder] = [:]
     private var catalogCache: SkillsCatalogCache?
+    private var guideMissingUntil: Date?
     private var curatedCatalogCache: SkillsCuratedCatalogCache?
     /// Diagnostic only. A failed capability projection never supplies
     /// entries or download budgets; the independently verified standard
@@ -803,9 +804,13 @@ public actor SkillsDomain {
         // (description parsed via the ORIGINAL parseSkillMarkdown, ≤1024 like
         // ManagedSkill.discoveryMetadata) and never carry the full markdown.
         var projections: [[String: Any]] = []
+        var guideRevisions: [String: String] = [:]
         projections.reserveCapacity(rows.count)
         for row in rows {
             let bundled = Self.bundledDefinition(for: row)
+            if bundled != nil, Self.allowsGuideUpdate(row) {
+                guideRevisions[row.id] = row.rewrittenDigest
+            }
             var descriptionText = ""
             if let metadata = try? validator.parseSkillMarkdown(Data(row.skillMarkdown.utf8)) {
                 descriptionText = String(metadata.description.prefix(1_024))
@@ -838,7 +843,7 @@ public actor SkillsDomain {
         // `curated.cards` page chain so a 48 KiB row page plus a second
         // 48 KiB card page can never compose an oversized event frame.
         let base: [String: Any] = [
-            "catalog": catalogProjection(),
+            "catalog": catalogProjection(guideRevisions: guideRevisions),
             "curated": curatedProjection(),
             "pendingReviews": reviews.values.map { review in
                 ["reviewToken": review.token,
@@ -895,7 +900,7 @@ public actor SkillsDomain {
 
     /// The ORIGINAL hub refresh (SkillsCenter.refreshOfficialCatalog:44-81):
     /// hourly gate unless forced; immutable-commit fetch of
-    /// skill-hub/catalog.json + catalog.sig; per-id verified signature with
+    /// skill-hub/android/catalog.json + catalog.sig; per-id verified signature with
     /// the COMPILED trust root (no Bundle.module on the overlay — the key is
     /// the generated Swift literal already inside FloeSkills). On ANY
     /// failure the PREVIOUS cache stays authoritative and the result carries
@@ -903,6 +908,10 @@ public actor SkillsDomain {
     /// "refreshed" claim).
     public func refreshCatalog(force: Bool, now: Date = Date()) async throws -> sending [String: Any] {
         _ = try requireBinding()
+        if !force, catalogCache == nil, let until = guideMissingUntil, now < until {
+            return ["state": "unavailable", "catalog": catalogProjection()]
+        }
+        guideMissingUntil = nil
         if !force, let cache = catalogCache {
             if now.timeIntervalSince(cache.checkedAt) < 3_600 {
                 return ["state": "upToDate", "catalog": catalogProjection()]
@@ -922,10 +931,17 @@ public actor SkillsDomain {
         let signature: Data
         do {
             commit = try await transport.resolveCommit(source)
-            catalogBytes = try await transport.fetch(source, commit: commit,
-                                                     path: OfficialSkillHub.catalogPath)
+            do {
+                catalogBytes = try await transport.fetch(source, commit: commit,
+                                                         path: OfficialSkillHub.catalogPath)
+            } catch AndroidHubMirrorTransport.Failure.httpStatus(404) where catalogCache == nil {
+                // The Android guide channel can ship after the client. Only
+                // absence of the catalog itself is optional, never its signature.
+                guideMissingUntil = now.addingTimeInterval(3_600)
+                return ["state": "unavailable", "catalog": catalogProjection()]
+            }
             signature = try await transport.fetch(source, commit: commit,
-                                                  path: "skill-hub/catalog.sig")
+                                                  path: OfficialSkillHub.signaturePath)
         } catch let refusal as SkillsDomainRefusal {
             recordCatalogFailure(reason: Self.safe(refusal), now: now)
             throw refusal
@@ -937,7 +953,7 @@ public actor SkillsDomain {
         var entries: [SkillsCatalogCache.Entry] = []
         do {
             for id in OfficialSkillHub.skillIDs.sorted() {
-                // The legacy decoder and signature stay the authority. A
+                // The reserved guide signature stays authoritative. A
                 // minimum-app-version miss is retained as an honest
                 // `compatible: false` entry instead of discarding the whole
                 // signed catalog; install/upgrade re-check the gate.
@@ -1684,6 +1700,7 @@ public actor SkillsDomain {
                                     reason: "appVersionBelowCatalogMinimum")
         }
         if let existing {
+            guard Self.allowsGuideUpdate(existing) else { throw OfficialSkillHub.Failure.source }
             try Self.rejectVersionRegression(oldVersion: existing.version,
                                              newVersion: entry.version)
         }
@@ -1705,6 +1722,7 @@ public actor SkillsDomain {
                     fetch: { [transport] source, commit, path in
                         try await transport.fetch(source, commit: commit, path: path)
                     })
+                try requireCompatibility(candidate.snapshot.package)
                 registerUpgradeReview(token: reviewToken, candidate: candidate,
                                       stagingRoot: stagingRoot, binding: binding)
                 // Auto-apply ONLY under the exact original rule: the flag on
@@ -1725,7 +1743,7 @@ public actor SkillsDomain {
             // New identity review: fetch + unpack + validate through the
             // ORIGINAL gates; commit happens only via reviewCommit.
             let zip = try await fetchHubZip(entry: entry, commit: cache.commit)
-            let proposed = try OfficialSkillHub.unpack(zip, at: packageRoot)
+            let proposed = try OfficialSkillHub.unpackAndroidGuide(zip, at: packageRoot)
             guard proposed.package.manifest.id == skillID,
                   proposed.package.manifest.version == entry.version,
                   proposed.package.canonicalSHA256 == entry.contentDigest else {
@@ -1735,8 +1753,7 @@ public actor SkillsDomain {
             registerInstallReview(token: reviewToken, packageDirectory: packageRoot,
                                   canonicalSHA256: proposed.package.canonicalSHA256,
                                   sourceURL: Self.hubSourceURL(source: try OfficialSkillHub.source(),
-                                                                commit: cache.commit,
-                                                                entry: entry),
+                                                                commit: cache.commit),
                                   sourceDigest: entry.sha256,
                                   rewriteModelID: "official-hub",
                                   manifestOverride: nil,
@@ -2364,6 +2381,7 @@ public actor SkillsDomain {
             var curatedEnvelope: C02CuratedReceiptEnvelope?
             var curatedReceipt: CuratedSkillHub.Receipt?
             if OfficialSkillHub.skillIDs.contains(skillID) {
+                guard Self.allowsGuideUpdate(row) else { throw OfficialSkillHub.Failure.source }
                 candidate = try await OfficialSkillHub.stage(
                     id: skillID, appVersion: appVersion, installed: installed,
                     at: packageRoot, trustedKeys: self.trustedKeys,
@@ -2371,6 +2389,7 @@ public actor SkillsDomain {
                     fetch: { [transport] source, commit, path in
                         try await transport.fetch(source, commit: commit, path: path)
                     })
+                try requireCompatibility(candidate.snapshot.package)
             } else if let receipt = verifiedCuratedReceipt(
                 for: row, snapshot: installed) {
                 guard receipt.channel == .android else {
@@ -3183,7 +3202,7 @@ public actor SkillsDomain {
         }
     }
 
-    private func catalogProjection() -> sending [String: Any] {
+    private func catalogProjection(guideRevisions: [String: String] = [:]) -> sending [String: Any] {
         guard let cache = catalogCache else {
             return ["state": "unavailable"]
         }
@@ -3194,6 +3213,7 @@ public actor SkillsDomain {
                 "contentDigest": entry.contentDigest,
                 "minimumAppVersion": entry.minimumAppVersion,
                 "compatible": entry.compatible,
+                "bundledRevision": guideRevisions[entry.id] ?? "",
                 "releaseNotes": entry.releaseNotes,
             ] as [String: Any]
         }
@@ -3256,11 +3276,9 @@ public actor SkillsDomain {
         installationRoot.appendingPathComponent(id)
     }
 
-    static func hubSourceURL(source: GitHubSkillSource, commit: String,
-                             entry: SkillsCatalogCache.Entry) -> String {
-        // The ORIGINAL immutable blob shape accepted by
-        // OfficialSkillHub.acceptsBundledUpgrade (OfficialSkillHub.swift:21-26).
-        "https://github.com/\(source.owner)/\(source.repository)/blob/\(commit)/\(entry.path)"
+    static func hubSourceURL(source: GitHubSkillSource, commit: String) -> String {
+        // Use the same signed catalog provenance for first installs and upgrades.
+        "https://github.com/\(source.owner)/\(source.repository)/blob/\(commit)/\(source.path)"
     }
 
     static func upgradeSourceURL(for candidate: SkillUpgradeCandidate) -> String {
@@ -3282,6 +3300,16 @@ public actor SkillsDomain {
     /// — their own declared `tools` are the contract. The runtime still
     /// intersects every surfaced name with the real registry before any
     /// activation (N07-platform-guides67).
+    // A matching id alone cannot transfer ownership of a local or edited copy.
+    static func allowsGuideUpdate(_ row: PersistedSkill) -> Bool {
+        guard OfficialSkillHub.skillIDs.contains(row.id) else { return false }
+        if AndroidBundledSkillGuides.isBundledSourceURL(row.sourceURL, id: row.id) {
+            return row.rewriteModelID == "bundled-seed" && !row.rewrittenDigest.isEmpty
+                && row.sourceDigest == row.rewrittenDigest
+        }
+        return row.rewriteModelID == "official-hub"
+    }
+
     static func bundledDefinition(for row: PersistedSkill) -> BundledDomainSkills.Definition? {
         guard AndroidBundledSkillGuides.isBundledSourceURL(row.sourceURL, id: row.id) else {
             return nil
