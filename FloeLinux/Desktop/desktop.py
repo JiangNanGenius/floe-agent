@@ -1933,15 +1933,20 @@ class Window:
         clear(self.upcoming)
         t = self.snapshot or {}
         queue = t.get("backlog", [])
+        generation = self.generation
         if queue:
             self.upcoming.append(label(tr("Queued", "待发送") if live else tr("Not sent", "未发送"), "section"))
         for i, item in enumerate(queue):
             row = box(spacing=3)
             row.append(label(" ".join(item["text"].split()), hexpand=True))
 
-            def add(name, mode, icon, entry=item):
+            def add(name, mode, icon, entry=item, owner=row):
                 def command():
-                    if self.busy or self.snapshot != t:
+                    if (
+                        self.busy or self.temp or self.page != "task" or self.generation != generation
+                        or owner.get_parent() != self.upcoming or self.snapshot != t
+                        or self.task != t["id"] or self.project != t["projectID"]
+                    ):
                         return
                     data = dict(
                         mode=mode,
@@ -1979,6 +1984,8 @@ class Window:
                     add(tr("Move up", "上移"), "up", "go-up")
                 if i + 1 < len(queue):
                     add(tr("Move down", "下移"), "down", "go-down")
+                if i > 0 and t.get("queueFront"):
+                    add(tr("Move to front", "移到队首"), "front", "go-top")
                 add(tr("Guide now", "转为当前运行指引"), "promote", "go-next")
             add(tr("Remove", "移除"), "remove", "window-close")
             self.upcoming.append(row)

@@ -219,6 +219,7 @@ def details(store, db, t):
         and not t.get("nextTask")
         and not t.get("backlog"),
         backlog=t.get("backlog", []),
+        queueFront="webOrigin" not in t and not t.get("goal"),
         nextTask=t.get("nextTask"),
         previousTask=t.get("previousTask"),
         attachments=t.get("attachments", []),
@@ -395,6 +396,10 @@ def follow(store, db, t, req):
 def manage(db, t, req):
     op = uid(req["operationID"])
     mode = req["mode"]
+    if mode in ("up", "down", "front"):
+        fields(req, "mode task run projectID item operationID revision", "action taskMode")
+        check(type(req["revision"]) is int and req["task"] == t["id"], "conflict")
+        check(mode != "front" or "webOrigin" not in t, "notShared")
     fingerprint = mutation_hash(t, req)
     tables(db)
     if replay(db, op, fingerprint):
@@ -419,10 +424,11 @@ def manage(db, t, req):
         check(req["revision"] == t.get("order", 0), "conflict")
         i = next((n for n, item in enumerate(items) if item["id"] == uid(req["item"])), None)
         check(i is not None, "conflict")
-        if mode in ("up", "down"):
-            j = i + (-1 if mode == "up" else 1)
-            check(0 <= j < len(items))
-            items[i], items[j] = items[j], items[i]
+        if mode in ("up", "down", "front"):
+            check(not t.get("nextTask") and not t.get("stop"), "conflict")
+            j = 0 if mode == "front" else i + (-1 if mode == "up" else 1)
+            check(0 <= j < len(items) and j != i, "conflict")
+            items.insert(j, items.pop(i))
         elif mode == "remove":
             items.pop(i)
         elif mode == "edit":
