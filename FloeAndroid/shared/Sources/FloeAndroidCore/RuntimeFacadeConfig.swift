@@ -1148,6 +1148,17 @@ public actor ModelConfigurationFacade {
             var entry = results[offset]
             if pickerProjection {
                 entry.modelMetadata = nil
+                // Gemini's top-level model keywords include non-image services.
+                // Use the native media manifest, never a substring of the ID.
+                if entry.availability == .available, entry.presetID == "google",
+                   entry.kind == .googleGemini, entry.authStyle == "apiKeyHeader",
+                   entry.baseURL?.absoluteString == "https://generativelanguage.googleapis.com/v1",
+                   entry.serviceOffers?.contains(where: { $0.role == .image }) != true {
+                    let ids = ProviderServiceOfferResolver.officialModelIDs(for: entry.kind, role: .image)
+                    if !ids.isEmpty {
+                        entry.serviceOffers = (entry.serviceOffers ?? []) + [.init(role: .image, models: ids)]
+                    }
+                }
                 // Only fill missing first-party video suggestions on the
                 // bundled native presets. Declared plan IDs stay verbatim.
                 if entry.availability == .available,

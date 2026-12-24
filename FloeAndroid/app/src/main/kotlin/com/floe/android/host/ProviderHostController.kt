@@ -605,8 +605,8 @@ class ProviderHostController internal constructor(
             )
             // A catalog page may arrive after the user opened this editor.
             val editor = state.editor
-            state.copy(catalog = catalog, editor = if (editor?.role == ProviderServiceRoleUi.VIDEO) {
-                editor.copy(officialMediaModels = videoOffers(editor.identity, catalog))
+            state.copy(catalog = catalog, editor = if (editor != null && editor.role != ProviderServiceRoleUi.CONVERSATION) {
+                editor.copy(officialMediaModels = mediaOffers(editor.identity, catalog))
             } else editor)
         }
     }
@@ -930,13 +930,13 @@ class ProviderHostController internal constructor(
         )
     }
 
-    private fun videoOffers(
+    private fun mediaOffers(
         identity: ProviderEditorIdentity,
         catalog: SupplierCatalogUiState,
     ): List<OfficialMediaModelUi> {
         val id = existingProviderID(identity)
         val kind = if (id == null) null else (ProviderWire.extrasFor(id)?.kind ?: return emptyList())
-        return ProviderWire.videoOffers(catalog, catalogKinds, kind)
+        return ProviderWire.mediaOffers(catalog, catalogKinds, kind, identity.role)
     }
 
     override fun editorOpened(identity: ProviderEditorIdentity) {
@@ -992,8 +992,8 @@ class ProviderHostController internal constructor(
                 availableProtocols = seed?.availableProtocols ?: seeded.availableProtocols,
                 discoverySupported = seed?.discoverySupported ?: seeded.discoverySupported,
                 offers = seed?.offers ?: seeded.offers,
-                officialMediaModels = if (identity.role == ProviderServiceRoleUi.VIDEO) {
-                    videoOffers(identity, destinationState.value.catalog)
+                officialMediaModels = if (identity.role != ProviderServiceRoleUi.CONVERSATION) {
+                    mediaOffers(identity, destinationState.value.catalog)
                 } else seeded.officialMediaModels,
                 networkActionsAvailable = networkAvailable(),
                 networkActionsUnavailableReason = if (networkAvailable()) null else "unavailable",
@@ -1482,7 +1482,7 @@ class ProviderHostController internal constructor(
             status == "cancelled" -> ConnectionTestUi.Idle
             payload != null && (status == "connected" || (discovery && status == "catalog")) -> {
                 if (discovery) {
-                    val models = ProviderWire.decodeDiscoveredModels(payload).distinctBy { it.remoteModelID }
+                    val models = ProviderWire.conversationSuggestions(payload)
                     flowHolder.mergeHostCandidateModels(identity, models)
                     ConnectionTestUi.Succeeded(models.size, fromCatalog = status == "catalog")
                 } else {
@@ -2337,9 +2337,8 @@ internal object ProviderWire {
                 ProviderServiceRoleUi.entries.firstOrNull { it.swiftRaw == raw }
             } ?: return@mapNotNull null
             // A distinct connection cannot reuse this editor's credentials.
-            if (role == ProviderServiceRoleUi.VIDEO &&
-                (offer.string("baseURL")?.let { it != baseURL } == true ||
-                    offer.string("authStyle")?.let { it != obj.string("authStyle") } == true)
+            if (offer.string("baseURL")?.let { it != baseURL } == true ||
+                offer.string("authStyle")?.let { it != obj.string("authStyle") } == true
             ) return@mapNotNull null
             val offerIDs = (offer["models"] as? JsonArray).orEmpty()
                 .mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
@@ -2348,8 +2347,15 @@ internal object ProviderWire {
             role
         }
         val roles = LinkedHashSet<ProviderServiceRoleUi>()
-        roles.add(ProviderServiceRoleUi.CONVERSATION)
-        roles.addAll(offered)
+        // Native Gemini uses x-goog-api-key. The bearer chat connection
+        // has its own catalog identity, endpoint and saved account.
+        if (kind == "googleGemini") {
+            roles.add(ProviderServiceRoleUi.IMAGE)
+            roles.addAll(offered.filterNot { it == ProviderServiceRoleUi.CONVERSATION })
+        } else {
+            roles.add(ProviderServiceRoleUi.CONVERSATION)
+            roles.addAll(offered)
+        }
         val models = (obj["models"] as? JsonArray).orEmpty()
             .mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
         return OfficialSupplierUi(
@@ -2365,6 +2371,8 @@ internal object ProviderWire {
             authStyle = obj.string("authStyle") ?: "",
             modelCount = models.size,
             modelKeywords = models,
+            searchDomains = (obj["domains"] as? JsonArray).orEmpty()
+                .mapNotNull { (it as? JsonPrimitive)?.contentOrNull },
             availability = if (obj.string("availability") == "unsupported") {
                 com.floe.android.feature.providers.SupplierAvailabilityUi.UNSUPPORTED
             } else {
@@ -2453,10 +2461,11 @@ internal object ProviderWire {
         // them (wire `serviceRoles`, decoded above).
         emptyList()
 
-    fun videoOffers(
+    fun mediaOffers(
         catalog: SupplierCatalogUiState,
         catalogKinds: Map<String, String>,
         kind: String?,
+        role: ProviderServiceRoleUi,
     ): List<OfficialMediaModelUi> {
         // Match the same persisted ProviderKind that saveProvider will keep.
         val compatible = catalog.officialProviders.filter { entry ->
@@ -2467,7 +2476,7 @@ internal object ProviderWire {
                 (kind == "custom" && entry.catalogEntryId == "alibaba")
         }
         return officialMediaModels(
-            catalog.copy(officialProviders = compatible), ProviderServiceRoleUi.VIDEO,
+            catalog.copy(officialProviders = compatible), role,
         )
     }
 
@@ -2477,8 +2486,7 @@ internal object ProviderWire {
     ): List<OfficialMediaModelUi> = if (role != ProviderServiceRoleUi.CONVERSATION) {
         catalog.officialProviders
             .filter { it.servedRoles.contains(role) &&
-                (role != ProviderServiceRoleUi.VIDEO ||
-                    it.availability == com.floe.android.feature.providers.SupplierAvailabilityUi.SUPPORTED)
+                it.availability == com.floe.android.feature.providers.SupplierAvailabilityUi.SUPPORTED
             }
             .flatMap { supplier ->
                 supplier.serviceOfferModels[role].orEmpty().map { keyword ->
@@ -2786,6 +2794,13 @@ internal object ProviderWire {
      * only: identifiers minted from closed enums, never secret material. */
     fun reasonOf(payload: JsonObject): String? =
         payload.string("reason") ?: payload.string("failureReason")?.substringAfter(':', "")
+
+    // Raw account rows remain available. Filter before de-duplication so
+    // a text-capable duplicate can still be staged.
+    fun conversationSuggestions(value: JsonElement): List<ModelDraftRowUi> =
+        decodeDiscoveredModels(value)
+            .filter { ModelCapabilityUi.TEXT in it.capabilities }
+            .distinctBy { it.remoteModelID }
 
     fun decodeDiscoveredModels(value: JsonElement): List<ModelDraftRowUi> {
         val array = (value as? JsonObject)?.get("discoveredModels") as? JsonArray

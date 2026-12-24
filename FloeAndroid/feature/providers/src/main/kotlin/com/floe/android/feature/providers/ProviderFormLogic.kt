@@ -15,19 +15,35 @@ import java.net.URI
 import java.util.Locale
 
 object ProviderFormLogic {
-    /** Recheck both when displaying and when accepting a video suggestion.
-     * A custom endpoint or another billing route still allows manual IDs. */
-    fun matchesVideoOffer(draft: ProviderDraftSnapshot, offer: OfficialMediaModelUi): Boolean {
-        val supplier = draft.supplier ?: return false
-        if (draft.role != ProviderServiceRoleUi.VIDEO || offer.presetId.isNullOrBlank() ||
-            supplier.presetId != offer.presetId || supplier.catalogEntryId != offer.presetId ||
-            ModelCapabilityUi.VIDEO_GENERATION !in offer.template.capabilities
-        ) return false
-        val expected = videoEndpoint(offer.endpoint) ?: return false
-        return videoEndpoint(draft.baseUrl.trim()) == expected
+    // Gemini native media and OpenAI-compatible chat are separate accounts.
+    // Leave other compatible endpoints available for manual configuration.
+    fun canPrefill(entry: OfficialSupplierUi, role: ProviderServiceRoleUi): Boolean = when {
+        role == ProviderServiceRoleUi.CONVERSATION -> role in entry.servedRoles
+        entry.catalogEntryId == "google" || entry.catalogEntryId == "google-gemini-chat" -> role in entry.servedRoles
+        else -> true
     }
 
-    private fun videoEndpoint(value: String?): Pair<String, String>? {
+    /** Recheck both when displaying and when accepting a media suggestion.
+     * A custom endpoint or another billing route still allows manual IDs. */
+    fun matchesVideoOffer(draft: ProviderDraftSnapshot, offer: OfficialMediaModelUi): Boolean =
+        draft.role == ProviderServiceRoleUi.VIDEO && matchesMediaOffer(draft, offer)
+
+    fun matchesMediaOffer(draft: ProviderDraftSnapshot, offer: OfficialMediaModelUi): Boolean {
+        val required = when (draft.role) {
+            ProviderServiceRoleUi.VIDEO -> ModelCapabilityUi.VIDEO_GENERATION
+            ProviderServiceRoleUi.IMAGE -> ModelCapabilityUi.IMAGE_GENERATION
+            ProviderServiceRoleUi.CONVERSATION -> return false
+        }
+        val supplier = draft.supplier ?: return false
+        if (offer.presetId.isNullOrBlank() ||
+            supplier.presetId != offer.presetId || supplier.catalogEntryId != offer.presetId ||
+            required !in offer.template.capabilities
+        ) return false
+        val expected = mediaEndpoint(offer.endpoint) ?: return false
+        return mediaEndpoint(draft.baseUrl.trim()) == expected
+    }
+
+    private fun mediaEndpoint(value: String?): Pair<String, String>? {
         if (value.isNullOrBlank() || '%' in value) return null
         val uri = try { URI(value) } catch (_: java.net.URISyntaxException) { return null }
         val host = uri.host?.lowercase(Locale.ROOT) ?: return null
@@ -167,12 +183,14 @@ object ProviderFormLogic {
         filter: CatalogFilterUi,
     ): List<OfficialSupplierUi> {
         val needle = normalizeQuery(query)
-        return entries.filter { entry ->
+        val matches = entries.filter { entry ->
             val matchesQuery = needle.isEmpty() ||
                 normalizeQuery(entry.name).contains(needle) ||
                 entry.aliases.any { normalizeQuery(it).contains(needle) } ||
                 (entry.endpointHost?.lowercase(Locale.ROOT)?.contains(needle) == true) ||
-                entry.modelKeywords.any { normalizeQuery(it).contains(needle) }
+                entry.searchDomains.any { it.contains(needle, ignoreCase = true) } ||
+                entry.modelKeywords.any { normalizeQuery(it).contains(needle) } ||
+                entry.serviceOfferModels.values.any { ids -> ids.any { it.contains(needle, ignoreCase = true) } }
             val matchesFilter = when (filter) {
                 CatalogFilterUi.ALL -> true
                 CatalogFilterUi.CONFIGURED -> entry.isConfigured
@@ -180,6 +198,19 @@ object ProviderFormLogic {
                 CatalogFilterUi.LOCAL -> entry.isLocalEndpoint
             }
             matchesQuery && matchesFilter
+        }
+        // Prefer the actual endpoint over a regional alias or a model keyword.
+        if (needle.isEmpty()) return matches
+        return matches.sortedBy { entry ->
+            when {
+                entry.endpointHost.equals(needle, ignoreCase = true) -> 0
+                normalizeQuery(entry.name) == needle -> 1
+                normalizeQuery(entry.name).startsWith(needle) -> 2
+                entry.aliases.any { normalizeQuery(it) == needle } -> 3
+                normalizeQuery(entry.name).contains(needle) ||
+                    entry.aliases.any { normalizeQuery(it).contains(needle) } -> 4
+                else -> 5
+            }
         }
     }
 

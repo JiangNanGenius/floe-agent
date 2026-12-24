@@ -66,8 +66,9 @@ fun SupplierChooserContent(
     val presets = remember(catalog.builtInPresets, query) {
         ProviderFormLogic.matchingPresets(catalog.builtInPresets, query)
     }
-    val official = remember(catalog.officialProviders, query, filter) {
+    val official = remember(catalog.officialProviders, query, filter, identity.role) {
         ProviderFormLogic.matchingOfficial(catalog.officialProviders, query, filter)
+            .filter { ProviderFormLogic.canPrefill(it, identity.role) }
     }
     val selectedPresetId = slot.snapshot.value.supplier?.presetId
     val selectedFromCatalog = slot.snapshot.value.supplier?.catalogEntryId != null
@@ -192,6 +193,7 @@ fun SupplierChooserContent(
                         official.forEach { entry ->
                             OfficialSupplierRow(
                                 entry = entry,
+                                role = identity.role,
                                 selected = selectedFromCatalog && selectedPresetId == entry.catalogEntryId,
                                 matchedAlias = matchedAlias(entry, query),
                                 onClick = { holder.chooseCatalogEntry(identity, entry) },
@@ -230,6 +232,7 @@ fun SupplierChooserContent(
 @Composable
 private fun SectionScope.OfficialSupplierRow(
     entry: OfficialSupplierUi,
+    role: ProviderServiceRoleUi,
     selected: Boolean,
     matchedAlias: String?,
     onClick: () -> Unit,
@@ -237,7 +240,7 @@ private fun SectionScope.OfficialSupplierRow(
     val unsupported = entry.availability == SupplierAvailabilityUi.UNSUPPORTED
     // Resolve localized role tokens outside the non-composable join lambda.
     val resources = LocalResources.current
-    val servedTokens = entry.servedRoles.joinToString(", ") {
+    val servedTokens = entry.servedRoles.filterNot { it == role }.joinToString(", ") {
         resources.getString(roleTokenRes(it))
     }
     FloeSectionRow(
@@ -277,15 +280,24 @@ private fun SectionScope.OfficialSupplierRow(
                         color = Floe.colors.accent,
                     )
                 }
+                // A media adapter does not use the chat protocol. Only count
+                // models suggested for this purpose, not chat/search keywords.
+                val detail = if (role == ProviderServiceRoleUi.CONVERSATION) {
+                    "${ProviderFormLogic.protocolLabel(entry.defaultProtocol)} · ${entry.endpointHost ?: "—"} · " +
+                        stringResource(R.string.row_models_count, entry.modelCount)
+                } else {
+                    val count = entry.serviceOfferModels[role].orEmpty().size
+                    val host = entry.endpointHost ?: "—"
+                    if (count == 0) host else host + " · " + stringResource(R.string.row_models_count, count)
+                }
                 FloeText(
-                    "${ProviderFormLogic.protocolLabel(entry.defaultProtocol)} · ${entry.kindPresetName} · ${entry.endpointHost ?: "—"} · " +
-                        stringResource(R.string.row_models_count, entry.modelCount),
+                    detail,
                     style = Floe.typography.evidence,
                     color = Floe.colors.secondaryLabel,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
-                if (entry.servedRoles.isNotEmpty()) {
+                if (servedTokens.isNotEmpty()) {
                     FloeText(
                         stringResource(R.string.catalog_also_serves, servedTokens),
                         style = Floe.typography.metadata,

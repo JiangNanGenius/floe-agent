@@ -286,9 +286,7 @@ class ProviderFlowHolder(
     fun stageOfficialModel(identity: ProviderEditorIdentity, official: OfficialMediaModelUi): ProviderFlowResult {
         val slot = drafts.slot(identity.editorId) ?: return rejected(RejectedReason.NO_SESSION)
         if (!drafts.accepts(identity)) return ProviderFlowResult.Stale
-        if (identity.role == ProviderServiceRoleUi.VIDEO &&
-            !ProviderFormLogic.matchesVideoOffer(slot.snapshot.value, official)
-        ) return ProviderFlowResult.Stale
+        if (!ProviderFormLogic.matchesMediaOffer(slot.snapshot.value, official)) return ProviderFlowResult.Stale
         val staged = ProviderFormLogic.stageOfficialMediaModel(
             existing = slot.snapshot.value.models,
             official = official,
@@ -361,6 +359,7 @@ class ProviderFlowHolder(
     fun chooseCatalogEntry(identity: ProviderEditorIdentity, entry: OfficialSupplierUi): ProviderFlowResult {
         val slot = drafts.slot(identity.editorId) ?: return rejected(RejectedReason.NO_SESSION)
         if (!drafts.accepts(identity)) return ProviderFlowResult.Stale
+        if (!ProviderFormLogic.canPrefill(entry, identity.role)) return ProviderFlowResult.Stale
         val choice = SupplierChoice(
             presetId = entry.catalogEntryId,
             displayName = entry.name,

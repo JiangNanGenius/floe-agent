@@ -63,9 +63,7 @@ fun ModelManagerContent(
     }
     val offers = projected?.officialMediaModels.orEmpty()
     val official = remember(offers, draft.role, draft.supplier, draft.baseUrl) {
-        if (draft.role == ProviderServiceRoleUi.VIDEO) {
-            offers.filter { ProviderFormLogic.matchesVideoOffer(draft, it) }
-        } else offers
+        offers.filter { ProviderFormLogic.matchesMediaOffer(draft, it) }
     }
     val manualRemote = holder.manualModelRemote.value
     val manualValid = ProviderFormLogic.isManualModelAddValid(manualRemote)

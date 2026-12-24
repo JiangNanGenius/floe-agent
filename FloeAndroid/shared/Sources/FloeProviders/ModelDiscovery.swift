@@ -23,7 +23,32 @@ struct OpenAIModelListResponse: Decodable {
         var maxOutputTokens: Int?
         var maxCompletionTokens: Int?
 
+        private var architecture: Architecture?
+
+        private struct Architecture: Decodable {
+            let outputModalities: [String]
+            enum CodingKeys: String, CodingKey {
+                case outputModalities = "output_modalities"
+            }
+        }
+
+        // OpenRouter /models reports outputs separately from inputs. Unknown
+        // or malformed metadata must not hide an otherwise usable chat model.
+        var declaresOnlyNonTextOutput: Bool {
+            guard let outputs = architecture?.outputModalities,
+                  !outputs.isEmpty, outputs.count <= 16 else { return false }
+            return outputs.allSatisfy { value in
+                guard value.utf8.count <= 32 else { return false }
+                switch value.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+                case "audio", "speech", "transcription", "image", "video",
+                     "embeddings", "rerank", "decisions": return true
+                default: return false
+                }
+            }
+        }
+
         enum CodingKeys: String, CodingKey {
+            case architecture
             case id
             case ownedBy = "owned_by"
             case contextLength = "context_length"
@@ -36,6 +61,7 @@ struct OpenAIModelListResponse: Decodable {
         init(from decoder: Decoder) throws {
             let values = try decoder.container(keyedBy: CodingKeys.self)
             id = try values.decode(String.self, forKey: .id)
+            architecture = try? values.decodeIfPresent(Architecture.self, forKey: .architecture)
             ownedBy = try? values.decode(String.self, forKey: .ownedBy)
             contextLength = try? values.decode(Int.self, forKey: .contextLength)
             maxContextLength = try? values.decode(Int.self, forKey: .maxContextLength)
@@ -135,15 +161,20 @@ enum ModelDiscovery {
         let (data, response) = try await BoundedHTTP.data(for: request, maxBytes: 4 * 1_024 * 1_024)
         try ensureSuccess(response, data: data, secret: credentials.apiKey)
         let decoded = try JSONDecoder().decode(OpenAIModelListResponse.self, from: data)
-        return decoded.data.prefix(500).compactMap { item in
-            mapOpenAIItem(
-                providerID: provider.id,
-                id: item.id,
-                displayName: item.id,
-                contextTokens: item.metadataContextTokens,
-                maxOutputTokens: item.metadataMaxOutputTokens
-            )
-        }
+        return decoded.data.prefix(500).compactMap { mapOpenAIItem(providerID: provider.id, item: $0) }
+    }
+
+    static func mapOpenAIItem(providerID: UUID, item: OpenAIModelListResponse.Item) -> ModelProfile? {
+        var model = mapOpenAIItem(
+            providerID: providerID,
+            id: item.id,
+            displayName: item.id,
+            contextTokens: item.metadataContextTokens,
+            maxOutputTokens: item.metadataMaxOutputTokens
+        )
+        // Keep the account row. Only chat suggestions depend on its text capability.
+        if item.declaresOnlyNonTextOutput { model?.capabilities.remove([.text, .tools]) }
+        return model
     }
 
     static func anthropicEndpoint(baseURL: URL, resource: String) -> URL {

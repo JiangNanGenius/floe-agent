@@ -259,6 +259,8 @@ data class OfficialSupplierUi(
      * (⇄ configuredPresetIDs.contains(entry.presetID)); host-projected. */
     val isConfigured: Boolean = false,
     val suggestsToolNameCompatibility: Boolean,
+    /** Legacy and regional hosts for lookup only. Never used to prefill an endpoint. */
+    val searchDomains: List<String> = emptyList(),
 )
 
 /** Footer metadata under the official section (⇄ catalog document source). */
