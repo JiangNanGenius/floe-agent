@@ -39,10 +39,16 @@ internal sealed partial class Workbench
             var w=OwnedWindows.Single();
             if (!prefs.Chinese) {w.Width=570; w.Height=430;}
             await Task.Delay(280);
+            if (w.ClientSize.Width<740)
+            {
+                await Tap(w,"settings.page.0");
+                await Wait("general mounted",()=>Find(w,"settings.dailyTheme") is { } entry &&
+                    TopLevel.GetTopLevel(entry)==w && entry.Bounds.Width>0);
+            }
             await Tap(w,"settings.dailyTheme");
-            await Wait("themes",()=>w.OwnedWindows.Count==1);
-            var d=w.OwnedWindows.Single();
-            if (!prefs.Chinese) {d.Width=404; d.Height=430;}
+            await Wait("themes",()=>Find(w,"theme.choose.floe")!=null);
+            check(w.OwnedWindows.Count==0,"theme in current settings pane");
+            var d=w;
             await Task.Delay(290);
             check(!d.ShowActivated && !w.ShowActivated && Find(d,"theme.choose.floe")!=null &&
                 Find(d,"theme.choose.christmas")==null && Find(d,"theme.remove.floe")==null,"no seasonal choices or built-in removal");
@@ -50,8 +56,12 @@ internal sealed partial class Workbench
         }
         async Task Save(Window w,bool cancel=false)
         {
-            await Wait("list closed",()=>!w.OwnedWindows.Any());
-            if (cancel) w.RaiseEvent(new KeyEventArgs { RoutedEvent=KeyDownEvent,Key=Key.Escape });
+            await Wait("list closed",()=>!w.OwnedWindows.Any() && Find(w,"settings.dailyTheme")!=null);
+            if (cancel)
+            {
+                w.RaiseEvent(new KeyEventArgs { RoutedEvent=KeyDownEvent,Key=Key.Escape });
+                if (Find(w,"settings.done")!=null) await Tap(w,"settings.done");
+            }
             else await PressDesktopButton(w.GetLogicalDescendants().OfType<Button>().Single(b=>b.IsEffectivelyVisible &&
                 b.Content as string==T("保存","Save")));
             await Wait("settings closed",()=>!OwnedWindows.Any());

@@ -15,6 +15,7 @@ internal sealed partial class Workbench
     {
         private readonly Workbench host;
         private readonly Window owner;
+        private readonly SettingsNavigation navigation;
         private readonly TextBox address = new() { Watermark = "https://…", IsUndoEnabled = false };
         private readonly TextBox raw = new() { AcceptsReturn = true, MinHeight = 85, MaxHeight = 165,
             TextWrapping = TextWrapping.Wrap, IsUndoEnabled = false };
@@ -37,10 +38,11 @@ internal sealed partial class Workbench
             return item;
         }
 
-        internal ExtensionEditor(Workbench host, Window owner)
+        internal ExtensionEditor(Workbench host, Window owner, SettingsNavigation navigation)
         {
             this.host = host;
             this.owner = owner;
+            this.navigation = navigation;
             original = host.prefs.Extensions;
             paused = originalPaused = host.prefs.PausedExtensions;
             Name.Watermark = T("服务器名称", "Server name");
@@ -59,6 +61,7 @@ internal sealed partial class Workbench
             }};
             Body = new StackPanel { Spacing = 10, Children = { rows, host.Group(actions), advanced, notice }};
             Body.DetachedFromVisualTree += (_, _) => mount++;
+            navigation.SectionHidden += () => mount++;
             try { draft = new(original, originalPaused); }
             catch { actions.IsEnabled = false; }
             Render();
@@ -174,6 +177,39 @@ internal sealed partial class Workbench
             Render();
         }
 
+        // Metadata only. No SKILL.md instructions, transport or tools are run here.
+        private void Details(Button source, string name, string summary, string origin, string state,
+            ExtensionDraft.Entry? local = null)
+        {
+            if (!source.IsEffectivelyVisible || navigation.InChild || !owner.IsVisible) return;
+            var page = new StackPanel { Margin=new(20), Spacing=12, Children={
+                Mark(host.Text(name,19,true),"skillName"), host.Text(origin,13),
+                host.Group(host.Text(summary,14)), Mark(host.Text(state,14),"skillState")
+            }};
+            void Back()
+            {
+                navigation.CloseChild();
+                if (source.IsEffectivelyVisible) source.Focus();
+            }
+            if (local is { } entry)
+            {
+                int revision=revisionNumber;
+                var remove = Mark(host.ButtonOf(T("移除技能","Remove skill"), async () =>
+                {
+                    if (!page.IsEffectivelyVisible || owner.OwnedWindows.Count!=0 || revision!=revisionNumber) return;
+                    if (!await host.ConfirmIn(owner,T($"从配置中移除“{name}”？原文件会保留。",
+                        $"Remove “{name}” from settings? The file will be kept."))) return;
+                    if (revision!=revisionNumber || !owner.IsVisible || !page.IsEffectivelyVisible || draft==null) return;
+                    draft.RemoveSkill(entry);
+                    navigation.CloseChild();
+                    Changed();
+                    Report(T("保存后移除，原文件会保留。","Save to remove the skill. The file will be kept."));
+                }),"removeSkill");
+                page.Children.Add(remove);
+            }
+            navigation.Push(new ScrollViewer { Content=page },Back,()=>{});
+        }
+
         private void Render(bool fromEditor = false)
         {
             rows.Children.Clear();
@@ -190,6 +226,17 @@ internal sealed partial class Workbench
                 if (!fromEditor) Report(T("无法读取配置，原设置已保留。", "Could not read configuration. Original settings retained."));
                 return;
             }
+#if DEBUG
+            if (Program.Smoke && host.skillExample is { } example)
+            {
+                Button read = null!;
+                read = Mark(host.Do(T("查看","View"),()=>Details(read,example.Name,example.Description,
+                    example.Source,T("此技能暂未提供桌面版。缺少 Windows 平台声明。",
+                        "This skill is not available on desktop yet. Windows is not listed in its manifest."))),"skillPreview");
+                rows.Children.Add(host.Group(host.Text(T("发现","Discover"),14,true),
+                    host.Text(example.Name+" · "+example.Version),host.Text(example.Description,13),read));
+            }
+#endif
             int revision = revisionNumber;
             foreach (var entry in draft.Entries())
             {
@@ -244,7 +291,30 @@ internal sealed partial class Workbench
                     catch { if (Current(revision, view)) result.Text = skill ? FileProblem : Problem; }
                 }), id + ".toggle");
                 var caption = host.Text(title, 14, true);
-                var row = new StackPanel { Spacing = 4, Children = { caption, result, Row(check, toggle) }};
+                var actions = Row(check,toggle);
+                if (skill && path is { } file)
+                {
+                    Button view = null!;
+                    view = Mark(host.ButtonOf(T("查看","View"), async () =>
+                    {
+                        int current=mount;
+                        if (!Current(revision,current) || !view.IsEffectivelyVisible) return;
+                        view.IsEnabled=false;
+                        try
+                        {
+                            var metadata=await Task.Run(()=>ExtensionDraft.ReadLocalSkill(file));
+                            if (!Current(revision,current) || !view.IsEffectivelyVisible) return;
+                            Details(view, SensitiveExtensionValue(metadata.Name) ? title : metadata.Name,
+                                SensitiveExtensionValue(metadata.Description) ? T("描述已隐藏","Description hidden") : metadata.Description,
+                                T("本地技能","Local skill")+" · SKILL.md",
+                                entry.Enabled ? T("已启用","Enabled") : T("已停用","Disabled"),entry);
+                        }
+                        catch { if (Current(revision,current)) result.Text=FileProblem; }
+                        finally { view.IsEnabled=true; }
+                    }),id+".view");
+                    actions.Children.Insert(0,view);
+                }
+                var row = new StackPanel { Spacing = 4, Children = { caption, result, actions }};
                 if (!entry.Enabled) caption.Text += T(" · 已停用", " · Disabled");
                 rows.Children.Add(host.Group(row));
             }

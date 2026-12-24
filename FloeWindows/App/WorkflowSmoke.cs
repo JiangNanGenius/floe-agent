@@ -369,6 +369,8 @@ internal sealed partial class Workbench
         await Pointer(Named(settingsWindow, "保存"));
         Require(settingsWindow.IsVisible && prefs.Models.Count == count + 1 && db.Load().Selected == model.Id, "save only new profile and preserve default");
         Esc();
+        if (settingsWindow.IsVisible && settingsWindow.ClientSize.Width<740)
+            await Pointer((Button)SettingsTarget(settingsWindow,"done")!);
         await Wait("return to task", () => OwnedWindows.Count == 0 && input.IsFocused);
         Require(input.Text == "Unsaved\n\nfirst" && selected?.Id == a.Id, "settings return to same conversation with draft and focus");
         async Task<Grid> ReadFixture()
@@ -463,6 +465,7 @@ internal sealed partial class Workbench
         await Pointer(this.GetLogicalDescendants().OfType<Button>().Single(b => AutomationProperties.GetAutomationId(b) == "sidebar.settings"));
         await Wait("general preferences", () => OwnedWindows.Count == 1);
         var preferences = OwnedWindows.Single();
+        if (preferences.ClientSize.Width<740) await Pointer((Button)SettingsTarget(preferences,"page.0")!);
         preferences.GetLogicalDescendants().OfType<ComboBox>().Single(b => AutomationProperties.GetName(b) == "运行中发送").SelectedIndex = 1;
         await Pointer(Named(preferences, "保存"));
         await Wait("saved preferences", () => OwnedWindows.Count == 0);

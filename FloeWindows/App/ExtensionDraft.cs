@@ -96,9 +96,21 @@ internal sealed class ExtensionDraft
         from.RemoveAt(entry.Index);
     }
 
+    internal void RemoveSkill(Entry entry)
+    {
+        if (entry.Kind != "skills") throw new InvalidOperationException();
+        Inspect(entry);
+        var rows = Rows(entry.Enabled,entry.Kind);
+        if (entry.Index < 0 || entry.Index >= rows.Count || !ReferenceEquals(rows[entry.Index],entry.Value))
+            throw new InvalidOperationException();
+        rows.RemoveAt(entry.Index);
+    }
+
     // Explicit local checks only. Never follow a UNC path, mapped share, cloud
     // placeholder, link or device while a user is inspecting a configuration.
-    internal static string CheckSkill(string path)
+    internal static string CheckSkill(string path) => ReadLocalSkill(path).Name;
+
+    internal static SkillDocument ReadLocalSkill(string path)
     {
         if (!Path.IsPathFullyQualified(path) || path.StartsWith(@"\\", StringComparison.Ordinal) ||
             path.StartsWith("//", StringComparison.Ordinal)) throw new InvalidDataException();
@@ -115,6 +127,6 @@ internal sealed class ExtensionDraft
                 FileAttributes.Device)) != 0) throw new InvalidDataException();
         }
         if (new FileInfo(full).Length is <= 0 or > ExtensionLimits.MaxSkillBytes) throw new InvalidDataException();
-        return SkillDiscovery.Load(full).Name;
+        return SkillDiscovery.Load(full);
     }
 }

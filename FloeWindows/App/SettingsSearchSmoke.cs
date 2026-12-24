@@ -75,11 +75,69 @@ internal sealed partial class Workbench
         }
         Check(Count()==6 && Title()==T("通用","General"),"fresh profile and six categories");
         capture(lang+"-wide",w);
+        await SettingsDialog();
+        Check(OwnedWindows.Count==1 && OwnedWindows.Single()==w,"second request reuses one owner");
+        await PressDesktopButton(Page(3));
+        var mcp=Id<TextBox>("extensions");
+        mcp.Text="UnsavedScope";
+        await PressDesktopButton(Page(3));
+        Check(mcp==SettingsTarget(w,"extensions") && mcp.Text=="UnsavedScope","same category retains live controls");
+        capture(lang+"-skills-wide",w);
+        await PressDesktopButton(Page(0));
+        await PressDesktopButton(Id<Button>("dailyTheme"));
+        Button? ThemeAction(string id)=>w.GetLogicalDescendants().OfType<Button>().FirstOrDefault(
+            b=>AutomationProperties.GetAutomationId(b)=="theme."+id && b.IsEffectivelyVisible);
+        await Wait("inline theme",()=>ThemeAction("github")!=null);
+        Check(!w.OwnedWindows.Any() && Page(0).IsEffectivelyVisible,"theme list shares settings and sidebar");
+        capture(lang+"-theme-wide",w);
+        await PressDesktopButton(ThemeAction("github")!);
+        await Wait("address entry",()=>ThemeAction("fetch")!=null);
+        Send(w,Key.Escape);
+        await Wait("address to list",()=>ThemeAction("github")!=null);
+        Check(w.IsVisible && !w.OwnedWindows.Any(),"one Escape closes only import");
+        Send(w,Key.Escape);
+        await Wait("back to theme entry",()=>Id<Button>("dailyTheme").IsFocused);
+        Check(ThemeAction("github")==null && w.IsVisible,"theme returns to general");
+        w.Close();
+        await Wait("close baseline",()=>OwnedWindows.Count==0);
+        Check(input.Text=="unsent task" && input.SelectedText=="unsent","settings cancel returns selection");
+        w=await Open();
         w.Width=570; w.Height=430;
         await Task.Delay(320);
         Check(w.Bounds.Width==570 && w.Bounds.Height==430 && Page(5).Bounds.Bottom<=w.Bounds.Height,
             "570x430 minimum window");
+        Check(Page(0).IsEffectivelyVisible && !Id<TextBlock>("title").IsEffectivelyVisible,"narrow categories first");
         capture(lang+"-compact",w);
+        await PressDesktopButton(Page(0));
+        await Wait("general detail",()=>!Page(0).IsEffectivelyVisible && Id<Button>("back").IsEffectivelyVisible);
+        capture(lang+"-compact-general",w);
+        var appearance=Id<ComboBox>("theme");
+        appearance.Focus();
+        appearance.IsDropDownOpen=true;
+        await Wait("appearance popup",()=>appearance.IsDropDownOpen);
+        Send(appearance,Key.Escape);
+        await Wait("close popup",()=>!appearance.IsDropDownOpen);
+        Check(Id<Button>("back").IsEffectivelyVisible && !Page(0).IsEffectivelyVisible,"dismiss only popup");
+        await PressDesktopButton(Id<Button>("dailyTheme"));
+        await Wait("theme compact",()=>ThemeAction("github")!=null);
+        Check(!w.OwnedWindows.Any(),"compact theme stays in current panel");
+        capture(lang+"-theme-compact",w);
+        await PressDesktopButton(Id<Button>("back"));
+        await Wait("general",()=>Id<Button>("dailyTheme").IsEffectivelyVisible);
+        await PressDesktopButton(Id<Button>("back"));
+        await Wait("categories",()=>Page(0).IsFocused);
+        await Choose("Skill Hub",3,"addSkill",true);
+        Check(Id<Button>("addSkill").IsFocused && !Id<TextBox>("extensions").IsFocused,"skill search points to local skill");
+        await PressDesktopButton(Id<Button>("addSkill"));
+        Check(!w.OwnedWindows.Any() && Id<TextBox>("extensions").IsEffectivelyVisible && prefs.Extensions==ExtensionDraft.Empty,
+            "cancelled skill picker stays in draft");
+        capture(lang+"-skills-compact",w);
+        Send(w,Key.Escape);
+        await Wait("skill back",()=>Page(3).IsFocused);
+        Check(Search().Text=="Skill Hub" && Count()==1,"back retains query and category focus");
+        Send(Page(3),Key.Escape);
+        await Wait("clear from category",()=>Search().IsFocused && Count()==6);
+        Check(w.IsVisible && !Id<TextBlock>("title").IsEffectivelyVisible,"Escape clears only category search");
         await Choose("web ui",0,"webui",true);
         Check(Id<ToggleSwitch>("webui").IsFocused && app.Web?.Enabled!=true,"WebUI focused without enabling");
         capture(lang+"-web",w);
@@ -91,6 +149,20 @@ internal sealed partial class Workbench
         var fields=ModelEditorFields(w);
         fields[0].Text="UnlistedFixture";
         fields[2].Text="DraftMarker";
+        await PressDesktopButton(Id<Button>("providerSearch"));
+        await Wait("provider results",()=>Id<TextBox>("providerQuery").IsEffectivelyVisible);
+        using (var pointer=new Pointer(Avalonia.Input.Pointer.GetNextFreeId(),PointerType.Mouse,true))
+        {
+            var area=Id<TextBlock>("title");
+            area.BringIntoView();
+            await Task.Delay(180);
+            var point=area.TranslatePoint(new Rect(area.Bounds.Size).Center,w)!.Value;
+            var press=new PointerPressedEventArgs(area,pointer,w,point,1,
+                new PointerPointProperties(RawInputModifiers.LeftMouseButton,PointerUpdateKind.LeftButtonPressed),KeyModifiers.None);
+            area.RaiseEvent(press);
+            Check(press.Handled && !Id<TextBox>("providerQuery").IsEffectivelyVisible && fields[2].Text=="DraftMarker",
+                "outside press only closes results without resetting editor");
+        }
         await Choose("搜索服务",2,"provider");
         var provider=Id<TextBox>("provider");
         provider.Text="invalid-fixture";
@@ -135,18 +207,27 @@ internal sealed partial class Workbench
         await Query("API key");
         await PressDesktopButton(Page(1));
         Check(fields[3].PasswordChar!='\0' && prefs.Models.Count==0,"no key disclosure or model save");
+        Send(w,Key.F,KeyModifiers.Control);
+        await Wait("return to category search",()=>Search().IsFocused);
         await PressDesktopButton((Button)Search().InnerRightContent!);
         await Wait("clear",()=>Count()==6 && string.IsNullOrEmpty(Search().Text));
         Check(fields[2].Text=="DraftMarker","clear does not discard editor");
+        await PressDesktopButton(Page(1));
+        await Wait("reopened editor",()=>fields[2].IsEffectivelyVisible);
+        Check(fields[2].Text=="DraftMarker","return to unsaved editor from categories");
         Send(w,Key.Escape);
-        await Wait("editor cancel",()=>SettingsTarget(w,"addModel")!=null);
+        await Wait("editor cancel",()=>Id<Button>("addModel").IsEffectivelyVisible);
         Check(w.IsVisible && prefs.Models.Count==0,"original model cancellation");
+        Send(w,Key.Escape);
+        await Wait("back from model list",()=>Page(1).IsFocused);
         await PressDesktopButton(Page(0));
         await PressDesktopButton(w.GetLogicalDescendants().OfType<Button>()
             .Single(b=>b.Content as string==T("保存","Save")));
         await Wait("original validation",()=>provider.IsFocused);
         Check(provider.Text=="invalid-fixture" && prefs.SearchEndpoint=="","original invalid-setting routing");
         Send(w,Key.Escape);
+        await Wait("return from validation",()=>Page(2).IsFocused);
+        await PressDesktopButton(Id<Button>("done"));
         await Wait("return to draft",()=>OwnedWindows.Count==0);
         Check(input.Text=="unsent task" && input.SelectedText=="unsent" && app.Active==null &&
             prefs.Models.Count==0 && prefs.SearchEndpoint=="","chat text and selection preserved");

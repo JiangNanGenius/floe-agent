@@ -643,9 +643,41 @@ internal sealed partial class Workbench
         entries=browser.GetLogicalDescendants().OfType<ListBox>().Single();
         await Wait("task files",()=>entries.ItemCount==1);
         entries.SelectedIndex=0;
+        await Wait("already attached file",()=>browser.GetLogicalDescendants().OfType<SelectableTextBlock>()
+            .Any(t=>t.Text=="Alpha only"));
+        Expect(Safe() && !browser.GetLogicalDescendants().OfType<Button>().Any(button =>
+            AutomationProperties.GetAutomationId(button) is "workspace.attach" or "workspace.attachment.remove"),
+            "picker attachment cannot be duplicated or removed by an unrelated project preview");
+        await Click(browser,"workspace.back");
+        if (workspaceBrowser!=null) await Click(browser,"workspace.back");
+        await Wait("close first inspector",()=>workspaceBrowser==null);
+        Expect(Safe() && input.SelectedText=="Draft","refusing duplicate keeps original draft and selection");
+        await Click(files,T("移除附件 ","Remove attachment ")+"brief.txt");
+        Expect(attachments.Count==0 && selected?.Id==a.Id && project==alpha && input.Text=="Draft A" &&
+            input.SelectedText=="Draft","composer explicitly removes only its attachment");
+        async Task OpenAlphaFile()
+        {
+            Keypress(this,Key.D0,KeyModifiers.Control | KeyModifiers.Alt);
+            await Wait("open original file",()=>workspaceBrowser?.IsVisible==true);
+            browser=workspaceBrowser!;
+            var rows=browser.GetLogicalDescendants().OfType<ListBox>().Single();
+            await Wait("original task files",()=>rows.ItemCount==1);
+            rows.SelectedIndex=0;
+            await Wait("original file selected",()=>browser.GetLogicalDescendants().OfType<SelectableTextBlock>()
+                .Any(t=>t.Text=="Alpha only"));
+        }
+        await OpenAlphaFile();
         await Wait("task attach available",()=>browser.GetLogicalDescendants().OfType<Button>().Any(b=>AutomationProperties.GetAutomationId(b)=="workspace.attach"));
         Expect(conversation.IsVisible==(this.stage.Bounds.Width>=760),"responsive inspector");
         capture(stage+"-inspector",this);
+        await Click(browser,"workspace.attach");
+        await Wait("attach once to original draft",()=>workspaceBrowser==null && Safe());
+        await OpenAlphaFile();
+        await Wait("project attachment verified",()=>browser.GetLogicalDescendants().OfType<Button>().Any(button =>
+            AutomationProperties.GetAutomationId(button)=="workspace.attachment.remove"));
+        Expect(Safe() && input.SelectedText=="Draft" && !browser.GetLogicalDescendants().OfType<Button>().Any(button =>
+                AutomationProperties.GetAutomationId(button)=="workspace.attach") &&
+            db.Grants(grant.Peer).SequenceEqual(new[]{grant}),"same task cannot add a duplicate or change grants");
         await Click(browser,"workspace.back");
         if (this.stage.Bounds.Width<760) Expect(workspaceBrowser==null,"one back returns to narrow task");
         if (workspaceBrowser!=null) await Click(browser,"workspace.back");
@@ -656,14 +688,15 @@ internal sealed partial class Workbench
             await Flyout(more,T("浏览网页","Browse web"));
             await Wait("browser replaces task",()=>taskBrowser!=null && !conversation.IsVisible && OwnedWindows.Count==0);
             var reader=taskBrowser!;
-            reader.GetLogicalDescendants().OfType<TextBox>().Single().Text="https://example.invalid/reference";
+            reader.GetLogicalDescendants().OfType<TextBox>().Single(t=>AutomationProperties.GetName(t)==
+                T("网址或搜索词","Address or search terms")).Text="https://example.invalid/reference";
             await Click(reader,T("前往","Go"));
             return reader;
         }
         var sheet=await OpenReader();
         await Wait("fixture page",()=>sheet.GetLogicalDescendants().OfType<TextBox>().Any(t=>t.IsReadOnly && t.Text?.Contains("Second")==true));
         capture(stage+"-reader",this);
-        await Click(sheet,T("返回","Back"));
+        await Click(sheet,"reader.return");
         Expect(taskBrowser==null && conversation.IsVisible && Safe(),"browser returns to task without affecting draft");
         browserBlocked=new(TaskCreationOptions.RunContinuationsAsynchronously);
         browserCancelled=new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -751,11 +784,17 @@ internal sealed partial class Workbench
         await Wait("settings",()=>OwnedWindows.Count==1);
         var settings=OwnedWindows.Single();
         capture(stage+"-settings",settings);
-        Expect(settings.GetVisualDescendants().OfType<TextBlock>().Any(t=>t.Text=="WebUI"),"gear opens general");
+        if (settings.ClientSize.Width<740)
+        {
+            await PressDesktopButton((Button)SettingsTarget(settings,"page.0")!);
+            await Wait("general detail",()=>SettingsTarget(settings,"webui")?.IsEffectivelyVisible==true);
+        }
+        Expect(settings.GetVisualDescendants().OfType<TextBlock>().Any(t=>t.Text=="WebUI" && t.IsEffectivelyVisible),"gear opens general");
+        if (settings.ClientSize.Width<740) await PressDesktopButton((Button)SettingsTarget(settings,"back")!);
         await Click(settings,T("模型供应商","Model providers"));
         await Task.Delay(180);
         await Click(settings,T("添加模型","Add model"));
-        var fields=settings.GetLogicalDescendants().OfType<TextBox>().ToArray();
+        var fields=ModelEditorFields(settings);
         fields[0].Text="Offline example";
         fields[1].Text="bad address";
         fields[2].Text="sample";
@@ -767,6 +806,8 @@ internal sealed partial class Workbench
         await Task.Delay(170);
         capture(stage+"-models",settings);
         Keypress(settings,Key.Escape);
+        if (settings.IsVisible && settings.ClientSize.Width<740)
+            await PressDesktopButton((Button)SettingsTarget(settings,"done")!);
         await Wait("settings closed",()=>OwnedWindows.Count==0);
         Expect(Safe() && FlushDraft(),"draft survives settings and saves");
         Expect(!temporaryEntry.IsEffectivelyVisible, "no duplicate temporary entry on saved task");
