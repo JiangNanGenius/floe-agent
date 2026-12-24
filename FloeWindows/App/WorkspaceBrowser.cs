@@ -200,7 +200,7 @@ internal sealed partial class Workbench
         FileReference? reviewing = null;
         WorkspaceFolder.Item? displayedItem = null;
         bool viewingCopy = false;
-        Func<Task>? duplicateFile = null;
+        Func<Task>? duplicateFile = null, renameFile = null;
         var info = Place(footer, Text("", 12));
         info.Foreground = Muted;
         var done = Place(footer, Do(T("关闭", "Close"), () =>
@@ -243,7 +243,7 @@ internal sealed partial class Workbench
         {
             displayedItem = null;
             viewingCopy = false;
-            duplicateFile = null;
+            duplicateFile = renameFile = null;
             view.IsEnabled = true;
             probeExternal=null;
             actions.IsEnabled = true;
@@ -530,7 +530,7 @@ internal sealed partial class Workbench
             transferringWorkspaceFile=true;
             try
             {
-                var result = await NewFolderDialog(current,parent,token,Active);
+                var result = await FileNameDialog(current,parent,token,Active);
                 if (!Active()) return;
                 if (result != null) await Load(result,false,keyboard:true);
                 else if (listing.IsVisible) list.Focus();
@@ -623,7 +623,7 @@ internal sealed partial class Workbench
         }
 
         async Task Load(string relative, bool journal, FileReference? review = null, bool keyboard = false,
-            WorkspaceTransfer.VerifiedCopy? saved = null)
+            WorkspaceTransfer.VerifiedFile? saved = null)
         {
             if (!Current() || journal && scope == null || blockDocumentExit?.Invoke() == true) return;
             var previousFocus = keyboard ? FocusManager?.GetFocusedElement() : null;
@@ -692,10 +692,12 @@ internal sealed partial class Workbench
             }
         }
 
-        string CopyUnavailable(WorkspaceTransfer.VerifiedCopy copy) =>
-            T("已另存，未能重新核对 · ", "Saved, but could not reopen and verify · ") + Path.GetFileName(copy.Relative);
+        string CopyUnavailable(WorkspaceTransfer.VerifiedFile copy) =>
+            (copy.Kind == WorkspaceTransfer.ChangeKind.Rename
+                ? T("已重命名，未能重新核对 · ","Renamed, but could not verify · ")
+                : T("已另存，未能重新核对 · ", "Saved, but could not reopen and verify · ")) + Path.GetFileName(copy.Relative);
 
-        async Task Preview(WorkspaceFolder.Item item, FileReference? review = null, WorkspaceTransfer.VerifiedCopy? saved = null)
+        async Task Preview(WorkspaceFolder.Item item, FileReference? review = null, WorkspaceTransfer.VerifiedFile? saved = null)
         {
             if (!Current() || source is not { } current || !rows.Contains(item) ||
                 changes != (item.RecordedHash != null)) return;
@@ -781,7 +783,9 @@ internal sealed partial class Workbench
                 if (saved != null)
                 {
                     viewingCopy = true;
-                    info.Text = T("已另存并核对 · ", "Saved and verified · ") + Path.GetFileName(saved.Relative);
+                    info.Text = (saved.Kind==WorkspaceTransfer.ChangeKind.Rename
+                        ? T("已重命名 · ","Renamed · ") : T("已另存并核对 · ", "Saved and verified · ")) +
+                        Path.GetFileName(saved.Relative);
                 }
                 if (review != null)
                 {
@@ -851,21 +855,66 @@ internal sealed partial class Workbench
                 }
                 bool MayDuplicate() => !TemporaryChatActive && (detached || owner == null || originalTask != null &&
                     db.MaySaveDraft(owner)) && (office != null || !DocumentFlow.Supports(item.Relative));
-                async Task Duplicate()
+                bool CurrentFile()
                 {
-                    bool Active()
+                    int index = list.SelectedIndex;
+                    try
                     {
-                        int index = list.SelectedIndex;
+                        return Fresh(token) && Editable() && MayDuplicate() && !changes && !choosing && reviewing == null &&
+                            displayedItem == item && list.Selection.Count == 1 && index >= 0 && index < rows.Count &&
+                            rows[index] == item && applied == (filter.Text ?? "");
+                    }
+                    catch (Microsoft.Data.Sqlite.SqliteException) { return false; }
+                }
+                async Task RenameFile()
+                {
+                    if (!CurrentFile() || !actions.IsEnabled || transferringWorkspaceFile ||
+                        listedFolder is not { } parent || blockDocumentExit?.Invoke()==true) return;
+                    bool UsedByDraft() => draftReadError || unavailableDrafts.Count!=0 ||
+                        attachments.Contains(doc.Path,WorkspaceFolder.Paths) ||
+                        homeFiles.Values.Any(files=>files.Contains(doc.Path,WorkspaceFolder.Paths)) ||
+                        drafts.Values.Any(d=>d.Files.Contains(doc.Path,WorkspaceFolder.Paths));
+                    if (UsedByDraft())
+                    {
+                        info.Text=T("请先检查草稿并移除此附件。","Check drafts and remove this attachment first.");
+                        return;
+                    }
+                    bool Live()
+                    {
                         try
                         {
-                            return Fresh(token) && Editable() && MayDuplicate() && !changes && !choosing && reviewing == null &&
-                                displayedItem == item && list.Selection.Count == 1 && index >= 0 && index < rows.Count &&
-                                rows[index] == item && applied == (filter.Text ?? "");
+                            return CurrentFile() && !HasEdits() && !UsedByDraft() && listedFolder==parent &&
+                                (!detached || WorkspaceFolder.Paths.Equals(normalized,spaceRoot) &&
+                                    WorkspaceRoots().Contains(normalized,WorkspaceFolder.Paths));
                         }
                         catch (Microsoft.Data.Sqlite.SqliteException) { return false; }
                     }
-                    if (!Active() || !actions.IsEnabled || transferringWorkspaceFile || blockDocumentExit?.Invoke() == true) return;
-                    bool Ready() => Active() && !HasEdits();
+                    transferringWorkspaceFile=true;
+                    try
+                    {
+                        var scope = new DraftScope(current.Root,current.Version);
+                        foreach (var pending in db.UnsentChoices(scope))
+                        {
+                            if (!db.ReadUnsent(scope,pending).Draft.Files.Any(f=>WorkspaceFolder.Paths.Equals(f.Path,doc.Path)))
+                                continue;
+                            info.Text=T("未发送的草稿仍在使用此附件。","An unsent draft still uses this attachment.");
+                            return;
+                        }
+                        if (!Live()) return;
+                        var result=await FileNameDialog(current,parent,token,Live,doc);
+                        if (!Live() || result==null) return;
+                        await Load(folder,false,saved:new(result,doc.Hash,WorkspaceTransfer.ChangeKind.Rename));
+                    }
+                    catch (Exception ex) when (ex is not OutOfMemoryException)
+                    {
+                        if (Fresh(token)) info.Text=T("无法核对草稿或文件，请刷新。","Cannot verify drafts or file. Reload and retry.");
+                    }
+                    finally { transferringWorkspaceFile=false; }
+                }
+                async Task Duplicate()
+                {
+                    if (!CurrentFile() || !actions.IsEnabled || transferringWorkspaceFile || blockDocumentExit?.Invoke() == true) return;
+                    bool Ready() => CurrentFile() && !HasEdits();
                     actions.IsEnabled = view.IsEnabled = false;
                     transferringWorkspaceFile = true;
                     info.Text = T("正在制作副本…","Duplicating…");
@@ -974,13 +1023,20 @@ internal sealed partial class Workbench
                 }
                 if (Editable() && !changes)
                 {
+                    Button? rename=null;
+                    if (listedFolder!=null && MayDuplicate())
+                    {
+                        renameFile=RenameFile;
+                        rename=ActionButton("rename",T("重命名","Rename"),RenameFile);
+                        ToolTip.SetTip(rename,T("重命名","Rename")+"  F2");
+                    }
                     ActionButton("move",T("移动文件","Move file"),()=>Transfer(false));
                     if (MayDuplicate())
                     {
                         duplicateFile = Duplicate;
                         var duplicate = ActionButton("duplicate",T("制作副本","Duplicate"),Duplicate);
                         ToolTip.SetTip(duplicate,T("制作副本","Duplicate") + "  Ctrl+D");
-                        if (saved?.Duplicate == true && FocusManager?.GetFocusedElement() is not TextBox)
+                        if (saved is {Kind: WorkspaceTransfer.ChangeKind.Duplicate or WorkspaceTransfer.ChangeKind.Rename} && FocusManager?.GetFocusedElement() is not TextBox)
                         {
                             // Wait for the newly selected row to be realized. The list itself
                             // need not be focusable, and another pane may already own focus.
@@ -991,7 +1047,7 @@ internal sealed partial class Workbench
                                     !duplicate.IsEffectivelyVisible || FocusManager?.GetFocusedElement() is { } now &&
                                     now != pendingFocus) return;
                                 if (!listing.IsVisible || list.ContainerFromIndex(list.SelectedIndex)?.Focus() != true)
-                                    duplicate.Focus();
+                                    (saved.Kind==WorkspaceTransfer.ChangeKind.Rename ? rename ?? duplicate : duplicate).Focus();
                             }, DispatcherPriority.Loaded);
                         }
                     }
@@ -1084,6 +1140,14 @@ internal sealed partial class Workbench
             {
                 e.Handled=true;
                 await CreateFolder();
+                return;
+            }
+            if (e.Key == Key.F2 && e.KeyModifiers == KeyModifiers.None &&
+                grid.IsKeyboardFocusWithin && FocusManager?.GetFocusedElement() is not TextBox &&
+                !choosing && renameFile is { } rename)
+            {
+                e.Handled=true;
+                await rename();
                 return;
             }
             if (e.Key == Key.D && e.KeyModifiers == KeyModifiers.Control &&

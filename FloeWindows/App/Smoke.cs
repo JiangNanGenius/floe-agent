@@ -34,6 +34,11 @@ internal sealed partial class Workbench
                 image.Render(window); image.Save(Path.Combine(folder, name + ".png"));
             }
 #if DEBUG
+            if (Environment.GetEnvironmentVariable("FLOE_TEST_RENAME") is "zh" or "en")
+            {
+                await CheckFileRename(Screenshot);
+                return;
+            }
             if (Environment.GetEnvironmentVariable("FLOE_TEST_NEW_FOLDER") is "zh" or "en")
             {
                 await CheckNewFolder(Screenshot);

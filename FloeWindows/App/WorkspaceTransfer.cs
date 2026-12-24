@@ -55,13 +55,25 @@ internal static partial class WorkspaceTransfer
         bool keepBoth, CancellationToken token, Func<bool> fresh) =>
         Execute(folder,source,target,expectedHash,keepBoth,token,fresh,null);
 
+    // Renames stay in the captured parent and use the same exclusive move
+    // as transfers. Do not turn an ordinary document into a launcher.
+    internal static bool ValidRename(string source, string name) =>
+        FolderName(name) && !WorkspaceFolder.Paths.Equals(name,Path.GetFileName(source)) &&
+        Path.GetExtension(name).Equals(Path.GetExtension(source),StringComparison.OrdinalIgnoreCase);
+
+    internal static Task<Result> RenameAsync(WorkspaceFolder folder,string source,Target parent,
+        string expectedHash,string name,CancellationToken token,Func<bool> fresh) =>
+        Execute(folder,source,parent,expectedHash,false,token,fresh,null,name);
+
     internal static Task<Result> RecycleAsync(WorkspaceFolder folder, string source, string expectedHash,
         CancellationToken token, Func<bool> fresh) =>
         Execute(folder,source,null,expectedHash,false,token,fresh,WorkspaceTransferShell.Recycle);
 
     internal static async Task<Result> Execute(WorkspaceFolder folder, string source, Target? target, string expectedHash,
-        bool keepBoth, CancellationToken token, Func<bool> fresh, Func<string,Func<bool>,Status>? recycle)
+        bool keepBoth, CancellationToken token, Func<bool> fresh, Func<string,Func<bool>,Status>? recycle, string? renameTo=null)
     {
+        if (renameTo != null && (target == null || keepBoth || !ValidRename(source,renameTo)))
+            return new(Status.Invalid);
         if (expectedHash is not {Length:64} || !expectedHash.All(char.IsAsciiHexDigit) || (target == null) != (recycle != null))
             return new(Status.Invalid);
         try
@@ -69,7 +81,7 @@ internal static partial class WorkspaceTransfer
             await Gate.WaitAsync(token).ConfigureAwait(false);
             try
             {
-                return await Task.Run(() => Commit(folder,source,target,expectedHash,keepBoth,token,fresh,recycle),token)
+                return await Task.Run(() => Commit(folder,source,target,expectedHash,keepBoth,token,fresh,recycle,renameTo),token)
                     .ConfigureAwait(false);
             }
             finally { Gate.Release(); }
@@ -79,7 +91,7 @@ internal static partial class WorkspaceTransfer
     }
 
     static Result Commit(WorkspaceFolder folder,string source,Target? target,string expectedHash,bool keepBoth,
-                         CancellationToken token,Func<bool> fresh,Func<string,Func<bool>,Status>? recycle)
+                         CancellationToken token,Func<bool> fresh,Func<string,Func<bool>,Status>? recycle, string? renameTo=null)
     {
         bool started = false;
         try
@@ -90,11 +102,12 @@ internal static partial class WorkspaceTransfer
                 return new(Status.Changed);
             var parent = Path.GetDirectoryName(full)!;
             string destination = target == null ? parent : target.Relative=="." ? folder.Root : Resolve(folder,target.Relative,true);
-            if (target != null && WorkspaceFolder.Paths.Equals(parent,destination)) return new(Status.Invalid);
+            if (target != null && WorkspaceFolder.Paths.Equals(parent,destination) != (renameTo!=null))
+                return new(Status.Invalid);
             using var pins = new DirectoryPins();
             pins.Hold(parent);
-            if (target!=null) pins.Hold(destination);
-            string file = Path.GetFileName(full);
+            if (target!=null && renameTo==null) pins.Hold(destination);
+            string file = renameTo ?? Path.GetFileName(full);
             string output = Path.Combine(destination,file);
             if (target != null && Occupied(output))
             {

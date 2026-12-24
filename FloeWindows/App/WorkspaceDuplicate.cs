@@ -6,11 +6,12 @@ namespace Floe.Windows;
 
 internal static partial class WorkspaceTransfer
 {
-    internal sealed record VerifiedCopy(string Relative, string Sha256, bool Duplicate = false);
+    internal enum ChangeKind { SaveCopy, Duplicate, Rename }
+    internal sealed record VerifiedFile(string Relative, string Sha256, ChangeKind Kind = ChangeKind.SaveCopy);
 
     // Duplicate the original, not the preview (which may be truncated) or unsaved edits.
     // Restrict the destination to a new sibling and share the move/recycle commit gate.
-    internal static async Task<VerifiedCopy> DuplicateAsync(WorkspaceFolder folder, string relative,
+    internal static async Task<VerifiedFile> DuplicateAsync(WorkspaceFolder folder, string relative,
         string digest, bool chinese, CancellationToken token, Func<bool> current)
     {
         await Gate.WaitAsync(token).ConfigureAwait(false);
@@ -22,7 +23,7 @@ internal static partial class WorkspaceTransfer
         finally { Gate.Release(); }
     }
 
-    private static VerifiedCopy Duplicate(WorkspaceFolder folder, string relative, string digest,
+    private static VerifiedFile Duplicate(WorkspaceFolder folder, string relative, string digest,
         bool chinese, CancellationToken token, Func<bool> current)
     {
         void Check()
@@ -97,7 +98,7 @@ internal static partial class WorkspaceTransfer
                 {
                     if (Utf8Text.Sha256Hex(folder.Read(result,WorkspaceFolder.MaxBytes,CancellationToken.None)) != digest)
                         throw new IOException();
-                    return new(result,digest,true);
+                    return new(result,digest,ChangeKind.Duplicate);
                 }
                 catch (Exception error) when (error is not OutOfMemoryException)
                 { throw new DocumentFlow.PublishedUnverified(result); }
