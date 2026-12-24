@@ -8,6 +8,10 @@ namespace Floe.Windows;
 
 internal sealed partial class Workbench
 {
+    private static TextBox[] ModelEditorFields(Window settings) =>
+        new[] {"modelName","endpoint","modelID","key"}.Select(id =>
+            SettingsTarget(settings,id) as TextBox ?? throw new InvalidDataException("Missing model editor field")).ToArray();
+
     private static void OpenSettingsCategory(Window window, string name)
     {
         var item = window.GetLogicalDescendants().OfType<Button>()
@@ -30,6 +34,11 @@ internal sealed partial class Workbench
                 image.Render(window); image.Save(Path.Combine(folder, name + ".png"));
             }
 #if DEBUG
+            if (Environment.GetEnvironmentVariable("FLOE_TEST_SETTINGS_SEARCH") is "zh" or "en")
+            {
+                await CheckSettingsSearch(Screenshot);
+                return;
+            }
             if (int.TryParse(Environment.GetEnvironmentVariable("FLOE_TEST_UPDATE_PORT"), out int updatePort)
                 && updatePort is > 1023 and <= 65535)
             {

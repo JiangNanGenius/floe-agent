@@ -96,12 +96,12 @@ internal sealed partial class Workbench
             await Dispatcher.UIThread.InvokeAsync(() => { }, DispatcherPriority.Background);
             Button NavItem(string name) => window.GetLogicalDescendants().OfType<Button>().Single(b => AutomationProperties.GetName(b) == name);
             Button SaveButton() => window.GetLogicalDescendants().OfType<Button>().Single(b => b.Content is "Save");
-            var fields = window.GetLogicalDescendants().OfType<TextBox>().ToArray();
+            var fields = ModelEditorFields(window);
             fields[0].Text = "Studio – test";
             fields[1].Text = "invalid";
             fields[2].Text = "local-preview";
             Click(NavItem("Web search"));
-            var searchUrl = window.GetLogicalDescendants().OfType<TextBox>().Single();
+            var searchUrl = (TextBox)SettingsTarget(window,"provider")!;
             searchUrl.Text = "invalid";
             Click(NavItem("General"));
             Click(SaveButton());

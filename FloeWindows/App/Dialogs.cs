@@ -61,6 +61,7 @@ internal sealed partial class Workbench
     {
         var form = new StackPanel { Spacing = 10 };
         var w = Dialog(T("Floe Agent 设置", "Floe Agent Settings"), new Border(), 850, 610);
+        if (Program.Smoke && !ShowActivated) w.ShowActivated=false;
         string draftKey = DraftKey;
         var draftText = input.Text;
         int start = input.SelectionStart, end = input.SelectionEnd, caret = input.CaretIndex;
@@ -200,6 +201,8 @@ internal sealed partial class Workbench
         var searchService = new TextBox { Text = prefs.SearchEndpoint,
             Watermark = T("可选，HTTPS 搜索接口，返回 JSON", "Optional HTTPS search URL returning JSON") };
         var extensions = new TextBox { Text = prefs.Extensions, AcceptsReturn = true, MinHeight = 85, MaxHeight = 165, TextWrapping = TextWrapping.Wrap };
+        var checkUpdate = ButtonOf(T("检查更新", "Check for updates"),
+            async () => { w.Close(); await CheckUpdates(true); });
         var general = new StackPanel { Spacing = 13, Children = {
             Group(Field(T("外观", "Appearance"), theme), Field(T("语言", "Language"), language),
                 Field(T("新会话默认模式", "New chat mode"), defaultMode),
@@ -210,8 +213,7 @@ internal sealed partial class Workbench
             loginWarning, WebSettings(),
             Caption(T("更新", "Updates")),
             Group(Field(T("自动检查更新", "Automatically check for updates"), automatic),
-                Field("Floe Agent   1.0.0 Preview 1", ButtonOf(T("检查更新", "Check for updates"),
-                async () => { w.Close(); await CheckUpdates(true); })))
+                Field("Floe Agent   1.0.0 Preview 1", checkUpdate))
         }};
         var web = Group(new StackPanel { Spacing = 10, Children = {
             Text(T("搜索服务", "Search provider"), 15, true), searchService } });
@@ -261,6 +263,7 @@ internal sealed partial class Workbench
             ShowPage(1);
             Dispatcher.UIThread.Post(() => { if (editor.IsVisible && currentPage == 1) name.Focus(); }, DispatcherPriority.Loaded);
         }
+        Button? addModel = null;
         void ShowModels(string message = "")
         {
             ResetCheck();
@@ -286,7 +289,9 @@ internal sealed partial class Workbench
                 }
                 list.Children.Add(row);
             }
-            list.Children.Add(Nav("plus", T("添加模型", "Add model"), () => { Edit(null); return Task.CompletedTask; }));
+            addModel = Nav("plus", T("添加模型", "Add model"), () => { Edit(null); return Task.CompletedTask; });
+            AutomationProperties.SetAutomationId(addModel,"settings.addModel");
+            list.Children.Add(addModel);
             ShowPage(1);
             info.Text = message;
         }
@@ -299,12 +304,17 @@ internal sealed partial class Workbench
             ("devices", T("设备", "Devices"), devices),
             ("folder", T("数据与存储", "Data and storage"), storage)
         };
-        var nav = new StackPanel { Spacing = 4, Margin = new(10, 19) };
         var layout = GridOf("184,*", "*,Auto");
         var buttons = new List<Button>();
         var heading = Text("", 19, true);
         var content = new StackPanel { Margin = new(22, 20), Spacing = 17, Children = { heading, form } };
-        var pageScroll = new ScrollViewer { Content = content };
+        var detail = GridOf("*");
+        Place(detail,content);
+        var marker = Place(detail,new Border {
+            IsVisible=false, IsHitTestVisible=false, Width=3, Height=22, Background=Accent, CornerRadius=new(2),
+            HorizontalAlignment=HorizontalAlignment.Left, VerticalAlignment=VerticalAlignment.Top
+        });
+        var pageScroll = new ScrollViewer { Content = detail };
         var footer = Place(layout, GridOf("*,Auto"), 1, 1);
         footer.Margin = new(22, 10, 22, 18);
         Place(footer, info);
@@ -341,16 +351,61 @@ internal sealed partial class Workbench
                 buttons[i].Background = i == index ? Tint : Brushes.Transparent;
             pageScroll.ScrollToHome();
         }
+        Action<int> navigate = ShowPage;
         for (int i = 0; i < pages.Length; i++)
         {
             int index = i;
             var title = pages[i].Body == devices ? pages[i].Name + " Beta" : pages[i].Name;
-            var b = Nav(pages[i].Icon, title, () => { ShowPage(index); return Task.CompletedTask; });
+            var b = Nav(pages[i].Icon, title, () => { navigate(index); return Task.CompletedTask; });
             b.CornerRadius = new(9);
             buttons.Add(b);
-            nav.Children.Add(b);
         }
-        var side = Place(layout, Box(nav, Dark ? GroupColor : Brush.Parse("#E7EAF0"), 0, 0));
+        AutomationProperties.SetAutomationId(heading,"settings.title");
+        AutomationProperties.SetAutomationId(model,"settings.modelID");
+        AutomationProperties.SetAutomationId(url,"settings.endpoint");
+        AutomationProperties.SetAutomationId(key,"settings.key");
+        AutomationProperties.SetAutomationId(searchService,"settings.provider");
+        AutomationProperties.SetAutomationId(extensions,"settings.extensions");
+        AutomationProperties.SetAutomationId(automatic,"settings.auto");
+        AutomationProperties.SetAutomationId(theme,"settings.theme");
+        AutomationProperties.SetAutomationId(name,"settings.modelName");
+        heading.Focusable = true;
+        bool Dropdown() => protocol.IsDropDownOpen || theme.IsDropDownOpen || language.IsDropDownOpen ||
+            duringRun.IsDropDownOpen || defaultMode.IsDropDownOpen;
+        Control? ModelTarget(Control field) => editor.IsVisible ? field :
+            prefs.Models.Count==0 ? addModel : heading;
+        var side = Place(layout, SettingsSidebar(w, buttons, [
+            new(0,"通用 外观 主题 颜色 浅色 深色 跟随系统 General Appearance Theme Light Dark System",()=>theme),
+            new(0,"语言 中文 英文 简体中文 Language English Chinese",()=>language),
+            new(0,"新会话默认模式 默认模式 智能体 聊天 计划 New chat mode Default mode Agent Plan",()=>defaultMode),
+            new(0,"运行中发送 排队 立即追加 引导 During a task Queue Steer now",()=>duringRun),
+            new(0,"关闭窗口时保留托盘 后台 Close to tray Background",()=>tray),
+            new(0,"任务通知 提醒 Task notifications Alerts",()=>notify),
+            new(0,"登录时启动 开机启动 自启 Start at sign-in Startup Login",()=>startup,()=>startup.IsEnabled),
+            new(0,"WebUI Web UI 本机浏览器 网页界面 打开网页 Local browser Open in browser",()=>SettingsTarget(general,"webui")),
+            new(0,"检查更新 手动更新 Check for updates Manual update",()=>checkUpdate,OperatingSystem.IsWindows),
+            new(0,"自动检查更新 版本 升级 OTA Automatically check for updates Auto update Version",()=>automatic),
+            new(1,"模型供应商 模型配置 服务商 名称 Model providers Provider Name",()=>ModelTarget(name)),
+            new(1,"添加模型 Add model",()=>addModel,()=>list.IsVisible),
+            new(1,"模型 ID Model ID",()=>ModelTarget(model)),
+            new(1,"API 密钥 Key Credentials",()=>ModelTarget(key.IsEnabled ? key : name)),
+            new(1,"接口类型 协议 API type Protocol",()=>ModelTarget(protocol)),
+            new(1,"服务地址 模型地址 Endpoint URL",()=>ModelTarget(url)),
+            new(1,"设为默认模型 Set as default model",()=>ModelTarget(useDefault.IsEnabled ? useDefault : name)),
+            new(1,"工具调用 Tools",()=>ModelTarget(tools)),
+            new(1,"图片输入 视觉 Images Vision",()=>ModelTarget(vision)),
+            new(1,"测试连接 Test connection",()=>ModelTarget(test)),
+            new(2,"网页搜索 搜索服务 联网搜索 Web search Search provider",()=>searchService),
+            new(3,"技能与 MCP 扩展 连接器 SKILL.md Skills and MCP Extensions Connectors",()=>extensions),
+            new(4,"设备互联 Beta 启用设备连接 设备同步 多机 远控 Devices Device Link Sync Remote",()=>SettingsTarget(devices,"device")),
+            new(4,"本机角色 跨网 中继 主备中心 中心 执行任务 转发密文 Roles Relay Directories Primary Backup Network",()=>SettingsTarget(devices,"roles")),
+            new(4,"配对新设备 已配对设备 Pair new device Pairing",()=>SettingsTarget(devices,"pair")),
+            new(5,"数据与存储 应用数据 会话与设置 任务与撤销记录 创意 设备与扩展 空间 Data and storage App data Chats and settings Tasks Undo history Creative Devices and extensions Disk",()=>heading),
+            new(5,"查看已归档 归档 View archive Archived",()=>SettingsTarget(storage,"archive"),()=>!TemporaryChatActive),
+            new(5,"显示位置 Show folder",()=>SettingsTarget(storage,"reveal"),OperatingSystem.IsWindows)
+        ], ShowPage, Dropdown, marker, out navigate, out var refreshSearch));
+        list.PropertyChanged += (_,e) => { if (e.Property == IsVisibleProperty) refreshSearch(); };
+        startup.PropertyChanged += (_,e) => { if (e.Property == IsEnabledProperty) refreshSearch(); };
         Grid.SetRowSpan(side, 2);
         Place(layout, pageScroll, 1);
         void Invalid(int page, TextBox field, string message)
@@ -450,8 +505,8 @@ internal sealed partial class Workbench
         Place(footer, Row(cancel, save), 1);
         w.KeyDown += (_, args) =>
         {
-            if (args.Key != Key.Escape || args.Handled || protocol.IsDropDownOpen ||
-                theme.IsDropDownOpen || language.IsDropDownOpen || duringRun.IsDropDownOpen || defaultMode.IsDropDownOpen) return;
+            if (args.Key != Key.Escape || args.Handled || Dropdown() ||
+                args.Source is TextBox field && TextFlowView.Composing(field)) return;
             args.Handled = true;
             if (editor.IsVisible && currentPage == 1) ShowModels();
             else w.Close();

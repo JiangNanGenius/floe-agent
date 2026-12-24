@@ -354,7 +354,7 @@ internal sealed partial class Workbench
         void Esc() => settingsWindow.RaiseEvent(new KeyEventArgs { RoutedEvent = KeyDownEvent, Key = Key.Escape });
         OpenSettingsCategory(settingsWindow, "模型供应商");
         await Pointer(Named(settingsWindow, "添加模型"));
-        TextBox[] Fields() => settingsWindow.GetLogicalDescendants().OfType<TextBox>().ToArray();
+        TextBox[] Fields() => ModelEditorFields(settingsWindow);
         var count = prefs.Models.Count;
         Fields()[0].Text = "cancelled";
         Esc();

@@ -137,6 +137,8 @@ internal sealed partial class Workbench
         });
         var open = Do(T("查看已归档", "View archive"), archived);
         open.IsEnabled = !TemporaryChatActive;
+        Avalonia.Automation.AutomationProperties.SetAutomationId(open,"settings.archive");
+        Avalonia.Automation.AutomationProperties.SetAutomationId(reveal,"settings.reveal");
         var panel = new StackPanel { Spacing = 12, Children = {
             Group(Field(T("应用数据", "App data"), sizes[0]),
                 Field(T("会话与设置", "Chats and settings"), sizes[1]),

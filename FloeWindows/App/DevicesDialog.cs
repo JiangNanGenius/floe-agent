@@ -22,6 +22,7 @@ internal sealed partial class Workbench
         var empty = Text("", 13);
         empty.Foreground = Muted;
         var master = Switch(app.Link != null);
+        Avalonia.Automation.AutomationProperties.SetAutomationId(master,"settings.device");
         var center = Switch(prefs.Center);
         var execute = Switch(prefs.Executor);
         var forward = Switch(prefs.Forwarder);
@@ -144,8 +145,10 @@ internal sealed partial class Workbench
         }};
         Expander Details(string label, Control child) => new() { Header = label, Content = child,
             HorizontalAlignment = HorizontalAlignment.Stretch, Background = Brushes.Transparent };
+        var network = Details(T("本机角色、跨网与主备中心", "Roles, relays and directories"), roles);
+        Avalonia.Automation.AutomationProperties.SetAutomationId(network,"settings.roles");
         form.Children.Add(Group(Field(T("启用设备连接", "Enable Device Link"), master),
-            Details(T("本机角色、跨网与主备中心", "Roles, relays and directories"), roles),
+            network,
             Row(ButtonOf(T("刷新成员", "Refresh members"), RefreshDevices),
                 ButtonOf(T("保存连接设置", "Save network settings"), Save, true))));
         form.Children.Add(info);
@@ -160,6 +163,7 @@ internal sealed partial class Workbench
                 app.ForgetPermissions(id); await app.ApplyNetwork(); other.Text = ""; List();
             })));
         var pairing = Details(T("配对新设备", "Pair new device"), pair);
+        Avalonia.Automation.AutomationProperties.SetAutomationId(pairing,"settings.pair");
         pairing.Expanded += async (_, _) =>
         {
             try { own.Text = app.Link is { } service ? await service.PairingTextAsync() : ""; }

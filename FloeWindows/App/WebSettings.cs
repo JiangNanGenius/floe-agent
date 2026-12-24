@@ -10,6 +10,7 @@ internal sealed partial class Workbench
     {
         var toggle = Switch(app.Web?.Enabled == true);
         Avalonia.Automation.AutomationProperties.SetName(toggle, "WebUI");
+        Avalonia.Automation.AutomationProperties.SetAutomationId(toggle,"settings.webui");
         ToolTip.SetTip(toggle, T("仅限本机浏览器。关闭后任务继续。", "Local browser only. Turning this off keeps tasks running."));
         var info = Text("", 12);
         info.IsVisible = false;
