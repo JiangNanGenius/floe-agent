@@ -146,6 +146,79 @@ final class ThreadSearchScheduleUITests: XCTestCase {
         return removed
     }
 
+    /// Run on the pinned iPad with a software keyboard. The synthetic temporary
+    /// conversation never starts a model request or writes a saved draft.
+    func testReadTranscriptDismissesKeyboardOnlyOnTap() throws {
+        let app = launch(arguments: ["--ui-test-temporary-chat-fixture",
+                                     "--ui-test-temporary-chat-preset-session"])
+        defer { app.terminate() }
+        let user = app.staticTexts["合成临时提问"].firstMatch
+        let answer = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "合成临时回答")).firstMatch
+        let input = app.textViews["composer.input"].firstMatch
+        let viewport = app.scrollViews["thread.messages.viewport"].firstMatch
+        XCTAssertTrue(answer.waitForExistence(timeout: 15))
+        XCTAssertTrue(user.waitForExistence(timeout: 5))
+        XCTAssertTrue(viewport.waitForExistence(timeout: 5))
+        XCTAssertTrue(input.waitForExistence(timeout: 5))
+        let keyboard = app.keyboards.firstMatch
+        let window = app.windows.firstMatch
+        func keyboardShown() -> Bool {
+            keyboard.exists && keyboard.frame.intersection(window.frame).height > 1
+        }
+        func waitForKeyboard(_ shown: Bool) -> Bool {
+            let deadline = Date().addingTimeInterval(5)
+            repeat {
+                if keyboardShown() == shown { return true }
+                RunLoop.current.run(until: Date().addingTimeInterval(0.1))
+            } while Date() < deadline
+            return false
+        }
+
+        input.tap()
+        if !waitForKeyboard(true) {
+            if ProcessInfo.processInfo.environment["FLOE_REQUIRE_SOFTWARE_KEYBOARD"] == "1" {
+                XCTFail("The software keyboard must be visible before testing dismissal")
+                return
+            }
+            throw XCTSkip("This gesture test needs the on-screen keyboard")
+        }
+        let draft = "59371"
+        input.typeText(draft)
+        XCTAssertEqual(input.value as? String, draft)
+        // A split view can expose the entire window as the scroll view's AX
+        // frame, including the sidebar. Anchor both gestures to the two real
+        // message rows and the open space below this short fixture.
+        func readingSpace() -> XCUICoordinate {
+            let reply = answer.frame
+            let question = user.frame
+            let y = max(reply.maxY, question.maxY)
+            let lowerEdge = min(viewport.frame.maxY, input.frame.minY)
+            XCTAssertGreaterThan(lowerEdge - y, 160)
+            return answer.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+                .withOffset(CGVector(dx: (question.midX - reply.midX) / 2,
+                                     dy: (lowerEdge + y) / 2 - reply.midY))
+        }
+        let middle = readingSpace()
+        middle.press(forDuration: 0.04, thenDragTo: middle.withOffset(CGVector(dx: 0, dy: 64)))
+        RunLoop.current.run(until: Date().addingTimeInterval(0.55))
+        XCTAssertTrue(keyboardShown(), "Dragging the transcript must not dismiss the keyboard")
+
+        for text in [answer, user] {
+            XCTAssertTrue(text.isHittable)
+            text.tap()
+            XCTAssertTrue(waitForKeyboard(false), "A single tap on message text should end editing")
+            XCTAssertEqual(input.value as? String, draft)
+            input.tap()
+            XCTAssertTrue(waitForKeyboard(true))
+        }
+        XCTAssertTrue(user.isHittable && answer.isHittable)
+        XCTAssertEqual(input.value as? String, draft)
+        readingSpace().tap()
+        XCTAssertTrue(waitForKeyboard(false))
+        XCTAssertTrue(user.isHittable && answer.isHittable)
+        XCTAssertEqual(input.value as? String, draft)
+    }
+
     func testLongPressUserAndAssistantTextUsesSystemSelection() {
         XCUIDevice.shared.orientation = .portrait
         // Keep app actions localized as 复制 while the UIKit edit menu uses

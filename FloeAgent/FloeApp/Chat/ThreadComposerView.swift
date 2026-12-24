@@ -207,6 +207,7 @@ struct ThreadComposerView: View {
     /// Attachment refs picked in this composer (displayed as chips).
     @Binding var attachments: [AttachmentRef]
 
+    var transcriptFocus: TranscriptComposerFocus? = nil
     let onSend: () -> Void
     let onStop: () -> Void
     /// Opens the app-owned continuous voice surface. Dictation remains a
@@ -1094,6 +1095,7 @@ struct ThreadComposerView: View {
                     }
                 },
                 onEditingChange: { inlineInputIsEditing = $0 },
+                transcriptFocus: transcriptFocus,
                 onReturn: { onSend() }
             )
             .padding(.vertical, 8)

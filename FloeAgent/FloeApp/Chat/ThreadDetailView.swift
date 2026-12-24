@@ -208,6 +208,7 @@ struct ThreadDetailView: View {
     }
 
     @StateObject private var viewModel: ThreadDetailViewModel
+    @State private var transcriptFocus = TranscriptComposerFocus()
     /// In-chat find is owned by the view (not the business view model); its
     /// providers read/reveal through the view model only.
     @StateObject private var search: ThreadSearchModel
@@ -379,6 +380,11 @@ struct ThreadDetailView: View {
             }
             #endif
             threadScroll
+                // A tap on a message or the surrounding space returns to
+                // reading. Let the controls and selection gestures go first.
+                .scrollDismissesKeyboard(.never)
+                .contentShape(Rectangle())
+                .gesture(TapGesture().onEnded { transcriptFocus.returnToReading() })
             if !documentAssistant, !embedded, !viewModel.isTemporary, !search.isActive {
                 PendingQuestionMenu(questions: environment.userQuestions, center: viewModel.center,
                                     excluding: viewModel.conversationID)
@@ -1926,6 +1932,7 @@ struct ThreadDetailView: View {
                 set: { viewModel.selectAgentMode($0) }
             ),
             attachments: $viewModel.attachments,
+            transcriptFocus: transcriptFocus,
             onSend: {
                 // Sending owns the composer from this point. End any
                 // in-flight dictation first so late partial results

@@ -49,6 +49,25 @@ import SwiftUI
 import UIKit
 
 import FloeCore
+
+/// A reading tap belongs to one conversation, never to the key window.
+/// UIKit owns the editor, selection and any pending input-method composition.
+@MainActor
+final class TranscriptComposerFocus {
+    private weak var editor: UITextView?
+
+    func began(_ input: UITextView) { editor = input }
+
+    func ended(_ input: UITextView) {
+        if editor === input { editor = nil }
+    }
+
+    func returnToReading() {
+        guard let editor, editor.window != nil, editor.isFirstResponder else { return }
+        editor.resignFirstResponder()
+    }
+}
+
 /// UITextView that intercepts hardware Cmd+Return for sending. The press is
 /// consumed only when the handler reports the send actually fired; every
 /// other Return (plain, Shift+, during IME composition) keeps its default
@@ -308,6 +327,7 @@ struct ComposerReturnField: UIViewRepresentable {
     var onHeightChange: ((CGFloat) -> Void)? = nil
     /// Live focus callback for hosts that switch between voice and text panels.
     var onEditingChange: ((Bool) -> Void)? = nil
+    var transcriptFocus: TranscriptComposerFocus? = nil
     var onReturn: () -> Void
 
     private var textInsets: UIEdgeInsets {
@@ -958,10 +978,12 @@ struct ComposerReturnField: UIViewRepresentable {
         }
 
         func textViewDidBeginEditing(_ textView: UITextView) {
+            field.transcriptFocus?.began(textView)
             field.onEditingChange?(true)
         }
 
         func textViewDidEndEditing(_ textView: UITextView) {
+            field.transcriptFocus?.ended(textView)
             field.onEditingChange?(false)
             if let hardware = textView as? HardwareReturnTextView {
                 flushDeferredTransition(in: hardware)
