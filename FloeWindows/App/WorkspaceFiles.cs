@@ -81,7 +81,7 @@ internal sealed partial class WorkspaceFolder
     }
 
     internal sealed record Item(string Relative, bool Directory, string? Kind = null, string? RecordedHash = null,
-        long Sequence = 0, DateTimeOffset RecordedAt = default, long RecordedBytes = 0, bool Legacy = false)
+        long Sequence = 0, DateTimeOffset RecordedAt = default, long RecordedBytes = 0, bool Legacy = false, long? ListedAt = null)
     {
         public bool Matches(Document current) => RecordedBytes == current.Bytes.LongLength &&
             string.Equals(RecordedHash,current.Hash,StringComparison.OrdinalIgnoreCase);
@@ -132,7 +132,8 @@ internal sealed partial class WorkspaceFolder
             token.ThrowIfCancellationRequested();
             if (items.Count == 5000) { limited = true; break; }
             if (entry.Name.Contains('\\') || entry.Name.Any(char.IsControl)) continue;
-            items.Add(new(Path.GetRelativePath(Root, entry.FullName), entry is DirectoryInfo));
+            items.Add(new(Path.GetRelativePath(Root, entry.FullName), entry is DirectoryInfo,
+                ListedAt: entry.LastWriteTimeUtc.Ticks));
         }
         Resolve(relative, true);
         return (items.OrderByDescending(x => x.Directory).ThenBy(x => x.Relative, Paths).ToList(), limited);

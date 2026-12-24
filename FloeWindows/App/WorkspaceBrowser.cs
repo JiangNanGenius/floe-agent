@@ -159,7 +159,7 @@ internal sealed partial class Workbench
         empty.HorizontalAlignment=HorizontalAlignment.Center;
         empty.VerticalAlignment=VerticalAlignment.Center;
         var actions = Place(preview, new WrapPanel(), 0, 3);
-        var footer = Place(grid, GridOf("*,Auto"), 0, 2);
+        var footer = Place(grid, GridOf("*,Auto","Auto,Auto"), 0, 2);
         var info = Place(footer, Text("", 12));
         info.Foreground = Muted;
         var done = Place(footer, Do(T("关闭", "Close"), () =>
@@ -217,7 +217,6 @@ internal sealed partial class Workbench
                           "Item changed, restricted, damaged or too large. Refresh and try again.");
         }
 
-        Button up = null!, filesButton = null!, changesButton = null!, refresh = null!;
         string ActionName(WorkspaceFolder.Item item) => item.Kind switch
         {
             "create" => T("创建","Created"), "patch" => T("补丁","Patched"),
@@ -232,10 +231,123 @@ internal sealed partial class Workbench
             var detail = Caption($"{ActionName(item)}  ·  {When(item)}  ·  #{item.Sequence}");
             return new StackPanel { Spacing=4, Margin=new(0,4), Children={name,detail} };
         });
-        bool showing=false;
+        Button up = null!, filesButton = null!, changesButton = null!, refresh = null!;
+        bool showing=false, choosing=false;
+        Button selectBatch = null!;
+        Dictionary<WorkspaceFolder.Item,string> seen = [];
+        var checks = new SemaphoreSlim(1,1);
+        var bulk = Place(footer, GridOf("*,Auto,Auto"), 0, 1);
+        Grid.SetColumnSpan(bulk, 2);
+        bulk.IsVisible = false;
+        var count = Place(bulk, Single("",12,true));
+        var addSlot = Place(bulk, new Border(), 1);
+        var cancelBatch = Place(bulk, Do(T("取消","Cancel"), EndBatch), 2);
+        selectBatch = Place(footer, Do(T("选择","Select"), () => StartBatch()), 1);
+        cancelBatch.Padding = new(6,8);
+        AutomationProperties.SetAutomationId(selectBatch,"workspace.select");
+        AutomationProperties.SetAutomationId(cancelBatch,"workspace.selection.cancel");
+        bool CanChoose()
+        {
+            if (detached || changes || TemporaryChatActive || DraftUnavailable || preparing || app.Stopping ||
+                !compose.IsVisible || !Current() || originalRun != selected?.Run || owner != selected?.Id) return false;
+            try { return db.MaySaveDraft(DraftTextKey); }
+            catch (Microsoft.Data.Sqlite.SqliteException) { return false; }
+        }
+        WorkspaceFolder.Item[] Chosen() => list.Selection.SelectedIndexes.Order()
+            .Where(i => i >= 0 && i < rows.Count).Select(i => rows[i]).ToArray();
+        bool StartBatch()
+        {
+            if (!selectBatch.IsEffectivelyVisible || choosing || blockDocumentExit?.Invoke() == true) return false;
+            if (!CanChoose())
+            {
+                info.Text = T("当前无法添加附件。","Attachments unavailable for this task.");
+                return false;
+            }
+            choosing = true;
+            showing = false;
+            bulk.IsVisible = true;
+            binding = true;
+            try { list.SelectionMode = SelectionMode.Multiple | SelectionMode.Toggle; }
+            finally { binding = false; }
+            Adapt();
+            _ = CheckBatch();
+            return true;
+        }
+        void EndBatch()
+        {
+            if (!choosing || closed) return;
+            choosing = false;
+            Begin();
+            bulk.IsVisible = false;
+            addSlot.Child = null;
+            binding = true;
+            try { list.Selection.Clear(); list.SelectionMode = SelectionMode.Single; }
+            finally { binding = false; }
+            seen = [];
+            Adapt();
+        }
+        async Task CheckBatch()
+        {
+            var token = Begin();
+            addSlot.Child = null;
+            var picked = Chosen();
+            count.Text = T($"已选 {picked.Length}", $"{picked.Length} selected");
+            if (!choosing || source is not { } current || !CanChoose()) return;
+            seen = seen.Where(pair => picked.Contains(pair.Key)).ToDictionary();
+            if (picked.Length == 0) return;
+            if (picked.Any(x => x.Directory))
+            { info.Text = T("请只选择文件。","Select files only."); return; }
+            if (attachments.Concat(picked.Select(i => Path.Combine(current.Root,i.Relative))).Distinct(WorkspaceFolder.Paths).Count() > BatchFileLimit)
+            { info.Text = T("草稿最多可选 8 个附件。","Select up to 8 attachments in total."); return; }
+            bool Valid() => !token.IsCancellationRequested && choosing && CanChoose() &&
+                applied == (filter.Text ?? "") && picked.SequenceEqual(Chosen());
+            var failure = T("请检查文件版本、格式和 8 MB 总大小后重新选择。",
+                "Check file versions, types and the 8 MB total, then reselect.");
+            try
+            {
+                var known = new Dictionary<WorkspaceFolder.Item,string>(seen);
+                info.Text = T("正在核对…","Checking…");
+                await checks.WaitAsync(token);
+                try
+                {
+                    await Task.Run(() =>
+                    {
+                        long remaining = WorkspaceFolder.MaxBytes;
+                        foreach (var item in picked)
+                        {
+                            token.ThrowIfCancellationRequested();
+                            var entry = current.InspectAttachment(item, remaining, known.GetValueOrDefault(item), token);
+                            known[item] = entry.Digest;
+                            remaining -= entry.Size;
+                        }
+                    }, token);
+                }
+                finally { checks.Release(); }
+                if (!Valid()) return;
+                seen = known;
+                info.Text = "";
+                Button add = null!;
+                add = ButtonOf(T("添加为附件","Add as Attachments"), async () =>
+                {
+                    if (addSlot.Child != add || !add.IsEffectivelyEnabled || !add.IsEffectivelyVisible || !Valid() ||
+                        blockDocumentExit?.Invoke() == true) return;
+                    add.IsEnabled = false;
+                    try { await CommitAttachmentBatch(current,picked,known,Valid,token); }
+                    catch (Exception e) when (e is not OutOfMemoryException)
+                    { if (Fresh(token)) info.Text = failure; }
+                    finally { if (Fresh(token)) add.IsEnabled = true; }
+                }, true);
+                add.Padding = new(6,8);
+                AutomationProperties.SetAutomationId(add,"workspace.selection.attach");
+                addSlot.Child = add;
+            }
+            catch (Exception e) when (e is not OutOfMemoryException)
+            { if (Fresh(token)) info.Text = failure; }
+        }
         bool Compact() => grid.Bounds.Width<570;
         bool Back()
         {
+            if (choosing) { EndBatch(); return true; }
             if (blockDocumentExit?.Invoke() == true) return true;
             if (showing && Compact())
             {
@@ -282,6 +394,9 @@ internal sealed partial class Workbench
             up.Content=compact && showing || !detached && folder=="." ? T("返回","Back") : T("上一级","Up");
             up.IsVisible=up.IsEnabled;
             done.IsVisible=!detached && showing && compact;
+            selectBatch.IsVisible = !choosing && listing.IsVisible && filter.IsVisible &&
+                !detached && !changes && (owner == null || originalTask != null) && !TemporaryChatActive &&
+                !DraftUnavailable && compose.IsVisible;
             done.Content=stage.Bounds.Width < 760 ? T("文件列表","File list") : T("关闭","Close");
             foreach (var button in new[]{up,filesButton,changesButton,refresh}) button.Padding = compact ? new(5,6) : new(10,8);
         }
@@ -295,6 +410,7 @@ internal sealed partial class Workbench
         {
             var next = query.Length == 0 ? snapshot : snapshot.Where(item =>
                 Path.GetFileName(item.Relative).Contains(query, StringComparison.OrdinalIgnoreCase)).ToList();
+            var retained = choosing ? Chosen().ToHashSet() : null;
             int index = list.SelectedIndex;
             int keep = index >= 0 && index < rows.Count ? next.IndexOf(rows[index]) : -1;
             if (showing && keep < 0)
@@ -311,9 +427,16 @@ internal sealed partial class Workbench
                 rows = next;
                 list.ItemsSource = changes ? rows : rows.Select(item =>
                     Path.GetFileName(item.Relative) + (item.Directory ? "/" : "")).ToList();
-                list.SelectedIndex = keep;
+                if (retained == null) list.SelectedIndex = keep;
+                else
+                {
+                    list.Selection.Clear();
+                    for (int i = 0; i < rows.Count; i++)
+                        if (retained.Contains(rows[i])) list.Selection.Select(i);
+                }
             }
             finally { binding = false; }
+            if (choosing) { _ = CheckBatch(); return; }
             if (showing) return;
             info.Text = limited ? T($"前 5000 项中显示 {rows.Count} 项", $"Showing {rows.Count} of the first 5,000 items") :
                 rows.Count != 0 ? T($"{rows.Count} 项", rows.Count==1 ? "1 item" : $"{rows.Count} items") :
@@ -336,6 +459,8 @@ internal sealed partial class Workbench
         async Task Load(string relative, bool journal)
         {
             if (!Current() || journal && scope == null || blockDocumentExit?.Invoke() == true) return;
+            EndBatch();
+            seen = [];
             var token = Begin();
             findInFolder = journal ? null : FocusFilter;
             filter.IsVisible = false;
@@ -362,6 +487,7 @@ internal sealed partial class Workbench
                 (snapshot, limited) = result;
                 list.ItemTemplate = journal ? recordTemplate : null;
                 filter.IsVisible = !journal;
+                Adapt();
                 ShowRows(filter.Text ?? "");
             }
             catch (Exception e) when (e is not OutOfMemoryException) { Failure(token); }
@@ -391,6 +517,7 @@ internal sealed partial class Workbench
                 var doc = await Task.Run(() => recorded ? current.PreviewChange(store,owner!,item,token)
                     : current.Preview(item.Relative,token),token);
                 if (!Fresh(token)) return;
+                if (!recorded && (doc.Text != null || doc.Image)) seen[item] = doc.Hash;
                 var status = recorded ? version : info;
                 version.IsVisible = recorded;
                 status.Text = !recorded ? $"{doc.Bytes.Length:N0} B" : item.Matches(doc)
@@ -554,16 +681,23 @@ internal sealed partial class Workbench
             }
         }
 
+        list.AddHandler(InputElement.PointerPressedEvent, (_, e) =>
+        {
+            if (!choosing && selectBatch.IsEffectivelyVisible &&
+                (e.KeyModifiers & (KeyModifiers.Control | KeyModifiers.Shift)) != 0 &&
+                e.GetCurrentPoint(list).Properties.IsLeftButtonPressed && !StartBatch()) e.Handled = true;
+        }, Avalonia.Interactivity.RoutingStrategies.Tunnel);
         list.SelectionChanged += async (_, _) =>
         {
-            if (binding) return;
+            if (binding || closed) return;
+            if (choosing) { await CheckBatch(); return; }
             int index = list.SelectedIndex;
             if (index >= 0 && index < rows.Count) await Preview(rows[index]);
         };
         async Task Enter()
         {
             int index = list.SelectedIndex;
-            if (index >= 0 && index < rows.Count && rows[index].Directory) await Load(rows[index].Relative, false);
+            if ((!choosing || list.Selection.Count == 1) && index >= 0 && index < rows.Count && rows[index].Directory) await Load(rows[index].Relative, false);
         }
         list.DoubleTapped += async (_, _) => await Enter();
         filter.AddHandler(InputElement.KeyDownEvent, (_, e) =>
