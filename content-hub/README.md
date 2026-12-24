@@ -36,21 +36,18 @@ deterministically; the bundled, canonical and content-package catalogs must agre
 `--check-offline` checks their local consistency and explicitly does not verify the
 upstream network snapshot.
 
-`floe.providers.compatibility` 1.1.6 is published in the signed feed for App 1.7.69
-and later. It adds a separate Google Gemini conversation entry using the official
-compatible endpoint. The native image entry keeps its identity.
-Reviewed chat candidates exclude deprecated and specialized products; saved models and
-manual configuration remain available. Its source, immutable archive and signed feed are
-checked separately. Refreshing the provider catalog installs this online update;
-it does not require a new App build.
+The signed feed includes `floe.providers.compatibility` 1.1.6 for App 1.7.69
+and later. The staged 1.1.7 catalog adds the Seedance 2.5 Flash video choice for
+Volcengine Agent Plan and removes retired recommendations on official endpoints.
+Saved models and manual entries remain available. The catalog can be distributed
+separately after signing. New video parameter handling requires the updated client.
 
 `providers/curated-overrides.json` 单独记录经核对的官方对话、套餐及媒体模型资料，
 与固定的 models.dev 基线按确定规则合并；内置、规范目录和内容包正文保持一致。
 `--check-offline` 只检查本地一致性，不代替上游原始快照校验。
-兼容目录 1.1.6 已纳入签名目录，支持 App 1.7.69 及以后版本。它新增独立的 Google Gemini
-对话条目，采用官方兼容接口；原生图片条目保持
-原有身份。新建聊天候选不包含已弃用及专用产品，已保存模型与手动配置继续可用。
-源文件、不可变归档和签名目录分别校验。在 App 内刷新模型目录即可安装，无需另发 App。
+签名目录中的兼容包 1.1.6 支持 App 1.7.69 及以上版本。候选 1.1.7 为火山方舟
+Agent Plan 增加 Seedance 2.5 Flash 视频选项，移除官方端点已退役的推荐项。
+已保存模型和手动配置继续可用。目录可在签名后独立分发，新的视频参数处理需要更新客户端。
 
 The [scoped publication](https://github.com/JiangNanGenius/floe-agent/actions/runs/42583183679)
 committed the signed index and passed the independent package boundary check.
