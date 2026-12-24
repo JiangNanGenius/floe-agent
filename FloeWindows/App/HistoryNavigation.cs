@@ -90,6 +90,7 @@ internal sealed partial class Workbench
         void Add(CenterPage page,string title)
         {
             var button=Do(title,()=>{centerPage=page;LoadThreads();},centerPage==page);
+            if (centerPage==page) {button.Background=navFill; button.Foreground=navLabel;}
             button.Margin=new(1); button.Padding=new(8,6);
             centerFilters.Children.Add(button);
         }
@@ -318,7 +319,7 @@ internal sealed partial class Workbench
         }
         bool current = !TemporaryChatActive && !OnPage && selected?.Id == t.Id;
         var label = Single((pinned ? "★  " : "") + (app.Active?.Id == t.Id ? "●  " : "") + displayTitle, 13, current);
-        if (current) label.Foreground = Accent;
+        if (current) label.Foreground = navInk;
         if (center || origin != null || terms.Length > 0)
         {
             var source = origin == null ? (t.Root == "" ? "" : selection == null ? HistoryProject(t.Root) : WorkspaceLabel(t.Root)) :
@@ -330,7 +331,7 @@ internal sealed partial class Workbench
                 if (!string.IsNullOrEmpty(parent)) source = Path.Combine(parent, source);
             }
             var detail = Single(match + (source.Length == 0 ? "" : "  ·  " + source), 11);
-            detail.Foreground = current ? Accent : Muted;
+            detail.Foreground = current ? navInk : Muted;
             var content = new StackPanel { Spacing = 2, Children = { label, detail } };
             if (center && hit != null)
             {
@@ -348,10 +349,20 @@ internal sealed partial class Workbench
         row.HorizontalAlignment = row.HorizontalContentAlignment = HorizontalAlignment.Stretch;
         row.CornerRadius = new(22); row.Padding = new(13, 8);
         AutomationProperties.SetAutomationId(row,"history." + t.Id);
-        if (current) row.Background = Tint;
+        if (current)
+        {
+            row.Background=navSelected;
+            FollowChrome(row,()=>
+            {
+                row.CornerRadius=new(visibleTheme.Compact ? 8:22);
+                row.BorderBrush=visibleTheme.Outline ? navInk:Brushes.Transparent;
+                row.BorderThickness=new(visibleTheme.Outline ? 1:0);
+                row.Padding=visibleTheme.Outline ? new Thickness(12,7) : new Thickness(13,8);
+            });
+        }
         if (center)
         {
-            row.Background=selected?.Id == t.Id ? Tint : Brushes.Transparent;
+            row.Background=selected?.Id == t.Id ? navSelected : Brushes.Transparent;
             row.CornerRadius=new(6); row.Padding=new(16,9);
         }
 

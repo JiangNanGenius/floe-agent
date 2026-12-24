@@ -6,7 +6,7 @@ namespace Floe.Windows;
 
 // Take the snapshot at Save, since model and device changes commit independently.
 internal sealed record GeneralChange(string Mode, bool AutoCheck, bool Queue, bool Tray,
-    bool Notify, bool Chinese, string Theme, string Search, string Extensions)
+    bool Notify, bool Chinese, string Theme, string Search, string Extensions, bool HolidayEffects, string DailyTheme, string AmbientEffects)
 {
     private void Apply(Preferences target)
     {
@@ -17,6 +17,9 @@ internal sealed record GeneralChange(string Mode, bool AutoCheck, bool Queue, bo
         target.Notifications = Notify;
         target.Chinese = Chinese;
         target.Theme = Theme;
+        target.HolidayEffects = HolidayEffects;
+        target.DailyTheme = DailyTheme;
+        target.AmbientEffects = AmbientEffects;
         target.SearchEndpoint = Search;
         target.Extensions = Extensions;
     }

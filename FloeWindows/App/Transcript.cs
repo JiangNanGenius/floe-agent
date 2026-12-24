@@ -119,7 +119,7 @@ internal sealed partial class Workbench
             if (local && userText?.Text is { } visible && (m.Attachments != null ||
                 !(visible.Contains("\n--- ") || visible.StartsWith("--- ", StringComparison.Ordinal))))
                 Linkify(userText, visible);
-            var bubble = Box(body, Tint, 15, 16);
+            var bubble = Box(body, bubbleFill, 15, 16);
             bubble.HorizontalAlignment = HorizontalAlignment.Right; bubble.MaxWidth = 624;
             stack.Children.Add(bubble);
         }

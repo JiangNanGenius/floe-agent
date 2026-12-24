@@ -281,7 +281,7 @@ internal sealed partial class Workbench
                 if (active == null || mine) await Submit();
             }, true);
             Hint(action, label);
-            action.Content = Glyph(!mine ? "up" : queued ? "queue" : "steer", Brushes.White, 18);
+            action.Content = Glyph(!mine ? "up" : queued ? "queue" : "steer", navLabel, 18);
             action.CornerRadius = new(20);
             action.Padding = new(10);
             action.Tag = target;
@@ -313,7 +313,7 @@ internal sealed partial class Workbench
             db.GoalFor(selected)?.State is not ("paused" or "blocked" or "review") :
             mine && db.GoalFor(active)?.State != "working"))
             send.IsEnabled = false;
-        send.Background = send.IsEnabled ? Blue : Brush.Parse("#677285");
+        send.Background = send.IsEnabled ? navFill : Brush.Parse("#677285");
         recoverySlot.IsVisible = !hasPlanReceipt && recoverySlot.Child != null;
         if (failedPrompt.Child is Button edit) edit.IsEnabled = CanEditFailedInput();
         RefreshQueue();

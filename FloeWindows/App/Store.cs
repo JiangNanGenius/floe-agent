@@ -12,6 +12,9 @@ internal sealed class Preferences
 {
     public List<ModelProfile> Models { get; set; } = [];
     public string? Selected { get; set; }
+    public string AmbientEffects { get; set; } = "auto";
+    public string DailyTheme { get; set; } = "floe";
+    public bool HolidayEffects { get; set; } = true;
     public string Theme { get; set; } = "System";
     public bool Chinese { get; set; } = System.Globalization.CultureInfo.CurrentUICulture.TwoLetterISOLanguageName == "zh";
     public string SearchEndpoint { get; set; } = "";

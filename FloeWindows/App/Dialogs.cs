@@ -60,6 +60,7 @@ internal sealed partial class Workbench
     Task SettingsDialog() => SettingsPage(false);
     async Task SettingsPage(bool openModels)
     {
+        atmosphere.Pause();
         var form = new StackPanel { Spacing = 10 };
         var w = Dialog(T("Floe Agent 设置", "Floe Agent Settings"), new Border(), 850, 610);
         if (Program.Smoke && !ShowActivated) w.ShowActivated=false;
@@ -183,6 +184,9 @@ internal sealed partial class Workbench
             SelectedIndex = prefs.Theme switch { "Light" => 1, "Dark" => 2, _ => 0 }
         };
         var language = new ComboBox { ItemsSource = new[] { "简体中文", "English" }, SelectedIndex = prefs.Chinese ? 0 : 1 };
+        var themes = new ThemeEdit(this,w);
+        themes.Bind();
+        var holiday = themes.Automatic;
         var tray = Switch(prefs.Tray);
         var duringRun = new ComboBox { ItemsSource = new[] { T("排队", "Queue"), T("立即追加", "Steer now") },
             SelectedIndex = prefs.QueueByDefault ? 0 : 1 };
@@ -205,7 +209,10 @@ internal sealed partial class Workbench
         var checkUpdate = ButtonOf(T("检查更新", "Check for updates"),
             async () => { w.Close(); await CheckUpdates(true); });
         var general = new StackPanel { Spacing = 13, Children = {
-            Group(Field(T("外观", "Appearance"), theme), Field(T("语言", "Language"), language),
+            Group(Field(T("外观", "Appearance"), theme),
+                Field(T("主题", "Theme"),themes.Entry),
+                Field(T("节日自动切换", "Automatic holiday themes"), holiday),
+                Field(T("语言", "Language"), language),
                 Field(T("新会话默认模式", "New chat mode"), defaultMode),
                 Field(T("运行中发送", "During a task"), duringRun),
                 Field(T("关闭窗口时保留托盘", "Close to tray"), tray),
@@ -310,6 +317,12 @@ internal sealed partial class Workbench
         var heading = Text("", 19, true);
         var content = new StackPanel { Margin = new(22, 20), Spacing = 17, Children = { heading, form } };
         var detail = GridOf("*");
+        var trim=Place(detail,GridOf("*"));
+        trim.VerticalAlignment=VerticalAlignment.Top;
+        trim.Height=54;
+        AddWash(trim);
+        AddRibbon(trim,0,heading,160);
+        trim.Children[^1].Margin=new Thickness(0,0,20,0);
         Place(detail,content);
         var marker = Place(detail,new Border {
             IsVisible=false, IsHitTestVisible=false, Width=3, Height=22, Background=Accent, CornerRadius=new(2),
@@ -321,9 +334,9 @@ internal sealed partial class Workbench
         Place(footer, info);
         // Model edits commit separately. Do not require a second save to leave the list.
         var initialSettings = OtherSettings();
-        (int, int, int, bool?, bool?, bool?, string?, string?, int, bool?) OtherSettings() =>
+        (int, int, int, bool?, bool?, bool?, string?, string?, int, bool?, bool?, string, int) OtherSettings() =>
             (theme.SelectedIndex, language.SelectedIndex, duringRun.SelectedIndex, tray.IsChecked, notify.IsChecked, startup.IsChecked,
-                searchService.Text, extensions.Text, defaultMode.SelectedIndex, automatic.IsChecked);
+                searchService.Text, extensions.Text, defaultMode.SelectedIndex, automatic.IsChecked, holiday.IsChecked,themes.Choice.Key,themes.Revision);
         bool DoneWithModels() => currentPage == 1 && !editor.IsVisible && OtherSettings() == initialSettings;
         void ShowPage(int index)
         {
@@ -349,7 +362,7 @@ internal sealed partial class Workbench
             heading.Text = cancel.IsVisible ? (existing == null ? T("添加模型", "Add model") : T("编辑模型", "Edit model")) : pages[index].Name;
             form.Children.Add(pages[index].Body);
             for (int i = 0; i < buttons.Count; i++)
-                buttons[i].Background = i == index ? Tint : Brushes.Transparent;
+                buttons[i].Background = i == index ? navSelected : Brushes.Transparent;
             pageScroll.ScrollToHome();
         }
         Action<int> navigate = ShowPage;
@@ -376,6 +389,8 @@ internal sealed partial class Workbench
         Control? ModelTarget(Control field) => editor.IsVisible ? field :
             prefs.Models.Count==0 ? addModel : heading;
         var side = Place(layout, SettingsSidebar(w, buttons, [
+            new(0,"主题 导入 配色 自定义 Theme Import Colors GitHub",()=>themes.Entry),
+            new(0,"节日自动切换 节日彩蛋 动效 Automatic holiday themes effects animation",()=>holiday),
             new(0,"通用 外观 主题 颜色 浅色 深色 跟随系统 General Appearance Theme Light Dark System",()=>theme),
             new(0,"语言 中文 英文 简体中文 Language English Chinese",()=>language),
             new(0,"新会话默认模式 默认模式 智能体 聊天 计划 New chat mode Default mode Agent Plan",()=>defaultMode),
@@ -487,8 +502,8 @@ internal sealed partial class Workbench
                     defaultMode.SelectedIndex switch { 1 => "plan", 2 => "chat", _ => "agent" },
                     automatic.IsChecked == true, duringRun.SelectedIndex == 0, tray.IsChecked == true,
                     notify.IsChecked == true, language.SelectedIndex == 0,
-                    theme.SelectedIndex switch { 1 => "Light", 2 => "Dark", _ => "System" }, searchUrl, config);
-                change.Commit(prefs, db.Save, startup.IsEnabled ? loginEntry : null, original, startup.IsChecked == true);
+                    theme.SelectedIndex switch { 1 => "Light", 2 => "Dark", _ => "System" }, searchUrl, config, holiday.IsChecked == true,themes.Choice.Key,themes.Ambient);
+                change.Commit(prefs, themes.Save, startup.IsEnabled ? loginEntry : null, original, startup.IsChecked == true);
                 if (mode == previousMode && selected == null && !TemporaryChatActive && !DraftUnavailable &&
                     string.IsNullOrEmpty(input.Text) && attachments.Count == 0)
                     mode = prefs.DefaultMode;
@@ -512,7 +527,15 @@ internal sealed partial class Workbench
             if (editor.IsVisible && currentPage == 1) ShowModels();
             else w.Close();
         };
-        w.Closed += (_, _) => { ResetCheck(); key.Text = ""; };
+        w.Closed += (_, _) =>
+        {
+            ResetCheck();
+            key.Text = "";
+            holidayPreview = null;
+            dailyPreview = null;
+            ambientPreview = null;
+            Dispatcher.UIThread.Post(()=>welcomeMark?.RefreshDay(),DispatcherPriority.Loaded);
+        };
         w.Content = layout;
         ShowModels();
         if (!openModels) ShowPage(0);

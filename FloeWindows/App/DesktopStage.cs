@@ -36,7 +36,10 @@ internal sealed partial class Workbench
     {
         var back=Do(T("返回","Back"),ReturnFromCreative);
         AutomationProperties.SetAutomationId(back,"creative.back");
-        pageHeader.Content=Row(back,Text(T("创意模式","Creative"),16,true));
+        var creativeTitle=GridOf("Auto,*");
+        Place(creativeTitle,Row(back,Text(T("创意模式","Creative"),16,true)));
+        AddRibbon(creativeTitle,1);
+        pageHeader.Content=creativeTitle;
         pageHeader.VerticalContentAlignment=VerticalAlignment.Center;
         detail.Content=CreateCreativePanel();
         ResizeStage();
@@ -73,6 +76,7 @@ internal sealed partial class Workbench
         conversation=Place(stage,GridOf("*","52,*"));
         page=Place(stage,GridOf("*","52,*"));
         Grid.SetColumnSpan(page,3);
+        AddWash(page);
         var bar=GridOf("Auto,*,Auto");
         pageExpand=Place(bar,IconAction("side",T("显示侧栏","Show sidebar"),() =>
         { SetSidebar(false); return Task.CompletedTask; }));
@@ -101,7 +105,8 @@ internal sealed partial class Workbench
         centerRows=new StackPanel { Spacing=2 };
         var results=Place(centerView,new ScrollViewer { Content=centerRows, Margin=new(0,8,0,0) },0,2);
         Grid.SetColumnSpan(results,2);
-        centerHeader=GridOf("*");
+        centerHeader=GridOf("Auto,*");
+        AddRibbon(centerHeader,1);
         Place(centerHeader,Single(T("任务中心","Task center"),16,true)).VerticalAlignment=VerticalAlignment.Center;
         barCenter.RowDefinitions=new("Auto,Auto");
         barCenter.SizeChanged+=(_,_) =>
@@ -234,6 +239,10 @@ internal sealed partial class Workbench
         var toolbox=Do(T("工具箱","Toolbox"),()=>SwitchSpace(true),tools);
         AutomationProperties.SetAutomationId(files,"space.files");
         AutomationProperties.SetAutomationId(toolbox,"space.tools");
+        var selectedTab=tools?toolbox:files;
+        selectedTab.Background=navFill;
+        selectedTab.Foreground=navLabel;
+        AddRibbon(header,1);
         files.Width=toolbox.Width=84;
         files.Padding=toolbox.Padding=new(4,6);
         var segments=Row(files,toolbox);

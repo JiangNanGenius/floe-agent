@@ -270,6 +270,7 @@ internal sealed partial class Workbench
         regular.IsVisible = false;
         var panel = s.Panel = Place(shell, GridOf("*", "52,*,Auto"), 1);
         panel.Background = Surface;
+        AddWash(panel);
         bool Here() => temporary == s && s.Panel == panel;
         var header = GridOf("Auto,*,Auto,Auto,Auto");
         header.MaxWidth = 800;
@@ -290,6 +291,7 @@ internal sealed partial class Workbench
         ToolTip.SetTip(titleLabel, T("离开即清除。消息会发送至所选模型服务。", "Cleared when you leave. Messages go to the selected provider."));
         var keep = Place(header, ButtonOf(T("保留为会话", "Keep as saved chat"), () => Here() ? KeepTemporary(s) : Task.CompletedTask), 2);
         keep.Foreground = Accent;
+        AddRibbon(header,1,titleLabel,120);
         void EndChat()
         {
             if (!Here() || CheckTemporaryExit(EndChat)) return;
@@ -332,8 +334,7 @@ internal sealed partial class Workbench
         var tray = Box(composer, GroupColor, 12, 18);
         tray.BorderThickness = new(1);
         tray.BorderBrush = Edge;
-        edit.GotFocus += (_, _) => tray.BorderBrush = Accent;
-        edit.LostFocus += (_, _) => tray.BorderBrush = Edge;
+        StyleComposer(tray,edit,18);
         footer.Children.Add(tray);
         if (prefs.Models.Count == 0)
             footer.Children.Add(ButtonOf(T("配置模型", "Configure models"), async () =>
@@ -360,7 +361,7 @@ internal sealed partial class Workbench
                 {
                     if (message.Role == "user")
                     {
-                        var bubble = Box(Plain(TranscriptText(message.Content)), Tint, 14, 16);
+                        var bubble = Box(Plain(TranscriptText(message.Content)), bubbleFill, 14, 16);
                         bubble.HorizontalAlignment = HorizontalAlignment.Right;
                         bubble.MaxWidth = 600;
                         history.Children.Add(bubble);
@@ -369,7 +370,7 @@ internal sealed partial class Workbench
                 }
                 if (waiting)
                 {
-                    var bubble = Box(Plain(TranscriptText(s.Draft)), Tint, 14, 16);
+                    var bubble = Box(Plain(TranscriptText(s.Draft)), bubbleFill, 14, 16);
                     bubble.HorizontalAlignment = HorizontalAlignment.Right;
                     bubble.MaxWidth = 600;
                     history.Children.Add(bubble);
@@ -389,8 +390,8 @@ internal sealed partial class Workbench
             {
                 sendButton.Tag = glyph;
                 Hint(sendButton, waiting ? T("停止", "Stop") : s.Retry ? T("重试", "Retry") : T("发送", "Send"));
-                sendButton.Background = waiting ? Brushes.Transparent : Blue;
-                sendButton.Content = Glyph(glyph, waiting ? Dark ? Brushes.Salmon : Brushes.Firebrick : Brushes.White, 18);
+                sendButton.Background = waiting ? Brushes.Transparent : navFill;
+                sendButton.Content = Glyph(glyph, waiting ? Dark ? Brushes.Salmon : Brushes.Firebrick : navLabel, 18);
             }
             sendButton.IsEnabled = !s.Saving && (waiting || !string.IsNullOrWhiteSpace(s.Draft) && choose.SelectedIndex >= 0);
             if (bottom && (waiting || rendered > 0)) Dispatcher.UIThread.Post(() => { if (Here()) scrollView.ScrollToEnd(); }, DispatcherPriority.Loaded);

@@ -77,7 +77,8 @@ internal sealed partial class Workbench
     private Button IconAction(string icon, string caption, Func<Task> action)
     {
         var b = ButtonOf("", action);
-        b.Content = Glyph(icon);
+        b.Content = Glyph(icon,icon is "search" or "side" or "more" or "folder" or "attach" or "expand"
+            or "chat" or "plus" or "inspector" or "clock" ? navInk : null);
         b.Padding = new(8);
         Hint(b, caption);
         return b;
@@ -102,14 +103,14 @@ internal sealed partial class Workbench
     {
         var content = GridOf("26,*");
         var text = Place(content, Single(label, 14, highlight), 1);
-        if (highlight) text.Foreground = Brushes.White;
-        Place(content, Glyph(icon, highlight ? Brushes.White : Accent));
+        if (highlight) text.Foreground = navLabel;
+        Place(content, Glyph(icon, highlight ? navLabel : navInk));
         b.Content = content;
         b.HorizontalAlignment = b.HorizontalContentAlignment = HorizontalAlignment.Stretch;
         b.Padding = new(12, 8);
         b.MinHeight = 44;
         b.CornerRadius = new(22);
-        b.Background = highlight ? Blue : Brushes.Transparent;
+        b.Background = highlight ? navFill : Brushes.Transparent;
         Hint(b, label);
     }
 
@@ -299,7 +300,7 @@ internal sealed partial class Workbench
             if (e.NavigationMethod != NavigationMethod.Pointer) settings.BorderBrush = Accent;
         };
         settings.LostFocus += (_, _) => settings.BorderBrush = Brushes.Transparent;
-        sidebar = Place(shell, Box(side, PanelColor, 0, 0));
+        sidebar = Place(shell, Box(side, navSurface, 0, 0));
         sidebar.BorderThickness = new(0, 0, 1, 0);
         sidebar.BorderBrush = Edge;
         SetSidebar(collapsed);
@@ -368,7 +369,8 @@ internal sealed partial class Workbench
             HorizontalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Auto,
             VerticalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Disabled };
         compose = Box(new StackPanel { Spacing = 6, Children = { attached, actions, tools } }, Surface);
-        compose.BorderThickness = new(1); compose.BorderBrush = Edge; compose.CornerRadius = new(19);
+        compose.BorderThickness = new(1); compose.BorderBrush = composerEdge; compose.CornerRadius = new(19);
+        StyleComposer(compose,input,19);
         if (prefs.Current() == null)
         {
             var hint = GridOf("30,*,Auto");
@@ -411,8 +413,8 @@ internal sealed partial class Workbench
     {
         var greet = new StackPanel { Spacing = 11, VerticalAlignment = VerticalAlignment.Center,
             HorizontalAlignment = HorizontalAlignment.Center };
-        greet.Children.Add(new Image { Source = Mark.Value, Width = 52, Height = 52 });
+        greet.Children.Add(welcomeMark!);
         greet.Children.Add(Text(T("今天想让 Floe 完成什么？", "What would you like Floe to do today?"), 17, true));
-        Place(body, greet, 0, 1);
+        greeting=Place(body, greet, 0, 1);
     }
 }

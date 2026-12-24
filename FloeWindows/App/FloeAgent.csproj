@@ -22,6 +22,8 @@
     <FrameworkReference Include="Microsoft.AspNetCore.App"/>
     <EmbeddedResource Include="../../FloeWebUI/public/index.html;../../FloeWebUI/public/app.css;../../FloeWebUI/public/app.js;../../FloeWebUI/public/brand.png"
                       LogicalName="FloeWebUI.%(Filename)%(Extension)" />
+    <EmbeddedResource Include="../../FloeHolidays/ornaments.png;../../FloeHolidays/dates.csv;../../FloeHolidays/fixed.csv;../../FloeHolidays/colors.csv;../../FloeHolidays/ribbons.png"
+                      LogicalName="FloeHolidays.%(Filename)%(Extension)" />
     <AvaloniaResource Include="Floe.ico"/>
     <AvaloniaResource Include="FloeBrand.png"/>
     <PackageReference Include="Avalonia.Desktop" Version="11.3.24"/>

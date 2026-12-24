@@ -6,6 +6,7 @@ on:
       - '.github/workflows/windows-preview.yml'
       - 'FloeWindows/**'
       - 'FloeWebUI/public/**'
+      - 'FloeHolidays/**'
       - 'docs/vectors/device-network-v2/**'
       - '!FloeWindows/feed/**'
     branches: [main, codex/windows-preview-1]
@@ -30,17 +31,22 @@ jobs:
           sparse-checkout: |
             FloeWindows
             FloeWebUI/public
+            FloeHolidays
             docs/vectors/device-network-v2
             FloeAgent/Sources
             FloeAgent/ThirdParty/swift-crypto
             FloeAndroid/shared
             FloeDeviceLink
-      - name: Verify local WebUI assets
+      - name: Verify bundled assets
         shell: pwsh
         run: |
           foreach ($name in 'index.html', 'app.css', 'app.js', 'brand.png') {
             $asset = Get-Item -LiteralPath "FloeWebUI/public/$name" -ErrorAction Stop
             if ($asset.Length -eq 0) { throw "Empty WebUI asset $name" }
+          }
+          foreach ($name in 'ornaments.png', 'dates.csv', 'fixed.csv', 'colors.csv', 'ribbons.png') {
+            $asset = Get-Item -LiteralPath "FloeHolidays/$name" -ErrorAction Stop
+            if ($asset.Length -eq 0) { throw "Empty holiday asset $name" }
           }
       - uses: actions/setup-dotnet@v5
         with:

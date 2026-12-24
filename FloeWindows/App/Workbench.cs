@@ -233,6 +233,8 @@ internal sealed partial class Workbench : Window
         else inspector.Content = null;
         detail.Content=null;
         shell = GridOf("220,*");
+        welcomeMark = new HolidayMark(this);
+        PaintChrome(DesktopTheme.Floe);
         SidePanel(query);
         BuildStage();
         var column = conversation;
@@ -243,6 +245,8 @@ internal sealed partial class Workbench : Window
         openSide.IsVisible = collapsed;
         title = Place(top, Single("", 15, true), 1);
         title.FontWeight = FontWeight.Bold;
+        AddWash(column);
+        AddRibbon(top,1,title,132);
         delegationView = null;
         subagents = Place(top, ButtonOf(T("子代理", "Subagents"), ShowDelegations), 2);
         subagents.Foreground = Accent;
@@ -281,6 +285,7 @@ internal sealed partial class Workbench : Window
             double inset = column.Bounds.Width < 560 ? 10 : 24;
             body.Margin = new(inset,0,inset,12);
         };
+        atmosphere = Place(column,new Atmosphere(),0,1);
         Place(column, body, 0, 1);
         var beforeHistory = Place(body, new StackPanel());
         taskContext = Text("", 13);
@@ -291,6 +296,7 @@ internal sealed partial class Workbench : Window
         taskContext.Foreground = Muted;
         transcript = new StackPanel { Spacing = 17, Margin = new(0, 20) };
         scroll = Place(body, new ScrollViewer { Content = transcript, IsVisible = selected != null }, 0, 1);
+        greeting=null;
         if (selected == null) FirstRun(body);
         console = new TextBox { IsReadOnly = true, Text = console.Text, TextWrapping = TextWrapping.Wrap, FontFamily = FontFamily.Parse("Cascadia Mono,Consolas,Menlo"), FontSize = 12, Height = 124 };
         terminal = Place(body, new Expander
@@ -332,8 +338,6 @@ internal sealed partial class Workbench : Window
                 ScheduleDraft();
             }
         };
-        input.GotFocus += (_, _) => compose.BorderBrush = Accent;
-        input.LostFocus += (_, _) => compose.BorderBrush = Edge;
         input.AddHandler(KeyDownEvent, async (sender, e) =>
         {
             if (e.Key != Key.Enter || e.KeyModifiers != KeyModifiers.Control || sender != input || OnPage || !conversation.IsVisible) return;
@@ -343,6 +347,7 @@ internal sealed partial class Workbench : Window
         }, Avalonia.Interactivity.RoutingStrategies.Tunnel);
         Composer(bottom);
         Place(body, bottom, 0, 4);
+        atmosphere.Avoid(scroll,transcript,beforeHistory,bottom,review,terminal,greeting);
         BindTextFlow(body);
         Content = shell; RestorePage(); displayed = null; running = false;
         LoadThreads(); ReadHistory(); Refresh();

@@ -39,6 +39,11 @@ internal sealed partial class Workbench
                 await CheckFileRename(Screenshot);
                 return;
             }
+            if (Environment.GetEnvironmentVariable("FLOE_TEST_HOLIDAYS") is "zh" or "en")
+            {
+                await CheckHolidays(Screenshot);
+                return;
+            }
             if (Environment.GetEnvironmentVariable("FLOE_TEST_NEW_FOLDER") is "zh" or "en")
             {
                 await CheckNewFolder(Screenshot);

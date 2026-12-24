@@ -147,7 +147,7 @@ internal sealed partial class Workbench
         },RoutingStrategies.Tunnel);
         refresh=Filter;
         navigate=Navigate;
-        return Box(side,Dark ? GroupColor : Brush.Parse("#E7EAF0"),0,0);
+        return Box(side,settingsSurface,0,0);
     }
 
     private static Control? SettingsTarget(Control section, string id) =>
