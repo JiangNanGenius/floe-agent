@@ -303,6 +303,12 @@ class Window:
         heading.append(self.title)
         heading.append(self.subtitle)
         bar.append(heading)
+        self.temporary_button = button(
+            tr("Temporary Chat", "临时聊天"), self.begin_temporary, "chat", only=True
+        )
+        bubble = gtk.IconPaintable.new_for_file(gio.File.new_for_path(str(HERE / "temporary-symbolic.svg")), 18, 1)
+        self.temporary_button.get_child().get_first_child().set_from_paintable(bubble)
+        bar.append(self.temporary_button)
         self.running = active_return.Shortcut(self, sys.modules[__name__])
         bar.append(self.running.button)
         self.recovery = unsent_drafts.Recovery(self, sys.modules[__name__])
@@ -315,12 +321,6 @@ class Window:
         bar.append(self.all_tasks)
         self.projects_button = button(tr("Projects", "工作区"), self.show_projects, "folder", only=True)
         self.inspect_button = button(tr("Task files", "任务文件"), self.toggle_inspector, "folder-open", only=True)
-        self.temporary_button = button(
-            tr("Temporary Chat", "临时聊天"), self.begin_temporary, "chat", only=True
-        )
-        bubble = gtk.IconPaintable.new_for_file(gio.File.new_for_path(str(HERE / "temporary-symbolic.svg")), 18, 1)
-        self.temporary_button.get_child().get_first_child().set_from_paintable(bubble)
-        bar.append(self.temporary_button)
         bar.append(self.projects_button)
         bar.append(self.inspect_button)
         bar.set_hexpand(True)
