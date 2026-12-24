@@ -13,6 +13,7 @@ internal sealed partial class Workbench
     private sealed record WorkspaceAttachment(WorkspaceFolder Folder, string Relative, string Hash);
     private readonly Dictionary<(string Draft, string Path), WorkspaceAttachment> workspaceAttachments = [];
     private Grid? workspaceBrowser;
+    private Action? findInFolder;
 
     private void RememberWorkspace(string root)
     {
@@ -134,7 +135,14 @@ internal sealed partial class Workbench
         crumb.TextTrimming = TextTrimming.CharacterEllipsis;
         var panes = Place(grid, GridOf("2*,3*"), 0, 1);
         panes.Margin = new(0, 10);
-        var list = Place(panes, new ListBox { Background = PanelColor, BorderThickness = new(0) });
+        var listing = Place(panes, GridOf("*", "Auto,*"));
+        var filter = Place(listing, new TextBox {
+            Watermark = T("筛选当前文件夹", "Filter This Folder"), MaxLength = 256,
+            Margin = new(0, 0, 0, 8), CornerRadius = new(8), IsVisible = false
+        });
+        AutomationProperties.SetAutomationId(filter, "workspace.files.filter");
+        AutomationProperties.SetName(filter, filter.Watermark);
+        var list = Place(listing, new ListBox { Background = PanelColor, BorderThickness = new(0) }, 0, 1);
         var preview = Place(panes, new Grid { RowDefinitions = new("Auto,Auto,*,Auto"), Margin = new(16, 0, 0, 0) }, 1);
         var label = Place(preview, Text("", 14, true));
         label.MaxLines = 2;
@@ -174,6 +182,9 @@ internal sealed partial class Workbench
         void OnActivation(object? sender, EventArgs e) => probeExternal?.Invoke();
         Activated += OnActivation;
         List<WorkspaceFolder.Item> rows = [];
+        List<WorkspaceFolder.Item> snapshot = [];
+        bool limited = false, binding = false;
+        string applied = "";
         bool Current() => !closed && !Exiting && !closing && !updating && DraftKey == draft && Authorized() &&
             workspaceBrowser==grid && (detached ? inSpace && !spaceTools : !OnPage && MatchesProject());
         CancellationToken Begin()
@@ -260,7 +271,7 @@ internal sealed partial class Workbench
         {
             bool compact=Compact();
             if (!showing) view.Content=empty;
-            list.IsVisible=!compact || !showing;
+            listing.IsVisible=!compact || !showing;
             preview.IsVisible=!compact || showing;
             preview.Margin=compact ? new(0) : new(16,0,0,0);
             panes.ColumnDefinitions[0].Width=compact ? new GridLength(showing?0:1,GridUnitType.Star) : new GridLength(2,GridUnitType.Star);
@@ -278,12 +289,59 @@ internal sealed partial class Workbench
         AutomationProperties.SetAutomationId(changesButton, "workspace.changes");
         AutomationProperties.SetAutomationId(refresh, "workspace.refresh");
 
+        // Filter only names from the current bounded listing. A row and its
+        // action always refer to the same item, never the old numeric index.
+        void ShowRows(string query)
+        {
+            var next = query.Length == 0 ? snapshot : snapshot.Where(item =>
+                Path.GetFileName(item.Relative).Contains(query, StringComparison.OrdinalIgnoreCase)).ToList();
+            int index = list.SelectedIndex;
+            int keep = index >= 0 && index < rows.Count ? next.IndexOf(rows[index]) : -1;
+            if (showing && keep < 0)
+            {
+                if (blockDocumentExit?.Invoke() == true) { filter.Text = applied; return; }
+                Begin();
+                showing = false;
+                Adapt();
+            }
+            binding = true;
+            try
+            {
+                applied = query;
+                rows = next;
+                list.ItemsSource = changes ? rows : rows.Select(item =>
+                    Path.GetFileName(item.Relative) + (item.Directory ? "/" : "")).ToList();
+                list.SelectedIndex = keep;
+            }
+            finally { binding = false; }
+            if (showing) return;
+            info.Text = limited ? T($"前 5000 项中显示 {rows.Count} 项", $"Showing {rows.Count} of the first 5,000 items") :
+                rows.Count != 0 ? T($"{rows.Count} 项", rows.Count==1 ? "1 item" : $"{rows.Count} items") :
+                changes ? T("本会话暂无文件变更", "No file changes in this conversation") :
+                query.Length > 0 ? T("没有匹配的文件", "No Matching Files") : T("空文件夹", "Empty folder");
+        }
+        filter.TextChanged += (_, _) =>
+        {
+            if (closed || workspaceBrowser != grid || !filter.IsVisible || changes || binding) return;
+            string query = filter.Text ?? "";
+            if (query != applied && Current()) ShowRows(query);
+        };
+        void FocusFilter()
+        {
+            if (!filter.IsVisible || changes || !Current()) return;
+            if (showing && Compact()) Back();
+            if (listing.IsVisible) { filter.Focus(); filter.SelectAll(); }
+        }
+
         async Task Load(string relative, bool journal)
         {
             if (!Current() || journal && scope == null || blockDocumentExit?.Invoke() == true) return;
             var token = Begin();
+            findInFolder = journal ? null : FocusFilter;
+            filter.IsVisible = false;
+            if (journal || relative != folder) filter.Clear();
             list.ItemsSource = null;
-            rows = [];
+            snapshot = rows = [];
             folder = relative;
             changes = journal;
             showing=false;
@@ -298,17 +356,13 @@ internal sealed partial class Workbench
                 var current = source ?? await Task.Run(() => new WorkspaceFolder(normalized), token);
                 if (!Fresh(token)) return;
                 source = current;
-                var (items, limited) = await Task.Run(() => journal
+                var result = await Task.Run(() => journal
                     ? (current.Changes(store, owner!, token), false) : current.List(relative, token), token);
                 if (!Fresh(token)) return;
-                rows = items;
+                (snapshot, limited) = result;
                 list.ItemTemplate = journal ? recordTemplate : null;
-                list.ItemsSource = journal ? rows : rows.Select(item =>
-                    Path.GetFileName(item.Relative) + (item.Directory ? "/" : "")).ToList();
-                info.Text = limited ? T("仅显示前 5000 项", "First 5,000 items") :
-                    rows.Count != 0 ? T($"{rows.Count} 项", rows.Count==1 ? "1 item" : $"{rows.Count} items") :
-                    journal ? T("本会话暂无文件变更", "No file changes in this conversation") :
-                              T("空文件夹", "Empty folder");
+                filter.IsVisible = !journal;
+                ShowRows(filter.Text ?? "");
             }
             catch (Exception e) when (e is not OutOfMemoryException) { Failure(token); }
         }
@@ -318,8 +372,10 @@ internal sealed partial class Workbench
             if (!Current() || source is not { } current || !rows.Contains(item) ||
                 changes != (item.RecordedHash != null)) return;
             var token = Begin();
+            bool fromList = listing.IsKeyboardFocusWithin;
             showing=true;
             Adapt();
+            if (fromList && !listing.IsVisible) up.Focus();
             label.Text = Path.GetFileName(item.Relative);
             ToolTip.SetTip(label, item.Relative);
             if (item.Directory)
@@ -500,6 +556,7 @@ internal sealed partial class Workbench
 
         list.SelectionChanged += async (_, _) =>
         {
+            if (binding) return;
             int index = list.SelectedIndex;
             if (index >= 0 && index < rows.Count) await Preview(rows[index]);
         };
@@ -509,8 +566,26 @@ internal sealed partial class Workbench
             if (index >= 0 && index < rows.Count && rows[index].Directory) await Load(rows[index].Relative, false);
         }
         list.DoubleTapped += async (_, _) => await Enter();
+        filter.AddHandler(InputElement.KeyDownEvent, (_, e) =>
+        {
+            if (e.Handled || e.Key is not (Key.Down or Key.Enter) || e.KeyModifiers != KeyModifiers.None ||
+                !filter.IsFocused || TextFlowView.Composing(filter)) return;
+            e.Handled = true;
+            if (rows.Count == 0 || applied != (filter.Text ?? "") || !Current()) return;
+            list.Focus();
+            if (list.SelectedIndex < 0) list.SelectedIndex = 0;
+        }, Avalonia.Interactivity.RoutingStrategies.Tunnel);
         grid.KeyDown += async (_, e) =>
         {
+            if (e.Handled || closed || workspaceBrowser != grid ||
+                e.Source is TextBox box && TextFlowView.Composing(box)) return;
+            if (e.Key == Key.Escape && listing.IsKeyboardFocusWithin && !string.IsNullOrEmpty(filter.Text))
+            {
+                e.Handled = true;
+                filter.Clear();
+                filter.Focus();
+                return;
+            }
             if (e.Key == Key.F5) { e.Handled = true; await Load(folder, changes); }
             else if (e.Key == Key.Enter && list.IsKeyboardFocusWithin) { e.Handled = true; await Enter(); }
         };
@@ -531,6 +606,7 @@ internal sealed partial class Workbench
         disposeBrowser=() =>
         {
             accessCheck.Stop();
+            findInFolder = null;
             blockDocumentExit = null;
             Activated-=OnActivation;
             closed=true;

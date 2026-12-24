@@ -34,6 +34,11 @@ internal sealed partial class Workbench
                 image.Render(window); image.Save(Path.Combine(folder, name + ".png"));
             }
 #if DEBUG
+            if (Environment.GetEnvironmentVariable("FLOE_TEST_FOLDER_FILTER") is "zh" or "en")
+            {
+                await CheckFolderFilter(Screenshot);
+                return;
+            }
             if (int.TryParse(Environment.GetEnvironmentVariable("FLOE_TEST_PENDING_RETURN"),out int pendingPort) &&
                 pendingPort is > 1023 and <= 65535)
             {

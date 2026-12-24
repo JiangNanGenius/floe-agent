@@ -181,6 +181,9 @@ internal sealed partial class Workbench
             if (e.KeyModifiers.HasFlag(KeyModifiers.Shift)) { FindTask(); return; }
             if (TemporaryChatActive) return;
             if (taskBrowser != null) { findInReader?.Invoke(); return; }
+            if (findInFolder != null && workspaceBrowser is { } files &&
+                (inSpace || !conversation.IsVisible || files.IsKeyboardFocusWithin))
+            { findInFolder(); return; }
             if (inCenter) { centerQuery.Focus(); centerQuery.SelectAll(); return; }
             if (!OnPage && selected != null && conversation.IsEffectivelyVisible && textFlow != null)
             { textFlow.Find(); return; }
@@ -191,6 +194,7 @@ internal sealed partial class Workbench
             FindTask();
             return;
         }
+        if (e.Key == Key.Escape && e.Source is TextBox composing && TextFlowView.Composing(composing)) return;
         if (inCreative || inSpace && spaceTools)
         {
             var query = detail.GetVisualDescendants().OfType<TextBox>().FirstOrDefault(t =>
