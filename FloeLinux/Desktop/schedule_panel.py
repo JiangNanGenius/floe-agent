@@ -73,17 +73,23 @@ PHASE = {
 }
 
 
-def show(w, ui, key):
-    if not available(w, key) or key != task_inspector.owner(w) or not w.inspector.allowed():
+def show(w, ui, key, *, parent=None, current_owner=None):
+    if parent is None:
+        def current_owner():
+            return task_inspector.owner(w) == key
+
+        if not w.inspector.allowed():
+            return
+    if not current_owner() or not available(w, key):
         return
     tr, gtk = ui.tr, ui.gtk
     pages = gtk.Stack(hhomogeneous=False, vhomogeneous=False)
     layout = ui.margins(ui.box(True, 14), 22)
     pages.add_named(ui.scroll(layout), "schedule")
-    dialog, _ = w.modal(tr("Scheduled Tasks", "定时任务"), panel=pages, width=550, height=570)
+    dialog, _ = w.modal(tr("Scheduled Tasks", "定时任务"), parent=parent, panel=pages, width=550, height=570)
     w.schedule_window = dialog
     dialog.connect("unrealize", lambda *_: setattr(w, "schedule_window", None))
-    active = watch(w, ui, dialog, lambda: task_inspector.owner(w) == key)
+    active = watch(w, ui, dialog, current_owner)
     data = dict(action="task-schedule", projectID=key[0], task=key[1], run=key[2], thread=key[3])
     summary = ui.box(True, 8)
     layout.append(summary)
@@ -388,6 +394,124 @@ def show(w, ui, key):
                 render(value)
 
         w.async_call(read, finish)
+        return True
+
+    refresh()
+    ui.glib.timeout_add(1200, refresh)
+
+
+def show_center(w, ui):
+    """Open the original schedule dialog without replacing the current task or its draft."""
+    tr = ui.tr
+    origin = w.generation, w.center_scope, w.selection.scope
+
+    def current():
+        return (w.center and not w.temp and not w.selection.editing and not w.selection.applying
+                and origin == (w.generation, w.center_scope, w.selection.scope)
+                and (w.state or {}).get("taskSchedules"))
+
+    if not current() or not w.inspector.allowed() or not w.flush(timeout=0.025):
+        return
+    dialog, layout = w.modal(tr("Scheduled Tasks", "定时任务"), width=570, height=580)
+    active = watch(w, ui, dialog, current)
+    notice = ui.label(tr("Loading…", "正在读取…"), "small", True)
+    notice.connect("notify::label", lambda label, *_: label.set_visible(bool(label.get_text())))
+    listing = ui.box(True, 10)
+    layout.append(notice)
+    layout.append(listing)
+    offset = 0
+    rendered = pending = None
+
+    def names():
+        labels = {p["id"]: w.project_name(p) for p in w.state["projects"]
+                  if not w.center_scope or w.center_scope == p["id"]}
+        if not w.center_scope and w.scope_available(w.state, None):
+            labels[None] = tr("No project", "无项目")
+        return labels
+
+    def choose(item, token, chat):
+        nonlocal rendered, pending
+        if (not active() or w.busy or token is not rendered or getattr(w, "schedule_window", None)):
+            return
+        if item.project not in names() or not schedule_runs.current_entry(w.root, item):
+            pending = rendered = None
+            notice.set_text(tr("Schedule changed. Check again.", "定时任务已变化，请重新核对。"))
+            ui.clear(listing)
+            refresh()
+            return
+        if chat:
+            if not w.flush(timeout=0.025):
+                return
+            dialog.close()
+            w.select(item.project, item.task, history=True)
+            if w.page == "task" and (w.project, w.task) == (item.project, item.task):
+                w.center_return = True
+                w.header()
+        else:
+            key = item.project, item.task, item.run, item.thread, w.generation
+            show(w, ui, key, parent=dialog, current_owner=lambda: active() and w.scope_available(w.state, item.project))
+
+    def turn(delta, token):
+        nonlocal offset, pending, rendered
+        if active() and token is rendered and not getattr(w, "schedule_window", None):
+            offset += delta * schedule_runs.LIMIT
+            pending = rendered = None
+            ui.clear(listing)
+            refresh()
+
+    def draw(rows, more, labels, token):
+        ui.clear(listing)
+        empty = (tr("No scheduled tasks on this page", "本页没有定时任务")
+                 if more or offset else tr("No scheduled tasks yet", "暂无定时任务"))
+        notice.set_text("" if rows else empty)
+        for item in rows:
+            card = ui.box(True, 4)
+            card.add_css_class("card")
+            row = ui.box(spacing=4)
+            title = item.title or tr("Scheduled Task", "定时任务")
+            details = ui.button(title, lambda r=item: choose(r, token, False), "appointment-new")
+            details.set_hexpand(True)
+            row.append(details)
+            row.append(ui.button(tr("Open chat", "打开会话"), lambda r=item: choose(r, token, True), "go-next"))
+            card.append(row)
+            parts = [labels[item.project], tr(*PHASE[item.state])]
+            if item.state == "active" and item.due:
+                parts.append(tr("Next run", "下次执行") + " " + date(item.due))
+            card.append(ui.label(" · ".join(parts), "small", True))
+            if item.last:
+                outcome = tr("Cancelled", "已取消") if item.outcome == "cancelled" else tr(*PHASE.get(item.outcome, PHASE["review"]))
+                card.append(ui.label(tr("Last run", "上次执行") + " " + date(item.last) + " · " + outcome, "small", True))
+            listing.append(card)
+        nav = ui.box(spacing=6)
+        if offset:
+            nav.append(ui.button(tr("Previous", "上一页"), lambda: turn(-1, token), "go-previous"))
+        if more:
+            nav.append(ui.button(tr("Next", "下一页"), lambda: turn(1, token), "go-next"))
+        listing.append(nav)
+
+    def refresh():
+        nonlocal pending
+        if not active():
+            return False
+        if pending or getattr(w, "schedule_window", None):
+            return True
+        labels, page, request = names(), offset, object()
+        pending = request
+
+        def finish(value):
+            nonlocal pending, rendered
+            if pending is not request or not active():
+                return
+            pending = None
+            if not value or labels != names():
+                ui.clear(listing)
+                rendered = None
+                notice.set_text(tr("Schedules unavailable.", "暂时无法读取定时任务。"))
+            elif (value, labels) != rendered:
+                rendered = value, labels
+                draw(*value, labels, rendered)
+
+        w.async_call(lambda: schedule_runs.schedules(w.root, labels, page), finish)
         return True
 
     refresh()

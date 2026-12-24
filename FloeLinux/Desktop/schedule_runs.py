@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: MPL-2.0
 """Read existing native dispatch receipts. Never submit a follow-up or consume a draft."""
 
-from typing import NamedTuple
+from typing import NamedTuple, Optional
 
 import conversation_mode as modes
 import desktop_ops
@@ -97,5 +97,77 @@ def unchanged(root, key, revision, item):
             check(op and row["version"] == item.version and row["phase"] == item.phase, "conflict")
             _receipt(store, db, plan, op, row)
         return True
+    except task_schedule.ERRORS:
+        return False
+
+
+class Entry(NamedTuple):
+    project: Optional[str]
+    thread: str
+    task: str
+    run: str
+    revision: str
+    title: str
+    state: str
+    due: Optional[int]
+    last: Optional[int]
+    outcome: Optional[str]
+
+
+def _entry(store, db, thread, grant):
+    import library
+    import workbench
+
+    plan = task_schedule.read(db, thread)
+    check(plan and plan["grant"] == grant and plan["thread"] == thread, "notShared")
+    task = task_schedule.owner(store, db, plan["task"], plan["run"], thread, grant)
+    project = modes.project_id(task)
+    check((project is None and grant == modes.ORDINARY) or project == grant, "notShared")
+    brief = workbench.view(task, True)
+    brief.update(thread=thread, title=task.get("threadTitle", brief["title"]))
+    title = library.decorate(db, task, brief)["title"]
+    check(isinstance(title, str) and isinstance(task.get("phase"), str))
+    check(plan["state"] in ("active", "paused", "review", "sent", "missed", "cancelled"))
+    check(plan["state"] != "active" or plan.get("due") is not None)
+    for stamp in (plan.get("due"), plan.get("last")):
+        check(stamp is None or (type(stamp) is int and 0 < stamp < 253402214400))
+    return Entry(project, thread, task["id"], task["run"], uid(plan["revision"]),
+                 local_reading.visible(title)[:96], plan["state"], plan["due"], plan.get("last"),
+                 task["phase"] if plan.get("last") else None)
+
+
+def schedules(root, projects, offset):
+    """Read a bounded page of existing schedules, independent of the recent tasks limit."""
+    if not projects:
+        return (), False
+    grants = tuple(modes.ORDINARY if p is None else uid(p) for p in projects)
+    marks = ",".join("?" for _ in grants)
+    store = Store(root)
+    with store.tx(timeout=0.1) as db:
+        if not db.execute("SELECT 1 FROM sqlite_master WHERE name='task_schedules'").fetchone():
+            return (), False
+        rows = db.execute(
+            f"SELECT thread,grantID,state,due FROM task_schedules WHERE grantID IN ({marks}) "
+            "ORDER BY CASE state WHEN 'active' THEN 0 WHEN 'paused' THEN 1 ELSE 2 END,"
+            "due IS NULL,due,thread LIMIT ? OFFSET ?", (*grants, LIMIT + 1, offset)
+        ).fetchall()
+        result = []
+        for row in rows[:LIMIT]:
+            try:
+                item = _entry(store, db, uid(row["thread"]), row["grantID"])
+                check(item.state == row["state"] and item.due == row["due"])
+                result.append(item)
+            except task_schedule.ERRORS:
+                continue  # An archived, revoked or damaged record cannot expose a title.
+        return tuple(result), len(rows) > LIMIT
+
+
+def current_entry(root, item):
+    """Bind a click to its original schedule, run and access, never to the row position."""
+    try:
+        store = Store(root)
+        with store.tx(timeout=0.025) as db:
+            grant = modes.ORDINARY if item.project is None else uid(item.project)
+            return _entry(store, db, item.thread, grant) == item
     except task_schedule.ERRORS:
         return False

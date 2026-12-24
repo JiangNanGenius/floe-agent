@@ -42,6 +42,10 @@ class Selection:
         row.append(self.status)
         self.count = ui.label("", "small", hexpand=True)
         row.append(self.count)
+        from schedule_panel import show_center
+        self.schedules = ui.button(tr("Scheduled Tasks", "定时任务"), lambda: show_center(window, ui),
+                                   "appointment-new")
+        row.append(self.schedules)
         self.enter = ui.button(tr("Select", "选择"), self.toggle)
         self.done = ui.button(tr("Done", "完成"), self.toggle)
         self.all = ui.button(tr("Select all", "全选"), self.toggle_all)
@@ -137,6 +141,7 @@ class Selection:
         full = selected and selected == len(self.rows)
         self.enter.set_visible(self.enabled and not edit)
         self.enter.set_sensitive(bool(self.rows))
+        self.schedules.set_visible(not edit and bool((self.w.state or {}).get("taskSchedules")))
         self.done.set_visible(edit)
         self.all.set_visible(edit and not full)
         self.none.set_visible(bool(edit and full))
