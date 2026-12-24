@@ -12,7 +12,7 @@ from desktop_ops import binding
 from files import DENY, edit_target, parent
 from library import excluded
 from local_reading import identity, source
-from store import Reject, Store, check, digest, text
+from store import Reject, Store, check, decode, digest, text
 
 
 def _exclusive():
@@ -57,6 +57,37 @@ def _candidate(destination, index):
     return str(path.with_name(f"{path.stem} ({index}){path.suffix}"))
 
 
+def draft_uses(items, path, version):
+    check(isinstance(items, list) and len(items) <= 4, "conflict")
+    for item in items:
+        check(isinstance(item, dict) and isinstance(item.get("path"), str), "conflict")
+        ref = item.get("version")
+        if item["path"] == path or (isinstance(ref, list) and ref[:2] == version[:2]):
+            return True
+    return False
+
+
+def _protect_drafts(db, grant, path, version):
+    # Hold the same write transaction through renameat2. Never read prompt
+    # text or grant a formerly shared project access to an old attachment.
+    if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='desktop_drafts'").fetchone():
+        return
+    source_path = PurePosixPath(grant["root"]) / path
+    for row in db.execute("SELECT grantID,root FROM grants WHERE peer='workbench' AND files=1"):
+        try:
+            local = str(source_path.relative_to(row["root"]))
+        except ValueError:
+            continue
+        for data, in db.execute(
+            "SELECT CAST(json_object('files',json_extract(CAST(body AS TEXT),'$.files')) AS BLOB) "
+            "FROM desktop_drafts WHERE grantID=?",
+            (row["grantID"],),
+        ):
+            items = decode(data)["files"]
+            if items is not None:
+                check(not draft_uses(items, local, version), "inDraft")
+
+
 def move(root, project, path, snapshot, destination, keep_both, active):
     """Use the original grant ID and local_reading snapshot. Return the committed relative path."""
     check(active(), "cancelled")
@@ -79,6 +110,7 @@ def move(root, project, path, snapshot, destination, keep_both, active):
                 raw, stamp = source(db, grant, path)
                 check(stamp == snapshot.get("stamp") and raw == snapshot["data"], "conflict")
                 location, version, expected = stamp
+                _protect_drafts(db, grant, path, version)
                 check(identity(src) == location, "conflict")
                 _check_file(handle, src, name, version, len(raw))
                 rename = _exclusive()

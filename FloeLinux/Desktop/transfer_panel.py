@@ -141,11 +141,17 @@ def show(browser, project, path, snapshot, current):
 
         w.async_call(lambda: w.call(action="compose", mode="files", projectID=project, folder=dest), finish)
 
+    in_draft = object()
+    protected = tr("Remove this attachment from unsent drafts first.", "请先从未发送草稿中移除此附件。")
+
     def apply(keep):
         nonlocal blocked
         dst = target()
         button = both if keep else move
         if blocked or not active() or not loaded or not dst or not button.get_sensitive():
+            return
+        if workspace_transfer.draft_uses(w.files, path if w.project == project else None, snapshot["stamp"][1]):
+            notice.set_text(protected)
             return
         blocked = True
         layout.set_sensitive(False)
@@ -156,12 +162,20 @@ def show(browser, project, path, snapshot, current):
                 result = workspace_transfer.move(w.root, project, path, snapshot, dst, keep, active)
                 return result
             except Reject as exc:
+                if str(exc) == "inDraft":
+                    return in_draft
                 if str(exc) == "unavailable":
                     return False
                 raise
 
         def finish(result):
             if not active():
+                return
+            if result is in_draft:
+                notice.set_text(protected)
+                layout.set_sensitive(True)
+                for view in (name, header, listing, row):
+                    view.set_sensitive(False)
                 return
             if result:
                 dialog.close()

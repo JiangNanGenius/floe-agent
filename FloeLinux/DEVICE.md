@@ -350,9 +350,9 @@ Agent uses existing project permissions and approvals. Chat can ask questions an
 
 ### 移动或重命名 · Move or rename
 
-在「空间 → 文件」或会话文件栏预览后，点「移动或重命名」。只在原项目的已有目录中操作，保留原扩展名。同名时可改名或明确选择「保留两份」，不会覆盖已有文件。选择保留两份会移动原文件并为移入的文件编号。旧附件仍绑定原路径和版本，需要时请重新选择。仅支持本人可写的普通单链接文件，系统和文件系统须支持不覆盖的原子改名。结果未确认时请核对两处目录，重新打开文件后再操作。
+在「空间 → 文件」或会话文件栏预览后，点「移动或重命名」。只在原项目的已有目录中操作，保留原扩展名。同名时可改名或明确选择「保留两份」，不会覆盖已有文件。选择保留两份会移动原文件并为移入的文件编号。若未发送的草稿仍使用此文件，请先在原项目取回草稿并移除附件。已发送的附件仍绑定原路径和版本。仅支持本人可写的普通单链接文件，系统和文件系统须支持不覆盖的原子改名。结果未确认时请核对两处目录，重新打开文件后再操作。
 
-Open a preview in Space → Files or the conversation file pane and choose Move or rename. Use an existing folder in the same project and keep the extension. If the name exists, choose another name or Keep both to move the incoming file under a numbered name. Existing files are never overwritten. Earlier attachments keep their original path and version. Select them again if needed. Requires a writable, single-link regular file you own and support for atomic no-replace renames. If the result is uncertain, check both folders and reopen the file before trying again.
+Open a preview in Space → Files or the conversation file pane and choose Move or rename. Use an existing folder in the same project and keep the extension. If the name exists, choose another name or Keep both to move the incoming file under a numbered name. Existing files are never overwritten. If an unsent draft uses this file, open the draft in its project and remove the attachment first. Sent attachments keep their original path and version. Requires a writable, single-link regular file you own and support for atomic no-replace renames. If the result is uncertain, check both folders and reopen the file before trying again.
 
 ### 桌面偏好 · Desktop preferences
 

@@ -16,6 +16,9 @@ else:
     linux = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(linux / "Device"), str(linux / "Desktop")]
 
+import desktop_ops
+import workbench
+import unsent_drafts
 import local_reading
 import workspace_transfer as transfer
 from store import Reject, Store, uid
@@ -175,6 +178,68 @@ class Boundaries(Project):
             self.assertRaisesRegex(Reject, "unavailable", self.move)
         self.assertEqual(self.note.read_bytes(), self.body)
         self.assertFalse((self.out / "new.txt").exists())
+
+
+class DraftProtection(Project):
+    def setUp(self):
+        super().setUp()
+        with self.store.tx() as db:
+            grant = desktop_ops.binding(self.store, db, self.grant)
+            self.meta = desktop_ops.read_attachment(grant, self.path)[0]
+        self.blank = workbench.draft(self.store, self.grant, None)
+        self.pending = dict(self.blank, content="hello", anchor=1, cursor=3, files=[self.meta])
+
+    def blocked(self):
+        with patch.object(transfer, "_exclusive") as factory:
+            for target in ("docs/renamed.txt", "out/new.txt"):
+                for keep in (False, True):
+                    self.assertRaisesRegex(Reject, "inDraft", self.move, target, keep)
+            factory.assert_not_called()
+        self.assertEqual(self.note.read_bytes(), self.body)
+
+    def test_active_then_removed(self):
+        before = workbench.draft(self.store, self.grant, None, self.pending)
+        self.blocked()
+        self.assertEqual(before, workbench.draft(self.store, self.grant, None))
+        workbench.draft(self.store, self.grant, None, dict(before, files=[]))
+        self.reaches_commit()
+
+    def test_hidden_unsent_then_restored(self):
+        blank = unsent_drafts.exchange(self.store, self.grant, self.pending, self.grant)
+        self.blocked()
+        key, = unsent_drafts.dates(self.root, self.grant)
+        restored = unsent_drafts.exchange(self.store, self.grant, blank, self.grant, key)
+        self.assertEqual(restored["files"], [self.meta])
+        self.blocked()
+
+    def test_legacy(self):
+        with self.store.tx() as db:
+            workbench._put(db, self.grant, "", dict(content="old", files=[self.meta]))
+        self.blocked()
+
+    def test_another_project_same_name(self):
+        other = self.home / "B"
+        (other / "docs").mkdir(parents=True)
+        (other / self.path).write_bytes(self.body)
+        with self.store.tx() as db:
+            grant_id = self.store.grant(db, "workbench", uid(), "A", other, True, False, workbench=True)
+            meta, _ = desktop_ops.read_attachment(desktop_ops.binding(self.store, db, grant_id), self.path)
+            workbench._put(db, grant_id, workbench.FILES, dict(files=[meta]))
+        self.assertFalse(transfer.draft_uses([meta], None, self.meta["version"]))
+        self.reaches_commit()
+
+    def test_second_grant_same_root(self):
+        with self.store.tx() as db:
+            same = self.store.grant(db, "workbench", uid(), "Alias", self.folder, True, False, workbench=True)
+            workbench._put(db, same, workbench.FILES, dict(files=[self.meta]))
+        self.assertTrue(transfer.draft_uses([self.meta], None, self.meta["version"]))
+        self.blocked()
+
+    def reaches_commit(self):
+        with patch.object(transfer, "_exclusive") as factory:
+            factory.return_value.return_value = False
+            self.assertRaisesRegex(Reject, "conflict", self.move)
+            factory.return_value.assert_called_once()
 
 
 class Native(Project):
