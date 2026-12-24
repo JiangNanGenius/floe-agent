@@ -58,10 +58,39 @@ def matches(query, allowed):
     ]
 
 
+class Route:
+    """The allocated settings panel determines navigation, independently of the workspace."""
+
+    def __init__(self, initial, width):
+        self.index = initial if initial is not None else 0
+        self.compact = width < 740
+        self.detail = initial is not None or not self.compact
+
+    @property
+    def rail(self):
+        return not self.compact or not self.detail
+
+    def open(self, index):
+        self.index = index
+        self.detail = True
+
+    def back(self):
+        if self.compact:
+            self.detail = False
+
+    def resize(self, width):
+        if width <= 0 or self.compact == (width < 740):
+            return False
+        self.compact = width < 740
+        self.detail = True
+        return True
+
+
 class Search:
-    def __init__(self, ui, dialog, rail, main, panels, selector):
-        self.ui, self.dialog, self.rail, self.main = ui, dialog, rail, main
-        self.panels, self.selector = panels, selector
+    def __init__(self, ui, dialog, rail, panels, route, navigate, categories_page):
+        self.ui, self.dialog = ui, dialog
+        self.panels, self.route = panels, route
+        self.navigate, self.categories_page = navigate, categories_page
         self.targets = dict(zip(("general", "models", "devices", "storage"), panels))
         self.buttons = []
         self.marked = None
@@ -83,24 +112,67 @@ class Search:
         self.entry.connect("changed", self.update)
         self.entry.connect("activate", lambda *_: self.first())
         self.entry.connect("stop-search", lambda *_: self.entry.set_text(""))
-        selector.connect("notify::selected", lambda *_: self.unmark())
         keys = gtk.EventControllerKey()
         keys.set_propagation_phase(gtk.PropagationPhase.CAPTURE)
         keys.connect("key-pressed", self.key)
         dialog.add_controller(keys)
 
-    def resize(self, compact):
-        target = self.main if compact else self.rail
-        previous = self.panel.get_parent()
-        if previous is target:
-            return
-        focused = self.in_entry()
-        previous.remove(self.panel)
-        target.prepend(self.panel)
-        self.panel.set_margin_start(12 if compact else 0)
-        self.panel.set_margin_end(12 if compact else 0)
-        if focused:
-            self.entry.grab_focus()
+    def attach(self, stack, back):
+        self.stack, self.back = stack, back
+        self.details = []
+        self.dialog.settings_flow = self
+        self.dialog.connect("close-request", lambda *_: any(d.busy() for d in self.details))
+        self.dialog.connect("unrealize", self.dispose)
+
+    def dispose(self, *_):
+        while self.details:
+            self.details.pop().cancel()
+        self.dialog.settings_flow = None
+
+    def push(self, title, panel=None, *, cancel=lambda: None, busy=lambda: False):
+        ui = self.ui
+        self.unmark()
+        detail = Detail(self, self.dialog.get_focus(), cancel, busy)
+        self.details.append(detail)
+        self.dialog.set_focus(None)
+        self.back.set_visible(False)
+        row = ui.box(spacing=8)
+        button = ui.button(ui.tr("Back", "返回"), detail.back, "go-previous", only=True)
+        row.append(button)
+        row.append(ui.label(title, "title", hexpand=True))
+        detail.page.append(ui.margins(row, 10))
+        if panel is None:
+            panel = ui.margins(ui.box(True, 14), 18)
+            detail.page.append(ui.scroll(panel))
+        else:
+            detail.page.append(panel)
+        self.stack.add_child(detail.page)
+        self.stack.set_visible_child(detail.page)
+        button.grab_focus()
+        return detail, panel
+
+    def pop(self):
+        if not self.details or self.details[-1].busy():
+            return False
+        detail = self.details.pop()
+        detail.cancel()
+        self.dialog.set_focus(None)
+        if self.details:
+            self.stack.set_visible_child(self.details[-1].page)
+        else:
+            self.stack.set_visible_child_name(str(self.route.index))
+            self.back.set_visible(self.route.compact)
+        self.stack.remove(detail.page)
+        if detail.origin and detail.origin.get_mapped():
+            detail.origin.grab_focus()
+        return True
+
+    def leave_details(self, index):
+        if (index != self.route.index and not self.can_leave()) or any(d.busy() for d in self.details):
+            return False
+        while self.details:
+            self.pop()
+        return True
 
     def in_entry(self):
         focus = self.dialog.get_focus()
@@ -147,12 +219,11 @@ class Search:
     def go(self, name, page, button):
         if button not in self.buttons or not self.dialog.get_visible() or name not in self.available():
             return
-        if self.selector.get_selected() != page and not self.can_leave():
-            self.entry.set_text("")
+        if not self.navigate(page):
             return
-        self.selector.set_selected(page)
         self.entry.set_text("")
-        self.entry.grab_focus()
+        if self.route.rail:
+            self.entry.grab_focus()
         target = self.marked = self.targets[name]
         target.add_css_class("settings-hit")
         panel = self.panels[page]
@@ -161,7 +232,7 @@ class Search:
         def reveal(*_):
             nonlocal frames
             frames += 1
-            if self.marked is not target or self.selector.get_selected() != page:
+            if self.marked is not target or not self.route.detail or self.route.index != page:
                 return False
             if not target.get_mapped() or not target.get_height():
                 return frames < 6
@@ -181,12 +252,41 @@ class Search:
         if self.buttons:
             self.buttons[0].emit("clicked")
 
+    def popover(self, widget):
+        if isinstance(widget, self.ui.gtk.Popover) and widget.get_mapped():
+            return widget
+        child = widget.get_first_child()
+        while child is not None:
+            popup = child.get_mapped() and self.popover(child)
+            if popup:
+                return popup
+            child = child.get_next_sibling()
+        return False
+
     def key(self, _event, key, _code, mods):
         gdk = self.ui.gdk
+        # A drop-down owns the first Escape. Do not also pop its page.
+        if key == gdk.KEY_Escape:
+            popup = self.popover(self.dialog)
+            if popup:
+                popup.popdown()
+                return True
+        if self.details and key == gdk.KEY_Escape and not (self.in_entry() and self.entry.get_text()):
+            self.details[-1].back()
+            return True
         if key == gdk.KEY_f and mods & gdk.ModifierType.CONTROL_MASK:
+            if not self.leave_details(self.route.index):
+                return True
+            if not self.categories_page():
+                return True
             self.entry.grab_focus()
             self.entry.select_region(0, -1)
             return True
+        if not self.route.rail:
+            if key == gdk.KEY_Escape:
+                self.categories_page()
+                return True
+            return False
         if key == gdk.KEY_Escape and self.entry.get_text():
             self.entry.set_text("")
             self.entry.grab_focus()
@@ -202,3 +302,25 @@ class Search:
                     self.entry.grab_focus()
                 return True
         return False
+
+
+class Detail:
+    """One inline settings level. Late completions cannot close a newer page."""
+
+    def __init__(self, flow, origin, cancel, busy):
+        self.flow, self.origin = flow, origin
+        self.cancel, self.busy = cancel, busy
+        self.page = flow.ui.box(True, 4, vexpand=True)
+        self.step_back = None
+
+    def current(self):
+        f = self.flow
+        return bool(f.dialog.get_visible() and f.details and f.details[-1] is self)
+
+    def close(self):
+        if self.current():
+            self.flow.pop()
+
+    def back(self):
+        if self.current() and not (self.step_back and self.step_back()):
+            self.close()

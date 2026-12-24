@@ -7,7 +7,7 @@ import sys, unittest
 from unittest.mock import Mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "Desktop"))
-from settings_search import Search, ITEMS, matches
+from settings_search import Route, Search, ITEMS, matches
 
 
 class SearchTests(unittest.TestCase):
@@ -59,12 +59,13 @@ class SearchTests(unittest.TestCase):
 
     def test_stale_disabled_or_uncommitted(self):
         view = Search.__new__(Search)
-        view.dialog = view.selector = Mock()
+        view.dialog = Mock()
+        view.route = Route(1, 800)
         view.entry = Mock()
-        view.selector.get_selected.return_value = 1
         control = Mock()
         view.targets = {"web": control}
         view.can_leave = Mock(return_value=False)
+        view.navigate = lambda index: view.can_leave() and view.route.open(index)
         b = Mock()
         view.buttons = [b]
         view.go("web", 0, Mock())
@@ -75,22 +76,46 @@ class SearchTests(unittest.TestCase):
         control.is_sensitive.return_value = True
         view.go("web", 0, b)
         view.can_leave.assert_called_once()
-        view.selector.set_selected.assert_not_called()
+        self.assertEqual(view.route.index, 1)
         view.dialog.add_tick_callback.assert_not_called()
         control.set_active.assert_not_called()
 
+    def test_narrow_route_and_direct_provider_entry(self):
+        route = Route(None, 739)
+        self.assertTrue(route.rail)
+        self.assertFalse(route.detail)
+        route.open(0)
+        self.assertFalse(route.rail)
+        self.assertTrue(route.detail)
+        route.back()
+        self.assertTrue(route.rail)
+        route = Route(1, 707)
+        self.assertEqual((route.index, route.rail, route.detail), (1, False, True))
+        self.assertFalse(route.resize(0))
+        self.assertTrue(route.resize(740))
+        self.assertEqual((route.index, route.rail, route.detail), (1, True, True))
+        self.assertTrue(route.resize(735))
+        self.assertEqual((route.index, route.rail, route.detail), (1, False, True))
+        route.back()
+        route.open(2)
+        self.assertEqual((route.index, route.rail, route.detail), (2, False, True))
+
+    def test_wide_first_page(self):
+        route = Route(None, 740)
+        self.assertEqual((route.index, route.rail, route.detail), (0, True, True))
+
     def test_hit_only_navigates(self):
         view = Search.__new__(Search)
-        view.dialog = view.selector = Mock()
+        view.dialog = Mock()
+        view.route = Route(1, 800)
         view.entry = Mock()
-        view.selector.get_selected.return_value = 1
         view.panels = [Mock()] * 4
-        view.can_leave = lambda: True
+        view.navigate = Mock(return_value=True)
         control = Mock()
         view.targets = {"web": control}
         view.buttons = [Mock()]
         view.go("web", 0, view.buttons[0])
-        view.selector.set_selected.assert_called_once_with(0)
+        view.navigate.assert_called_once_with(0)
         view.dialog.add_tick_callback.assert_called_once()
         for action in ("activate", "set_active", "grab_focus", "emit", "set_text"):
             getattr(control, action).assert_not_called()

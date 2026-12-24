@@ -542,12 +542,10 @@ class Window:
         self.mode_names = {"agent": tr("Agent","智能体"), "chat": tr("Chat","聊天"), "plan": tr("Plan","计划")}
         self.policy = button(tr("Permissions", "权限"), self.policy_details, "security-high")
         self.effort_button = button(tr("Reasoning effort", "思考强度"), self.choose_effort, "speedometer")
-        for item in (self.model_button, self.assign, self.mode_label, self.effort_button, self.policy):
+        self.strategy = button("", self.switch_mode)
+        for item in (self.model_button, self.effort_button, self.assign, self.mode_label, self.strategy, self.policy):
             item.add_css_class("composer-control")
             bottom.append(item)
-        bottom.append(box(hexpand=True))
-        self.strategy = button("", self.switch_mode)
-        bottom.append(self.strategy)
         self.attach = button(
             tr("Attach text", "添加文本附件"),
             self.choose_attachment,
@@ -562,7 +560,9 @@ class Window:
         for action in (self.enlarge, self.attach, self.strategy):
             action.add_css_class("workspace-action")
         self.input.set_tooltip_text(tr("Ctrl+Enter to send", "Ctrl+回车发送"))
-        self.composer.append(bottom)
+        controls = gtk.ScrolledWindow(child=bottom, propagate_natural_height=True)
+        controls.set_policy(gtk.PolicyType.AUTOMATIC, gtk.PolicyType.NEVER)
+        self.composer.append(controls)
         self.feed.connect("notify::visible", self.sync_answer)
         self.body.connect("notify::visible", self.sync_answer)
         self.feed.connect("notify::visible", self.sync_failed)
@@ -1226,6 +1226,9 @@ class Window:
             flags = GObject.BindingFlags.SYNC_CREATE | GObject.BindingFlags.INVERT_BOOLEAN
             self.selection.done.bind_property("visible", more, "sensitive", flags)
 
+        self.context_menu(row, more)
+
+    def context_menu(self, row, more):
         def open_menu():
             if more.get_mapped() and more.is_sensitive() and not self.busy:
                 more.emit("clicked")
@@ -1432,7 +1435,10 @@ class Window:
         if self.busy or not self.state or not self.flush():
             return
         if self.task:
-            self.show_center(self.project)
+            if not attach and self.project in self.task_files.permitted() and (
+                not self.inspector_open or self.inspector.bound
+            ):
+                self.toggle_inspector()
             return
         dialog, col = self.modal(tr("Choose a project", "选择项目"), height=380)
 
@@ -1498,7 +1504,7 @@ class Window:
             row.append(arrow)
             item = button(
                 title,
-                lambda k=pid: self.select(k),
+                lambda k=pid: self.recovery.new(k),
                 style="selected" if pid == self.project and self.page == "task" and not self.task else None,
             )
             if title != p["name"]:
@@ -1512,7 +1518,9 @@ class Window:
             item.set_tooltip_text(p["folder"])
             row.append(item)
             row.append(button(tr("New task", "新建任务"), lambda k=pid: self.recovery.new(k), "list-add", only=True))
-            row.append(self.actions_button(project=p))
+            more = self.actions_button(project=p)
+            row.append(more)
+            self.context_menu(row, more)
             self.nav.append(row)
             if show:
                 for t in tasks:
@@ -1897,7 +1905,8 @@ class Window:
         self.model_button.update_property([gtk.AccessibleProperty.LABEL], [tr("Model", "模型") + " · " + caption])
         self.model_button.set_sensitive(bool(self.state and not self.busy))
         self.model_button.set_tooltip_text(self.model_name or tr("Set up model", "配置模型"))
-        self.assign.set_sensitive(bool(self.state and not self.busy and (not self.task or project)))
+        browse = self.task and project and self.project in self.task_files.permitted()
+        self.assign.set_sensitive(bool(self.state and not self.busy and (not self.task or browse)))
         empty_scope = tr("No project", "无项目") if self.ordinary() else tr("Choose a project", "选择项目")
         self.scope.set_text(self.project_name(project) if project else empty_scope)
         self.assign.update_property([gtk.AccessibleProperty.LABEL], [self.scope.get_text()])
@@ -1913,7 +1922,8 @@ class Window:
         self.mode_label.get_child().get_last_child().set_text(name)
         self.mode_label.set_tooltip_text(tr("Mode","模式")+" · "+name)
         self.mode_label.update_property([gtk.AccessibleProperty.LABEL],[self.mode_label.get_tooltip_text()])
-        self.mode_label.set_visible(bool(self.state and (not t or not t["canStop"] or mode!="agent")))
+        self.assign.set_visible(mode != "chat" and (not self.task or bool(project)))
+        self.mode_label.set_visible(bool(self.state))
         self.mode_label.set_sensitive(bool(not self.busy and not self.task and self.edit and (len(available)>1 or mode not in available)))
         if self.state and (mode not in available or (goal_mode and not self.goals.available())):
             self.banner.set_text(tr("This service doesn't support the selected mode.","此服务不支持所选模式。"))
@@ -1926,7 +1936,7 @@ class Window:
             self.effort_button.set_tooltip_text(title)
             self.effort_button.update_property([gtk.AccessibleProperty.LABEL], [title])
             self.effort_button.set_sensitive(not self.busy and (not self.task or bool(t and t.get("follow"))))
-        self.policy.set_visible(bool(self.state))
+        self.policy.set_visible(bool(self.state and mode != "chat"))
         self.policy.set_sensitive(not self.busy)
         live = bool(t and t["canStop"] and not goal)
         recovering = bool(t and t.get("recoveringAnswer"))
@@ -2429,7 +2439,8 @@ class Window:
 
             def browse():
                 import provider_catalog
-                provider_catalog.browse(self, sys.modules[__name__], dialog, choose)
+                if catalog.get_mapped() and not search.details:
+                    provider_catalog.browse(self, sys.modules[__name__], dialog, choose)
 
             catalog = button(tr("Provider catalog", "供应商目录"), browse, "system-search")
             form.append(catalog)
@@ -2450,7 +2461,9 @@ class Window:
             endpoint.connect("changed", clear_secret)
             model.connect("changed", clear_secret)
             protocol.connect("notify::selected", clear_secret)
-            col.connect("unmap", clear_secret)
+            # A catalog is a child of this form. Cancel must preserve unsaved input.
+            col.connect("unmap", lambda *_: None if search.details else clear_secret())
+            dialog.connect("unrealize", clear_secret)
             col.append(
                 label(
                     tr(
@@ -2555,7 +2568,14 @@ class Window:
         self.buf.place_cursor(self.buf.get_end_iter())
         self.input.grab_focus()
 
-    def settings(self, initial=0):
+    def settings(self, initial=None):
+        # Application shortcuts must not stack another settings window over a modal.
+        if self.closed or any(
+            d.get_visible() and d.get_modal() and d.get_transient_for() == self.win
+            for d in gtk.Window.list_toplevels()
+        ):
+            return
+        self.recovery.cancel()
         categories = [tr("General", "通用"), tr("Model providers", "模型供应商"), tr("Devices", "设备")]
         categories.append(tr("Data & storage", "数据与存储"))
         icons = ["gear", "preferences-other", "computer", "drive-harddisk"]
@@ -2566,49 +2586,68 @@ class Window:
         layout.append(rail)
         main = box(True, hexpand=True)
         layout.append(main)
-        selector = gtk.DropDown.new_from_strings(categories)
-        selector.update_property([gtk.AccessibleProperty.LABEL], [tr("Category", "分类")])
-        selector.set_visible(False)
-        main.append(margins(selector, 12))
+        route = settings_search.Route(initial, min(836, self.win.get_width() - 32))
+        back = button(tr("Settings", "设置"), lambda: categories_page(), "go-previous")
+        back.set_halign(gtk.Align.START)
+        main.append(margins(back, 8))
         pages = gtk.Stack(vexpand=True)
         main.append(pages)
         panels = []
         choices = []
-        headings = []
         for i, name in enumerate(categories):
             page = margins(box(True, 14), 22)
             heading = label(name, "title")
-            headings.append(heading)
             page.append(heading)
             pages.add_named(scroll(page), str(i))
             panels.append(page)
-            choice = button(name, lambda idx=i: selector.set_selected(idx), icons[i])
+            choice = button(name, lambda idx=i: navigate(idx), icons[i])
             rail.append(choice)
             choices.append(choice)
 
-        def navigate(*_):
-            index = selector.get_selected()
-            pages.set_visible_child_name(str(index))
-            for j, item in enumerate(choices):
-                if index == j:
-                    item.add_css_class("selected")
+        search = None
+
+        def arrange():
+            rail.set_hexpand(route.compact)
+            pages.set_visible_child_name(str(route.index))
+            if route.rail:
+                rail.set_visible(True)
+            main.set_visible(route.detail)
+            rail.set_visible(route.rail)
+            back.set_visible(route.compact and not (search and search.details))
+            for idx, choice in enumerate(choices):
+                if route.detail and route.index == idx:
+                    choice.add_css_class("selected")
                 else:
-                    item.remove_css_class("selected")
+                    choice.remove_css_class("selected")
 
-        selector.set_selected(initial)
-        selector.connect("notify::selected", navigate)
-        navigate()
-
-        def resize(widget, _clock):
-            narrow = widget.get_width() < 740
-            if narrow != selector.get_visible():
-                search.resize(narrow)
-                rail.set_visible(not narrow)
-                selector.set_visible(narrow)
-                for heading in headings:
-                    heading.set_visible(not narrow)
+        def navigate(index):
+            if not search.leave_details(index):
+                return False
+            search.unmark()
+            route.open(index)
+            arrange()
+            if route.compact:
+                back.grab_focus()
             return True
 
+        def categories_page():
+            if search.details:
+                return search.pop()
+            if route.compact and route.detail:
+                if not search.can_leave():
+                    return False
+                search.unmark()
+                route.back()
+                arrange()
+                choices[route.index].grab_focus()
+            return True
+
+        def resize(widget, _clock):
+            if route.resize(widget.get_width()):
+                arrange()
+            return True
+
+        arrange()
         layout.add_tick_callback(resize)
         dialog, _ = self.modal(
             tr("Settings", "设置"),
@@ -2618,7 +2657,20 @@ class Window:
         )
         col, model_page, device_page, storage_page = panels
         self.holidays.settings_header(dialog)
-        search = settings_search.Search(sys.modules[__name__], dialog, rail, main, panels, selector)
+        search = settings_search.Search(
+            sys.modules[__name__], dialog, rail, panels, route, navigate, categories_page
+        )
+        search.attach(pages, back)
+        before = self.page, self.task, self.project, self.generation
+        def return_focus(*_):
+            if (
+                not self.closed and self.page == "task" and self.edit and self.input.get_mapped()
+                and before == (self.page, self.task, self.project, self.generation)
+                and not self.busy and not self.composing
+            ):
+                self.input.grab_focus()
+
+        dialog.connect("unrealize", return_focus)
         self.providers(dialog, model_page, search)
         link_title = tr("Device Link", "设备互联") + " · Beta"
         title = label(link_title, "title")

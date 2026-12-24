@@ -142,7 +142,7 @@ def bundled():
 def browse(window, ui, parent, accept):
     gtk, tr = ui.gtk, ui.tr
     panel = ui.margins(ui.box(True, 10), 16)
-    dialog, _ = window.modal(tr("Provider catalog", "供应商目录"), parent, panel=panel, width=540, height=570)
+    detail, _ = parent.settings_flow.push(tr("Provider catalog", "供应商目录"), panel)
     directory = bundled()
     if not directory:
         panel.append(ui.label(tr("Catalog unavailable. Enter the details manually.", "目录不可用，请手动填写。"), wrap=True))
@@ -167,16 +167,16 @@ def browse(window, ui, parent, accept):
         if item:
             previous = search.get_text()
         selected = item
-        back.set_visible(item is not None)
+        detail.step_back = (lambda: switch() or True) if item is not None else None
         search.set_text(previous)
         render()
         search.grab_focus()
 
     def choose(item, model):
-        if (dialog.get_visible() and parent.get_visible() and item is selected
+        if (detail.current() and item is selected
                 and model in item.match(search.get_text().strip())[0]):
+            detail.close()
             accept(*item.selection(model))
-            dialog.close()
 
     def render(*_):
         ui.clear(rows)
@@ -204,9 +204,6 @@ def browse(window, ui, parent, accept):
         if not rows.get_first_child():
             rows.append(ui.label(tr("No matches", "没有匹配项"), "small"))
 
-    back = ui.button(tr("Back", "返回"), switch, "go-previous", only=True)
-    back.set_visible(False)
-    bar.append(back)
     bar.append(search)
     search.connect("changed", render)
     render()

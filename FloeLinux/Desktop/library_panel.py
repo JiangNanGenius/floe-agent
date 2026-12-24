@@ -663,6 +663,14 @@ class Library:
             return
         if w.busy or not w.flush():
             return
+        def current_project():
+            return not project or any(
+                all(row.get(k) == project.get(k) for k in ("id", "name", "folder", "files"))
+                for row in (w.state or {}).get("projects", [])
+            )
+
+        if not current_project():
+            return
         title = w.project_name(project) if project else task["title"]
         dialog, col = w.modal(" ".join(title.split()), height=370, width=440)
 
@@ -670,7 +678,8 @@ class Library:
             if not dialog.get_visible() or w.busy:
                 return
             dialog.close()
-            fn()
+            if current_project():
+                fn()
 
         def apply(change, value=None):
             if not dialog.get_visible() or w.busy or not w.flush():
@@ -764,7 +773,7 @@ class Library:
                 status = ui.label("", "small", True, visible=False)
                 col.append(workspace_reveal.button(w, ui, project, status, dialog=dialog))
                 col.append(status)
-            col.append(ui.button(tr("New task", "新建任务"), lambda: leave(lambda: w.select(pid)), "list-add"))
+            col.append(ui.button(tr("New task", "新建任务"), lambda: leave(lambda: w.recovery.new(pid)), "list-add"))
         else:
             pin = task["pinned"]
             col.append(
