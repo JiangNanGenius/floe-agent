@@ -128,7 +128,11 @@ fun FloeShell(
     val overlayMaterial = rememberFloeMaterialController()
     val balances = runtimeHost?.providers?.balances
     val balanceSlots = remember(balances) { balances?.let { com.floe.android.host.balance.balanceSlots(it) } }
+    val holiday = rememberHolidayScene()
     CompositionLocalProvider(
+        LocalHolidayScene provides holiday,
+        com.floe.android.design.LocalFloeAmbient provides holiday.ambient,
+        com.floe.android.design.LocalFloeScene provides holiday.chrome,
         LocalFloeOverlayMaterial provides overlayMaterial,
         com.floe.android.design.LocalProviderBalances provides balanceSlots,
     ) {

@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 package com.floe.android
 
+import com.floe.android.design.floeAmbient
+
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -79,7 +81,11 @@ fun FloeSidebar(
     Column(
         modifier = modifier
             .fillMaxSize()
-            .background(Floe.colors.sidebarSurface),
+            .background(Floe.colors.sidebarSurface)
+            .background(com.floe.android.design.LocalFloeScene.current?.let {
+                it.primary.copy(alpha = it.wash * .68f)
+            } ?: androidx.compose.ui.graphics.Color.Transparent)
+            .floeAmbient(gutter = 9f),
     ) {
         // Sidebar toolbar: "Floe Agent" centered + round collapse control.
         Box(

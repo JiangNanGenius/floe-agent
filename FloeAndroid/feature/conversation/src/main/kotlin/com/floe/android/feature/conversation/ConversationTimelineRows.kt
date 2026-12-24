@@ -225,7 +225,7 @@ private fun UserMessageRow(
                 Column(
                     modifier = Modifier
                         .clip(RoundedCornerShape(FloeLayout.BubbleCorner))
-                        .background(colors.accentFillBubble)
+                        .background(com.floe.android.design.LocalFloeScene.current?.accent?.copy(alpha = .12f) ?: colors.accentFillBubble)
                         .padding(horizontal = 12.dp, vertical = 8.dp)
                         .semantics { contentDescription = userRole },
                     horizontalAlignment = Alignment.End,

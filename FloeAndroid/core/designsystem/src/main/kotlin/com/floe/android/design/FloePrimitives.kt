@@ -140,7 +140,7 @@ fun FloeCircleButton(
                 .then(if (hairline) Modifier.border(0.5.dp, Floe.colors.chromeHairline, CircleShape) else Modifier),
             contentAlignment = Alignment.Center,
         ) {
-            IconGlyph(icon, tint, iconSize)
+            IconGlyph(icon, navigationInk(icon, tint, enabled), iconSize)
         }
     }
 }
@@ -185,10 +185,10 @@ fun FloeToolbarIconButton(
                     ),
                 contentAlignment = Alignment.Center,
             ) {
-                IconGlyph(icon, tint, iconSize)
+                IconGlyph(icon, navigationInk(icon, tint, enabled), iconSize)
             }
         } else {
-            IconGlyph(icon, tint, iconSize)
+            IconGlyph(icon, navigationInk(icon, tint, enabled), iconSize)
         }
     }
 }
@@ -226,6 +226,7 @@ fun FloeToolbar(
     showHairline: Boolean = false,
     materialLevel: FloeMaterialLevel? = null,
 ) {
+    val wings = androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf<SceneWings?>(null) }
     Column(
         modifier = if (materialLevel != null) {
             modifier.floeMaterialSurface(
@@ -239,7 +240,8 @@ fun FloeToolbar(
         Layout(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(FloeLayout.ToolbarHeight),
+                .height(FloeLayout.ToolbarHeight)
+                .floeSceneHeader(wings = wings),
             content = {
                 if (navigation != null) {
                     Row(
@@ -290,6 +292,13 @@ fun FloeToolbar(
             val centeredX = (constraints.maxWidth - titlePlaceable.width) / 2
             val maxTitleX = (freeEnd - titlePlaceable.width).coerceAtLeast(freeStart)
             val titleX = centeredX.coerceIn(freeStart, maxTitleX)
+            val left = freeStart.toFloat()
+            val right = freeEnd.toFloat()
+            val end = (titleX + titlePlaceable.width).toFloat()
+            val width = constraints.maxWidth.toFloat()
+            wings.value = if (layoutDirection == androidx.compose.ui.unit.LayoutDirection.Ltr)
+                SceneWings(left, titleX - gap.toFloat(), end + gap, right)
+            else SceneWings(width - right, width - end - gap, width - titleX + gap, width - left)
             layout(constraints.maxWidth, constraints.maxHeight) {
                 // placeRelative mirrors the old CenterStart/CenterEnd Box
                 // alignment in RTL without a second geometry branch.
@@ -334,20 +343,28 @@ fun FloeSidebarRow(
 ) {
     val style = if (selected) selectionStyle else FloeSelectionStyle.NONE
     val compact = LocalFloeCompactSettings.current
-    val capsule = FloeLayout.SidebarSelectionShape
-    val container: Color = when (style) {
-        FloeSelectionStyle.BLUE -> Floe.colors.accent
-        FloeSelectionStyle.GRAY -> Floe.colors.fillTertiary
+    val scene = LocalFloeScene.current
+    val outline = selected && scene?.outline == true && style != FloeSelectionStyle.NONE
+    val capsule = if (scene?.compact == true) RoundedCornerShape(8.dp) else FloeLayout.SidebarSelectionShape
+    val container: Color = if (outline) Color.Transparent else when (style) {
+        FloeSelectionStyle.BLUE -> scene?.accent ?: Floe.colors.accent
+        FloeSelectionStyle.GRAY -> scene?.accent?.copy(alpha = 0.14f) ?: Floe.colors.fillTertiary
         FloeSelectionStyle.NONE -> Color.Transparent
     }
-    val iconTint = if (style == FloeSelectionStyle.BLUE) Color.White else leadingTintUnselected
-    val labelColor = if (style == FloeSelectionStyle.BLUE) Color.White else Floe.colors.label
+    val iconTint = when {
+        outline -> scene!!.accent
+        style == FloeSelectionStyle.BLUE -> scene?.onAccent ?: Color.White
+        leadingTintUnselected == Floe.colors.accent -> scene?.accent ?: leadingTintUnselected
+        else -> leadingTintUnselected
+    }
+    val labelColor = if (!outline && style == FloeSelectionStyle.BLUE) scene?.onAccent ?: Color.White else Floe.colors.label
     Row(
         modifier = modifier
             .fillMaxWidth()
             .heightIn(min = FloeLayout.SidebarRowHeight)
             .padding(horizontal = if (compact) 0.dp else 8.dp, vertical = if (compact) 0.dp else 3.dp)
             .clip(capsule)
+            .then(if (outline) Modifier.border(1.dp, scene!!.accent, capsule) else Modifier)
             .background(container)
             .clickable(onClick = onClick)
             .padding(horizontal = if (compact) 8.dp else 10.dp, vertical = if (compact) 2.dp else 8.dp),
@@ -731,4 +748,16 @@ fun FloeInfoDialog(
 @Composable
 fun FloeColumnScroll(modifier: Modifier = Modifier, content: @Composable ColumnScope.() -> Unit) {
     Column(modifier = modifier.verticalScroll(rememberScrollState()), content = content)
+}
+
+@Composable
+private fun navigationInk(icon: ImageVector, normal: Color, enabled: Boolean): Color {
+    val accent = LocalFloeScene.current?.accent ?: return normal
+    if (!enabled || (normal != Floe.colors.label && normal != Floe.colors.accent)) return normal
+    return when (icon) {
+        FloeIcons.Magnifier, FloeIcons.Ellipsis, FloeIcons.Folder, FloeIcons.SidebarToggle,
+        FloeIcons.SidebarTrailing, FloeIcons.Gearshape, FloeIcons.Expand, FloeIcons.NewTask,
+        FloeIcons.Paperclip -> accent
+        else -> normal
+    }
 }

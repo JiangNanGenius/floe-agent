@@ -137,5 +137,17 @@ class HolidayCalendarTest {
         assertTrue(settings().claimFirstPlay(d.plusDays(1)))
         assertFalse(settings().claimFirstPlay(d))
         assertEquals(setOf("holiday_effects", "holiday_plays"), disk.keys)
+        settings().ambient = "snow"
+        assertEquals("snow", settings().ambient)
+        settings().ambient = "none"
+        assertEquals("none", settings().ambient)
+        settings().select("pine", false)
+        assertEquals("pine", settings().daily)
+        assertTrue(settings().enabled)
+        settings().select("user:studio.harbor", true)
+        assertFalse(settings().enabled)
+        assertEquals("user:studio.harbor", settings().daily)
+        settings().setEnabled(true)
+        assertEquals("user:studio.harbor", settings().daily)
     }
 }

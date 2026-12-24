@@ -5,6 +5,10 @@ package com.floe.android.design
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.ui.draw.shadow
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -157,7 +161,16 @@ fun FloeComposer(
     onInlineFieldWidthChanged: ((Dp) -> Unit)? = null,
 ) {
     val colors = Floe.colors
-    val shape = RoundedCornerShape(FloeLayout.ComposerCorner)
+    val scene = LocalFloeScene.current
+    val focused = remember { mutableStateOf(false) }
+    val shape = RoundedCornerShape(if (scene?.compact == true) 10.dp else FloeLayout.ComposerCorner)
+    val edge = scene?.let {
+        val muted = androidx.compose.ui.graphics.lerp(colors.secondaryLabel, it.accent, .28f)
+        muted.copy(alpha = if (focused.value) .64f else .32f)
+    } ?: colors.separator
+    val halo = if (scene?.glow == true && focused.value) {
+        Modifier.shadow(7.dp, shape, clip = false, ambientColor = edge, spotColor = edge)
+    } else Modifier
     // G01 default: screen-height third. Conversation opt-in: the ACTUAL
     // hosting page height (native `composerHeightBudget` proxy), so a split
     // pane, rotation or keyboard-shrunk pane changes the cap without reading
@@ -211,13 +224,21 @@ fun FloeComposer(
                 // previews, old devices, SDK 31) this is the same opaque
                 // chromeSurface as before; with a real sibling scene Haze
                 // draws the actual backdrop behind the composer.
+                .then(halo)
                 .clip(shape)
                 .floeMaterialSurface(
                     level = FloeMaterialLevel.COMPOSER,
                     shape = shape,
                     fallbackColor = colors.chromeSurface,
                 )
-                .border(FloeLayout.ComposerStrokeWidth, colors.separator, shape),
+                .then(if (scene == null || scene.outline) Modifier else Modifier.background(
+                    scene.primary.copy(alpha = scene.wash * .46f), shape,
+                ))
+                .border(
+                    if (scene?.outline == true) 1.5.dp else FloeLayout.ComposerStrokeWidth,
+                    edge,
+                    shape,
+                ),
         ) {
             Row(
                 modifier = Modifier
@@ -236,7 +257,7 @@ fun FloeComposer(
                 ComposerControlSlot(
                     description = attachDescription,
                     onClick = onAttach,
-                ) { IconGlyph(FloeIcons.Paperclip, colors.accent, 20.dp) }
+                ) { IconGlyph(FloeIcons.Paperclip, scene?.accent ?: colors.accent, 20.dp) }
                 // The weighted slot absorbs CupertinoTextField's intrinsic
                 // minimum width; the field then fills only that slot.
                 Box(
@@ -259,6 +280,7 @@ fun FloeComposer(
                         value = value,
                         onValueChange = onValueChange,
                         modifier = Modifier
+                            .onFocusChanged { focused.value = it.isFocused }
                             .fillMaxWidth()
                             .heightIn(min = FloeLayout.MinimumTarget, max = heightCapDp)
                             .semantics { contentDescription = placeholder },
@@ -280,8 +302,8 @@ fun FloeComposer(
                 ComposerControlSlot(
                     description = voiceDescription,
                     onClick = onVoice,
-                    background = colors.accentFillFaint,
-                ) { IconGlyph(FloeIcons.Mic, colors.accent, 16.dp) }
+                    background = scene?.accent?.copy(alpha = .1f) ?: colors.accentFillFaint,
+                ) { IconGlyph(FloeIcons.Mic, scene?.accent ?: colors.accent, 16.dp) }
                 if (isRunning) {
                     StopControl(onStop)
                 }
@@ -291,11 +313,11 @@ fun FloeComposer(
                     description = sendDescription,
                     enabled = canSend,
                     onClick = onSend,
-                    background = if (canSend) colors.accent else colors.fillTertiary,
+                    background = if (canSend) scene?.accent ?: colors.accent else colors.fillTertiary,
                 ) {
                     IconGlyph(
                         FloeIcons.ArrowUp,
-                        if (canSend) Color.White else colors.secondaryLabel,
+                        if (canSend) scene?.onAccent ?: Color.White else colors.secondaryLabel,
                         16.dp,
                     )
                 }
@@ -380,7 +402,7 @@ fun RowScope.FloeComposerChip(
 ) {
     val colors = Floe.colors
     val contentColor = when (tone) {
-        FloeChipTone.ACCENT -> colors.accent
+        FloeChipTone.ACCENT -> LocalFloeScene.current?.accent ?: colors.accent
         FloeChipTone.SECONDARY -> colors.secondaryLabel
         FloeChipTone.PENDING -> colors.pending
     }

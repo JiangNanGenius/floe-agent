@@ -64,13 +64,23 @@ internal data class HolidayPose(val degrees: Float = 0f, val lift: Float = 0f)
 internal fun HolidayEffect.pose(elapsedNanos: Long): HolidayPose {
     if (index == 7 || elapsedNanos !in 1 until HOLIDAY_DURATION_NS) return HolidayPose()
     val t = elapsedNanos.toDouble() / HOLIDAY_DURATION_NS
+    return scenePose(when (index) {
+        5, 11, 22 -> "pulse"
+        12, 15 -> "drift"
+        else -> "sway"
+    }, t.toFloat())
+}
+
+internal fun scenePose(motion: String, progress: Float): HolidayPose {
+    if (motion == "none" || progress <= 0f || progress >= 1f) return HolidayPose()
+    val t = progress.toDouble()
     val wave = kotlin.math.sin(Math.PI * t)
-    return when (index) {
-        5, 11, 22 -> {
+    return when (motion) {
+        "pulse" -> {
             val hop = kotlin.math.sin(2 * Math.PI * t)
             HolidayPose(lift = (0.14 * hop * hop * (1 - t)).toFloat())
         }
-        12, 15 -> HolidayPose(lift = (0.085 * wave * wave).toFloat())
+        "drift" -> HolidayPose(lift = (0.085 * wave * wave).toFloat())
         else -> HolidayPose(degrees = (13 * kotlin.math.sin(4 * Math.PI * t) * (1 - t) * (1 - t)).toFloat())
     }
 }

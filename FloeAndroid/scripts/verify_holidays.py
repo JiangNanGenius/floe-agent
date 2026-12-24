@@ -9,7 +9,7 @@ from zipfile import ZipFile
 ANDROID = Path(__file__).resolve().parents[1]
 MIRROR = ANDROID / "app/src/main/assets/holidays"
 PREFIX = "assets/holidays/"
-FILES = ("dates.csv", "fixed.csv", "ornaments.png")
+FILES = ("colors.csv", "dates.csv", "fixed.csv", "ornaments.png", "ribbons.png")
 
 
 def verify(source, apk=None):
@@ -32,7 +32,7 @@ def verify(source, apk=None):
                 if (archive.getinfo(path).file_size != len(expected[path])
                         or archive.read(path) != expected[path]):
                     raise SystemExit(f"APK asset mismatch: {path}")
-        print("Full APK matches all three holiday assets")
+        print("Full APK matches all five holiday assets")
 
 
 if __name__ == "__main__":

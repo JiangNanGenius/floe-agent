@@ -21,6 +21,8 @@
 
 package com.floe.android.feature.conversation
 
+import com.floe.android.design.floeAmbient
+
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.collectIsDraggedAsState
@@ -469,7 +471,7 @@ private fun ThreadTimeline(
     // return-to-latest Box, so Compose split the remaining height between
     // them and left a blank half-pane below the list (Samsung c02-model-*
     // evidence: viewport 0..1115 with a blank gap after the keyboard closed).
-    Box(modifier = modifier.fillMaxWidth()) {
+    Box(modifier = modifier.fillMaxWidth().floeAmbient(gutter = if (isWide) 22f else 10f)) {
         // The timeline is the actual moving scene. The effect surfaces below
         // are siblings (never children) so Haze can blur the real rows under
         // the floating control without recursive self-sampling.

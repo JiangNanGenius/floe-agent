@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: MPL-2.0
 package com.floe.android
 
+import com.floe.android.design.floeAmbient
+
+import com.floe.android.design.floeSceneHeader
+
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -143,7 +147,7 @@ internal fun FloeSpaceDestination(
         busy = projectsState?.busyProjectId != null,
     )
 
-    Column(modifier.fillMaxSize().background(Floe.colors.readingSurface)) {
+    Column(modifier.fillMaxSize().background(Floe.colors.readingSurface).floeAmbient(gutter = 9f)) {
         FloeSpaceSwitcher(
             section = section,
             sections = sections,
@@ -246,6 +250,7 @@ private fun FloeSpaceSwitcher(
         modifier = Modifier
             .fillMaxWidth()
             .height(FloeLayout.ToolbarHeight)
+            .floeSceneHeader()
             .padding(horizontal = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {

@@ -12,6 +12,23 @@ internal class HolidaySettings(private val prefs: SharedPreferences) {
 
     fun setEnabled(value: Boolean) = prefs.edit().putBoolean(ENABLED, value).apply()
 
+    var ambient: String
+        get() = try { prefs.getString("theme_ambient", "auto")?.takeIf { it in ambientKeys } ?: "auto" }
+                catch (_: ClassCastException) { "none" }
+        set(value) {
+            require(value in ambientKeys)
+            prefs.edit().putString("theme_ambient", value).apply()
+        }
+
+    val daily: String
+        get() = try { prefs.getString(DAILY, ORIGINAL) ?: ORIGINAL } catch (_: ClassCastException) { ORIGINAL }
+
+    fun select(key: String, covered: Boolean) {
+        val edit = prefs.edit().putString(DAILY, key)
+        if (covered) edit.putBoolean(ENABLED, false)
+        edit.apply()
+    }
+
     fun claimFirstPlay(day: LocalDate): Boolean {
         if (!enabled) return false
         val key = day.toString()
@@ -27,6 +44,7 @@ internal class HolidaySettings(private val prefs: SharedPreferences) {
 
     companion object {
         const val ENABLED = "holiday_effects"
+        private const val DAILY = "daily_theme"
         private const val PLAYED = "holiday_plays"
     }
 }

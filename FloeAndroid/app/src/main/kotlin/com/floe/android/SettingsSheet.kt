@@ -3,6 +3,8 @@
 
 package com.floe.android
 
+import com.floe.android.design.floeSceneHeader
+
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -94,6 +96,7 @@ private enum class SettingsSubpage(
     val parent: FloeSettingsSection,
     val voicePage: C03VoiceSettingsPage? = null,
 ) {
+    THEMES(FloeSettingsSection.GENERAL),
     VOICE_INPUT(FloeSettingsSection.GENERAL, C03VoiceSettingsPage.INPUT),
     VOICE_OUTPUT(FloeSettingsSection.GENERAL, C03VoiceSettingsPage.OUTPUT),
     VOICE_FILES(FloeSettingsSection.GENERAL, C03VoiceSettingsPage.FILES),
@@ -291,7 +294,11 @@ fun SettingsSheet(
                 if (detailSubpage != null && nested == null) detailSubpage = null
             }
             val nestedTitle = nested?.voicePage?.let(::c03VoiceSettingsTitle)
-                ?: if (nested == SettingsSubpage.MODEL_ROLES) stringResource(R.string.settings_model_roles) else null
+                ?: when (nested) {
+                    SettingsSubpage.THEMES -> stringResource(R.string.appearance_themes)
+                    SettingsSubpage.MODEL_ROLES -> stringResource(R.string.settings_model_roles)
+                    else -> null
+                }
             val activeTitle = nestedTitle ?: activeExternal?.let { stringResource(it.titleRes) }
                 ?: settingsTitle(active)
             val setupEntry = parseSettingsDeepLink(initialSection)
@@ -485,6 +492,7 @@ fun SettingsSheet(
                                         active, themeMode, onThemeModeChange, onOpenPreview,
                                         runtimeHost = runtimeHost,
                                         onOpenVoice = openVoicePage,
+                                        onOpenThemes = { detailSubpage = SettingsSubpage.THEMES.name },
                                         onOpenModelRoles = { detailSubpage = SettingsSubpage.MODEL_ROLES.name },
                                         onOpenSetupGuide = onOpenSetupGuide,
                                     )
@@ -573,6 +581,7 @@ fun SettingsSheet(
                                             active, themeMode, onThemeModeChange, onOpenPreview,
                                             runtimeHost = runtimeHost,
                                             onOpenVoice = openVoicePage,
+                                            onOpenThemes = { detailSubpage = SettingsSubpage.THEMES.name },
                                             onOpenModelRoles = { detailSubpage = SettingsSubpage.MODEL_ROLES.name },
                                             onOpenSetupGuide = onOpenSetupGuide,
                                         )
@@ -652,7 +661,9 @@ private fun SettingsSubpageContent(
 ) {
     Column(modifier) {
         val voicePage = page.voicePage
-        if (voicePage != null) {
+        if (page == SettingsSubpage.THEMES) {
+            ThemeManagerPage()
+        } else if (voicePage != null) {
             C03VoiceSettingsCard(
                 runtimeHost?.voiceOrNull(),
                 Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
@@ -704,6 +715,7 @@ private fun SettingsDetailHeader(
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .floeSceneHeader(intensity = 0.32f, center = false)
             .padding(start = 20.dp, end = 16.dp, top = topPadding, bottom = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -740,6 +752,7 @@ private fun SheetToolbar(
         modifier = Modifier
             .fillMaxWidth()
             .heightIn(min = FloeLayout.MinimumTarget)
+            .floeSceneHeader(intensity = 0.32f, center = false)
             .padding(horizontal = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -791,12 +804,13 @@ private fun SettingsSectionContent(
     runtimeHost: RuntimeHost? = null,
     onOpenVoice: (C03VoiceSettingsPage) -> Unit,
     onOpenModelRoles: () -> Unit,
+    onOpenThemes: () -> Unit,
     onOpenSetupGuide: (() -> Unit)? = null,
 ) {
     when (section) {
         FloeSettingsSection.GENERAL -> {
             if (runtimeHost != null) ProjectFollowUpEntry()
-            GeneralSettingsPage(themeMode, onThemeModeChange, onOpenSetupGuide)
+            GeneralSettingsPage(onOpenThemes, themeMode, onThemeModeChange, onOpenSetupGuide)
             C03VoiceSettingsLinks(
                 runtimeHost?.voiceOrNull(), onOpenVoice,
                 Modifier.padding(horizontal = 16.dp),
@@ -908,6 +922,7 @@ private fun SkillsSettingsPage(runtimeHost: RuntimeHost?) {
 
 @Composable
 private fun GeneralSettingsPage(
+    onOpenThemes: () -> Unit,
     themeMode: FloeThemeMode,
     onThemeModeChange: (FloeThemeMode) -> Unit,
     onOpenSetupGuide: (() -> Unit)? = null,
@@ -929,7 +944,6 @@ private fun GeneralSettingsPage(
                 )
             }
         }
-        val (effects, holidays) = rememberHolidayPreference()
         FloeSettingsSectionCard(title = stringResource(R.string.day_night_theme)) {
             FloeSectionRow(
                 title = {
@@ -971,10 +985,16 @@ private fun GeneralSettingsPage(
                     }
                 },
             )
-            FloeSwitchRow(
-                title = stringResource(R.string.holiday_effects),
-                checked = effects,
-                onCheckedChange = holidays::setEnabled,
+            val current = LocalHolidayScene.current
+            FloeSectionRow(
+                title = { FloeText(stringResource(R.string.appearance_themes)) },
+                onClick = onOpenThemes,
+                trailing = {
+                    ThemeSwatch(current?.art)
+                    FloeText(themeTitle(current?.art), style = Floe.typography.metadata, color = colors.secondaryLabel,
+                        maxLines = 1, modifier = Modifier.widthIn(max = 118.dp).padding(horizontal = 6.dp))
+                    IconGlyph(FloeIcons.ChevronForward, colors.tertiaryLabel, 14.dp)
+                },
             )
         }
         FloeSettingsSectionCard(title = stringResource(R.string.language_section)) {

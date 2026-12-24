@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 package com.floe.android
 
+import com.floe.android.design.floeAmbient
+
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
@@ -336,6 +338,7 @@ fun HomeLaunchpadPage(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth()
+                .floeAmbient()
                 .onGloballyPositioned { heroTop = it.positionInWindow().y }
                 .verticalScroll(rememberScrollState()),
             contentAlignment = Alignment.Center,
