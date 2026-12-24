@@ -1322,7 +1322,7 @@
     {
      "src": "FloeAgent/Sources/FloeProviders/ModelDiscovery.swift",
      "dest": "Sources/FloeProviders/ModelDiscovery.swift",
-     "sha256": "d380503f298a5d5b9a4fd0f7ad8da6fbd7e35d50c02070d27ac8aa91fb603d6d",
+     "sha256": "f7cce429519a26598740cf922688815f994179a982fd709c8aecf9728318f1bc",
      "patches": []
     },
     {
