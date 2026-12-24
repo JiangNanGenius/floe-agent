@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: MPL-2.0
-using System.Text.Json.Nodes;
 using Avalonia.Input;
 using Avalonia.Automation;
 
@@ -252,7 +251,8 @@ internal sealed partial class Workbench
         loginWarning.IsVisible = loginEntry != null && !startup.IsEnabled;
         var searchService = new TextBox { Text = prefs.SearchEndpoint,
             Watermark = T("可选，HTTPS 搜索接口，返回 JSON", "Optional HTTPS search URL returning JSON") };
-        var extensions = new TextBox { Text = prefs.Extensions, AcceptsReturn = true, MinHeight = 85, MaxHeight = 165, TextWrapping = TextWrapping.Wrap };
+        var pluginEditor = new ExtensionEditor(this, w);
+        var extensions = pluginEditor.Name;
         var checkUpdate = ButtonOf(T("检查更新", "Check for updates"),
             async () => { w.Close(); await CheckUpdates(true); });
         var general = new StackPanel { Spacing = 13, Children = {
@@ -272,9 +272,7 @@ internal sealed partial class Workbench
         }};
         var web = Group(new StackPanel { Spacing = 10, Children = {
             Text(T("搜索服务", "Search provider"), 15, true), searchService } });
-        var skills = Group(new StackPanel { Spacing = 10, Children = {
-            Text(T("填写 SKILL.md 完整路径和 MCP 服务地址。请勿填写密钥。","Enter paths to SKILL.md and MCP endpoints. Do not include secrets."), 13),
-            Plain("""{"skills":[],"mcp":[{"name":"Docs","url":"https://example.org/mcp"}]}"""), extensions } });
+        var skills = pluginEditor.Body;
         Control InputRow(string label, Control field)
         {
             var row = GridOf("84,*");
@@ -385,9 +383,9 @@ internal sealed partial class Workbench
         Place(footer, info);
         // Model edits commit separately. Do not require a second save to leave the list.
         var initialSettings = OtherSettings();
-        (int, int, int, bool?, bool?, bool?, string?, string?, int, bool?, bool?, string, int) OtherSettings() =>
+        (int, int, int, bool?, bool?, bool?, string?, (int, string?, string?, string?), int, bool?, bool?, string, int) OtherSettings() =>
             (theme.SelectedIndex, language.SelectedIndex, duringRun.SelectedIndex, tray.IsChecked, notify.IsChecked, startup.IsChecked,
-                searchService.Text, extensions.Text, defaultMode.SelectedIndex, automatic.IsChecked, holiday.IsChecked,themes.Choice.Key,themes.Revision);
+                searchService.Text, pluginEditor.State, defaultMode.SelectedIndex, automatic.IsChecked, holiday.IsChecked,themes.Choice.Key,themes.Revision);
         bool DoneWithModels() => currentPage == 1 && !editor.IsVisible && OtherSettings() == initialSettings;
         void ShowPage(int index)
         {
@@ -562,18 +560,11 @@ internal sealed partial class Workbench
                 catch { info.Text = T("无法读取模型配置，请重试。", "Could not read the profile. Try again."); }
                 return;
             }
-            var config = prefs.Extensions;
             var searchUrl = searchService.Text?.Trim() ?? "";
-            if (config != extensions.Text)
+            if (!pluginEditor.Prepare(out var config, out var paused, out var problem))
             {
-                try
-                {
-                    var json = JsonNode.Parse(extensions.Text ?? "")!.AsObject();
-                    if (json["skills"] is not JsonArray || json["mcp"] is not JsonArray) throw new InvalidDataException();
-                    ValidateConfig(json);
-                    config = json.ToJsonString();
-                }
-                catch { Invalid(3, extensions, T("请检查技能路径和 MCP 服务配置。", "Check skill paths and MCP settings.")); return; }
+                Invalid(3, extensions, problem);
+                return;
             }
             if (searchUrl != prefs.SearchEndpoint && searchUrl.Length > 0)
             {
@@ -597,7 +588,7 @@ internal sealed partial class Workbench
                     defaultMode.SelectedIndex switch { 1 => "plan", 2 => "chat", _ => "agent" },
                     automatic.IsChecked == true, duringRun.SelectedIndex == 0, tray.IsChecked == true,
                     notify.IsChecked == true, language.SelectedIndex == 0,
-                    theme.SelectedIndex switch { 1 => "Light", 2 => "Dark", _ => "System" }, searchUrl, config, holiday.IsChecked == true,themes.Choice.Key,themes.Ambient);
+                    theme.SelectedIndex switch { 1 => "Light", 2 => "Dark", _ => "System" }, searchUrl, config, holiday.IsChecked == true,themes.Choice.Key,themes.Ambient, paused);
                 change.Commit(prefs, themes.Save, startup.IsEnabled ? loginEntry : null, original, startup.IsChecked == true);
                 if (mode == previousMode && selected == null && !TemporaryChatActive && !DraftUnavailable &&
                     string.IsNullOrEmpty(input.Text) && attachments.Count == 0)
@@ -663,19 +654,6 @@ internal sealed partial class Workbench
             input.SelectionStart = start;
             input.SelectionEnd = end;
         }, DispatcherPriority.Loaded);
-    }
-    static void ValidateConfig(JsonObject obj)
-    {
-        if (obj.Count != 2) throw new InvalidDataException("Only skills and mcp are supported.");
-        foreach (var path in obj["skills"]!.AsArray()) if (!Path.IsPathFullyQualified((string)path!) ||
-            !string.Equals(Path.GetFileName((string)path!), "SKILL.md", StringComparison.OrdinalIgnoreCase))
-            throw new InvalidDataException("Expected path to SKILL.md");
-        foreach (var node in obj["mcp"]!.AsArray())
-        {
-            var item = node!.AsObject();
-            if (item.Count != 2 || string.IsNullOrWhiteSpace((string?)item["name"]) || Endpoint((string)item["url"]!).Scheme != "https")
-                throw new InvalidDataException("Expected MCP name and HTTPS URL.");
-        }
     }
     Task<bool> ConfirmIn(Window owner, string message)
     {

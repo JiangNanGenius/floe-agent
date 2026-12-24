@@ -18,7 +18,8 @@ internal sealed class Preferences
     public string Theme { get; set; } = "System";
     public bool Chinese { get; set; } = System.Globalization.CultureInfo.CurrentUICulture.TwoLetterISOLanguageName == "zh";
     public string SearchEndpoint { get; set; } = "";
-    public string Extensions { get; set; } = "{\"skills\":[],\"mcp\":[]}";
+    public string Extensions { get; set; } = ExtensionDraft.Empty;
+    public string PausedExtensions { get; set; } = ExtensionDraft.Empty;
     public bool Notifications { get; set; } = true;
     public bool Tray { get; set; } = true;
     private string defaultMode = "agent";
