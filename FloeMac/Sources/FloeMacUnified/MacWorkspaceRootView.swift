@@ -656,6 +656,7 @@ struct MacWorkspaceRootView: View {
             Divider()
             Button(action: openSettings) {
                 Image(systemName: "gearshape")
+                    .foregroundColor(theme?.accent(colorScheme))
                     .font(.system(size: 17))
                     .frame(width: 44, height: 44)
                     .contentShape(Rectangle())
@@ -890,17 +891,23 @@ struct MacWorkspaceRootView: View {
 
     private func sidebarLink(_ route: MacWorkspaceDestination, title: LocalizedStringKey, icon: String,
                              conversationTitle: String? = nil) -> some View {
-        sidebarLinkButton(route, primary: conversationTitle == nil) {
+        sidebarLinkButton(route, primary: conversationTitle == nil) { highlighted in
             if let conversationTitle {
                 Label { Text(verbatim: conversationTitle) } icon: { Image(systemName: icon) }
             } else {
-                FloeWorkbenchSidebarItem(title: title, systemImage: icon)
+                // A themed sidebar icon supplies its own accent. On a solid selected
+                // row it must instead inherit the contrast color of the selection.
+                if highlighted, theme != nil {
+                    Label(title, systemImage: icon)
+                } else {
+                    FloeWorkbenchSidebarItem(title: title, systemImage: icon)
+                }
             }
         }
     }
 
     private func sidebarLinkButton<Label: View>(_ route: MacWorkspaceDestination, primary: Bool,
-                                                @ViewBuilder label: @escaping () -> Label) -> some View {
+                                                @ViewBuilder label: @escaping (Bool) -> Label) -> some View {
         let selected = destination == route || (route == .space(.files) && isInSpace)
         let highlighted = selected && primary
         let font: Font = if case .conversation = route { .callout } else { .body }
@@ -910,7 +917,7 @@ struct MacWorkspaceRootView: View {
             else { destination = route }
         } label: {
             HStack(spacing: 6) {
-                label()
+                label(highlighted)
                 if case .conversation(let id) = route, workspace.isTaskRunning(id) {
                     Spacer(minLength: 0)
                     let approval = workspace.hasPendingApproval(in: id)

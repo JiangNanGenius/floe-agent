@@ -256,6 +256,10 @@ struct HostAgentWorkspaceView: View {
                     MacChildTasksView(controller: workspace.childSubagents, conversationID: id)
                 }
                 conversation
+                    .background {
+                        MacAmbientBackground(openSpace: workspace.selectedID == nil && workspace.pendingPrompt == nil
+                                             && !workspace.isLoadingHistory && !workspace.isSending && workspace.messages.isEmpty)
+                    }
                 if let question = workspace.pendingQuestion {
                     HostAgentQuestionCardView(question: question, note: workspace.pendingQuestionRecoveryNote, submit: { target, answer in
                         await workspace.answerQuestion(target: target, answer: answer)
@@ -373,10 +377,6 @@ struct HostAgentWorkspaceView: View {
         }
         #if FLOE_UNIFIED_MAC
         .disabled(workspace.isLoadingHistory)
-        .background {
-            MacAmbientBackground(openSpace: workspace.selectedID == nil && workspace.pendingPrompt == nil
-                                 && !workspace.isLoadingHistory && !workspace.isSending && workspace.messages.isEmpty)
-        }
         .background(FloeTheme.readingSurface)
         .environment(\.runOutputArtifactRoot, workspace.runOutputArtifactRoot)
         .task(id: [findRequest, workspace.selectedID]) {
