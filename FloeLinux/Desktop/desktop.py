@@ -313,6 +313,8 @@ class Window:
         self.temporary_button.get_child().get_first_child().set_from_paintable(bubble)
         bar.append(self.temporary_button)
         self.running = active_return.Shortcut(self, sys.modules[__name__])
+        self.pending_return = active_return.Pending(self, sys.modules[__name__])
+        bar.append(self.pending_return.slot)
         bar.append(self.running.button)
         self.recovery = unsent_drafts.Recovery(self, sys.modules[__name__])
         bar.append(self.recovery.button)
@@ -385,6 +387,10 @@ class Window:
                 self.compact_detail = narrow
                 self.layout_key = key
                 self.header()
+            if shown and self.snapshot and self.snapshot.get("pendingID"):
+                self.pending_return.sync()
+            else:
+                self.pending_return.clear()
             if shown and not narrow:
                 limit = min(520, width - 436)
                 if self.last_split != width:
@@ -1084,6 +1090,7 @@ class Window:
             self.pages.remove(panel.layout)
 
     def close_inspector(self):
+        self.pending_return.clear()
         self.inspector.reset()
         self.inspector_open = False
         self.task_files.reset()
@@ -2657,7 +2664,7 @@ class Window:
         allow.set_halign(gtk.Align.END)
         body.append(allow)
 
-    def review(self):
+    def review(self, still_pending=None):
         target = self.project, self.task, self.generation
         if not self.snapshot or not self.snapshot.get("pendingID"):
             return
@@ -2793,7 +2800,16 @@ class Window:
                     finish,
                 )
 
-        self.async_call(lambda: self.call(action="pending", task=target[1], project=target[0]), present)
+        def read():
+            pending = self.call(action="pending", task=target[1], project=target[0])
+            return pending, self.call(action="desktop") if still_pending else None
+
+        def finish(result):
+            pending, state = result or (None, None)
+            if not still_pending or still_pending(state):
+                present(pending)
+
+        self.async_call(read, finish)
 
 
 if __name__ == "__main__":

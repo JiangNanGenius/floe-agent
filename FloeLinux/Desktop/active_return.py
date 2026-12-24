@@ -191,3 +191,91 @@ class Shortcut:
                 w.header()
 
         w.async_call(lambda: w.call(action="desktop"), finish)
+
+
+def pending_row(w, state):
+    """Only the exact live card of the open inspector's conversation."""
+    t = w.snapshot
+    if (
+        w.closed or w.temp or w.page != "task" or not w.inspector_open
+        or not state or not t or t.get("status") != "waiting" or t.get("nextTask")
+        or t.get("archived") or not t.get("pendingID")
+        or t.get("pending") not in ("question", "approval")
+        or t.get("id") != w.task or t.get("projectID") != w.project
+        or not w.scope_available(state, w.project)
+    ):
+        return None
+    for row in state["tasks"]:
+        if (
+            row["id"] == w.task and row.get("activeHere") == t["pendingID"]
+            and row["status"] == "waiting" and not row.get("archived") and not row.get("stopping")
+            and all(row.get(k) == t.get(k) for k in ("run", "thread", "projectID", "pending"))
+        ):
+            return row
+    return None
+
+
+def obscured(w):
+    if w.compact_detail or not w.feed.get_mapped():
+        return True
+    if not w.actions.get_mapped() or not w.actions.get_height():
+        return False  # wait for the new card to be allocated
+    ok, bounds = w.actions.compute_bounds(w.feed)
+    return ok and (bounds.get_y() < 0 or bounds.get_y() + bounds.get_height() > w.feed.get_height())
+
+
+class Pending:
+    """Present the existing modal over the inspector, keeping the reader and draft mounted."""
+
+    def __init__(self, window, ui):
+        self.w, self.ui = window, ui
+        self.slot = ui.box(visible=False)
+        self.key = self.request = None
+
+    def clear(self):
+        if self.key:
+            self.key = self.request = None
+            self.slot.set_visible(False)
+            self.ui.clear(self.slot)
+
+    def current(self, state):
+        w = self.w
+        row = pending_row(w, state)
+        if row and obscured(w):
+            return w.generation, w.compact_detail, identity(row)
+        return None
+
+    def sync(self):
+        w, ui = self.w, self.ui
+        key = self.current(w.state)
+        if self.key == key:
+            return
+        self.clear()
+        if key:
+            self.key = key
+            question = w.snapshot["pending"] == "question"
+            caption = ui.tr("Question", "待回答") if question else ui.tr("Approval", "待审批")
+            icon = "dialog-question" if question else "document-edit"
+            button = ui.button(caption, lambda: self.open(button), icon, "primary")
+            self.slot.append(button)
+            self.slot.set_visible(True)
+
+    def open(self, button):
+        w = self.w
+        if (self.request or button != self.slot.get_first_child() or not button.get_mapped()
+                or not self.key or self.key != self.current(w.state) or not w.inspector.allowed()):
+            return
+        token = self.request = object()
+
+        def still_pending(state):
+            if self.request is not token:
+                return False
+            self.request = None
+            if not w.inspector.allowed() or self.key != self.current(w.state):
+                return False
+            if self.key != self.current(state) or not valid(w.root, pending_row(w, state)):
+                w.refresh()
+                return False
+            return True
+
+        w.review(still_pending)
