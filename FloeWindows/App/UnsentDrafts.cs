@@ -127,7 +127,7 @@ internal sealed partial class Workbench
         catch (Exception e) when (e is not OutOfMemoryException) { Notice(DraftFailure,true); }
     }
 
-    // Only explicit creation can set an ordinary draft aside. A project name,
+    // Only explicit creation can set an ordinary draft aside. Changing the composer folder,
     // returning from another page or leaving a temporary chat just navigates.
     private void NewFromHome(string target)
     {

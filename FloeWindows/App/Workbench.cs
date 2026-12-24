@@ -115,6 +115,8 @@ internal sealed partial class Workbench : Window
         Title = "Floe Agent"; Width = 1180; Height = 800; MinWidth = 740; MinHeight = 600;
         Icon = new WindowIcon(AssetLoader.Open(new Uri("avares://FloeAgent/Floe.ico")));
         (selected, project) = db.RestoreSelection();
+        foreach (var root in WorkspaceRoots())
+            if (!WorkspaceFolder.Paths.Equals(root,project)) folded.Add(root);
         mode = selected?.Mode ?? prefs.DefaultMode;
         InitializeDrafts();
         BindHomeScope();

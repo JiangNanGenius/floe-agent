@@ -55,6 +55,17 @@ internal sealed partial class Workbench
         List<UnsentItem> Items(string path) => db.UnsentChoices(db.DraftScopeFor(path)!);
         void NewKey() => RaiseEvent(new KeyEventArgs { RoutedEvent = KeyDownEvent, Key = Key.N, KeyModifiers = KeyModifiers.Control });
         void Choose(MenuItem item) => item.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+        void PressRow(MenuItem row, TopLevel host, string shot)
+        {
+            var center = row.TranslatePoint(new Rect(row.Bounds.Size).Center, host)!.Value;
+            var hit = host.InputHitTest(center);
+            Check(hit == row || row.GetVisualDescendants().Any(x => x == hit),shot+" pointer hits chosen menu row");
+            using var pointer = new Pointer(Avalonia.Input.Pointer.GetNextFreeId(), PointerType.Mouse, true);
+            row.RaiseEvent(new PointerPressedEventArgs(row, pointer, host, center, 1,
+                new PointerPointProperties(RawInputModifiers.LeftMouseButton, PointerUpdateKind.LeftButtonPressed), KeyModifiers.None));
+            row.RaiseEvent(new PointerReleasedEventArgs(row, pointer, host, center, 2,
+                new PointerPointProperties(RawInputModifiers.None, PointerUpdateKind.LeftButtonReleased), KeyModifiers.None, MouseButton.Left));
+        }
         async Task<MenuItem[]> MenuItems(string shot, int click = -1)
         {
             var button = recoverDraft!;
@@ -84,14 +95,7 @@ internal sealed partial class Workbench
             else
             {
                 var row = items[click];
-                var center = row.TranslatePoint(new Rect(row.Bounds.Size).Center, host)!.Value;
-                var hit = host.InputHitTest(center);
-                Check(hit == row || row.GetVisualDescendants().Any(x => x == hit),shot+" pointer hits chosen menu row");
-                using var pointer = new Pointer(Avalonia.Input.Pointer.GetNextFreeId(), PointerType.Mouse, true);
-                row.RaiseEvent(new PointerPressedEventArgs(row, pointer, host, center, 1,
-                    new PointerPointProperties(RawInputModifiers.LeftMouseButton, PointerUpdateKind.LeftButtonPressed), KeyModifiers.None));
-                row.RaiseEvent(new PointerReleasedEventArgs(row, pointer, host, center, 2,
-                    new PointerPointProperties(RawInputModifiers.None, PointerUpdateKind.LeftButtonReleased), KeyModifiers.None, MouseButton.Left));
+                PressRow(row,host,shot);
                 await Wait("pointer selection closes menu", () => !flyout.IsOpen);
             }
             return items;
@@ -108,18 +112,41 @@ internal sealed partial class Workbench
             var thread = db.New("Existing",alpha,"agent");
             LoadThreads();
             Check(recoverDraft == null && Items("").Count == 0, "empty home has no recovery menu");
+            input.Text="personal memo";
+            input.SelectionStart=1; input.SelectionEnd=5;
+            mode="plan";
+            await Project(alpha);
+            Check(project==alpha && input.Text=="" && Items("").Count==1 && attachments.Count==0,
+                "project name starts fresh without moving personal draft");
+            await Wait("project compositor mounted",()=>input.IsEffectivelyVisible && input.Bounds.Width>0 &&
+                projects.IsEffectivelyVisible && newTask.Bounds.Width>0 && input.IsFocused);
+            capture(stage+"-alpha-new",this);
+            await Click(newTask);
+            await MenuItems("personal-before-project",0);
+            await Wait("restore personal selection",()=>input.SelectedText=="erso");
+            Check(input.Text=="personal memo" && mode=="plan" && Items("").Count==0,
+                "personal text mode and selection restored only in personal scope");
+            input.Clear();
             await Project(beta);
             input.Text = "shared text";
             await AddPickedFiles([bFile]);
-            await Project(alpha);
+            Select(null,alpha); // Successful folder selection from the composer.
+            await Task.Delay(180);
             Check(project == alpha && input.Text == "shared text" && attachments.Count == 0 && Items(beta).Count == 0,
-                "project name switches common text only, no archive");
+                "composer folder selection switches common text only, no archive");
             var folder = new WorkspaceFolder(alpha);
             workspaceAttachments[(DraftKey,aFile)] = new(folder,"report.txt",Utf8Text.Sha256Hex(File.ReadAllBytes(aFile)));
             AttachFiles([aFile]);
             input.Text = "alpha material";
             input.SelectionStart = 6; input.SelectionEnd = 14;
             mode = "plan";
+            var disclosure=projects.GetLogicalDescendants().OfType<Button>().Single(b =>
+                AutomationProperties.GetAutomationId(b)=="sidebar.disclosure");
+            await Click(disclosure);
+            Check(folded.Contains(alpha) && project==alpha && input.SelectedText=="material" &&
+                attachments.Single()==aFile && Items(alpha).Count==0,"disclosure touches only expansion");
+            await Wait("folded row mounted",()=>!disclosure.IsAttachedToVisualTree() && projects.Bounds.Height>0);
+            capture(stage+"-alpha-folded",this);
             await Project(beta,true);
             Check(project == beta && input.Text == "" && attachments.SequenceEqual([bFile]) &&
                 Items(alpha).Count == 1 && recoverDraft == null, "plus saves source, retains target attachment, same-named roots isolated");
@@ -152,7 +179,8 @@ internal sealed partial class Workbench
             await Click(remoteFilter);
             await Click(newTask);
             Check(input.Text == "first personal" && Items("").Count == 2, "return from center does not archive");
-            await Project(alpha);
+            Select(null,alpha);
+            await Task.Delay(180);
             Check(input.Text == "first personal" && attachments.Count == 0 && Items(alpha).Count == 1, "shared text follows project switch");
             input.Text = "replace me";
             input.SelectionStart = 1; input.SelectionEnd = 5;
@@ -202,8 +230,22 @@ internal sealed partial class Workbench
             await Wait("refuse changed file", () => status.Text?.StartsWith("Could not recover") == true);
             Check(input.Text == "edited during validation" && Items(alpha).Count == 1 && attachments.Count == 0,
                 "changed attachment not silently restored");
-            await Project(beta);
-            input.Text = "";
+            var priorAlpha=Items(alpha).Count;
+            var betaRow=projects.GetLogicalDescendants().OfType<Button>().Single(b =>
+                AutomationProperties.GetName(b)==HistoryProject(beta));
+            var actions=projects.GetLogicalDescendants().OfType<Button>().Single(b =>
+                AutomationProperties.GetName(b)==T("项目操作 · ","Project actions · ")+HistoryProject(beta));
+            await Click(actions);
+            await Wait("project menu",()=>betaRow.ContextMenu?.IsOpen==true);
+            var create=betaRow.ContextMenu!.Items.OfType<MenuItem>().Single(i=>i.Header as string==T("新建任务","New task"));
+            Check(create.IsEffectivelyVisible && create.IsEnabled,"project menu offers new task");
+            var popup=TopLevel.GetTopLevel(create) ?? throw new InvalidDataException("Project actions");
+            PressRow(create,popup,"project-new");
+            await Wait("menu starts project",()=>project==beta && betaRow.ContextMenu?.IsOpen!=true && input.IsFocused);
+            Check(input.Text=="" && attachments.Count==0 && Items(alpha).Count==priorAlpha+1 &&
+                db.ReadUnsent(db.DraftScopeFor(alpha)!,Items(alpha)[0]).Draft.Text=="edited during validation",
+                "menu saves previous draft in exact project and keeps target archive");
+            capture(stage+"-menu-project",this);
             menu = await MenuItems("same-name");
             Choose(menu.Single());
             await Wait("restore picker", () => attachments.Count == 1);

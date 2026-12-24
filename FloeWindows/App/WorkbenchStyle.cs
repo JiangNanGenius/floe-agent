@@ -19,6 +19,7 @@ internal sealed partial class Workbench
     private Button newTask = new(), more = new();
     private StackPanel projects = new();
     private Border sidebar = new();
+    private ScrollViewer? sidebarScroll;
 
     // One 24-unit line grid across the Windows desktop. No symbol font dependency.
     private Control Glyph(string name, IBrush? color = null, int size = 17)
@@ -59,6 +60,7 @@ internal sealed partial class Workbench
             "stop" => "M6 6H18V18H6Z",
             "retry" => "M4 4V10H10 M4 10A8 8 0 1 1 5 17",
             "up" => "M12 20V4 M5 11L12 4L19 11",
+            "pin" => "M15 3L21 9L18 10L14 14L14 19L5 10L10 10L14 6Z M9 15L3 21",
             "chat" => "M3 6Q3 4 5 4H19Q21 4 21 6V15Q21 17 19 17H10L5 21V17H3Z",
             "link" => "M6 4Q-2 12 6 20 M18 4Q26 12 18 20 M9 8Q5 12 9 16 M15 8Q19 12 15 16 M12 12V21",
             _ => throw new ArgumentOutOfRangeException(nameof(name))
@@ -168,6 +170,7 @@ internal sealed partial class Workbench
     {
         SetSidebar(false);
         search.IsVisible = true;
+        sidebarScroll?.ScrollToHome();
         search.Focus();
         search.SelectAll();
     }
@@ -249,7 +252,10 @@ internal sealed partial class Workbench
 
     private void SidePanel(string? query)
     {
-        var side = GridOf("*", "52,Auto,Auto,Auto,Auto,*,Auto");
+        var side = GridOf("*", "52,Auto,*,Auto");
+        // Keep the search controls and gear fixed. Everything in between scrolls
+        // together, so the workspace list can use the full height on short windows.
+        var navigation = new StackPanel();
         var tools = Place(side, Row(
             IconAction("search", T("搜索会话", "Search conversations") + "  Ctrl+Shift+F", () => { FindTask(); return Task.CompletedTask; }),
             IconAction("side", T("收起侧栏", "Hide sidebar") + "  Ctrl+B", () => { SetSidebar(true); return Task.CompletedTask; })));
@@ -261,9 +267,11 @@ internal sealed partial class Workbench
         search.KeyDown += (_, e) => { if (e.Key == Key.Escape) { search.Text = ""; search.IsVisible = false; FocusComposer(); e.Handled = true; } };
         Button create = null!;
         create = Do("", () => { if (newTask == create && create.IsEffectivelyVisible) StartHome(); });
-        newTask = Place(side, create, 0, 2);
+        newTask = create;
+        navigation.Children.Add(create);
         newTask.Margin = new(8, 7, 8, 2);
-        var destinations = Place(side, new StackPanel { Margin = new(8, 1, 8, 6), Spacing = 2 }, 0, 3);
+        var destinations = new StackPanel { Margin = new(8, 1, 8, 6), Spacing = 2 };
+        navigation.Children.Add(destinations);
         remoteFilter = Do("", ToggleTaskCenter);
         destinations.Children.Add(remoteFilter);
         space = Nav("space", T("空间", "Space"), () => ShowSpace());
@@ -272,7 +280,8 @@ internal sealed partial class Workbench
         creative=Nav("creative",T("创意模式","Creative"),OpenCreative);
         AutomationProperties.SetAutomationId(creative,"sidebar.creative");
         destinations.Children.Add(creative);
-        var group = sectionBar = Place(side, GridOf("*,Auto"), 0, 4);
+        var group = GridOf("*,Auto");
+        navigation.Children.Add(group);
         group.Margin = new(16, 8, 10, 0);
         Place(group, new Border { Height = 1, VerticalAlignment = VerticalAlignment.Top, Background = Edge }).Margin = new(0,0,-6,0);
         var spaces = Place(group, ButtonOf("", () => ShowSpace()));
@@ -282,10 +291,16 @@ internal sealed partial class Workbench
         Place(group, IconAction("plus", T("选择项目文件夹", "Choose project folder"), PickProject), 1).Margin = new(0,10,0,0);
         projects = new StackPanel { Spacing = 2 };
         threads = new StackPanel { Spacing = 2 };
-        var history = new StackPanel { Children = { projects, threads } };
-        // A long sidebar must reserve the scrollbar column, not overlay row actions.
-        Place(side, new ScrollViewer { Content = history, AllowAutoHide = false, Margin = new(8, 0, 8, 6) }, 0, 5);
-        var footer = Place(side, GridOf("*", "1,44"), 0, 6);
+        navigation.Children.Add(new StackPanel { Margin=new(8,0,8,6), Children={ projects,threads } });
+        var priorOffset=sidebarScroll?.Offset ?? default;
+        var scroll=sidebarScroll=Place(side,new ScrollViewer { Content=navigation, AllowAutoHide=false },0,2);
+        AutomationProperties.SetAutomationId(scroll,"sidebar.navigation");
+        if (priorOffset.Y>0)
+            Dispatcher.UIThread.Post(() =>
+            {
+                if (!Exiting && scroll==sidebarScroll && scroll.Offset.Y==0) scroll.Offset=priorOffset;
+            },DispatcherPriority.Loaded);
+        var footer = Place(side, GridOf("*", "1,44"), 0, 3);
         Place(footer, new Border { Background = Edge });
         var settings = Place(footer, IconAction("settings", T("设置", "Settings"), SettingsDialog), 0, 1);
         settings.Width = settings.Height = 44;

@@ -49,7 +49,6 @@ internal sealed partial class Workbench
         get => centerPage == CenterPage.Remote;
         set { centerRoot = null; centerPage = value ? CenterPage.Remote : CenterPage.None; }
     }
-    private Grid sectionBar = new();
     private readonly HashSet<string> folded = new(WorkspaceFolder.Paths);
 
     private void ResetHistory()
@@ -206,56 +205,59 @@ internal sealed partial class Workbench
             if (query.Length > 0 && !children.Any()) continue;
             var folder = HistoryProject(root);
             if (string.IsNullOrEmpty(folder)) folder = root;
-            var line = GridOf("*,Auto,Auto,Auto");
-            Task StartProject()
-            {
-                if (BlockPageChange(() => _ = StartProject())) return Task.CompletedTask;
-                ResetHistory();
-                folded.Remove(root);
-                Select(null, root);
-                return Task.CompletedTask;
-            }
-            var start = Place(line, Nav("folder", folder, StartProject));
-            Button add = null!;
-            add = Place(line, IconAction("plus", T("新建任务 · ", "New task · ") + folder, () =>
-            {
-                if (add.IsAttachedToVisualTree() && add.IsEffectivelyVisible && WorkspaceRoots().Contains(root,WorkspaceFolder.Paths))
-                    NewFromHome(root);
-                return Task.CompletedTask;
-            }), 1);
-            add.Background = Brushes.Transparent;
-            if (!OnPage && !TemporaryChatActive && selected == null && WorkspaceFolder.Paths.Equals(root, project)) NavStyle(start, "folder", folder, true);
-            start.MinHeight = 34;
-            ProjectActions(start,root,StartProject);
-            ToolTip.SetTip(start, root);
+            var line = GridOf("26,*,Auto,Auto");
+            bool CurrentProject() => line.IsAttachedToVisualTree() && line.IsEffectivelyVisible &&
+                !closing && !Exiting && WorkspaceRoots().Contains(root, WorkspaceFolder.Paths);
             if (query.Length == 0 && children.Any())
             {
-                var expand = folded.Contains(root);
+                bool expand = folded.Contains(root);
                 var toggle = Place(line, IconAction(expand ? "right" : "down",
                     (expand ? T("展开 ", "Expand ") : T("收起 ", "Collapse ")) + folder, () =>
                     {
-                        if (!folded.Remove(root)) folded.Add(root);
+                        if (!CurrentProject()) return Task.CompletedTask;
+                        if (expand) folded.Remove(root); else folded.Add(root);
                         LoadThreads();
                         return Task.CompletedTask;
-                    }), 2);
+                    }));
                 toggle.Background = Brushes.Transparent;
+                toggle.Padding = new(3,6);
+                toggle.MinHeight = 34;
+                AutomationProperties.SetAutomationId(toggle,"sidebar.disclosure");
             }
+            Task StartProject()
+            {
+                if (CurrentProject()) NewFromHome(root);
+                return Task.CompletedTask;
+            }
+            var start = Place(line, Nav("folder", folder, StartProject),1);
+            AutomationProperties.SetAutomationId(start,"sidebar.project");
+            var add = Place(line, IconAction("plus", T("新建任务 · ", "New task · ") + folder, StartProject), 2);
+            AutomationProperties.SetAutomationId(add,"sidebar.projectNew");
+            add.Background = Brushes.Transparent;
+            if (!OnPage && !TemporaryChatActive && selected == null && WorkspaceFolder.Paths.Equals(root, project)) NavStyle(start, "folder", folder, true);
+            start.MinHeight = 36;
+            start.Padding = new(4,6);
+            ProjectActions(start,root,StartProject);
+            ToolTip.SetTip(start, root);
             var options = Place(line, IconAction("more",T("项目操作 · ","Project actions · ")+folder,() =>
             {
                 if (start.IsAttachedToVisualTree()) start.ContextMenu!.Open(start);
                 return Task.CompletedTask;
             }),3);
-            options.Padding = add.Padding = new(4);
-            foreach (var action in line.Children.OfType<Button>().Where(b => b != start)) action.Padding = new(5);
+            options.Padding = add.Padding = new(5);
+            options.MinHeight = add.MinHeight = 34;
             projects.Children.Add(line);
             if (!folded.Contains(root) || query.Length != 0)
                 foreach (var t in children) projects.Children.Add(HistoryRow(t, Flag(t), web, tails.GetValueOrDefault(t.Id), true));
         }
         var registered = roots.ToHashSet(WorkspaceFolder.Paths);
-        var others = items.Where(t => !registered.Contains(RootOf(t)));
-        var heading = Caption(T("最近会话", "Recent chats"));
-        heading.Margin = new(8, 16, 0, 8);
-        threads.Children.Add(heading);
+        var others = items.Where(t => !registered.Contains(RootOf(t))).ToList();
+        if (others.Count != 0)
+        {
+            var heading = Caption(T("聊天", "Chats"));
+            heading.Margin = new(8, 16, 0, 8);
+            threads.Children.Add(heading);
+        }
         foreach (var t in others) threads.Children.Add(HistoryRow(t, Flag(t), web, tails.GetValueOrDefault(t.Id)));
         if (query.Length > 0 && items.Count == 0) threads.Children.Add(Caption(T("无匹配结果", "No matches")));
     }
@@ -318,7 +320,7 @@ internal sealed partial class Workbench
             LoadThreads();
         }
         bool current = !TemporaryChatActive && !OnPage && selected?.Id == t.Id;
-        var label = Single((pinned ? "★  " : "") + (app.Active?.Id == t.Id ? "●  " : "") + displayTitle, 13, current);
+        var label = Single((pinned && center ? "★  " : "") + (app.Active?.Id == t.Id ? "●  " : "") + displayTitle, 13, current);
         if (current) label.Foreground = navInk;
         if (center || origin != null || terms.Length > 0)
         {
@@ -344,6 +346,15 @@ internal sealed partial class Workbench
             row.Content = content;
         }
         else row.Content = label;
+        if (!center && row.Content is Control titleContent)
+        {
+            row.Content = null;
+            var entry = GridOf("24,*");
+            Place(entry,Glyph(pinned ? "pin" : "chat",navInk,16));
+            Place(entry,titleContent,1);
+            row.Content = entry;
+            row.MinHeight = 40;
+        }
         Hint(row, displayTitle);
         ToolTip.SetTip(row, displayTitle + "\n" + t.Root);
         row.HorizontalAlignment = row.HorizontalContentAlignment = HorizontalAlignment.Stretch;
