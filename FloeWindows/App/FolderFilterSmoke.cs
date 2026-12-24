@@ -65,15 +65,127 @@ internal sealed partial class Workbench
             .OfType<TControl>().FirstOrDefault(c => AutomationProperties.GetAutomationId(c) == id);
         TextBox Filter() => By<TextBox>("workspace.files.filter")!;
         ListBox Entries() => By<ListBox>("workspace.entries")!;
-        bool Loaded() => By<TextBox>("workspace.files.filter")?.IsEffectivelyVisible == true && Entries().ItemCount == 7;
+        bool Loaded() => By<TextBox>("workspace.files.filter")?.IsEffectivelyVisible == true && Entries().ItemCount == 8;
         bool One(string item) => Entries().ItemCount == 1 && Entries().Items[0] as string == item;
         bool Previewed(string text) => workspaceBrowser!.GetLogicalDescendants().OfType<SelectableTextBlock>()
             .Any(t => t.IsEffectivelyVisible && t.Text == text);
 
+        async Task EnterFolder(string name, string expected)
+        {
+            Entries().SelectedIndex = Entries().Items.IndexOf(name+"/");
+            await Wait("open "+name, () => workspaceBrowser!.GetLogicalDescendants().OfType<Button>()
+                .Any(b => b.Content as string == T("打开文件夹","Open Folder")));
+            await PressDesktopButton(workspaceBrowser!.GetLogicalDescendants().OfType<Button>()
+                .Single(b => b.Content as string == T("打开文件夹","Open Folder")));
+            await Wait("inside "+name, () => Filter().IsEffectivelyVisible && Entries().Items.Contains(expected));
+        }
+        Button? RootLink() => By<Button>("workspace.root");
+        string? Trail() => By<TextBlock>("workspace.relative")?.Text;
+        (int Start,int End) composerBaseline = default;
+        async Task NavigateFolders(bool spacePage)
+        {
+            var name = spacePage ? "space" : "inspector";
+            var filter = Filter();
+            Check(RootLink() == null && Loaded(), name+" root has no parent link");
+            await EnterFolder("Region","Alpha/");
+            var old = RootLink()!;
+            await EnterFolder("Alpha","Local.txt");
+            string relative = Path.Combine("Region","Alpha");
+            old.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            await Task.Delay(180);
+            Check(Trail() == relative && RootLink()?.IsEffectivelyVisible == true &&
+                AutomationProperties.GetName(RootLink()!)!.Contains("Studio") && Safe(),name+" exact nested path and stale root ignored");
+            capture(stage+"-"+name+"-path",this);
+            if (!spacePage && conversation.IsVisible)
+            {
+                input.Focus();
+                Keypress(filter,Key.Up,KeyModifiers.Alt);
+                await Task.Delay(160);
+                Check(input.IsFocused && Trail() == relative && Safe(), "unfocused file pane ignores routed Alt Up without moving the draft selection");
+                Keypress(input,Key.Up,KeyModifiers.Alt);
+                await Task.Delay(160);
+                Check(input.IsFocused && Trail() == relative && input.Text == "Draft B" &&
+                    (input.SelectionStart,input.SelectionEnd) == composerBaseline,
+                    $"composer retains its own native Alt Up behavior ({composerBaseline})");
+                input.SelectionStart = 2;
+                input.SelectionEnd = 5;
+                Check(Safe(),"original draft available for the next file navigation");
+            }
+            filter.Focus();
+            filter.Text = "Local";
+            await Wait("nested filter", () => One("Local.txt"));
+            var composing = filter.GetVisualDescendants().OfType<TextPresenter>().First();
+            composing.PreeditText = "输";
+            Keypress(filter,Key.Up,KeyModifiers.Alt);
+            await Task.Delay(160);
+            Check(Trail() == relative && One("Local.txt") && filter.IsFocused,name+" Alt Up respects preedit");
+            composing.PreeditText = null;
+            Keypress(filter,Key.Up,KeyModifiers.Alt);
+            await Wait("enclosing folder", () => One("Alpha/") && Trail() == "Region");
+            Check(string.IsNullOrEmpty(filter.Text) && Entries().SelectedIndex == -1 && filter.IsFocused && Safe(),
+                name+" Alt Up clears selection and filter and keeps keyboard navigation");
+            await EnterFolder("Alpha","Local.txt");
+            {
+                Entries().SelectedIndex = Entries().Items.IndexOf("Report.docx");
+                await Wait("nested edit", () => By<TextBox>("document.value")?.Text == "Report draft");
+                var field = By<TextBox>("document.value")!;
+                field.Text = "Local nested edit";
+                field.Focus();
+                Keypress(field,Key.Up,KeyModifiers.Alt);
+                await Task.Delay(150);
+                Check(field.IsFocused && field.Text == "Local nested edit" && Trail() == relative && Safe(),
+                    name+" dirty document blocks keyboard navigation and keeps editor focus");
+                await PressDesktopButton(RootLink()!);
+                await Dispatcher.UIThread.InvokeAsync(() => { }, DispatcherPriority.Background);
+                capture(stage+"-"+name+"-protected",this);
+                Check(field.IsFocused && field.IsEffectivelyVisible && field.Text == "Local nested edit" && Trail() == relative &&
+                    By<TextBlock>("workspace.status")!.Text == T("请先另存或还原文档修改。","Save a copy or reset your document edits first.") &&
+                    Safe(),name+" dirty document blocks direct root and keeps the original draft" +
+                    (field.IsFocused ? "" : " (focus: " + FocusManager?.GetFocusedElement()?.GetType().Name + ")"));
+                await PressDesktopButton(workspaceBrowser!.GetLogicalDescendants().OfType<Button>()
+                    .First(b => b.Content as string == T("还原","Reset")));
+                await Wait("reset nested", () => field.Text == "Report draft");
+                field.Focus();
+                Keypress(field,Key.F,KeyModifiers.Control);
+                await Wait("same nested list", () => filter.IsFocused && Trail() == relative);
+            }
+            if (!spacePage)
+            {
+                await PressDesktopButton(By<Button>("workspace.select")!);
+                Entries().Selection.Select(Entries().Items.IndexOf("Local.txt"));
+                await Wait("batch ready", () => By<Button>("workspace.selection.attach") != null);
+            }
+            var staleAdd = By<Button>("workspace.selection.attach");
+            await PressDesktopButton(RootLink()!);
+            await Wait("direct root", Loaded);
+            staleAdd?.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Check(RootLink() == null && Entries().SelectedIndex == -1 && inSpace == spacePage &&
+                By<Button>("workspace.selection.attach") == null && Safe(), name+" direct root clears stale selections without adding files");
+            filter.Focus();
+            Keypress(filter,Key.Up,KeyModifiers.Alt);
+            await Task.Delay(150);
+            Check(Loaded() && filter.IsFocused && Safe(),name+" root cannot escape project");
+        }
+
         await Task.Delay(250);
         Check(Safe(), "initial selection and attachment");
+        // An arrow key delivered to a TextBox may collapse its own selection.
+        // Compare with the same editor and key before any file pane exists.
+        if (zh)
+        {
+            input.Focus();
+            Keypress(input,Key.Up,KeyModifiers.Alt);
+            await Task.Delay(160);
+            composerBaseline = (input.SelectionStart,input.SelectionEnd);
+            Check(input.IsFocused && input.Text == "Draft B" && workspaceBrowser == null,
+                $"native Alt Up baseline without inspector ({composerBaseline})");
+            input.SelectionStart = 2;
+            input.SelectionEnd = 5;
+            Check(Safe(),"fixture selected before navigation");
+        }
         await PressDesktopButton(space);
         await Wait("space files", Loaded);
+        await NavigateFolders(true);
         Keypress(this, Key.F, KeyModifiers.Control);
         await Wait("space focus", () => Filter().IsFocused);
         var first = Filter();
@@ -140,6 +252,7 @@ internal sealed partial class Workbench
 
         Keypress(input, Key.D0, KeyModifiers.Control | KeyModifiers.Alt);
         await Wait("inspector", Loaded);
+        await NavigateFolders(false);
         var current = Filter();
         first.Text = "obsolete";
         await Task.Delay(150);

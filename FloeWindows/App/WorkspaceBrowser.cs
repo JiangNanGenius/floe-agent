@@ -127,7 +127,9 @@ internal sealed partial class Workbench
         grid.Margin = new(16);
         workspaceBrowser = grid;
         if (detached) detail.Content=grid; else inspector.Content=grid;
-        var toolbar = Place(grid, GridOf("Auto,*,Auto"));
+        var header = Place(grid, GridOf("*","Auto,Auto"));
+        var toolbar = Place(header, GridOf("Auto,*,Auto"));
+        var trail = Place(header, new Border(), 0, 1);
         if (!detached) AttachInspectorReturn(toolbar, HideInspector);
         ResizeStage();
         var crumb = Place(toolbar, Text("", 14, true), 1);
@@ -416,6 +418,41 @@ internal sealed partial class Workbench
             return false;
         }
         fileBack=Back;
+        string ParentFolder() => Path.GetDirectoryName(folder) is { Length: > 0 } parent ? parent : ".";
+        void ShowFolderPath()
+        {
+            trail.Child = null;
+            if (changes || folder == ".") return;
+            string from = folder;
+            var path = GridOf("Auto,Auto,*");
+            var rootLink = Place(path, ButtonOf("", () =>
+            {
+                if (trail.Child != path || folder != from || changes || !Current() ||
+                    FocusManager?.GetFocusedElement() is TextBox editor && TextFlowView.Composing(editor))
+                    return Task.CompletedTask;
+                if (blockDocumentExit?.Invoke() != true) return Load(".", false);
+                // The button may already own pointer focus. Return it to the
+                // current document field, never a hidden editor or the composer.
+                view.GetVisualDescendants().OfType<TextBox>()
+                    .FirstOrDefault(field => field.IsEffectivelyVisible && !field.IsReadOnly)?.Focus();
+                return Task.CompletedTask;
+            }));
+            string name = WorkspaceLabel(normalized);
+            var text = Single(name,12,true);
+            text.Foreground = Accent;
+            text.MaxWidth = 120;
+            rootLink.Content = text;
+            rootLink.Padding = new(5,7);
+            Hint(rootLink, T("返回项目根目录","Go to Project Root") + " · " + name);
+            AutomationProperties.SetAutomationId(rootLink,"workspace.root");
+            Place(path,Glyph("right",Muted,11),1);
+            var relative = Place(path, Single(from,12),2);
+            relative.Margin = new(6,0,0,0);
+            relative.Foreground = Muted;
+            ToolTip.SetTip(relative,from);
+            AutomationProperties.SetAutomationId(relative,"workspace.relative");
+            trail.Child = path;
+        }
         async Task Up()
         {
             if (blockDocumentExit?.Invoke() == true) return;
@@ -424,8 +461,8 @@ internal sealed partial class Workbench
             {
                 CloseFiles(); FocusComposer(); return;
             }
-            if (Back()) return;
-            if (!changes && folder!=".") await Load(Path.GetDirectoryName(folder) is {Length:>0} p?p:".",false);
+            if (!(choosing && folder!=".") && Back()) return;
+            if (!changes && folder!=".") await Load(ParentFolder(),false);
             else if (!detached) { CloseFiles(); FocusComposer(); }
         }
         up = Place(toolbar, ButtonOf(T("上一级","Up"),Up));
@@ -449,6 +486,7 @@ internal sealed partial class Workbench
             up.IsEnabled=compact && showing || folder!="." || !detached;
             up.Content=compact && showing || !detached && folder=="." ? T("返回","Back") : T("上一级","Up");
             up.IsVisible=up.IsEnabled;
+            ToolTip.SetTip(up, !changes && folder!="." && !showing ? T("上一级","Enclosing Folder") + "  Alt+↑" : null);
             done.IsVisible=!detached && showing && compact;
             selectBatch.IsVisible = !choosing && listing.IsVisible && filter.IsVisible &&
                 !detached && !changes && (owner == null || originalTask != null) && !TemporaryChatActive &&
@@ -513,9 +551,10 @@ internal sealed partial class Workbench
             if (listing.IsVisible) { filter.Focus(); filter.SelectAll(); }
         }
 
-        async Task Load(string relative, bool journal, FileReference? review = null)
+        async Task Load(string relative, bool journal, FileReference? review = null, bool keyboard = false)
         {
             if (!Current() || journal && scope == null || blockDocumentExit?.Invoke() == true) return;
+            var previousFocus = keyboard ? FocusManager?.GetFocusedElement() : null;
             EndBatch();
             seen = [];
             var token = Begin();
@@ -531,7 +570,8 @@ internal sealed partial class Workbench
             Adapt();
             filesButton.Background = journal ? Brushes.Transparent : Tint;
             changesButton.Background = journal ? Tint : Brushes.Transparent;
-            crumb.Text = journal ? T("变更","Changes") : relative == "." ? WorkspaceLabel(normalized) : relative;
+            crumb.Text = journal ? T("变更","Changes") : relative == "." ? WorkspaceLabel(normalized) : Path.GetFileName(relative);
+            ShowFolderPath();
             ToolTip.SetTip(crumb, journal ? selected?.Title : Path.Combine(normalized, relative));
             info.Text = T("正在读取…", "Loading…");
             try
@@ -547,6 +587,8 @@ internal sealed partial class Workbench
                 filter.IsVisible = !journal;
                 Adapt();
                 ShowRows(filter.Text ?? "");
+                if (keyboard && listing.IsVisible && (FocusManager?.GetFocusedElement() is not { } focus ||
+                    focus == previousFocus)) filter.Focus();
                 if (review == null || !CanChoose() || !ProjectAttachments(current).Contains(review)) return;
                 int index = rows.FindIndex(i => !i.Directory && i.Relative == review.Relative);
                 if (index < 0)
@@ -809,6 +851,17 @@ internal sealed partial class Workbench
             if (rows.Count == 0 || applied != (filter.Text ?? "") || !Current()) return;
             list.Focus();
             if (list.SelectedIndex < 0) list.SelectedIndex = 0;
+        }, Avalonia.Interactivity.RoutingStrategies.Tunnel);
+        // Windows Explorer's parent shortcut is local to this file pane.
+        grid.AddHandler(InputElement.KeyDownEvent, async (_,e) =>
+        {
+            if (e.Handled || e.Key != Key.Up || e.KeyModifiers != KeyModifiers.Alt || !grid.IsKeyboardFocusWithin ||
+                changes || folder == "." || !Current() || !filter.IsVisible ||
+                e.Source is TextBox editor && TextFlowView.Composing(editor)) return;
+            e.Handled = true;
+            try { await Load(ParentFolder(),false,keyboard:true); }
+            catch (Exception error) when (error is not OutOfMemoryException)
+            { if (Current()) info.Text = T("无法打开上一级。","Cannot open the enclosing folder."); }
         }, Avalonia.Interactivity.RoutingStrategies.Tunnel);
         grid.KeyDown += async (_, e) =>
         {

@@ -22,6 +22,9 @@ for language in ("zh", "en"):
         (folder / "Keep.txt").write_text("OnlyInBody")
         (folder / "报价-Delta.txt").write_text("Selected item")
         (folder / "Other.txt").write_text("Not selected")
+        (folder / "Region").mkdir()
+        office_fixtures.build(folder / "Region" / "Alpha")
+        (folder / "Region" / "Alpha" / "Local.txt").write_text("Nested")
         (folder / "Subfolder").mkdir()
         (folder / "Subfolder" / "OnlyInBody.txt").write_text("Not in root")
 
