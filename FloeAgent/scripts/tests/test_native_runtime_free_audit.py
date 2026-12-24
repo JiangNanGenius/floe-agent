@@ -52,6 +52,22 @@ class KeepaliveAuditTests(unittest.TestCase):
             self.assertEqual(audit.audit_keepalive(tmp), [])
 
 
+    def test_comments_do_not_mask_real_keepalive_code(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp) / audit.KEEPALIVE_SOURCE_DIRS[0]
+            directory.mkdir(parents=True)
+            (directory / "Example.swift").write_text(
+                '// Silent audio must never keep the app alive.\n'
+                '/* silentAudioPlayer() /* nested */\n'
+                '   keepAliveTrack */ let url = "https://example.org/" // silent audio\n'
+                'let url2 = #"https://example.org/*"#; player.silentAudioLoop()\n'
+                '/* inert */ engine.playSilenceLoop() // actual call\n'
+                'play("silent-audio.wav")\n'
+            )
+            findings = audit.audit_keepalive(tmp)
+            self.assertEqual([line.split(":")[1] for line in findings], ["4", "5", "6"])
+
+
 class ConvergenceAuditTests(unittest.TestCase):
     def test_real_tree_declares_convergence_and_provenance(self):
         self.assertEqual(audit.audit_convergence(), [])
@@ -67,13 +83,41 @@ class ConvergenceAuditTests(unittest.TestCase):
                 destination.write_bytes((ROOT.parent.parent / relative).read_bytes())
             self.assertEqual(audit.audit_convergence(base), [])
             catalog = base / audit.TOOL_CATALOG_SOURCE
-            catalog.write_text(catalog.read_text().replace('"exec.localPython", ', '', 1))
-            self.assertTrue(any("exec.localPython is not fenced" in value
-                                for value in audit.audit_convergence(base)))
-            runner = base / audit.TOOL_RUNNER_SOURCE
-            runner.write_text(runner.read_text().replace("guard !RetiredExecutionTools.contains", "guard disabledFence", 1))
-            self.assertTrue(any("retired runner registration fence is missing" in value
-                                for value in audit.audit_convergence(base)))
+            original = catalog.read_text()
+            for old, new in [
+                ("localPythonName,", "javascriptName,"),
+                ('localPythonName = "exec.localPython"', 'localPythonName = "exec.other"'),
+                ('static let localPythonName', 'static var localPythonName'),
+                ('"exec.localPython"', '"exec.localPython" + suffix'),
+                ('localPythonName,', '/* localPythonName, */'),
+            ]:
+                with self.subTest(change=new):
+                    changed = original.replace(old, new, 1)
+                    self.assertNotEqual(original, changed)
+                    catalog.write_text(changed)
+                    self.assertTrue(any("exec.localPython is not fenced" in value
+                                        for value in audit.audit_convergence(base)))
+            catalog.write_text(original.replace("localPythonName,", '"exec.localPython",', 1))
+            self.assertEqual(audit.audit_convergence(base), [])
+            catalog.write_text(original)
+            for path, kind, argument in [
+                (catalog, "descriptor", "descriptor.name"),
+                (base / audit.TOOL_RUNNER_SOURCE, "runner", "tool.descriptor.name"),
+            ]:
+                source = path.read_text()
+                guard = f"guard !RetiredExecutionTools.contains({argument}) else {{ return }}"
+                for replacement in [
+                    "// " + guard, "/* " + guard + " */", f'print("{guard}")',
+                    guard.replace(argument, "other.name"),
+                    "registerWithoutCheck(); " + guard,
+                ]:
+                    with self.subTest(kind=kind, change=replacement):
+                        changed = source.replace(guard, replacement, 1)
+                        self.assertNotEqual(changed, source)
+                        path.write_text(changed)
+                        self.assertTrue(any(f"retired {kind} registration fence is missing" in value
+                                            for value in audit.audit_convergence(base)))
+                path.write_text(source)
 
     def test_missing_router_and_provenance_fail(self):
         with tempfile.TemporaryDirectory() as tmp:
