@@ -1,8 +1,8 @@
-<p align="center"><strong>Floe Agent · 把一页活动简报变成网站，直接在 iPad 上预览和修改。</strong></p>
+<p align="center"><strong>Floe Agent · 用自己的模型，把想法做成能打开、能修改的文件。</strong></p>
 
-**从一条待办开始。** 在主动助理（Beta）跟进的项目清单里写下 `- [ ] 为周末工作坊的网站制定上线计划`。在「活动」里看看先做什么、怎么检查结果。想让 Floe 动手做，点「按计划新建任务」，核对项目和请求后再发送。
+**在 iPad 上做一张可勾选的工作坊清单。** 让 Floe 把时间和材料写进一个离线网页。勾选纸张和画笔，看看计数有没有变成 2。再让它给原来的网页加一个重置按钮。
 
-使用 [iOS / iPadOS 1.9.11 自签版](https://github.com/JiangNanGenius/floe-agent/releases/tag/v1.9.11)，可在设置里开启主动助理，选择项目里的 `Notes.md`。使用 App Store 版，可以[直接做网站](#看看-floe-如何工作)。
+[跟着做一遍](#看看-floe-如何工作) · [选择安装版本](#开始使用) · [在 Mac 上用](docs/MAC_GUIDE.zh-CN.md) · [试用 Windows 版](docs/WINDOWS_GUIDE.zh-CN.md)
 
 <p align="center">
   <a href="https://www.floe-agent.com/features?utm_source=github&amp;utm_medium=referral&amp;utm_campaign=readme_demo_zh#film"><img src="docs/images/showcase/floe-zh.jpg" width="100%" alt="Floe Agent · 你的模型，你的文件，你的设备。iPad 手记中打开的周末创作工作坊简报"></a>
@@ -19,39 +19,37 @@
 
 ## 看看 Floe 如何工作
 
-Floe 是开源的设备端 AI 工作台。接入自己的模型，附上活动简报，告诉 Floe「给周六的工作坊做个网站，列出时间安排和要带的东西」。打开网页预览，在 HTML 里改一下开始时间，刷新就能看到变化。
+Floe 是开源 AI 工作台。先[连接能调用工具的模型](docs/SHARED_GUIDE.zh-CN.md)，在 iPad 上新建任务，选一个空项目。这个练习无需安装 Linux。
 
-下次想接着改，打开同一份文件的助手，或到「任务中心 → 文件任务」按类型找回对话（iOS / iPadOS GitHub 1.9.11）。Android 1.0.36 可以从成果卡选择「加入当前项目」，指定目录和文件名，原文件会保留。
+1. **生成网页。** 发送「在当前目录创建 `index.html`，写上周六上午 10 点的创作工作坊。纸张、画笔、水杯各做一个复选框，顶部显示已备齐的数量。所有内容放在这一个文件里，离线也能用。」
+2. **检查结果。** 从任务文件打开 `index.html`，切到预览，勾选两项。计数应为 2。如果只收到代码，检查当前模式是否允许写文件，再请 Floe 保存到项目。
+3. **改同一份文件。** 发送「给原网页加一个重置按钮，保留三项材料」。重新打开预览，勾选两项再点重置。三个复选框都应取消勾选，计数回到 0。
 
-[**打开演示 · 0:45**](https://www.floe-agent.com/features?utm_source=github&utm_medium=referral&utm_campaign=readme_demo_zh#film) · [在 Bilibili 观看](https://www.bilibili.com/video/BV1mA4x6nETP/) · [YouTube English](https://www.youtube.com/watch?v=nwesxhIiXuw) · [官网交互功能演示](https://www.floe-agent.com/features?utm_source=github&utm_medium=referral&utm_campaign=readme_zh)
+**下次继续。** 在 iOS / iPadOS 的 [GitHub 1.9.11 自签版](https://github.com/JiangNanGenius/floe-agent/releases/tag/v1.9.11) 中，从「任务中心 → 文件任务」按类型找回对话。想先规划发布，可以在设置中开启「主动助理（Beta）」，让它跟进项目里的 `Notes.md`。添加 `- [ ] 为工作坊网站制定上线计划`，在「活动」中查看步骤和验收方法。点「按计划新建任务」，核对项目和请求后再发送。
+
+**在 Android 上保存成果。** 1.0.36 版可从成果卡选择「加入当前项目」，指定目录和文件名。原文件会保留。
+
+[**观看观星网站演示 · 0:45**](https://www.floe-agent.com/features?utm_source=github&utm_medium=referral&utm_campaign=readme_demo_zh#film) · [在 Bilibili 观看](https://www.bilibili.com/video/BV1mA4x6nETP/) · [YouTube 英文解说 · 中文界面](https://www.youtube.com/watch?v=nwesxhIiXuw) · [官网交互功能演示](https://www.floe-agent.com/features?utm_source=github&utm_medium=referral&utm_campaign=readme_zh)
 
 演示录制于 iOS/iPadOS。Android 的具体流程与限制见[独立使用指南](docs/ANDROID_GUIDE.zh-CN.md)。
 
 ## 开始使用
 
+**在电脑上，直接用 Floe Agent。** 安装 Mac 统一版或 Windows 11 x64 公开预览版。连接模型，打开项目，就能对话、处理文件和运行命令。
+
 在[版本中心](https://www.floe-agent.com/releases?utm_source=github&utm_medium=referral&utm_campaign=readme_zh)查看移动端与伴随程序的历史版本。
 
 | 产品 | 安装与介绍 | 使用前了解 |
 | --- | --- | --- |
-| **Floe Agent · iOS / iPadOS** | [App Store](https://apps.apple.com/app/id6801209053) · [GitHub IPA 1.9.11](https://github.com/JiangNanGenius/floe-agent/releases/tag/v1.9.11) | iOS / iPadOS 26+。商店版本因地区而异。GitHub IPA 需自行签名。 |
+| **Floe Agent · iOS / iPadOS** | [App Store](https://apps.apple.com/app/id6801209053) · [GitHub IPA 1.9.11](https://github.com/JiangNanGenius/floe-agent/releases/tag/v1.9.11) | iOS / iPadOS 26+。商店版依地区更新。GitHub IPA 需自行签名，功能可能先于商店版提供。 |
 | **Floe Agent · Android** | [1.0.36 Full APK](https://github.com/JiangNanGenius/floe-agent/releases/tag/android/v1.0.36) · [安装指南](docs/ANDROID_GUIDE.zh-CN.md) | Android 9+ ARM64。首次安装选 full-arm64-v8a.apk。 |
-| **Floe Agent · Mac** | [1.11.40 DMG](https://github.com/JiangNanGenius/floe-agent/releases/tag/floe-mac-v1.11.40) · [使用指南](docs/MAC_GUIDE.zh-CN.md) | Apple 芯片，macOS 15+。已有 Agent 或 Bridge 可选择「检查更新」。 |
+| **Floe Agent · Mac** | [1.11.40 DMG](https://github.com/JiangNanGenius/floe-agent/releases/tag/floe-mac-v1.11.40) · [使用指南](docs/MAC_GUIDE.zh-CN.md) | Apple 芯片，macOS 15+。打开项目后可直接使用本机终端。 |
 | **Windows 11 x64** | [1.0.0-preview.1 公开预览版](https://github.com/JiangNanGenius/floe-agent/releases/tag/floe-windows-v1.0.0-preview.1) · [安装指南](docs/WINDOWS_GUIDE.zh-CN.md) | 选 Setup EXE。暂无 Authenticode 签名，请先核对来源和 SHA-256。 |
-| **Linux 环境** | [移动端终端与 Windows WSL](docs/LINUX_GUIDE.zh-CN.md) | 只列已核实的运行环境。 |
+| **Linux 环境** | [移动端终端与 Windows WSL](docs/LINUX_GUIDE.zh-CN.md) | 这里介绍运行环境。Linux 桌面版尚无公开安装包。 |
 
-跨设备跟进电脑任务（Beta） · [Mac](docs/MAC_GUIDE.zh-CN.md#device-sync) · [Windows](docs/WINDOWS_GUIDE.zh-CN.md#device-link)
+**从手机跟进电脑任务（Beta）。** 在 [Mac](docs/MAC_GUIDE.zh-CN.md#device-sync) 或 [Windows](docs/WINDOWS_GUIDE.zh-CN.md#device-link) 上发起任务，按指南配对并授权手机，就能查看进度、回答问题。命令仍在电脑上运行。此功能与 iCloud 同步分开设置。
 
-查看[公开下载与版本选择](docs/PUBLIC_DOWNLOADS.zh-CN.md)，按安装渠道核对功能与更新方式。
-
-<details>
-<summary>伴随应用 · Floe Bridge 与 Floe iOS Bridge</summary>
-
-| 产品 | 安装与介绍 | 使用前了解 |
-| --- | --- | --- |
-| **Floe Bridge · Mac** | [伴随程序介绍](https://www.floe-agent.com/bridge?utm_source=github&utm_medium=referral&utm_campaign=readme_zh) · [下载版本](https://www.floe-agent.com/releases?platform=bridge&utm_source=github&utm_medium=referral&utm_campaign=readme_zh) | 可选的菜单栏伴随程序，为运行在**同一台 Mac** 上的 Floe 提供终端、文件与 MCP。 |
-| **Floe iOS Bridge** | [伴随程序介绍](https://www.floe-agent.com/ios-bridge?utm_source=github&utm_medium=referral&utm_campaign=readme_zh) · [安装指南](FloeIOSBridge/INSTALL.zh-CN.md) · [下载版本](https://www.floe-agent.com/releases?platform=ios-bridge&utm_source=github&utm_medium=referral&utm_campaign=readme_zh) | 独立的 iPhone/iPad 设备控制应用。首次设置需要电脑、签名与开发者配对；当前独立版本尚未接入 Floe 主应用。 |
-
-</details>
+[按渠道核对功能和更新方式](docs/PUBLIC_DOWNLOADS.zh-CN.md)。
 
 <details>
 <summary>自签名商店：安装说明与软件源</summary>
@@ -135,10 +133,19 @@ https://raw.githubusercontent.com/JiangNanGenius/floe-agent/main/feather.json
 - **Linux** — [选择移动端运行环境或 Windows WSL](docs/LINUX_GUIDE.zh-CN.md)
 - **Android** — [官网指南目录](https://www.floe-agent.com/docs/android/zh.html?utm_source=github&utm_medium=referral&utm_campaign=android_guide_readme_zh) · [Android 手册](docs/ANDROID_GUIDE.zh-CN.md) · [Android 9/10 USB 激活](docs/ANDROID_GUIDE.zh-CN.md#32-android-910电脑-usb-初始化)
 - **共通操作** — [模型、任务与文件](docs/SHARED_GUIDE.zh-CN.md)
-- **两款 Bridge** — [Mac Bridge](docs/USER_GUIDE.zh-CN.md#mac-bridge-快速开始) · [iOS Bridge](FloeIOSBridge/INSTALL.zh-CN.md)
+- **Mac** — [安装、打开项目与恢复任务](docs/MAC_GUIDE.zh-CN.md)
 - **版本与安装** — [版本中心](https://www.floe-agent.com/releases?utm_source=github&utm_medium=referral&utm_campaign=readme_zh) · [渠道状态](docs/PUBLIC_DOWNLOADS.zh-CN.md) · [软件源与签名](docs/FEATHER_SOURCE.md)
 - **故障排查** — [常见问题](docs/USER_GUIDE.zh-CN.md#20-常见问题与排查顺序) · [支持说明](SUPPORT.md)
 - **参与开发** — [工程指南](FloeAgent/README.md) · [架构](docs/ARCHITECTURE_OVERVIEW.md) · [文档中心](docs/README.md)
+
+<details>
+<summary>Mac 旧版迁移与 iPhone / iPad 设备自动化</summary>
+
+**旧版 Floe Bridge。** Mac 统一版已内置可选的 Bridge，日常工作无需另装。只有在同一台 Apple 芯片 Mac 上运行 iPad 版、需要访问这台 Mac 的终端与文件时，才涉及旧版的本机通道。实体 iPhone 和 iPad 不使用这个通道。迁移前保存工作，退出旧程序，避免同时运行。查看[旧版迁移帮助](https://www.floe-agent.com/docs/zh.html#mac-bridge)。
+
+**Floe iOS Bridge** 是独立的设备自动化应用，当前版本尚未接入 Floe 主应用。首次设置需要电脑、支持网络扩展的开发签名和开发者配对。详见[安装指南](FloeIOSBridge/INSTALL.zh-CN.md)。
+
+</details>
 
 ## 模型、权限与隐私
 
@@ -149,6 +156,8 @@ https://raw.githubusercontent.com/JiangNanGenius/floe-agent/main/feather.json
 [免责声明与使用说明](docs/DISCLAIMER.zh-CN.md) · [安全策略](SECURITY.md)
 
 ## 从源码构建
+
+**源码与发行版。** 主分支包含正在开发的[主题与节日动效](docs/holidays/THEMES.zh-CN.md)和[下一版桌面工作流](docs/DESKTOP_WORKFLOW.zh-CN.md)。安装前请按上方[公开版本](#开始使用)核对可用功能。
 
 iOS/iPadOS 开发需要 macOS、完整 Xcode 与 XcodeGen。SDK、依赖和签名要求以工程指南为准；iOS/iPadOS 26 仍是兼容目标。
 
