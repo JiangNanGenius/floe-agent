@@ -11,7 +11,7 @@ internal sealed partial class Workbench
     private readonly System.Runtime.CompilerServices.ConditionalWeakTable<WorkspaceFolder,
         Dictionary<(string File, string Version), Dictionary<int,string>>> documentDrafts = new();
 
-    private async Task<Control> DocumentPreview(WorkspaceFolder folder, string relative, string hash,
+    private async Task<(Control View, DocumentFlow.Preview? Original)> DocumentPreview(WorkspaceFolder folder, string relative, string hash,
         CancellationToken token, Func<bool> fresh)
     {
         bool Current() => !token.IsCancellationRequested && fresh();
@@ -22,9 +22,9 @@ internal sealed partial class Workbench
         {
             preview = await Task.Run(() => DocumentFlow.Open(folder, relative, hash, token), token);
         }
-        catch (Exception e) when (e is not OutOfMemoryException) { return Text(failure); }
-        if (!Current()) return new Border();
-        if (preview.Fields.Count == 0) return Text(T("没有可预览的正文。", "No visible text to preview."));
+        catch (Exception e) when (e is not OutOfMemoryException) { return (Text(failure), null); }
+        if (!Current()) return (new Border(), null);
+        if (preview.Fields.Count == 0) return (Text(T("没有可预览的正文。", "No visible text to preview.")), null);
 
         bool zh = prefs.Chinese;
         string Label(DocumentFlow.Field field) => field.Section switch {
@@ -168,6 +168,6 @@ internal sealed partial class Workbench
             ToolTip.SetTip(statusLine, status);
         }
         list.SelectedIndex = pending.Keys.FirstOrDefault();
-        return panel;
+        return (panel, preview);
     }
 }

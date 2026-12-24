@@ -650,11 +650,12 @@ internal sealed partial class Workbench
                     ? T("当前文件与记录一致。","Current file matches this entry.")
                     : T("已改动，正在显示当前文件。","Changed since this entry. Showing the current file.");
                 SelectableTextBlock? previewText=null;
+                DocumentFlow.Preview? office = null;
                 if (DocumentFlow.Supports(item.Relative))
                 {
-                    var contents = recorded
-                        ? await ReadOnlyOffice(current,item.Relative,doc.Hash,token)
-                        : await DocumentPreview(current, item.Relative, doc.Hash, token, () => Fresh(token));
+                    Control contents;
+                    if (recorded) contents = await ReadOnlyOffice(current,item.Relative,doc.Hash,token);
+                    else (contents,office) = await DocumentPreview(current, item.Relative, doc.Hash, token, () => Fresh(token));
                     if (!Fresh(token)) return;
                     view.Content = contents;
                 }
@@ -782,6 +783,11 @@ internal sealed partial class Workbench
                     return button;
                 }
                 actions.IsEnabled = true;
+                bool CanQuote() => Fresh(token) && Editable() && CanChoose() && !DraftBusy &&
+                    blockDocumentExit?.Invoke() != true;
+                if (office != null && !detached && Editable() && CanChoose())
+                    ActionButton("quote",T("引用正文","Quote Body"), () =>
+                        QuoteOffice(current,item.Relative,doc,office,actions,info,CanQuote,token));
                 if (doc.External)
                     ActionButton("open",T("用默认应用打开","Open in Default App"),()=>Use(false));
                 ActionButton("reload",T("重新读取","Reload"),Reload);

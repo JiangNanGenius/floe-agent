@@ -1,0 +1,86 @@
+// SPDX-License-Identifier: MPL-2.0
+using System.Text;
+
+namespace Floe.Windows;
+
+internal sealed partial class Workbench
+{
+    private sealed class QuoteTooLong : Exception;
+
+    // Same visible projection as the editor. Never quote document XML, hidden
+    // rows or pending edits. Bound the entire body before building a draft.
+    private static string OfficeExcerpt(string filename, DocumentFlow.Preview preview, CancellationToken token)
+    {
+        const int limit = 128 * 1024;
+        var body = new StringBuilder();
+        foreach (var field in preview.Fields)
+        {
+            token.ThrowIfCancellationRequested();
+            string part = field.Value.Trim();
+            if (part.Length == 0) continue;
+            if (body.Length != 0) body.Append('\n');
+            if (part.Length > limit - body.Length) throw new QuoteTooLong();
+            body.Append(part);
+        }
+        if (body.Length == 0) return "";
+        string value = body.ToString().ReplaceLineEndings("\n");
+        if (SensitiveTaskText(filename) || SensitiveTaskText(value)) return "";
+        return filename.ReplaceLineEndings(" ") + "\n\n> " + value.Replace("\n","\n> ");
+    }
+
+    private async Task QuoteOffice(WorkspaceFolder folder, string relative, WorkspaceFolder.Document document,
+        DocumentFlow.Preview preview, WrapPanel actions, TextBlock info, Func<bool> current, CancellationToken token)
+    {
+        if (!actions.IsEffectivelyEnabled || !actions.IsEffectivelyVisible || !current()) return;
+        var editor = input;
+        var before = Snapshot();
+        long version = draftMenuVersion;
+        int attempt = submission;
+        bool Live() => !token.IsCancellationRequested && input == editor && submission == attempt && current();
+        actions.IsEnabled = false;
+        try
+        {
+            var quote = await Task.Run(() =>
+            {
+                string result = OfficeExcerpt(Path.GetFileName(document.Path),preview,token);
+                var bytes = folder.Read(relative,WorkspaceFolder.MaxBytes,token);
+                if (!bytes.AsSpan().SequenceEqual(document.Bytes)) throw new DocumentFlow.Changed();
+                return result;
+            },token);
+            if (!Live()) return;
+            if (quote.Length == 0)
+            {
+                info.Text = T("没有可安全引用的正文。","No text available to quote safely.");
+                return;
+            }
+            var after = Snapshot();
+            if (version != draftMenuVersion || before != (after with { Files = before.Files }) ||
+                !before.Files.SequenceEqual(after.Files))
+            {
+                info.Text = T("草稿已更改，请重新引用。","Draft changed. Quote again.");
+                return;
+            }
+            if (Store.PlanStamp(project) != folder.Version) throw new DocumentFlow.Changed();
+            string text = before.Text.Length == 0 ? quote : before.Text + "\n\n" + quote;
+            bool selectedText = before.Start != before.End;
+            var next = before with { Text = text, Start = selectedText ? before.Start : text.Length,
+                End = selectedText ? before.End : text.Length };
+            try { db.WriteDraft(next); }
+            catch (Exception e) when (e is not OutOfMemoryException) { info.Text = DraftFailure; return; }
+            editor.Text = text;
+            editor.SelectionStart = next.Start;
+            editor.SelectionEnd = next.End;
+            CloseFiles();
+            FocusComposer();
+        }
+        catch (QuoteTooLong)
+        {
+            if (Live()) info.Text = T("正文过长，无法完整引用。","The full document is too long to quote.");
+        }
+        catch (Exception e) when (e is not OutOfMemoryException)
+        {
+            if (Live()) info.Text = T("原件已变化或不可用，请重新打开。","Source changed or unavailable. Reopen it.");
+        }
+        finally { if (!token.IsCancellationRequested) actions.IsEnabled = true; }
+    }
+}
