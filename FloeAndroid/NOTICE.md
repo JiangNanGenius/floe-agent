@@ -13,6 +13,7 @@ license texts or the final distribution source/notice obligations.
 | Kotlin standard library | https://github.com/JetBrains/kotlin | Apache-2.0 |
 | AndroidX Activity/Core/Compose/Material/icons and transitive AndroidX runtime | https://android.googlesource.com/platform/frameworks/support/ | Apache-2.0; preserve individual file notices |
 | AndroidX Ink 1.0.0 (`ink-authoring`, `ink-brush`, `ink-geometry`, `ink-nativeloader`, `ink-rendering`, `ink-storage`, `ink-strokes`), graphics-core 1.0.4 and espresso-idling-resource 3.5.0 (upstream runtime dependency) | https://android.googlesource.com/platform/frameworks/support/ | Apache-2.0; license and pinned provenance in `core/notesmedia/licenses/ink/` |
+| ZXing Core 3.6.0 | https://github.com/zxing/zxing/tree/zxing-3.6.0/core | Apache-2.0, license and attribution in `assets/legal/zxing-core/` |
 | kotlinx.coroutines | https://github.com/Kotlin/kotlinx.coroutines | Apache-2.0 |
 | Iroh FFI 1.2.0 Android | https://github.com/n0-computer/iroh-ffi/tree/v1.2.0 | MIT or Apache-2.0, texts in `assets/legal/device-sync/` |
 | JNA 5.17.0 Android AAR | https://github.com/java-native-access/jna/tree/5.17.0 | Apache-2.0 selected from the upstream dual license, including the separate libffi notice in `assets/legal/device-sync/` |

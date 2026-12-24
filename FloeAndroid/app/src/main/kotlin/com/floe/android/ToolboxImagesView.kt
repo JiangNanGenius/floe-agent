@@ -64,7 +64,8 @@ internal suspend fun decodeToolImage(resolver: ContentResolver, uri: Uri): Bitma
 @Composable
 internal fun <T> ImageImport(
     title: String, many: Boolean, remaining: Int, owner: Any,
-    read: suspend (ContentResolver,List<Uri>) -> T, apply: (T) -> Unit,
+    read: suspend (ContentResolver,List<Uri>) -> T,
+    onPick: () -> Unit = {}, apply: (T) -> Unit,
 ) {
     val resolver = LocalContext.current.contentResolver
     val scope = rememberCoroutineScope()
@@ -104,6 +105,7 @@ internal fun <T> ImageImport(
             picking = true
             failed = false
             request = owner
+            onPick()
             try { launcher.launch(arrayOf("image/*")) }
             catch (_: Exception) { picking = false; failed = true }
         }

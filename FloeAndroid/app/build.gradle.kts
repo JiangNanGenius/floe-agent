@@ -622,6 +622,7 @@ dependencies {
     implementation("androidx.fragment:fragment:1.9.1")
     implementation("com.getkeepsafe.relinker:relinker:1.4.4")
     implementation("com.caverock:androidsvg-aar:1.4")
+    implementation("com.google.zxing:core:3.6.0")
     implementation(project(":feature:ide"))
     implementation(project(":feature:terminal"))
     implementation(project(":feature:browser"))

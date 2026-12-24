@@ -138,6 +138,7 @@ internal fun QrPanel() {
     val levels = ToolboxQr.Level.entries
     val scales = listOf(4,8,12,16)
     var input by remember { mutableStateOf("") }
+    var previous by remember { mutableStateOf<String?>(null) }
     var level by remember { mutableStateOf(ToolboxQr.Level.M) }
     var scale by remember { mutableIntStateOf(8) }
     var image by remember { mutableStateOf<QrImage?>(null) }
@@ -162,7 +163,12 @@ internal fun QrPanel() {
     }
     val saving = state == QrState.PICKING || state == QrState.SAVING
     ToolInput(toolText("二维码内容","QR content"), input,
-        { if (!saving) { reset(); input = it } }, limit = 1024, enabled = !saving, lines = 5)
+        { if (!saving) { reset(); previous = null; input = it } }, limit = 1024, enabled = !saving, lines = 5)
+    previous?.let { original ->
+        FloeCapsuleButton(toolText("还原输入","Restore input"), {
+            if (!saving) { reset(); input = original; previous = null }
+        }, enabled = !saving)
+    }
     ToolChoices(toolText("纠错等级","Error correction"), levels.map { it.name }, level.ordinal) {
         if (!saving) { reset(); level = levels[it] }
     }
@@ -208,5 +214,43 @@ internal fun QrPanel() {
         QrState.SAVING -> ToolStatus(toolText("正在保存","Saving"))
         QrState.GENERATING -> ToolStatus(toolText("正在生成","Generating"))
         else -> Unit
+    }
+    QrImageReader(!saving, input) { text ->
+        if (!saving && text != input) {
+            reset()
+            previous = input
+            input = text
+        }
+    }
+}
+
+@Composable
+private fun QrImageReader(enabled: Boolean, input: String, onUse: (String) -> Unit) {
+    var result by remember { mutableStateOf<List<String>?>(null) }
+    ImageImport(toolText("从图片识别","Read from image"), false, if (enabled) 1 else 0, Unit,
+        read = { resolver, uris ->
+            val bitmap = decodeToolImage(resolver, uris.single())
+            try {
+                val w = bitmap.width
+                val h = bitmap.height
+                ToolboxQrRead.read(w, h) { row, buffer ->
+                    bitmap.getPixels(buffer, 0, w, 0, row, w, 1)
+                }
+            } finally {
+                bitmap.recycle()
+            }
+        }, onPick = { result = null }) { result = it }
+    val texts = result ?: return
+    if (texts.isEmpty()) {
+        ToolStatus(toolText("未识别到二维码，请换一张清晰的图片。","No QR code found. Try a clearer image."))
+    }
+    texts.forEachIndexed { index, text ->
+        if (texts.size > 1) ToolStatus(toolText("二维码 ","QR code ") + (index + 1))
+        ToolOutput(text)
+        if (text != input && text.length <= 1024) {
+            val label = if (input.isEmpty()) toolText("用作输入","Use as input")
+                        else toolText("替换输入","Replace input")
+            FloeCapsuleButton(label, { if (result === texts && enabled) onUse(text) }, enabled = enabled)
+        }
     }
 }

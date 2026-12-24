@@ -31,7 +31,7 @@ internal enum class LocalUtility(
     JSON(FloeIcons.Document, "JSON 格式化","JSON formatter","格式化、压缩与排序","Format, compact and sort"),
     TEXT(FloeIcons.Terminal, "文本编码","Text encoding","Base64 与 URL 编解码","Base64 and URL components"),
     FILE(FloeIcons.ShieldCheck, "文件校验","File checksum","计算并比较 SHA-256","Calculate and compare SHA-256"),
-    QR(FloeIcons.Photo, "二维码","QR code","生成并保存图片","Generate and save an image"),
+    QR(FloeIcons.Photo, "二维码","QR code","从图片识别或生成二维码","Read from an image or generate a QR code"),
     TIMER(FloeIcons.Clock,"秒表与倒计时","Stopwatch and timers","分段、倒计时与导出","Record laps and export times"),
     MEASURE(FloeIcons.Photo,"图片比例测量","Photo measure","参照标定与读数","Measure with a known length"),
     SCANNER(FloeIcons.Document,"多页文稿","Multi-page document","将多张图片整理为 PDF","Arrange images into a PDF");
