@@ -2,15 +2,17 @@
 
 Windows 11 x64 · 1.0.0 Preview 1
 
-## 开发中 · Device Link v2
+[下一版桌面操作指南](../docs/DESKTOP_WORKFLOW.zh-CN.md) · [Desktop guide for the next release](../docs/DESKTOP_WORKFLOW.md)
 
-以下功能尚未进入 Preview 1 安装包。通过左下角齿轮进入「设置 → 设备」，可分别开启中心、任务执行和密文转发，设置主备中心。先在两端配对并核对设备标识，再在执行电脑为对方授权指定项目。兼容的移动端可以交办任务、查看进度、回答提问、审批、追加指令、停止和取回结果。读取项目文件需另行开启，写入需逐次批准。更改授权范围或在本机接手后，旧授权无法再读取后续任务内容。
+## 开发中 · Device Link v2 (Beta)
+
+以下功能尚未进入 Preview 1 安装包。通过左下角齿轮进入「设置 → 设备 Beta」，可分别开启中心、任务执行和密文转发，设置主备中心。先在两端配对并核对设备标识，再在执行电脑为对方授权指定项目。兼容的移动端可以交办任务、查看进度、回答提问、审批、追加指令、停止和取回结果。读取项目文件需另行开启，写入需逐次批准。更改授权范围或在本机接手后，旧授权无法再读取后续任务内容。
 
 跨网连接默认关闭。开启后优先直连，默认尝试第三方公共 Iroh 中继，也可填写兼容的 HTTPS 中继。第三方可见连接元数据，可能限流或不可用。Floe 不提供联网账号、信令、中继或任务存储服务。详见[当前验收记录](Qualification/DEVICE_NETWORK_V2.zh-CN.md)。
 
-## In development · Device Link v2
+## In development · Device Link v2 (Beta)
 
-These changes are pending release. Open the gear at the bottom left and choose Settings → Devices. Select directory, execution and encrypted forwarding roles independently, then choose primary and backup directories. Pair and verify the IDs on both sides. On the executing computer, grant a specific project to the peer. Compatible mobile clients can start, follow, answer, approve, steer and stop tasks and retrieve results. File access requires a separate grant and each write needs review. A local follow-up stays private to the desktop unless global remote control was separately granted.
+These changes are pending release. Open the gear at the bottom left and choose Settings → Devices Beta. Select directory, execution and encrypted forwarding roles independently, then choose primary and backup directories. Pair and verify the IDs on both sides. On the executing computer, grant a specific project to the peer. Compatible mobile clients can start, follow, answer, approve, steer and stop tasks and retrieve results. File access requires a separate grant and each write needs review. A local follow-up stays private to the desktop unless global remote control was separately granted.
 
 Cross-network mode is opt-in. It prefers direct paths and can use third-party public Iroh relays or a compatible HTTPS relay of your choice. Relays see connection metadata, may rate limit traffic and have no availability guarantee. Floe hosts no accounts, signaling, relays or tasks.
 

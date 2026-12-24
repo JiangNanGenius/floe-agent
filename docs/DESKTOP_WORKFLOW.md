@@ -68,6 +68,12 @@ If the latest turn in a local Agent or Chat session fails, check any files or pa
 
 Neither action overwrites a draft. If the composer already holds unsent text or attachments, save anything you want to keep separately first. If the original task had attachments or the prompt is unavailable, enter the prompt yourself and select any files you still need. Review the message, then press **Ctrl+Enter** once.
 
+### Save a draft for later
+
+While writing a new task, choose **New task** or press **Ctrl+N** to keep the draft and start another task outside any project. The plus sign beside a project also saves the current draft, then starts a new task in that project. Selecting the project name brings the current text with you. Attachments stay in their original projects.
+
+Open a new task in the original project, or outside any project for a personal draft. The clock in the top bar appears when there are drafts to recover. Choose **Recover Unsent Draft** and select a draft by time. If you already had another draft open, you can get it back from the same menu. Check the project and attachments before sending.
+
 ## 5. Verify a goal in a separate task
 
 Create another local task in the same project. Choose **Goal** and use a different output file to keep the two exercises separate.
