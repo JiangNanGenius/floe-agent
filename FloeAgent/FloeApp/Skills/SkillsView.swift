@@ -49,13 +49,14 @@ struct SkillsView: View {
         self.mcpCenter = mcpCenter
     }
 
-    /// The hub shows user skills plus the explicitly exposed built-ins
-    /// (office/pdf/network); hidden built-ins stay readable via skill.read
-    /// but never occupy hub space.
+    /// Hidden system guides stay readable via skill.read but never occupy hub space.
     private var visibleInstalled: [PersistedSkill] {
         let exposed = Set(DomainSkillLibrary.all.filter(\.exposed).map(\.id))
+        let term = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+        let matchingOfficialIDs = term.isEmpty ? Set<String>() : Set(discoveryItems.filter { $0.matches(term) }.map(\.id))
         return center.installed.filter { skill in
-            guard searchText.isEmpty || skill.name.localizedStandardContains(searchText) else { return false }
+            guard term.isEmpty || skill.name.localizedStandardContains(term) || skill.id.localizedStandardContains(term)
+                || (matchingOfficialIDs.contains(skill.id) && center.origin(of: skill) == .official) else { return false }
             guard DomainSkillLibrary.all.contains(where: { $0.id == skill.id }) else { return true }
             return exposed.contains(skill.id)
         }
@@ -117,7 +118,8 @@ struct SkillsView: View {
                 title: entry.name.value(preferredLanguages: Locale.preferredLanguages),
                 summary: entry.description.value(preferredLanguages: Locale.preferredLanguages),
                 category: category, systemImage: "puzzlepiece.extension", action: action,
-                actionEnabled: card.showsInstallAction && !center.isWorking && !updates.isRunning && !center.isBatchRunning)
+                actionEnabled: card.showsInstallAction && !center.isWorking && !updates.isRunning && !center.isBatchRunning,
+                searchTerms: [entry.name.en, entry.name.zhHans, entry.description.en, entry.description.zhHans] + entry.tags)
         }
         let curatedIDs = Set(curated.map(\.id))
         return legacy.filter { !curatedIDs.contains($0.id) } + curated

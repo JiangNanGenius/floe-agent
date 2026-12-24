@@ -37,6 +37,20 @@ import FloeSkills
 @MainActor
 struct SkillHubStoreFlowTests {
 
+    @Test func catalogSearchUsesBothLanguagesIdentifiersAndTags() {
+        let item = SkillHubDisplayItem(id: "markitdown", title: "格式转 Markdown", summary: "转换文档",
+            category: .office, systemImage: "doc", action: .get, actionEnabled: true,
+            searchTerms: ["MarkItDown", "格式转 Markdown", "Convert documents", "xlsx"])
+        for term in ["", "MARKITDOWN", "格式转", "文档", "convert", "XLSX"] {
+            #expect(item.matches(term))
+        }
+        #expect(!item.matches("unrelated"))
+        let local = SkillHubDisplayItem(id: "floe-video", title: "Video Studio", summary: "Inspect media",
+            category: .design, systemImage: "film", action: .added, actionEnabled: false)
+        #expect(local.matches("floe-video"))
+        #expect(!local.matches("xlsx"))
+    }
+
     // MARK: - Harness
 
     private final class Recorder: @unchecked Sendable {

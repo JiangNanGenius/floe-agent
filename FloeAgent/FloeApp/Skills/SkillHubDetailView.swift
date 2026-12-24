@@ -16,6 +16,31 @@ import FloeCore
 import FloePersistence
 import FloeSkills
 
+// Editorial text is illustrative only. Never interpret links or submit prompts.
+private struct SkillHubExamples: View {
+    let examples: [SkillHubShowcase.Example]
+    let skillID: String
+
+    var body: some View {
+        Section(SkillHubCopy.localized("skills.hub.examples.title", en: "Example prompts", zh: "示例提问")) {
+            ForEach(examples.indices, id: \.self) { index in
+                let example = examples[index]
+                VStack(alignment: .leading, spacing: 8) {
+                    Text(verbatim: example.prompt.value())
+                        .textSelection(.enabled)
+                    Text(SkillHubCopy.localized("skills.hub.examples.expected", en: "Expected result", zh: "预期结果"))
+                        .font(.subheadline.weight(.semibold))
+                    Text(verbatim: example.output.value())
+                        .font(.subheadline).foregroundStyle(.secondary)
+                }
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityElement(children: .contain)
+                .accessibilityIdentifier("skills.detail.example.\(skillID).\(index)")
+            }
+        }
+    }
+}
+
 struct SkillHubDetailView: View {
     @ObservedObject var center: SkillsCenter
     let item: SkillHubDisplayItem
@@ -30,7 +55,11 @@ struct SkillHubDetailView: View {
     /// view tree already injects, in the body — never from an init default.
     var media: SkillHubMediaCenter?
     @EnvironmentObject private var environment: AppEnvironment
-    @State private var showcase: SkillHubShowcase?
+    @State private var loadedShowcase: (commit: String, content: SkillHubShowcase)?
+    private var showcase: SkillHubShowcase? {
+        guard let loadedShowcase, loadedShowcase.commit == publicationCommit else { return nil }
+        return loadedShowcase.content
+    }
 
     /// Showcase artwork is pinned to the SAME immutable publication commit Y
     /// the signed catalog was verified at — never a mutable ref.
@@ -140,69 +169,11 @@ struct SkillHubDetailView: View {
             }
             .listRowBackground(Color(uiColor: .secondarySystemGroupedBackground))
 
-            if !galleryRefs.isEmpty {
-                // Only media the publication itself declares; a section with
-                // no verified source data stays hidden, never placeholdered.
-                Section(SkillHubCopy.galleryTitle) {
-                    SkillHubGalleryStrip(
-                        refs: galleryRefs,
-                        commit: publicationCommit,
-                        media: mediaCenter,
-                        skillID: item.id,
-                        category: item.category)
-                }
-            }
-
-            if let installed {
-                Section {
-                    NavigationLink {
-                        SkillConfigurationEntryView(skill: installed)
-                    } label: {
-                        Label(SkillConfigurationCopy.title, systemImage: "slider.horizontal.3")
-                    }
-                    .accessibilityIdentifier("skills.detail.configuration.\(item.id)")
-                }
-            }
-
-            Section("skills.hub.about") {
+            Section {
                 LabeledContent(SkillHubCopy.localized("skills.hub.install_state",
                                                       en: "Status", zh: "安装状态"),
                                value: installStateText)
                     .accessibilityIdentifier("skills.detail.state.\(item.id)")
-                if let version = versionText {
-                    LabeledContent("skills.hub.version", value: version)
-                }
-                if installed != nil {
-                    // The existing installed-row facts stay reachable from
-                    // the unified page without duplicating that sheet.
-                    LabeledContent("skills.update.installed", value: "v\(installed?.version ?? "")")
-                        .accessibilityIdentifier("skills.detail.installedVersion.\(item.id)")
-                    Button("skills.update.details", action: onOpenUpdateDetails)
-                        .buttonStyle(.borderless)
-                        .disabled(installed == nil || center.isWorking || center.isBatchRunning)
-                        .accessibilityIdentifier("skills.detail.updateDetails.\(item.id)")
-                }
-                LabeledContent("skills.hub.publisher",
-                               value: curatedEntry == nil ? "Floe" : CuratedSkillHub.publisher)
-                if let source = sourceText {
-                    LabeledContent("skills.hub.source", value: source)
-                }
-                if let license = curatedEntry?.upstream?.repositoryLicense, !license.isEmpty {
-                    LabeledContent("skills.hub.license", value: license)
-                }
-                if curatedEntry != nil, let publication = center.curatedPublication {
-                    LabeledContent("skills.hub.publication",
-                                   value: String(publication.publicationCommit.prefix(12)))
-                        .accessibilityIdentifier("skills.detail.publication.\(item.id)")
-                }
-                compatibilityRow
-            }
-
-            ForEach(sections, id: \.self) { section in
-                sectionView(section)
-            }
-
-            Section {
                 if let job, job.isLive {
                     SkillHubInstallLiveSummary(job: job)
                     if job.phase == .awaitingScopeApproval {
@@ -230,6 +201,70 @@ struct SkillHubDetailView: View {
                         .disabled(!actionEnabledNow)
                         .accessibilityIdentifier("skills.detail.cta.\(item.id)")
                 }
+                if let installed {
+                    // The existing installed-row facts stay reachable from
+                    // the unified page without duplicating that sheet.
+                    HStack(spacing: 12) {
+                        LabeledContent("skills.update.installed", value: "v\(installed.version)")
+                            .accessibilityIdentifier("skills.detail.installedVersion.\(item.id)")
+                        Button("skills.update.details", action: onOpenUpdateDetails)
+                            .buttonStyle(.borderless)
+                            .disabled(center.isWorking || center.isBatchRunning)
+                            .accessibilityIdentifier("skills.detail.updateDetails.\(item.id)")
+                    }
+                }
+            }
+
+            if !galleryRefs.isEmpty {
+                // Only media the publication itself declares; a section with
+                // no verified source data stays hidden, never placeholdered.
+                Section(SkillHubCopy.galleryTitle) {
+                    SkillHubGalleryStrip(
+                        refs: galleryRefs,
+                        commit: publicationCommit,
+                        media: mediaCenter,
+                        skillID: item.id,
+                        category: item.category)
+                }
+            }
+
+            if let examples = showcase?.editorial(for: item.id)?.examples, !examples.isEmpty {
+                SkillHubExamples(examples: examples, skillID: item.id)
+            }
+
+            if let installed {
+                Section {
+                    NavigationLink {
+                        SkillConfigurationEntryView(skill: installed)
+                    } label: {
+                        Label(SkillConfigurationCopy.title, systemImage: "slider.horizontal.3")
+                    }
+                    .accessibilityIdentifier("skills.detail.configuration.\(item.id)")
+                }
+            }
+
+            Section("skills.hub.about") {
+                if let version = versionText {
+                    LabeledContent("skills.hub.version", value: version)
+                }
+                LabeledContent("skills.hub.publisher",
+                               value: curatedEntry == nil ? "Floe" : CuratedSkillHub.publisher)
+                if let source = sourceText {
+                    LabeledContent("skills.hub.source", value: source)
+                }
+                if let license = curatedEntry?.upstream?.repositoryLicense, !license.isEmpty {
+                    LabeledContent("skills.hub.license", value: license)
+                }
+                if curatedEntry != nil, let publication = center.curatedPublication {
+                    LabeledContent("skills.hub.publication",
+                                   value: String(publication.publicationCommit.prefix(12)))
+                        .accessibilityIdentifier("skills.detail.publication.\(item.id)")
+                }
+                compatibilityRow
+            }
+
+            ForEach(sections, id: \.self) { section in
+                sectionView(section)
             }
         }
         .navigationTitle(item.title)
@@ -239,11 +274,10 @@ struct SkillHubDetailView: View {
         .task(id: publicationCommit) {
             let media = mediaCenter
             media.bind(publicationCommit: publicationCommit)
-            if let commit = publicationCommit {
-                showcase = await media.showcase(commit: commit)
-            } else {
-                showcase = nil
-            }
+            guard let commit = publicationCommit else { loadedShowcase = nil; return }
+            let content = await media.showcase(commit: commit)
+            guard !Task.isCancelled, commit == publicationCommit else { return }
+            loadedShowcase = content.map { (commit: commit, content: $0) }
         }
     }
 
