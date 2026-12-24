@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "id": "floe.providers.compatibility",
-  "version": "1.1.7",
+  "version": "1.1.8",
   "kind": "providers",
   "minimumAppVersion": "1.7.69",
   "sourceRevision": "",
@@ -9,8 +9,8 @@
   "requiredCapabilities": [],
   "dependencies": [],
   "releaseNotes": {
-    "zh-Hans": "新增火山方舟 Agent Plan 的 Seedance 2.5 Flash 视频候选，移除已退役的官方推荐。已保存和手填的模型不变，可用范围以账户权益为准。",
-    "en": "Adds Seedance 2.5 Flash to Volcengine Agent Plan video choices and removes retired recommendations for official endpoints. Saved and manually entered models are unchanged. Availability depends on your plan."
+    "zh-Hans": "新增 9 个对话服务商模板。添加模型时，选择服务商并填写自己的 API 密钥，再用一条消息测试连接。可用模型以你的账户权限为准。",
+    "en": "Adds nine chat provider presets. When adding a model, choose a provider, enter your own API key and send a test message. Available models depend on your account."
   },
   "privacy": {
     "zh-Hans": "本包不包含 API 密钥、令牌或带凭据的地址；凭据只保存在已批准的凭据存储中。",

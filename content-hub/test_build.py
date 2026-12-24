@@ -40,7 +40,7 @@ STAGED_IDS = set()
 # same-version rewrite is rejected.
 STAGED_VERSIONS = {
     "floe.help.quickstart": ("1.4.0", "1.5.1"),
-    "floe.providers.compatibility": ("1.1.6", "1.1.7"),
+    "floe.providers.compatibility": ("1.1.6", "1.1.8"),
     "floe.search.providers": ("1.1.0", "1.5.0"),
 }
 
@@ -55,6 +55,7 @@ IMMUTABLE_PROVIDER_PACKAGE_SHA256 = {
     "1.1.3": "d1451266092fd058489bac8b9a6d59d261abb33b908c847b8e19daa69655ca56",
     "1.1.5": "ea1e15dd73e1d3d0207cc072697cade4c5776527f7dbbc59241f3f5a2af633ae",
     "1.1.6": "4754ab8b99ec35236bdf6825c046b8a8ce70711451b93ce24e9996f08c1fc16a",
+    "1.1.7": "34da24b8990341536a53f9b7612fee44e3e4d7749b83e1c31f02b97d8ba97b62",
 }
 
 # Historical search archives remain immutable before and after promotion.
@@ -75,11 +76,11 @@ PINNED_PUBLIC_KEY = {
 # sources by build.plan(); these constants ensure a future source drift cannot
 # slip through without an explicit version/review update.
 PROVIDER_CANDIDATE = {
-    "version": "1.1.7",
+    "version": "1.1.8",
     "minimumAppVersion": "1.7.69",
-    "size": 145173,
-    "sha256": "34da24b8990341536a53f9b7612fee44e3e4d7749b83e1c31f02b97d8ba97b62",
-    "contentDigest": "947359baa811f453a6763edaf8aba70a63fd3e8c0264663944e897afe0de3c1c"
+    "size": 152542,
+    "sha256": "6a9b0882921b63d536886be350891bbb1794b5c3c21ad3eef49e4526dcdad48f",
+    "contentDigest": "e4d50487a3b16c121b6c989de7ad606d5dab59e2a39c7d2b4059bc2cad3f7bb8"
 }
 
 # Exact staged search-catalog candidate for the new Vertex AI Search adapter.
@@ -278,7 +279,7 @@ class ContentHubBuildTests(unittest.TestCase):
             PINNED_PUBLIC_KEY,
         )
         # The signed feed keeps its old entries and signature, while the
-        # approved 1.1.7 candidate package must already carry exactly the
+        # approved 1.1.8 candidate package must already carry exactly the
         # deterministic archive built from the current sources.
         state = build.check_staged(
             build.ROOT,

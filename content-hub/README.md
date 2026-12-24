@@ -37,17 +37,29 @@ deterministically; the bundled, canonical and content-package catalogs must agre
 upstream network snapshot.
 
 The signed feed includes `floe.providers.compatibility` 1.1.6 for App 1.7.69
-and later. The staged 1.1.7 catalog adds the Seedance 2.5 Flash video choice for
-Volcengine Agent Plan and removes retired recommendations on official endpoints.
-Saved models and manual entries remain available. The catalog can be distributed
-separately after signing. New video parameter handling requires the updated client.
+and later. The 1.1.8 candidate adds nine chat presets. If a provider has
+separate regional services, search for the full API hostname before entering
+your key. For example, search for `api.moonshot.cn` and choose **Kimi (China)**
+for a key issued by the mainland China service. Send a short test message.
+Your provider determines which models your account can use.
 
-`providers/curated-overrides.json` 单独记录经核对的官方对话、套餐及媒体模型资料，
-与固定的 models.dev 基线按确定规则合并；内置、规范目录和内容包正文保持一致。
-`--check-offline` 只检查本地一致性，不代替上游原始快照校验。
-签名目录中的兼容包 1.1.6 支持 App 1.7.69 及以上版本。候选 1.1.7 为火山方舟
-Agent Plan 增加 Seedance 2.5 Flash 视频选项，移除官方端点已退役的推荐项。
-已保存模型和手动配置继续可用。目录可在签名后独立分发，新的视频参数处理需要更新客户端。
+New Together AI setups default to `https://api.together.ai/v1`. You can
+still find the preset by searching for `api.together.xyz`. Existing saved
+addresses stay unchanged. The 1.1.7 candidate archive is retained.
+
+`providers/curated-overrides.json` 单独记录经核对的官方对话、套餐和媒体模型资料。
+导入脚本将这些资料与固定的 models.dev 基线合并。内置目录、规范目录和内容包中的
+目录必须一致。`--check-offline` 只检查本地一致性，无法验证上游原始快照。
+
+签名目录中的兼容包 1.1.6 支持 App 1.7.69 及以上版本。候选 1.1.8 新增 9 个对话模板。
+如果同一服务商有多个地区入口，先搜索完整的 API 域名，再填写密钥。
+例如，使用 Kimi 中国大陆服务的密钥时，搜索 `api.moonshot.cn`，选择 **Kimi (China)**，
+再发一条短消息测试连接。可用模型取决于账户权限。
+
+新建 Together AI 配置时，默认地址为 `https://api.together.ai/v1`。
+搜索 `api.together.xyz` 仍可找到模板，已保存的地址保持不变。保留 1.1.7 候选归档。
+
+#### Signed 1.1.6 release history / 已签 1.1.6 发布记录
 
 The [scoped publication](https://github.com/JiangNanGenius/floe-agent/actions/runs/42583183679)
 committed the signed index and passed the independent package boundary check.
