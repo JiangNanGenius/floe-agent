@@ -74,6 +74,29 @@ header { padding:0 max(16px,calc((100% - var(--width))/2 - 8px)); border-bottom:
 header h1 { flex:1; font-size:16px; padding-left:8px; color:var(--fg); font-weight:600 }
 #feed { flex:1; overflow:auto; overscroll-behavior:contain }
 #empty { min-height:100%; display:flex; align-items:center; justify-content:center; text-align:center; flex-direction:column; padding:22px }
+#newTaskBrand { position:relative; width:52px; height:52px; flex:none }
+#newTaskBrand img { display:block }
+#ornament {
+  position:absolute; width:24px; height:24px; right:-4px; top:-4px;
+  transform-origin:50% 20%; pointer-events:none; filter:drop-shadow(0 1px 1px #0002);
+}
+#replay { position:absolute; inset:0; width:100%; height:100%; background:transparent; padding:0 }
+#replay:focus-visible { outline-offset:3px }
+#holidayEffects {
+  appearance:none; cursor:pointer; flex:none; position:relative; width:38px; height:22px;
+  background:var(--muted); border:0; padding:0; border-radius:12px;
+}
+#holidayEffects::before {
+  content:""; position:absolute; width:16px; height:16px; left:3px; top:3px;
+  border-radius:50%; background:white;
+}
+#holidayEffects:checked { background:var(--active) }
+#holidayEffects:checked::before { transform:translateX(16px) }
+#holidayEffects:focus-visible { outline-offset:3px }
+@media (forced-colors:active) {
+  #holidayEffects { appearance:auto }
+  #holidayEffects::before { content:none }
+}
 #empty h2 { font-size:17px; font-weight:600; margin-top:12px }
 #hint.busy { display:flex; align-items:center; gap:8px }
 #hint:not(:empty) { margin-top:6px; max-width:420px; color:var(--muted) }
@@ -117,9 +140,100 @@ article { padding:12px 0 32px; font-size:15px; line-height:1.7; overflow-wrap:an
 }
 @media (max-height:460px) {
   header,.bar { height:44px }
-  #empty img { display:none }
+  #newTaskBrand { display:none }
   #empty h2 { margin:0 }
   #message { height:32px }
   #gate img { display:none }
   #compose { padding-block:4px }
+}
+
+/* Scene variables are populated only from validated RGB and bounded theme values. */
+:root[data-scene] {
+  --tone:var(--day-ink); --inverse:white;
+  --edge:color-mix(in srgb,var(--tone) 13%,var(--line));
+  --tint:color-mix(in srgb,var(--tint1) var(--wash),transparent);
+  --glint:color-mix(in srgb,var(--tint2) var(--wash),transparent);
+  --fill:color-mix(in srgb,var(--tone) 9%,var(--bg));
+  --curve:20px;
+}
+:root[data-scene][data-theme="dark"] { --tone:var(--night-ink); --inverse:#14161a }
+:root[data-scene][data-corners="compact"] { --curve:9px }
+[data-scene] :is(header, .bar, #settings, #settings svg, #choose svg, #newTask svg, #projects svg, .host svg) { color:var(--tone) }
+[data-scene] aside { background:linear-gradient(150deg,var(--tint),transparent 45%,var(--glint)),var(--rail) }
+[data-scene] :is(header,#preferences) { background-image:linear-gradient(105deg,var(--tint),transparent 45%,var(--glint)) }
+[data-scene] main { background:radial-gradient(ellipse 85% 30% at 53% 0,var(--glint),transparent) }
+[data-scene] #compose {
+  border-radius:var(--curve); border-color:var(--edge);
+  background:linear-gradient(130deg,var(--tint),transparent 60%,var(--glint)),var(--bg);
+}
+[data-scene] #compose:focus-within { border-color:color-mix(in srgb,var(--tone) 36%,var(--line)) }
+[data-scene][data-glow] #compose:focus-within { box-shadow:0 3px 18px var(--tint),0 0 0 3px var(--glint) }
+[data-scene] #prompt { background:var(--fill) }
+[data-scene] #sidebar #projects .current { background:var(--fill); color:var(--tone) }
+[data-scene] #sidebar :is(#newTask,nav button) { border-radius:var(--curve) }
+[data-scene] #sidebar :is(#newTask,#tasks button).current,
+[data-scene] #send:not(:disabled),[data-scene] #holidayEffects:checked {
+  background:var(--tone); color:var(--inverse);
+}
+[data-scene] #sidebar #newTask.current svg { color:inherit }
+[data-scene] #send:hover:not(:disabled) { filter:brightness(.94) }
+[data-scene][data-outline] :is(#compose,#sidebar #projects .current) {
+  background:var(--bg); box-shadow:inset 0 0 0 1px var(--edge);
+}
+#reading { flex:1; min-height:0; position:relative }
+#feed { height:100%; position:relative }
+#sky,#grain { position:absolute; pointer-events:none; inset:0; width:100%; height:100% }
+#grain { opacity:.06; height:100%; z-index:0 }
+aside { position:relative }
+aside > :not(canvas) { position:relative }
+.ribbon { min-width:0; height:auto; width:min(48%,300px); flex:none; pointer-events:none }
+.prefsBar .ribbon { width:min(46%,208px); margin-left:auto }
+.prefsBar h2 { margin-right:auto }
+#backTheme { color:var(--tone,var(--accent)); font-size:26px; line-height:1; padding:3px }
+#themeMenu,#temporary,.themeLine,.themeLine > button:first-child,.choices { display:flex; align-items:center; gap:9px }
+#themeMenu,#temporary { width:100%; border-block:1px solid var(--line); padding:9px 0; min-height:52px; border-radius:0 }
+#temporary { justify-content:space-between; border-top:0; color:var(--tone,var(--fg)) }
+#themeMenu > span:first-child { margin-right:auto; flex:none }
+#swatch { width:17px; height:17px; flex:none; border-radius:50% }
+#displayTheme,#origin,#packName { overflow-wrap:anywhere }
+#themePage h3 { margin:18px 10px 6px; font-size:13px; font-weight:500; color:var(--muted) }
+#themePage .group { padding-inline:10px }
+#themePage label,#temporary { padding-inline:5px }
+#themePage select { max-width:54% }
+.themeLine + .themeLine { border-top:1px solid var(--line) }
+.themeLine > button:first-child { flex:1; justify-content:flex-start; padding:9px 5px; min-height:52px }
+.themeLine canvas { max-width:44%; margin-left:auto; width:132px; border-radius:5px }
+.themeLine em { color:var(--tone,var(--accent)); width:16px; font-size:15px; font-style:normal }
+.themeLine > button + button { color:var(--danger); font-size:13px; flex:none }
+#themeMenu,#pickTheme { color:var(--tone,var(--accent)) }
+#themeMenu span:first-child { color:var(--fg) }
+#pickTheme { width:100%; min-height:46px }
+#previewTheme { padding:10px 4px 12px }
+#replayPreview { width:100%; padding:0; margin-bottom:10px; overflow:hidden }
+#replayPreview canvas { width:100% }
+#origin { font-size:13px; color:var(--muted) }
+.choices { margin-top:12px; justify-content:flex-end }
+#invalidTheme { padding:10px; color:var(--danger) }
+@media (max-width:740px) {
+  aside { position:absolute }
+  .themeLine canvas { max-width:36% }
+  #preferences .ribbon { width:35% }
+  header .ribbon { width:min(43%,240px) }
+}
+@media (max-height:460px) { header .ribbon { max-width:230px } }
+@media (forced-colors:active) { #sky,#grain { display:none } }
+
+@media (min-height:461px) {
+  #ribbon.wide[width="760"] { width:min(66%,478px) }
+}
+#reading { min-width:0 }
+#feed { scrollbar-gutter:stable both-edges }
+#temporary,#themePage label { overflow-wrap:anywhere }
+#themeMenu span:last-child { flex:none }
+.themeLine canvas { height:auto }
+
+#themePage canvas.chip { border-radius:50%; width:14px; height:14px; flex:none; margin:0; vertical-align:middle }
+@media (max-width:400px) {
+  .themeLine { gap:3px }
+  .themeLine > button:first-child { gap:6px }
 }
