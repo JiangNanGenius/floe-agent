@@ -184,6 +184,8 @@ internal sealed partial class Workbench
         reviewButton.IsVisible = false;
         AutomationProperties.SetAutomationId(reviewButton,"workspace.attachments");
         FileReference? reviewing = null;
+        WorkspaceFolder.Item? displayedItem = null;
+        bool viewingCopy = false;
         var info = Place(footer, Text("", 12));
         info.Foreground = Muted;
         var done = Place(footer, Do(T("关闭", "Close"), () =>
@@ -224,6 +226,8 @@ internal sealed partial class Workbench
         }
         void ClearPreview()
         {
+            displayedItem = null;
+            viewingCopy = false;
             probeExternal=null;
             actions.IsEnabled = true;
             actions.Children.Clear();
@@ -413,7 +417,7 @@ internal sealed partial class Workbench
         {
             if (choosing) { EndBatch(); return true; }
             if (blockDocumentExit?.Invoke() == true) return true;
-            if (reviewing != null)
+            if (reviewing != null || viewingCopy)
             {
                 showing = false;
                 Begin();
@@ -567,7 +571,8 @@ internal sealed partial class Workbench
             if (listing.IsVisible) { filter.Focus(); filter.SelectAll(); }
         }
 
-        async Task Load(string relative, bool journal, FileReference? review = null, bool keyboard = false)
+        async Task Load(string relative, bool journal, FileReference? review = null, bool keyboard = false,
+            DocumentFlow.Copy? saved = null)
         {
             if (!Current() || journal && scope == null || blockDocumentExit?.Invoke() == true) return;
             var previousFocus = keyboard ? FocusManager?.GetFocusedElement() : null;
@@ -576,8 +581,9 @@ internal sealed partial class Workbench
             var token = Begin();
             findInFolder = journal ? null : FocusFilter;
             filter.IsVisible = false;
-            if (journal || relative != folder || review != null &&
-                !Path.GetFileName(review.Path).Contains(filter.Text ?? "",StringComparison.OrdinalIgnoreCase)) filter.Clear();
+            string? destination = saved?.Relative ?? review?.Path;
+            if (journal || relative != folder || destination != null &&
+                !Path.GetFileName(destination).Contains(filter.Text ?? "",StringComparison.OrdinalIgnoreCase)) filter.Clear();
             list.ItemsSource = null;
             snapshot = rows = [];
             folder = relative;
@@ -605,27 +611,37 @@ internal sealed partial class Workbench
                 ShowRows(filter.Text ?? "");
                 if (keyboard && listing.IsVisible && (FocusManager?.GetFocusedElement() is not { } focus ||
                     focus == previousFocus)) filter.Focus();
-                if (review == null || !CanChoose() || !ProjectAttachments(current).Contains(review)) return;
-                int index = rows.FindIndex(i => !i.Directory && i.Relative == review.Relative);
+                if (saved == null && (review == null || !CanChoose() || !ProjectAttachments(current).Contains(review))) return;
+                int index = rows.FindIndex(i => !i.Directory && i.Relative == (saved?.Relative ?? review?.Relative));
                 if (index < 0)
                 {
-                    info.Text = T("未找到原附件。","Original attachment not found.");
+                    info.Text = saved != null ? CopyUnavailable(saved) :
+                        T("未找到原附件。","Original attachment not found.");
                     return;
                 }
                 binding = true;
                 try { list.SelectedIndex = index; }
                 finally { binding = false; }
-                await Preview(rows[index], review);
+                if (saved != null) list.ScrollIntoView(index);
+                await Preview(rows[index], review, saved);
             }
-            catch (Exception e) when (e is not OutOfMemoryException) { Failure(token); }
+            catch (Exception e) when (e is not OutOfMemoryException)
+            {
+                Failure(token);
+                if (saved != null && Fresh(token)) info.Text = CopyUnavailable(saved);
+            }
         }
 
-        async Task Preview(WorkspaceFolder.Item item, FileReference? review = null)
+        string CopyUnavailable(DocumentFlow.Copy copy) =>
+            T("已另存，未能重新核对 · ", "Saved, but could not reopen and verify · ") + Path.GetFileName(copy.Relative);
+
+        async Task Preview(WorkspaceFolder.Item item, FileReference? review = null, DocumentFlow.Copy? saved = null)
         {
             if (!Current() || source is not { } current || !rows.Contains(item) ||
                 changes != (item.RecordedHash != null)) return;
             var token = Begin();
             reviewing = review;
+            displayedItem = item;
             bool fromList = listing.IsKeyboardFocusWithin || review != null;
             showing=true;
             Adapt();
@@ -645,6 +661,8 @@ internal sealed partial class Workbench
                 var doc = await Task.Run(() => recorded ? current.PreviewChange(store,owner!,item,token)
                     : current.Preview(item.Relative,token),token);
                 if (!Fresh(token)) return;
+                if (saved != null && (saved.Relative != item.Relative || doc.Hash != saved.Sha256))
+                    throw new DocumentFlow.Changed();
                 if (review != null)
                 {
                     if (!CanChoose() || !ProjectAttachments(current).Contains(review) ||
@@ -671,8 +689,16 @@ internal sealed partial class Workbench
                 {
                     Control contents;
                     if (recorded) contents = await ReadOnlyOffice(current,item.Relative,doc.Hash,token);
-                    else (contents,office) = await DocumentPreview(current, item.Relative, doc.Hash, token, () => Fresh(token));
+                    else (contents,office) = await DocumentPreview(current,item.Relative,doc.Hash,token,
+                        () => Fresh(token), copy => Fresh(token) && Editable() && !changes && review == null
+                            ? Load(folder,false,saved:copy) : Task.CompletedTask);
                     if (!Fresh(token)) return;
+                    if (saved != null)
+                    {
+                        if (office == null) throw new DocumentFlow.Changed();
+                        viewingCopy = true;
+                        info.Text = T("已另存并核对 · ", "Saved and verified · ") + Path.GetFileName(saved.Relative);
+                    }
                     view.Content = contents;
                 }
                 else if (doc.Image)
@@ -845,6 +871,12 @@ internal sealed partial class Workbench
             catch (Exception e) when (e is not OutOfMemoryException)
             {
                 if (!Fresh(token)) return;
+                if (saved != null)
+                {
+                    ClearPreview();
+                    info.Text = CopyUnavailable(saved);
+                    return;
+                }
                 if (item.RecordedHash == null) { Failure(token); return; }
                 ClearPreview();
                 label.Text = item.Relative;
@@ -875,6 +907,13 @@ internal sealed partial class Workbench
         {
             if (binding || closed) return;
             if (choosing) { await CheckBatch(); return; }
+            if (displayedItem != null && blockDocumentExit?.Invoke() == true)
+            {
+                binding = true;
+                try { list.SelectedIndex = rows.IndexOf(displayedItem); }
+                finally { binding = false; }
+                return;
+            }
             int index = list.SelectedIndex;
             if (index >= 0 && index < rows.Count) await Preview(rows[index]);
         };

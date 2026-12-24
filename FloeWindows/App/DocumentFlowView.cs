@@ -12,7 +12,7 @@ internal sealed partial class Workbench
         Dictionary<(string File, string Version), Dictionary<int,string>>> documentDrafts = new();
 
     private async Task<(Control View, DocumentFlow.Preview? Original)> DocumentPreview(WorkspaceFolder folder, string relative, string hash,
-        CancellationToken token, Func<bool> fresh)
+        CancellationToken token, Func<bool> fresh, Func<DocumentFlow.Copy,Task> followCopy)
     {
         bool Current() => !token.IsCancellationRequested && fresh();
         string failure = T("无法读取，文件可能已更改、损坏或不受支持。",
@@ -134,13 +134,13 @@ internal sealed partial class Workbench
             statusLine.Text = T("正在核对…", "Verifying…");
             var updates = new Dictionary<int,string>(pending);
             string status;
-            bool saved = false;
+            DocumentFlow.Copy? saved = null;
             try
             {
                 var copy = await Task.Run(() => DocumentFlow.Save(folder, relative, hash, updates, zh,
                     token, () => Dispatcher.UIThread.Invoke(Current)), token);
                 status = T("已另存并核对 · ", "Saved and verified · ") + Path.GetFileName(copy.Relative);
-                saved = true;
+                saved = copy;
             }
             catch (DocumentFlow.PublishedUnverified error)
             {
@@ -152,7 +152,7 @@ internal sealed partial class Workbench
             { status = T("无法保存，请检查文件和权限。", "Cannot save. Check file and permissions."); }
             if (!Current()) return;
             saving = false;
-            if (saved)
+            if (saved != null)
             {
                 draftsForFolder.Remove(key);
                 pending.Clear();
@@ -166,6 +166,7 @@ internal sealed partial class Workbench
             RefreshEdit();
             statusLine.Text = status;
             ToolTip.SetTip(statusLine, status);
+            if (saved != null && Current()) await followCopy(saved);
         }
         list.SelectedIndex = pending.Keys.FirstOrDefault();
         return (panel, preview);

@@ -898,13 +898,12 @@ internal sealed partial class Workbench
             await Task.Delay(200);
             capture("edit-" + extension[1..], this);
             await pointer(ById<Button>("document.save")!);
-            await wait("save " + file, () => ById<TextBlock>("document.status")?.Text?.StartsWith("已另存并核对") == true);
-            check(editor.Text == old && File.Exists(Path.Combine(root, file)), "clean original after Save a Copy " + extension);
             var copy = Path.GetFileNameWithoutExtension(file) + " - 副本" + extension;
-            await pointer(ById<Button>("workspace.refresh")!);
-            await wait("refresh " + file, () => list.Items.Contains(copy));
-            list.SelectedIndex = list.Items.IndexOf(copy);
-            await wait("reopen " + copy, () => ById<TextBox>("document.value")?.Text == next);
+            await wait("save " + file, () => list.SelectedItem as string == copy &&
+                ById<TextBlock>("workspace.filename")?.Text == copy && ById<TextBox>("document.value")?.Text == next);
+            check(editor.Text == old && File.Exists(Path.Combine(root, file)), "clean original after Save a Copy " + extension);
+            check(ById<TextBlock>("workspace.status")?.Text?.StartsWith("已另存并核对") == true,
+                "verified copy selected automatically " + extension);
             await Task.Delay(170);
             capture("reopened-" + extension[1..], this);
             check(ById<Button>("document.save")?.IsEnabled == false, "reopened edited copy " + extension);
