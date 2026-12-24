@@ -121,6 +121,38 @@ struct Studio19ScienceTests {
         await #expect(throws: CancellationError.self) { try await cancelled.value }
     }
 
+    @Test func quantityTotalsIncludeOpeningsAndSpacesAcrossStoreys() throws {
+        let ground = BuildingFloorSpec(name: "一层, \"南\"", elevationMM: -120)
+        let upper = BuildingFloorSpec(name: "二层", elevationMM: 3000)
+        let south = BuildingComponentSpec(storeyID: ground.id, kind: "wall", name: "南墙", a: [0, 0], b: [6000, 0])
+        let north = BuildingComponentSpec(storeyID: upper.id, kind: "wall", name: "北墙", a: [0, 0], b: [4000, 0])
+        let door = BuildingComponentSpec(storeyID: ground.id, kind: "door", name: "门", a: [200, 0], b: [1200, 0],
+                                         heightMM: 2100, hostID: south.id, offsetMM: 200, widthMM: 1000)
+        let window = BuildingComponentSpec(storeyID: upper.id, kind: "window", name: "窗", a: [500, 0], b: [2000, 0],
+                                           heightMM: 1200, baseOffsetMM: 900, hostID: north.id, offsetMM: 500, widthMM: 1500)
+        let hall = BuildingComponentSpec(storeyID: ground.id, kind: "space", name: "大厅", a: [0, 0], b: [6000, 4000])
+        let study = BuildingComponentSpec(storeyID: upper.id, kind: "space", name: "书房", a: [4000, 3500], b: [0, 0])
+        let model = try BuildingModelSnapshot(name: "双层档案馆", storeys: [ground, upper],
+                                              elements: [south, door, hall, north, window, study]).validated()
+        let overview = BuildingQuantityEngine.overview(model: model, bom: .empty)
+
+        #expect(abs(overview.totalOpeningAreaM2 - 3.9) < 0.000_001)
+        #expect(overview.totalSpaceAreaM2 == 38)
+        let saved = try JSONEncoder().encode(overview)
+        let reopened = try JSONDecoder().decode(BuildingQuantityOverview.self, from: saved)
+        #expect(reopened.csv() == overview.csv())
+        let response = try StudioToolOutput.data(BuildingQuantityToolReport(overview: reopened))
+        let fields = try #require(JSONSerialization.jsonObject(with: response) as? [String: Any])
+        let openings = try #require(fields["totalOpeningAreaM2"] as? Double)
+        #expect(abs(openings - 3.9) < 0.000_001)
+        #expect(fields["totalSpaceAreaM2"] as? Double == 38)
+        let legacy = try JSONDecoder().decode(BuildingQuantityOverview.self, from: response)
+        #expect(legacy == overview)
+        #expect(reopened.csv().contains(",,,10,26.1,3.9,0,38,0,"))
+        let noRooms = BuildingModelSnapshot(name: "单墙", storeys: [ground], elements: [south])
+        #expect(BuildingQuantityEngine.overview(model: noRooms, bom: .empty).csv().contains(",,,6,18,0,0,0,0,"))
+    }
+
     @Test func buildingFloorComponentChangesAndQuantitiesSurviveColdReopen() async throws {
         let root = try tempRoot("Building"), library = root.appendingPathComponent("Assets", isDirectory: true)
         let package = root.appendingPathComponent("Project.floebuilding", isDirectory: true)

@@ -327,7 +327,9 @@ private extension CADBuildingStorey {
                 Section(t("几何数量", "Geometry takeoff")) {
                     LabeledContent(t("墙体总长", "Total wall length"), value: "\(quantities.totalWallLengthM.formatted(.number.precision(.fractionLength(0...2)))) m")
                     LabeledContent(t("墙体净面积", "Net wall area"), value: "\(quantities.totalWallNetAreaM2.formatted(.number.precision(.fractionLength(0...2)))) m²")
+                    LabeledContent(t("门窗洞口面积", "Door/window opening area"), value: "\(quantities.totalOpeningAreaM2.formatted(.number.precision(.fractionLength(0...2)))) m²")
                     LabeledContent(t("楼板／屋面面积", "Slab & roof area"), value: "\(quantities.totalSlabAreaM2.formatted(.number.precision(.fractionLength(0...2)))) m²")
+                    LabeledContent(t("房间面积", "Space area"), value: "\(quantities.totalSpaceAreaM2.formatted(.number.precision(.fractionLength(0...2)))) m²")
                     LabeledContent(t("结构体积", "Structure volume"), value: "\(quantities.totalStructureVolumeM3.formatted(.number.precision(.fractionLength(0...3)))) m³")
                 }
                 ForEach(quantities.floors) { floor in
