@@ -64,10 +64,16 @@ struct ProviderCatalogTests {
         #expect(official.accepts("gpt-5.3-codex-spark"))
         #expect(official.accepts("gpt-6.3-astra"))
         #expect(official.accepts("rerank/embedded-chat"))
-        #expect(official.accepts("audio-chat", metadata: .init(output: ["audio", "text"])))
-        #expect(!official.accepts("unfamiliar", metadata: .init(output: ["audio"])))
-        #expect(official.accepts("vision", metadata: .init(input: ["image"], output: ["text"])))
-
+        // Evaluate first. With inline .init arguments, Swift Testing can discard
+        // the returned Bool in the function-call expansion of #expect.
+        let audioChat = official.accepts("audio-chat", metadata: .init(output: ["audio", "text"]))
+        let audioOnly = official.accepts("unfamiliar", metadata: .init(output: ["audio"]))
+        let vision = official.accepts("vision", metadata: .init(input: ["image"], output: ["text"]))
+        let unspecified = official.accepts("unfamiliar", metadata: nil)
+        #expect(audioChat)
+        #expect(!audioOnly)
+        #expect(vision)
+        #expect(unspecified)
     }
 
 
