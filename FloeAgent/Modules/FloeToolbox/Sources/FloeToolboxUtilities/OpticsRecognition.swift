@@ -271,6 +271,10 @@ public enum OpticsScanExport {
             throw ToolboxError.invalid("PDF context")
         }
         for page in pages {
+            if Task.isCancelled {
+                context.closePDF()
+                throw CancellationError()
+            }
             let rect = pageRect(for: page)
             // Each page carries its own media box so mixed aspect ratios
             // (photos vs. document photos) never distort. CG requires the
@@ -283,6 +287,7 @@ public enum OpticsScanExport {
             context.endPDFPage()
         }
         context.closePDF()
+        try Task.checkCancellation()
         guard data.count > 0 else { throw ToolboxError.invalid("PDF output") }
         return data as Data
     }

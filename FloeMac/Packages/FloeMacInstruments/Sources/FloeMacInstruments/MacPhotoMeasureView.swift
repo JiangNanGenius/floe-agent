@@ -86,7 +86,7 @@ public struct MacPhotoMeasureView: View {
             .disabled(model.transform == nil)
             .help(macToolboxText("适合窗口", "Fit to window", locale))
             .accessibilityLabel(macToolboxText("适合窗口", "Fit to window", locale))
-            Button(action: exportImage) {
+            Button(action: { exportImage() }) {
                 Label(macToolboxText("导出标注 PNG", "Export annotated PNG", locale), systemImage: "square.and.arrow.up")
                     .frame(minHeight: 44)
             }
@@ -317,6 +317,11 @@ public struct MacPhotoMeasureView: View {
                     .font(.caption).foregroundStyle(.secondary)
             } else {
                 readoutRows
+                Button(macToolboxText("导出测量表", "Export measurements", locale), systemImage: "tablecells") {
+                    exportImage(table: true)
+                }
+                .disabled(!model.canExport || model.store.measurementCSV(mode: model.mode, unit: model.unit) == nil)
+                .accessibilityIdentifier("mac.toolbox.photo.exportCSV")
             }
 
             HStack {
@@ -425,15 +430,20 @@ public struct MacPhotoMeasureView: View {
         model.importImage(from: url)
     }
 
-    private func exportImage() {
+    private func exportImage(table: Bool = false) {
         guard model.canExport else { return }
         let panel = NSSavePanel()
-        panel.allowedContentTypes = [.png]
-        panel.nameFieldStringValue = "floe-photo-measure.png"
+        panel.allowedContentTypes = [table ? .commaSeparatedText : .png]
+        panel.nameFieldStringValue = table ? "floe-photo-measure.csv" : "floe-photo-measure.png"
+        let source = model.store
+        let mode = model.mode
+        let unit = model.unit
         panel.canCreateDirectories = true
         panel.message = macToolboxText("请选择新文件名，不会覆盖已有文件。目前仅支持与系统临时目录位于同一磁盘且支持克隆的存储位置。", "Choose a new filename; existing files cannot be replaced. The destination must be on the same clone-capable volume as the system temporary directory.", locale)
         panel.prompt = macToolboxText("导出新文件", "Export New File", locale)
         guard panel.runModal() == .OK, let url = panel.url else { return }
-        model.exportAnnotatedPNG(to: url)
+        guard source == model.store, mode == model.mode, unit == model.unit else { return }
+        if table { model.exportMeasurementTable(to: url) }
+        else { model.exportAnnotatedPNG(to: url) }
     }
 }
