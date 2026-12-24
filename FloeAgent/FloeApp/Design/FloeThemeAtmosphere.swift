@@ -12,7 +12,7 @@ struct FloeThemeAtmosphere: View {
     let effect: String
     let density, speed, wind: Int
     let theme: FloeThemeStyle?
-    let dark, active, preview: Bool
+    let dark, active, preview, openSpace: Bool
 
     @Environment(\.accessibilityReduceMotion) private var reduced
     @AppStorage("floe.settings.reduceMotion") private var reducedInApp = false
@@ -27,7 +27,7 @@ struct FloeThemeAtmosphere: View {
     #endif
 
     init(effect: String, density: Int = 2, speed: Int = 100, wind: Int = 15,
-         theme: FloeThemeStyle? = nil, dark: Bool, active: Bool = true, preview: Bool = false) {
+         theme: FloeThemeStyle? = nil, dark: Bool, active: Bool = true, preview: Bool = false, openSpace: Bool = false) {
         self.effect = effect
         self.density = min(3, max(1, density))
         self.speed = min(150, max(50, speed))
@@ -36,6 +36,7 @@ struct FloeThemeAtmosphere: View {
         self.dark = dark
         self.active = active
         self.preview = preview
+        self.openSpace = openSpace
     }
 
     var body: some View {
@@ -44,7 +45,7 @@ struct FloeThemeAtmosphere: View {
             if visible, active, isActive, !reduced, !reducedInApp,
                theme?.id != "qingming", let kind = FloeAmbientScene.Kind(rawValue: effect) {
                 let scene = FloeAmbientScene(kind: kind, density: density, speed: speed, wind: wind,
-                                             accent: theme?.secondary.color, dark: dark, preview: preview)
+                                             accent: theme?.secondary.color, dark: dark, preview: preview, openSpace: openSpace)
                 TimelineView(.animation(minimumInterval: 1.0 / 24.0)) { _ in
                     let elapsed = ProcessInfo.processInfo.systemUptime
                     Canvas { context, size in
@@ -83,13 +84,18 @@ nonisolated struct FloeAmbientScene: Sendable {
     let kind: Kind
     let density, speed, wind: Int
     let accent: Color?
-    let dark, preview: Bool
+    let dark, preview, openSpace: Bool
 
     private func sample(_ i: Int, _ channel: Int) -> Double {
         var value = UInt32(truncatingIfNeeded: i &* 65537 &+ channel &* 347 &+ 71)
         value = (value ^ (value >> 16)) &* 0x7feb352d
         value = (value ^ (value >> 15)) &* 0x846ca68b
         return Double(value ^ (value >> 16)) / 4294967296.0
+    }
+
+    private func smooth(_ x: Double) -> Double {
+        let value = unit(x)
+        return value * value * (3 - 2 * value)
     }
 
     private func cycle(_ x: Double) -> Double { x - floor(x) }
@@ -120,7 +126,7 @@ nonisolated struct FloeAmbientScene: Sendable {
             let oscillation = sin(flutter) * (6 + 12 * depth) + cos(flutter * 1.73) * 4
             let drift = Double(wind) * 0.004 * length * (fraction - 0.5)
             let side = i.isMultiple(of: 2)
-            let edgeLane = !preview && i % 5 < 3
+            let edgeLane = !preview && (openSpace ? i % 7 == 0 : i % 5 < 3)
             let inset = min(size.width * 0.09, 35) * sample(i, 3)
             let x: Double
             if edgeLane {
@@ -135,7 +141,20 @@ nonisolated struct FloeAmbientScene: Sendable {
             // Leave the reading column and composer untouched. No masking of content views.
             let sideWeight = unit((min(54, size.width * 0.12) - edge) / 32)
             let topWeight = unit((min(112, size.height * 0.28) - y) / 74)
-            let coverage = preview ? 1 : max(sideWeight, topWeight)
+            let coverage: Double
+            if preview {
+                coverage = 1
+            } else if openSpace {
+                // Behind the welcome panel, keep a diffused clearing around the logo
+                // and taper before reaching the composer at the foot of the window.
+                let dx = (x - size.width * 0.5) / min(210, size.width * 0.37)
+                let dy = (y - size.height * 0.42) / min(114, size.height * 0.21)
+                let clearing = smooth((hypot(dx, dy) - 0.46) / 0.78)
+                let bottom = smooth((size.height - y - min(115, size.height * 0.2)) / 76)
+                coverage = max(0.84 * smooth(sideWeight), bottom * (0.12 + 0.86 * clearing))
+            } else {
+                coverage = max(smooth(sideWeight), smooth(topWeight))
+            }
             guard coverage > 0.02, x > -12, x < size.width + 12 else { continue }
             var c = context
             c.translateBy(x: x, y: y)
@@ -231,7 +250,7 @@ nonisolated struct FloeAmbientScene: Sendable {
             guard p < 1 else { continue }
             let left = index.isMultiple(of: 2)
             let x = (preview ? 0.24 : 0.13) + 0.13 * sample(index, 0)
-            let y = (preview ? size.height * 0.48 : min(52, size.height * 0.24)) + scale * (sample(index, 1) - 0.5) * 16
+            let y = (preview ? size.height * 0.48 : openSpace ? size.height * (0.12 + 0.46 * sample(index, 7)) : min(52, size.height * 0.24)) + scale * (sample(index, 1) - 0.5) * 16
             var group = c
             group.translateBy(x: size.width * (left ? x : 1 - x), y: y)
             group.scaleBy(x: scale, y: scale)
