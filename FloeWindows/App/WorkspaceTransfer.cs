@@ -7,7 +7,7 @@ using System.Text;
 namespace Floe.Windows;
 
 // The preview digest is mandatory. No cross-volume copy/delete and no replacement.
-internal static class WorkspaceTransfer
+internal static partial class WorkspaceTransfer
 {
     internal enum Status { Moved, Recycled, Conflict, Changed, Invalid, Unsupported, Cancelled, Failed, Uncertain }
     internal sealed record Result(Status State, string? Relative = null);

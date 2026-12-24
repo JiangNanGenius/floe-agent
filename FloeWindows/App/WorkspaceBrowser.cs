@@ -200,6 +200,7 @@ internal sealed partial class Workbench
         FileReference? reviewing = null;
         WorkspaceFolder.Item? displayedItem = null;
         bool viewingCopy = false;
+        Func<Task>? duplicateFile = null;
         var info = Place(footer, Text("", 12));
         info.Foreground = Muted;
         var done = Place(footer, Do(T("关闭", "Close"), () =>
@@ -242,6 +243,8 @@ internal sealed partial class Workbench
         {
             displayedItem = null;
             viewingCopy = false;
+            duplicateFile = null;
+            view.IsEnabled = true;
             probeExternal=null;
             actions.IsEnabled = true;
             actions.Children.Clear();
@@ -586,7 +589,7 @@ internal sealed partial class Workbench
         }
 
         async Task Load(string relative, bool journal, FileReference? review = null, bool keyboard = false,
-            DocumentFlow.Copy? saved = null)
+            WorkspaceTransfer.VerifiedCopy? saved = null)
         {
             if (!Current() || journal && scope == null || blockDocumentExit?.Invoke() == true) return;
             var previousFocus = keyboard ? FocusManager?.GetFocusedElement() : null;
@@ -646,10 +649,10 @@ internal sealed partial class Workbench
             }
         }
 
-        string CopyUnavailable(DocumentFlow.Copy copy) =>
+        string CopyUnavailable(WorkspaceTransfer.VerifiedCopy copy) =>
             T("已另存，未能重新核对 · ", "Saved, but could not reopen and verify · ") + Path.GetFileName(copy.Relative);
 
-        async Task Preview(WorkspaceFolder.Item item, FileReference? review = null, DocumentFlow.Copy? saved = null)
+        async Task Preview(WorkspaceFolder.Item item, FileReference? review = null, WorkspaceTransfer.VerifiedCopy? saved = null)
         {
             if (!Current() || source is not { } current || !rows.Contains(item) ||
                 changes != (item.RecordedHash != null)) return;
@@ -705,14 +708,9 @@ internal sealed partial class Workbench
                     if (recorded) contents = await ReadOnlyOffice(current,item.Relative,doc.Hash,token);
                     else (contents,office) = await DocumentPreview(current,item.Relative,doc.Hash,token,
                         () => Fresh(token), copy => Fresh(token) && Editable() && !changes && review == null
-                            ? Load(folder,false,saved:copy) : Task.CompletedTask);
+                            ? Load(folder,false,saved:new(copy.Relative,copy.Sha256)) : Task.CompletedTask);
                     if (!Fresh(token)) return;
-                    if (saved != null)
-                    {
-                        if (office == null) throw new DocumentFlow.Changed();
-                        viewingCopy = true;
-                        info.Text = T("已另存并核对 · ", "Saved and verified · ") + Path.GetFileName(saved.Relative);
-                    }
+                    if (saved != null && office == null) throw new DocumentFlow.Changed();
                     view.Content = contents;
                 }
                 else if (doc.Image)
@@ -737,6 +735,11 @@ internal sealed partial class Workbench
                 }
                 else view.Content = Text(recorded ? T("请在文件中查看。","View this document in Files.") :
                     T("请用已安装的应用查看此文档。", "Open this document in an installed app."));
+                if (saved != null)
+                {
+                    viewingCopy = true;
+                    info.Text = T("已另存并核对 · ", "Saved and verified · ") + Path.GetFileName(saved.Relative);
+                }
                 if (review != null)
                 {
                     var remove = Do(T("从附件移除","Remove Attachment"), () =>
@@ -802,6 +805,56 @@ internal sealed partial class Workbench
                     }
                     catch (Exception e) when (e is not OutOfMemoryException) { Failure(token); }
                     finally { if (Fresh(token)) actions.IsEnabled = true; }
+                }
+                bool MayDuplicate() => !TemporaryChatActive && (detached || owner == null || originalTask != null &&
+                    db.MaySaveDraft(owner)) && (office != null || !DocumentFlow.Supports(item.Relative));
+                async Task Duplicate()
+                {
+                    bool Active()
+                    {
+                        int index = list.SelectedIndex;
+                        try
+                        {
+                            return Fresh(token) && Editable() && MayDuplicate() && !changes && !choosing && reviewing == null &&
+                                displayedItem == item && list.Selection.Count == 1 && index >= 0 && index < rows.Count &&
+                                rows[index] == item && applied == (filter.Text ?? "");
+                        }
+                        catch (Microsoft.Data.Sqlite.SqliteException) { return false; }
+                    }
+                    if (!Active() || !actions.IsEnabled || transferringWorkspaceFile || blockDocumentExit?.Invoke() == true) return;
+                    bool Ready() => Active() && !HasEdits();
+                    actions.IsEnabled = view.IsEnabled = false;
+                    transferringWorkspaceFile = true;
+                    info.Text = T("正在制作副本…","Duplicating…");
+                    try
+                    {
+                        var copy = await WorkspaceTransfer.DuplicateAsync(current,item.Relative,doc.Hash,prefs.Chinese,
+                            token, () => !token.IsCancellationRequested && Dispatcher.UIThread.Invoke(Ready));
+                        if (!Ready())
+                        {
+                            if (Fresh(token)) info.Text = CopyUnavailable(copy);
+                            return;
+                        }
+                        view.IsEnabled = true;
+                        await Load(folder,false,saved:copy);
+                    }
+                    catch (Exception failure) when (failure is not OutOfMemoryException)
+                    {
+                        if (!Fresh(token)) return;
+                        info.Text = failure switch
+                        {
+                            DocumentFlow.Changed => T("文件已变更，请重新读取。","File changed. Reload before using it."),
+                            DocumentFlow.PublishedUnverified changed =>
+                                T("已创建，未能核对 · ","Created but could not verify · ") + Path.GetFileName(changed.Relative),
+                            OperationCanceledException => T("已取消。","Cancelled."),
+                            _ => T("无法制作副本，请检查文件和权限。","Cannot duplicate. Check the file and permissions.")
+                        };
+                    }
+                    finally
+                    {
+                        transferringWorkspaceFile = false;
+                        if (Fresh(token)) actions.IsEnabled = view.IsEnabled = true;
+                    }
                 }
                 async Task Transfer(bool trash)
                 {
@@ -879,6 +932,26 @@ internal sealed partial class Workbench
                 if (Editable() && !changes)
                 {
                     ActionButton("move",T("移动文件","Move file"),()=>Transfer(false));
+                    if (MayDuplicate())
+                    {
+                        duplicateFile = Duplicate;
+                        var duplicate = ActionButton("duplicate",T("制作副本","Duplicate"),Duplicate);
+                        ToolTip.SetTip(duplicate,T("制作副本","Duplicate") + "  Ctrl+D");
+                        if (saved?.Duplicate == true && FocusManager?.GetFocusedElement() is not TextBox)
+                        {
+                            // Wait for the newly selected row to be realized. The list itself
+                            // need not be focusable, and another pane may already own focus.
+                            var pendingFocus = FocusManager?.GetFocusedElement();
+                            Dispatcher.UIThread.Post(() =>
+                            {
+                                if (!Fresh(token) || displayedItem != item || list.SelectedIndex < 0 ||
+                                    !duplicate.IsEffectivelyVisible || FocusManager?.GetFocusedElement() is { } now &&
+                                    now != pendingFocus) return;
+                                if (!listing.IsVisible || list.ContainerFromIndex(list.SelectedIndex)?.Focus() != true)
+                                    duplicate.Focus();
+                            }, DispatcherPriority.Loaded);
+                        }
+                    }
                     ActionButton("trash",T("移到回收站","Move to Recycle Bin"),()=>Transfer(true));
                 }
             }
@@ -963,6 +1036,14 @@ internal sealed partial class Workbench
         {
             if (e.Handled || closed || workspaceBrowser != grid ||
                 e.Source is TextBox box && TextFlowView.Composing(box)) return;
+            if (e.Key == Key.D && e.KeyModifiers == KeyModifiers.Control &&
+                grid.IsKeyboardFocusWithin && FocusManager?.GetFocusedElement() is not TextBox &&
+                !choosing && duplicateFile is { } duplicate)
+            {
+                e.Handled = true;
+                await duplicate();
+                return;
+            }
             if (e.Key == Key.Escape && listing.IsKeyboardFocusWithin && !string.IsNullOrEmpty(filter.Text))
             {
                 e.Handled = true;
