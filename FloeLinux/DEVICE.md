@@ -330,11 +330,11 @@ Task Center separates current and archived tasks. Search titles, prompts and ans
 ### 本机阅读与另存 · Local reading and export
 
 - Ctrl+F 在当前会话逐处定位，重按保留关键词。在任务中心、工具箱、画布列表或文件夹内优先聚焦该页搜索。文件夹仅筛选已列出的名称。Ctrl+Shift+F 查找全部仍有权查看的本机任务及正文。按 Esc 关闭全局搜索，打开或关闭搜索不会结束临时聊天。可把旧问答追加到当前可编辑草稿，仍需手动发送。有文件权限的项目会话可通过菜单将对话正文另存为项目根目录下的新 .md 或 .txt 文件。最多 4096 轮，正文和成品各 8 MiB，单次查找最多 256 字、1 万处匹配。不会额外导出工具参数和附件内容，已写入问答的文字仍会保留。
-- 空间和任务文件可预览 UTF-8 文本（128 KiB）和 DOCX、XLSX、PPTX 正文（16 MiB）。仅可编辑受支持的简单字段并在同一目录另存同格式新副本。截断预览只读，受保护、损坏或含复杂内容的文稿可能无法编辑或打开。不会还原全部排版，也不能用于脱敏。旧附件按当前权限和原版本打开。
+- 空间和任务文件可预览 UTF-8 文本（128 KiB）和 DOCX、XLSX、PPTX 正文（16 MiB）。仅可编辑受支持的简单字段并在同一目录另存同格式新副本。截断预览只读，受保护、损坏或含复杂内容的文稿可能无法编辑或打开。不会还原全部排版，也不能用于脱敏。在项目会话点原消息旁的附件名即可只读预览，较早消息也可用。只读取当前仍获授权、版本可核验的原件。文件被替换、移走或缺少版本记录时，不能从同名文件恢复。新任务仍只可附加文本。若历史记录保留了完整的 PNG 或 JPEG 文件凭据，可通过可选的 python3-pil 预览静态图。
 
 Ctrl+F focuses the current conversation search without clearing the query. In Task center, Toolbox, the canvas list or a folder, it focuses the local filter. Folder filtering covers only listed names. Ctrl+Shift+F searches all authorized local conversations. Escape closes global search. Opening and closing search leaves temporary chat intact. Reuse appends to an editable draft without sending. Export messages to a new .md or .txt file in the authorized project root. Limits are 4096 turns, 8 MiB each for messages and output, 256 query characters and 10,000 matches. Messages retain their text. No separate tool payloads or attachments are exported.
 
-Space and task files preview UTF-8 text up to 128 KiB or DOCX, XLSX and PPTX bodies up to 16 MiB. Edit supported simple fields in a new same-format copy in the same folder. Truncated views are read-only. Protected, damaged or complex files may be unavailable. This is a body preview, unsuitable for layout proofing or redaction. Earlier attachments require the original version and current access.
+Space and task files preview UTF-8 text up to 128 KiB or DOCX, XLSX and PPTX bodies up to 16 MiB. Edit supported simple fields in a new same-format copy in the same folder. Truncated views are read-only. Protected, damaged or complex files may be unavailable. This is a body preview, unsuitable for layout proofing or redaction. Select the attachment beside its original message, including in earlier messages, for a read-only preview. Current access and a verified original are required. Missing or replaced files cannot be recovered by name. New tasks still accept text attachments only. Historical PNG and JPEG files with complete version records can be previewed as still images with optional python3-pil.
 
 ### 新任务模式 · New task modes
 

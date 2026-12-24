@@ -159,22 +159,6 @@ def save_thread(w, ui, task):
     col.append(ui.button(tr("Save", "保存"), save, "document-save-as", "primary"))
 
 
-def preview_attachment(w, ui, meta):
-    project, cid = w.project, w.task
-    dialog, col = w.modal(meta["path"], width=560, height=430)
-    active = watch(
-        w, ui, dialog, lambda: (project, cid) == (w.project, w.task) and allowed(w, project) and w.page == "task"
-    )
-    body = ui.label(ui.tr("Loading…", "正在读取…"), "answer", True, selectable=True)
-    col.append(body)
-
-    def finish(value):
-        if active():
-            body.set_text(value or ui.tr("File changed or unavailable.", "文件已变化或无法读取。"))
-
-    w.async_call(lambda: local.attachment(w.root, project, cid, meta), finish)
-
-
 class Reader:
     """Inline reader. Retain the normal feed and draft below the current lookup."""
 

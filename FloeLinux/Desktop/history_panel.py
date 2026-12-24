@@ -4,6 +4,7 @@
 import sqlite3
 from threading import Event
 
+import history_attachment
 import local_reading
 import message_menu
 from store import Reject, Store
@@ -14,6 +15,8 @@ def add_turn(w, ui, box, turn, open_turn):
         if turn[field]:
             value = ui.label(turn[field], "pill" if field == "prompt" else "answer", True, selectable=True)
             box.append(message_menu.regular(w, ui, value, field, turn["id"]))
+        if field == "prompt" and turn.get("originals"):
+            history_attachment.add(w, ui, box, turn["id"], *turn["originals"])
     if turn["partial"]:
         box.append(ui.button(ui.tr("View full turn", "查看完整轮次"), lambda: open_turn(turn["id"])))
 

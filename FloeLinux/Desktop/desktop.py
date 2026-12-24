@@ -24,6 +24,7 @@ import reading_panel
 import local_reading
 import message_menu
 import history_panel
+import history_attachment
 import plan_execution
 import goal_panel
 import web_projects
@@ -440,7 +441,9 @@ class Window:
         self.phase = label("", "small")
         self.prompt_row = message_menu.regular(self, sys.modules[__name__], self.prompt, "prompt")
         self.answer_row = message_menu.regular(self, sys.modules[__name__], self.answer, "answer")
-        for w in (self.prompt_row, self.plan_title, self.plan, self.plan_actions.inline, self.answer_row, self.phase, self.goals.review):
+        self.originals = box(True, 4, visible=False)
+        self.last_originals = None
+        for w in (self.prompt_row, self.originals, self.plan_title, self.plan, self.plan_actions.inline, self.answer_row, self.phase, self.goals.review):
             thread.append(w)
         self.actions = box(spacing=8)
         thread.append(self.actions)
@@ -713,6 +716,7 @@ class Window:
 
         last_binding = self.state and self.state.get("modelBinding")
         review = self.earlier.review()
+        previous = self.snapshot
 
         def read():
             state = self.call(action="desktop")
@@ -723,6 +727,8 @@ class Window:
             )
             if detail and ("projectID" not in detail or detail["projectID"] != target[0] or detail["id"] != target[1]):
                 detail = None
+            if detail:
+                history_attachment.recent(self.root, detail, previous)
             model = None
             if not last_binding or state.get("modelBinding") != last_binding:
                 try:
@@ -1634,8 +1640,17 @@ class Window:
         self.locate_center_hit()
         self.sync_failed()
         past = t.get("history", []) if t else []
-        if self.last_past != (past,bool(t and t.get("follow"))):
-            self.last_past = (past,bool(t and t.get("follow")))
+        owner = task_inspector.owner(self)
+        original_key = (owner, t.get("attachments") if t else None, history_attachment.allowed(self, self.project))
+        if original_key != self.last_originals:
+            self.last_originals = original_key
+            clear(self.originals)
+            if owner:
+                history_attachment.add(self, sys.modules[__name__], self.originals, self.task, owner[2], original_key[1])
+            self.originals.set_visible(bool(self.originals.get_first_child()))
+        past_key = (past, bool(t and t.get("follow")), owner, original_key[2])
+        if self.last_past != past_key:
+            self.last_past = past_key
             clear(self.past)
             for turn in past:
                 history_panel.add_turn(
@@ -1916,8 +1931,6 @@ class Window:
             self.chips.append(chip)
         clear(self.upcoming)
         t = self.snapshot or {}
-        for meta in t.get("attachments", []):
-            self.upcoming.append(button(meta["path"],lambda entry=meta:reading_panel.preview_attachment(self,sys.modules[__name__],entry),"mail-attachment"))
         queue = t.get("backlog", [])
         if queue:
             self.upcoming.append(label(tr("Queued", "待发送") if live else tr("Not sent", "未发送"), "section"))

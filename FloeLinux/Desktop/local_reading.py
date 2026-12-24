@@ -309,14 +309,18 @@ def center_current(root, item):
     return True
 
 
-def attachment(root, project, task, meta):
+def attachment(root, project, task, meta, *, raw=False):
     store = Store(root)
     with store.tx() as db:
         t = get_task(store, db, task)
         check(t["grant"] == project and meta in t.get("attachments", []))
         grant = binding(store, db, project)
         excluded(db, grant, meta["path"])
-        current, value = read_attachment(grant, meta["path"])
+        if raw:
+            value, stamp = read_file(grant, text(meta["path"], 1024), 32768, versioned=True)
+            current = dict(path=meta["path"], size=len(value), sha256=digest(value), version=stamp)
+        else:
+            current, value = read_attachment(grant, meta["path"])
         check(current == meta)
         return value
 
@@ -404,6 +408,8 @@ def earlier(root, project, task, run, thread_id, recent_ids, page, active):
                     id=row["id"], prompt=row["prompt"][:2048], answer=answer[:4096],
                     partial=len(row["prompt"]) > 2048 or len(answer) > 4096,
                 ))
+                if project and row.get("attachments") and "webOrigin" not in row:
+                    rows[-1]["originals"] = (row["run"], row["attachments"])
                 if len(rows) == PAGE:
                     break
         check(rows and active())
