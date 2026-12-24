@@ -3,6 +3,10 @@
 
 这是带核实日期的渠道快照。各渠道独立更新；源码版本、公开下载、Apple 审核与测试组可用性分别核对。 / This is a dated channel snapshot. Source versions, public downloads, Apple review and beta-group availability are separate states.
 
+## 2026-12-24 iOS TestFlight 1.9.17
+
+[Floe Agent 1.9.17（445）](releases/builds/FLOE_1.9.17_BUILD445_DELIVERY.md) 已向内部 Floe QA 开放，publictest1 外测已提交，回读为 `WAITING_FOR_BETA_REVIEW`。本次只交付 TestFlight，实际 iCloud 双端同步待验证。正式发布保持暂停。 / Build 445 is available to Floe QA. The publictest1 review submission returned `WAITING_FOR_BETA_REVIEW`. No App Store submission was made for 445.
+
 ## 2026-12-24 iOS TestFlight 1.9.16
 
 [Floe Agent 1.9.16（444）](releases/builds/FLOE_1.9.16_BUILD444_DELIVERY.md) 已向内部 Floe QA 开放，publictest1 外测已提交，回读为 `WAITING_FOR_BETA_REVIEW`。本次只交付 TestFlight。 / Build 444 is available to Floe QA. The publictest1 review submission returned `WAITING_FOR_BETA_REVIEW`. No App Store submission was made for 444.
