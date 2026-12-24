@@ -78,6 +78,8 @@
     <string name="settings_providers">Model &amp; Provider</string>
     <string name="settings_diagnostics">Diagnostics &amp; About</string>
     <string name="diagnostics_local_task_execution">Local task execution</string>
+    <string name="holiday_effects">Holiday effects</string>
+    <string name="holiday_replay">Replay holiday effect</string>
     <string name="day_night_theme">Day &amp; Night Theme</string>
     <string name="theme_auto">Auto</string>
     <string name="theme_light">Day</string>

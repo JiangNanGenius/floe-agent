@@ -73,6 +73,7 @@ import com.floe.android.design.FloeSidebarRow
 import com.floe.android.design.FloeText
 import com.floe.android.design.FloeToolbarIconButton
 import com.floe.android.design.FloeThemeMode
+import com.floe.android.design.FloeSwitchRow
 import com.floe.android.design.FloeValueRow
 import com.floe.android.design.FloeVerticalDivider
 import com.floe.android.design.FloeWindowInsetsPx
@@ -928,6 +929,7 @@ private fun GeneralSettingsPage(
                 )
             }
         }
+        val (effects, holidays) = rememberHolidayPreference()
         FloeSettingsSectionCard(title = stringResource(R.string.day_night_theme)) {
             FloeSectionRow(
                 title = {
@@ -968,6 +970,11 @@ private fun GeneralSettingsPage(
                         )
                     }
                 },
+            )
+            FloeSwitchRow(
+                title = stringResource(R.string.holiday_effects),
+                checked = effects,
+                onCheckedChange = holidays::setEnabled,
             )
         }
         FloeSettingsSectionCard(title = stringResource(R.string.language_section)) {

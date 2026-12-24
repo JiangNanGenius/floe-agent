@@ -78,6 +78,8 @@
     <string name="settings_providers">模型与供应商</string>
     <string name="settings_diagnostics">诊断与关于</string>
     <string name="diagnostics_local_task_execution">本地任务执行</string>
+    <string name="holiday_effects">节日彩蛋</string>
+    <string name="holiday_replay">重播节日彩蛋</string>
     <string name="day_night_theme">日间与夜间主题</string>
     <string name="theme_auto">自动</string>
     <string name="theme_light">日间</string>
