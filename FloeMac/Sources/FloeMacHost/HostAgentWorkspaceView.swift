@@ -373,6 +373,10 @@ struct HostAgentWorkspaceView: View {
         }
         #if FLOE_UNIFIED_MAC
         .disabled(workspace.isLoadingHistory)
+        .background {
+            MacAmbientBackground(openSpace: workspace.selectedID == nil && workspace.pendingPrompt == nil
+                                 && !workspace.isLoadingHistory && !workspace.isSending && workspace.messages.isEmpty)
+        }
         .background(FloeTheme.readingSurface)
         .environment(\.runOutputArtifactRoot, workspace.runOutputArtifactRoot)
         .task(id: [findRequest, workspace.selectedID]) {
@@ -698,7 +702,7 @@ struct HostAgentWorkspaceView: View {
         }
         .padding(.horizontal, 8)
         .padding(.vertical, 3)
-        .modifier(FloeThreadComposerChrome())
+        .modifier(MacFocusedComposerChrome())
         #if FLOE_MAC_HOST_SMOKE
         .background(MacWorkbenchButtonFrameReader { workspace.smokeComposerSurfaceFrame = $0 })
         #endif

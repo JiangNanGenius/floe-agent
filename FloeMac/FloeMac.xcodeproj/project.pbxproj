@@ -15,6 +15,8 @@
 		04F3CEDA97DF0B8C946594D4 /* LoopbackProbe.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2AC9F73554F7D4EFE31E3588 /* LoopbackProbe.swift */; };
 		05C48107958C1871EDCFBBC0 /* InfoPlist.strings in Resources */ = {isa = PBXBuildFile; fileRef = DF1F38BF874A79BFB1D38E35 /* InfoPlist.strings */; };
 		11B336EF9B207259D441B41C /* BridgeHTTPServer.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7C0667F06FF34DCA3953F508 /* BridgeHTTPServer.swift */; };
+		12DCF68BA6B43F2A59BEB201 /* FloeThemeRibbon.swift in Sources */ = {isa = PBXBuildFile; fileRef = 83BADC2FEDC6AC63FB4A8E1D /* FloeThemeRibbon.swift */; };
+		13F0DBACF9233DCA09564D1A /* FloeThemeSettings.swift in Sources */ = {isa = PBXBuildFile; fileRef = D7AD80C30185757A28D6B69F /* FloeThemeSettings.swift */; };
 		14B1FD95AF79DC93299EA949 /* LoopbackProbe.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2AC9F73554F7D4EFE31E3588 /* LoopbackProbe.swift */; };
 		1645A681E6F8C9E1253FF387 /* HostChildSubagentController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5F055F84C292AF7681CAE68A /* HostChildSubagentController.swift */; };
 		17B59DC20B57683B4DC7F1CB /* BridgeServiceMain.swift in Sources */ = {isa = PBXBuildFile; fileRef = BF63B9098AE692E03DD5E1BE /* BridgeServiceMain.swift */; };
@@ -83,14 +85,18 @@
 		B2541C4D66FF823829511CCF /* FloeBridgeIcon.png in Resources */ = {isa = PBXBuildFile; fileRef = D047D22EC8067E99B6A2E7D8 /* FloeBridgeIcon.png */; };
 		B3AB9BCA2B8BFE8236BFDEE3 /* HostAgentQuestion.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5331E4E7C294D614E74489E6 /* HostAgentQuestion.swift */; };
 		B66C8AC43369355B3C142356 /* ModePreferenceStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = D08953C427BDC5F2F73E7961 /* ModePreferenceStore.swift */; };
+		B733C40C4C19B0571F27CE88 /* FloeHolidayEffects.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6560D79A3CC10EEAC9E78537 /* FloeHolidayEffects.swift */; };
 		BA357A57B67C46C3DBBF067D /* FixtureRootLocation.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5AD9B06AB83B004755266366 /* FixtureRootLocation.swift */; };
 		BC2DB4D77FDFB360CE2E4FE3 /* BridgeAbsoluteFileRead.swift in Sources */ = {isa = PBXBuildFile; fileRef = D2F71F2A975D0FE3EDCEED04 /* BridgeAbsoluteFileRead.swift */; };
 		BCC5D14881E487A3B3613C1B /* BridgeJobs.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0864FAC891E35D58BDB4840D /* BridgeJobs.swift */; };
 		C0AC3399F3E0372457E9C191 /* FixtureSandbox.swift in Sources */ = {isa = PBXBuildFile; fileRef = C422F93CE228DFB2CA9F59A5 /* FixtureSandbox.swift */; };
 		C4A38B5227FBD717829CA7BD /* BridgeComponentController.swift in Sources */ = {isa = PBXBuildFile; fileRef = F49A2BBE0943A31CE50CBCD6 /* BridgeComponentController.swift */; };
+		C61B9296A5598298EED5FA66 /* FloeThemeImport.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9023CDF3E71C61A3B610003E /* FloeThemeImport.swift */; };
 		C77D3C8BCBA2465ED0EFF12A /* HostProbes.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4555B7664E4F801034668847 /* HostProbes.swift */; };
 		C914EB97A44D3A86BFE1A380 /* FloeTheme.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB5DECEB4B9930C8BEBC5D4A /* FloeTheme.swift */; };
 		D1E7F821EAA41EBCC22C33D8 /* FixtureRootLocation.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5AD9B06AB83B004755266366 /* FixtureRootLocation.swift */; };
+		D31388929905885DE696E5C4 /* FloeThemeAtmosphere.swift in Sources */ = {isa = PBXBuildFile; fileRef = 88414F667E05FB06BAAE9E30 /* FloeThemeAtmosphere.swift */; };
+		D6DF41754F6D212B56AA7E1B /* FloeThemeCatalog.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6D85C8586C669CEB5204FBEF /* FloeThemeCatalog.swift */; };
 		DF53FBEDCD50795B28F2036A /* libFloeMacBridgeProtocolKit.a in Frameworks */ = {isa = PBXBuildFile; fileRef = 5315FA5FA27EB7CC8D6E1C83 /* libFloeMacBridgeProtocolKit.a */; };
 		E0D06932E377D20DDA7ED350 /* BridgeUpdateActivity.swift in Sources */ = {isa = PBXBuildFile; fileRef = F9970D5592F1386F03617A44 /* BridgeUpdateActivity.swift */; };
 		E21E37F794069186BE35FEA0 /* BridgeJobs.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0864FAC891E35D58BDB4840D /* BridgeJobs.swift */; };
@@ -162,8 +168,10 @@
 		5CA1C724E494E9F1FCE9DEB9 /* UserBridgeGuard.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UserBridgeGuard.swift; sourceTree = "<group>"; };
 		5DB1D72461F4F9E2D039F415 /* HostAppDelegate.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HostAppDelegate.swift; sourceTree = "<group>"; };
 		5F055F84C292AF7681CAE68A /* HostChildSubagentController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HostChildSubagentController.swift; sourceTree = "<group>"; };
+		6560D79A3CC10EEAC9E78537 /* FloeHolidayEffects.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FloeHolidayEffects.swift; sourceTree = "<group>"; };
 		6725780E00E5E3922DCA047E /* BridgeSafeFileSystem.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BridgeSafeFileSystem.swift; sourceTree = "<group>"; };
 		67AFE4F10C82802F7CD0ED9C /* HostModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HostModel.swift; sourceTree = "<group>"; };
+		6D85C8586C669CEB5204FBEF /* FloeThemeCatalog.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FloeThemeCatalog.swift; sourceTree = "<group>"; };
 		6EBA996005C492C924E98F81 /* BridgeControlClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BridgeControlClient.swift; sourceTree = "<group>"; };
 		75CEDD356A63DC6078C3F88E /* Localizable.strings */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; path = Localizable.strings; sourceTree = "<group>"; };
 		770511157F78731D1EA7E6E1 /* HostAgentWorkspaceView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HostAgentWorkspaceView.swift; sourceTree = "<group>"; };
@@ -171,8 +179,11 @@
 		7C799818703FD8928C751B16 /* AutoApprovalIntegration.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AutoApprovalIntegration.swift; sourceTree = "<group>"; };
 		7CD83A215DEF28B476B94D6B /* RolePresentation.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RolePresentation.swift; sourceTree = "<group>"; };
 		822689241879350C1F4B0421 /* BridgeProjectFollowUp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BridgeProjectFollowUp.swift; sourceTree = "<group>"; };
+		83BADC2FEDC6AC63FB4A8E1D /* FloeThemeRibbon.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FloeThemeRibbon.swift; sourceTree = "<group>"; };
 		879A2704B8AA4B13E32C469A /* HostProviderAccount.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HostProviderAccount.swift; sourceTree = "<group>"; };
+		88414F667E05FB06BAAE9E30 /* FloeThemeAtmosphere.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FloeThemeAtmosphere.swift; sourceTree = "<group>"; };
 		8B09FF5E124F40E76BFFCA09 /* BridgeControlServer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BridgeControlServer.swift; sourceTree = "<group>"; };
+		9023CDF3E71C61A3B610003E /* FloeThemeImport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FloeThemeImport.swift; sourceTree = "<group>"; };
 		90BFCC08C2AF42663FFD528C /* BridgeHostControllerTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BridgeHostControllerTests.swift; sourceTree = "<group>"; };
 		9149A42DA9AE0F23E8F97DCB /* BridgeServiceLifecycleTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BridgeServiceLifecycleTests.swift; sourceTree = "<group>"; };
 		920CC7371A2A4D992CBB65E0 /* BridgeWire.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BridgeWire.swift; sourceTree = "<group>"; };
@@ -197,6 +208,7 @@
 		D047D22EC8067E99B6A2E7D8 /* FloeBridgeIcon.png */ = {isa = PBXFileReference; lastKnownFileType = image.png; path = FloeBridgeIcon.png; sourceTree = "<group>"; };
 		D08953C427BDC5F2F73E7961 /* ModePreferenceStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ModePreferenceStore.swift; sourceTree = "<group>"; };
 		D2F71F2A975D0FE3EDCEED04 /* BridgeAbsoluteFileRead.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BridgeAbsoluteFileRead.swift; sourceTree = "<group>"; };
+		D7AD80C30185757A28D6B69F /* FloeThemeSettings.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FloeThemeSettings.swift; sourceTree = "<group>"; };
 		D94B08D858FFE0E8491547E8 /* ServiceArguments.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ServiceArguments.swift; sourceTree = "<group>"; };
 		DF1F38BF874A79BFB1D38E35 /* InfoPlist.strings */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; path = InfoPlist.strings; sourceTree = "<group>"; };
 		E8099634677E129D0B06F733 /* BridgeWorkspaceTransferPolicy.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BridgeWorkspaceTransferPolicy.swift; sourceTree = "<group>"; };
@@ -355,7 +367,13 @@
 		836C4E412A0651D687095762 /* Design */ = {
 			isa = PBXGroup;
 			children = (
+				6560D79A3CC10EEAC9E78537 /* FloeHolidayEffects.swift */,
 				BB5DECEB4B9930C8BEBC5D4A /* FloeTheme.swift */,
+				88414F667E05FB06BAAE9E30 /* FloeThemeAtmosphere.swift */,
+				6D85C8586C669CEB5204FBEF /* FloeThemeCatalog.swift */,
+				9023CDF3E71C61A3B610003E /* FloeThemeImport.swift */,
+				83BADC2FEDC6AC63FB4A8E1D /* FloeThemeRibbon.swift */,
+				D7AD80C30185757A28D6B69F /* FloeThemeSettings.swift */,
 			);
 			path = Design;
 			sourceTree = "<group>";
@@ -812,8 +830,14 @@
 			buildActionMask = 2147483647;
 			files = (
 				6D75EEAC53AC21ECDE65A746 /* ErrorEventView.swift in Sources */,
+				B733C40C4C19B0571F27CE88 /* FloeHolidayEffects.swift in Sources */,
 				475CDCB581AD136F10083165 /* FloeMacAgentUIApp.swift in Sources */,
 				C914EB97A44D3A86BFE1A380 /* FloeTheme.swift in Sources */,
+				D31388929905885DE696E5C4 /* FloeThemeAtmosphere.swift in Sources */,
+				D6DF41754F6D212B56AA7E1B /* FloeThemeCatalog.swift in Sources */,
+				C61B9296A5598298EED5FA66 /* FloeThemeImport.swift in Sources */,
+				12DCF68BA6B43F2A59BEB201 /* FloeThemeRibbon.swift in Sources */,
+				13F0DBACF9233DCA09564D1A /* FloeThemeSettings.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

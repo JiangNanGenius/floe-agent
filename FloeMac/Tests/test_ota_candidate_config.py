@@ -110,6 +110,32 @@ class OTACandidateMetadataTests(unittest.TestCase):
         self.assertTrue({'FloeTheme.swift', 'UserMessageBubble.swift', 'MarkdownRendererView.swift',
                          'CodeBlockView.swift', 'ErrorEventView.swift'}.issubset(filenames))
 
+    def test_holiday_effects_use_shared_source_and_only_five_host_resources(self):
+        for project_objects in (self.m00, self.ota):
+            for target in project_objects.values():
+                if target.get('isa') != 'PBXNativeTarget':
+                    continue
+                phases = [project_objects[ref] for ref in target['buildPhases']]
+
+                def files(phase):
+                    return [project_objects[project_objects[ref]['fileRef']]['path']
+                            for ref in phase.get('files', [])]
+
+                sources = [path for phase in phases if phase['isa'] == 'PBXSourcesBuildPhase'
+                           for path in files(phase)]
+                for source in ('FloeHolidayEffects', 'FloeThemeAtmosphere', 'FloeThemeCatalog', 'FloeThemeImport',
+                               'FloeThemeRibbon', 'FloeThemeSettings'):
+                    self.assertEqual(sources.count(source + '.swift'), sources.count('FloeTheme.swift'))
+                holiday = [phase for phase in phases if phase.get('dstPath') == 'FloeHolidays']
+                if target is self.ota_host:
+                    self.assertEqual(len(holiday), 1)
+                    self.assertEqual(holiday[0]['isa'], 'PBXCopyFilesBuildPhase')
+                    self.assertEqual(str(holiday[0]['dstSubfolderSpec']), '7')
+                    self.assertEqual(str(holiday[0]['runOnlyForDeploymentPostprocessing']), '0')
+                    self.assertCountEqual(files(holiday[0]), ['dates.csv', 'fixed.csv', 'ornaments.png', 'colors.csv', 'ribbons.png'])
+                else:
+                    self.assertEqual(holiday, [])
+
     def test_generated_validation_script_rejects_missing_or_invalid_inputs(self):
         identity = 'Developer ID Application: Synthetic Fixture (QYL72C43K6)'
         fixture = {'PATH': '/usr/bin:/bin', 'FLOE_OTA_VERSION': '1.1.7', 'FLOE_OTA_BUILD': '10',

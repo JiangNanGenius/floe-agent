@@ -141,6 +141,8 @@ final class MacTemporaryChatModel: ObservableObject {
 }
 
 struct MacTemporaryChatView: View {
+    @Environment(\.floeHolidayTheme) private var theme
+    @Environment(\.colorScheme) private var colorScheme
     @ObservedObject var model: MacTemporaryChatModel
     let provider: HostAgentProvider?
     var search: MacSearchAccess? = nil
@@ -203,7 +205,14 @@ struct MacTemporaryChatView: View {
             HStack(alignment: .bottom) {
                 MacComposerTextInput(text: $model.draft, placeholder: String(localized: "host.chat.prompt"),
                                      isEditable: !model.keeping, submit: submit)
-                    .overlay { RoundedRectangle(cornerRadius: 5).strokeBorder(.quaternary) }
+                    .overlay {
+                        let border = RoundedRectangle(cornerRadius: 5)
+                        if let theme {
+                            border.strokeBorder(theme.accent(colorScheme).opacity(0.20)).allowsHitTesting(false)
+                        } else {
+                            border.strokeBorder(.quaternary)
+                        }
+                    }
                 if model.sending {
                     Button("host.chat.stop", action: model.stop)
                 } else {

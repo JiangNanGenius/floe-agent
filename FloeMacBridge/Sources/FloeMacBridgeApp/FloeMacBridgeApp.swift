@@ -586,6 +586,8 @@ private struct BridgeBrandMark: View {
 
 #if FLOE_UNIFIED_MAC
 private struct UnifiedMacSettingsView: View {
+    @Environment(\.floeHolidayTheme) private var theme
+    @Environment(\.colorScheme) private var colorScheme
     @ObservedObject var model: BridgeAppModel
 
     @State private var providerEditor = MacProviderEditorState()
@@ -613,6 +615,7 @@ private struct UnifiedMacSettingsView: View {
                 let compact = geometry.size.width < 740
                 VStack(spacing: 0) {
                     header(compact: compact)
+                        .floeHolidayRibbon()
                     Divider()
                     if compact {
                         if showsCompactDetail {
@@ -729,6 +732,7 @@ private struct UnifiedMacSettingsView: View {
                         }
                     }
                     .listStyle(.sidebar)
+                    .tint(theme?.accent(colorScheme))
                     .environment(\.defaultMinListRowHeight, FloeTheme.minimumTarget)
                     .accessibilityIdentifier("settings.sections")
                     .onChange(of: model.settingsPane) { _, pane in
@@ -938,6 +942,7 @@ private struct HostAgentGeneralSettings: View {
                 Text("mac.settings.appearance.light").tag(BridgeAppModel.Appearance.light)
                 Text("mac.settings.appearance.dark").tag(BridgeAppModel.Appearance.dark)
             }
+            FloeThemeSettingsLink()
             Picker("mac.settings.defaultMode", selection: $workspace.defaultMode) {
                 ForEach(HostAgentMode.allCases, id: \.self) { mode in
                     Label(mode.title, systemImage: mode.symbol).tag(mode)

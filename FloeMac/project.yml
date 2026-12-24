@@ -85,6 +85,12 @@ targets:
     sources:
       - path: Sources/FloeMacAgentUI
       - path: ../FloeAgent/FloeApp/Design/FloeTheme.swift
+      - path: ../FloeAgent/FloeApp/Design/FloeHolidayEffects.swift
+      - path: ../FloeAgent/FloeApp/Design/FloeThemeAtmosphere.swift
+      - path: ../FloeAgent/FloeApp/Design/FloeThemeCatalog.swift
+      - path: ../FloeAgent/FloeApp/Design/FloeThemeImport.swift
+      - path: ../FloeAgent/FloeApp/Design/FloeThemeRibbon.swift
+      - path: ../FloeAgent/FloeApp/Design/FloeThemeSettings.swift
       - path: ../FloeAgent/FloeApp/Chat/ErrorEventView.swift
       - path: Resources/en.lproj/Localizable.strings
       - path: Resources/zh-Hans.lproj/Localizable.strings

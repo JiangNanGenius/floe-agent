@@ -84,6 +84,7 @@ final class UnifiedMacWorkspace: NSObject, NSWindowDelegate, ObservableObject {
     private var remoteDatabase: MacRemoteDatabase?
     private var terminalFolderAccess: [UUID: TaskTerminalFolderAccess] = [:]
     private let terminalAdmission: WorkbenchTerminalAdmission
+    private let themeLibrary: FloeThemeLibrary
     private let testSupport: URL?
     private let preferences: UserDefaults
     private(set) var agent: HostAgentWorkspace?
@@ -128,6 +129,12 @@ final class UnifiedMacWorkspace: NSObject, NSWindowDelegate, ObservableObject {
         self.activity = activity
         self.terminalAdmission = WorkbenchTerminalAdmission(activity: activity)
         self.testSupport = testSupport
+        if let testSupport {
+            themeLibrary = FloeThemeLibrary(root: testSupport.appending(path: "FloeThemes", directoryHint: .isDirectory),
+                                            defaults: preferences)
+        } else {
+            themeLibrary = .shared
+        }
         self.preferences = preferences
         super.init()
     }
@@ -381,7 +388,7 @@ final class UnifiedMacWorkspace: NSObject, NSWindowDelegate, ObservableObject {
             workspace.endTaskBrowserRun = { [weak browser] run in browser?.taskTools.finishRun(run) }
             let temporary = MacTemporaryChatModel()
             temporaryChat = temporary
-            let host = NSHostingController(rootView: MacWorkspaceRootView(
+            let rootView = MacWorkspaceRootView(
                 workspace: workspace, openSettings: openSettings,
                 openModelSettings: openModelSettings, openPermissionSettings: openPermissionSettings,
                 openToolbox: { [weak self] toolID in self?.openToolbox(toolID: toolID) },
@@ -404,7 +411,15 @@ final class UnifiedMacWorkspace: NSObject, NSWindowDelegate, ObservableObject {
                                                             saveToTask: saveToTask))
                 },
                 remembersFileRoot: testSupport == nil, draftStore: drafts, browserWorkbench: browser, temporaryChat: temporary
-            ))
+            ).floeHolidayHost(library: themeLibrary)
+            #if FLOE_MAC_HOST_SMOKE
+            let preview = testSupport == nil ? nil : UnifiedMacSmoke.holidayPreviewDate
+            let host = NSHostingController(rootView: rootView
+                .defaultAppStorage(testSupport == nil ? .standard : preferences)
+                .environment(\.floeHolidayPreviewDate, testSupport == nil ? nil : (preview ?? .now)))
+            #else
+            let host = NSHostingController(rootView: rootView)
+            #endif
             // The split-view header reserves the traffic lights itself; a second
             // host titlebar inset would leave an empty row above both columns.
             host.safeAreaRegions = []
@@ -616,6 +631,19 @@ final class UnifiedMacWorkspace: NSObject, NSWindowDelegate, ObservableObject {
         NSApp.activate(ignoringOtherApps: true)
     }
 
+    // The toolbox has its own NSWindow. Keep all decoration in its sidebar,
+    // away from user files, remote screens and technical previews.
+    private var toolboxHeader: AnyView {
+        let header = MacToolboxThemeHeader().floeHolidayHost(library: themeLibrary)
+        #if FLOE_MAC_HOST_SMOKE
+        if testSupport != nil {
+            return AnyView(header.defaultAppStorage(preferences)
+                .environment(\.floeHolidayPreviewDate, UnifiedMacSmoke.holidayPreviewDate ?? .now))
+        }
+        #endif
+        return AnyView(header)
+    }
+
     func openToolbox(toolID: String?) {
         guard agent?.isTerminating == false, !drainingToolbox else { return }
         guard let toolID else {
@@ -627,8 +655,10 @@ final class UnifiedMacWorkspace: NSObject, NSWindowDelegate, ObservableObject {
             guard let lease = try? activity.begin(.maintenance) else { return }
             let storage = testSupport?.appendingPathComponent("Toolbox", isDirectory: true)
             let services = MacToolboxServices(storageRoot: storage, mediaEnvironment: .init())
-            let controller = MacToolboxWindowController(services: services, autosavesFrame: testSupport == nil,
-                                                        preferences: preferences)
+            let controller = MacToolboxWindowController(
+                services: services, autosavesFrame: testSupport == nil, preferences: preferences,
+                sidebarHeader: toolboxHeader
+            )
             controller.window?.delegate = self
             toolbox = controller
             toolboxLease = lease
@@ -698,5 +728,15 @@ final class UnifiedMacWorkspace: NSObject, NSWindowDelegate, ObservableObject {
         let alert = NSAlert()
         alert.messageText = String(localized: message)
         alert.runModal()
+    }
+}
+
+private struct MacToolboxThemeHeader: View {
+    @Environment(\.floeHolidayTheme) private var theme
+
+    var body: some View {
+        if theme != nil {
+            Color.clear.frame(height: 46).floeHolidayRibbon()
+        }
     }
 }

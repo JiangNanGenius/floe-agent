@@ -41,11 +41,33 @@ class MacDraftUndoSync: NSObject, NSTextViewDelegate {
     }
 }
 
+/// Keep focus updates local to the composer, including window deactivation.
+struct MacFocusedComposerChrome: ViewModifier {
+    @Environment(\.appearsActive) private var active
+    @State private var focused = false
+
+    func body(content: Content) -> some View {
+        content
+            .onPreferenceChange(MacComposerFocus.self) { focused = $0 }
+            .modifier(FloeThreadComposerChrome(focused: active && focused))
+    }
+}
+
+private struct MacComposerFocus: PreferenceKey {
+    static var defaultValue: Bool { false }
+
+    static func reduce(value: inout Bool, nextValue: () -> Bool) {
+        let focused = nextValue()
+        value = value || focused
+    }
+}
+
 /// AppKit owns the full draft and scrolls the visible viewport. SwiftUI's
 /// repeated size probes only measure a short draft or use the height cap.
 struct MacComposerTextInput: View {
     @Binding var text: String
     @Environment(\.isEnabled) private var isEnabled
+    @State private var editorFocused = false
     let placeholder: String
     var focusRequest: UUID?
     var draftOwner: MacDraftText?
@@ -74,7 +96,9 @@ struct MacComposerTextInput: View {
 
     var body: some View {
         Editor(text: $text, placeholder: placeholder, focusRequest: focusRequest, draftOwner: draftOwner,
-               isEditable: isEditable && isEnabled, pasteAttachments: pasteAttachments, submit: submit)
+               isEditable: isEditable && isEnabled, pasteAttachments: pasteAttachments, submit: submit,
+               focused: $editorFocused)
+            .preference(key: MacComposerFocus.self, value: editorFocused && isEditable && isEnabled)
             .overlay(alignment: .topLeading) {
                 if text.isEmpty {
                     Text(verbatim: placeholder)
@@ -96,11 +120,33 @@ struct MacComposerTextInput: View {
         let isEditable: Bool
         let pasteAttachments: (() -> Void)?
         let submit: (() -> Void)?
+        @Binding var focused: Bool
         private static let measurementLimit = 2_048
         private static let verticalInset: CGFloat = 4
         private static var font: NSFont { .systemFont(ofSize: NSFont.smallSystemFontSize + 1) }
 
         final class TextView: NSTextView {
+            // Observe AppKit's decision without moving focus or consuming any key events.
+            override func becomeFirstResponder() -> Bool {
+                let accepted = super.becomeFirstResponder()
+                if accepted { reportFocus() }
+                return accepted
+            }
+
+            override func resignFirstResponder() -> Bool {
+                let accepted = super.resignFirstResponder()
+                if accepted { reportFocus() }
+                return accepted
+            }
+
+            private func reportFocus() {
+                guard let owner = delegate as? Coordinator else { return }
+                DispatchQueue.main.async { [weak self, weak owner] in
+                    guard let self, let owner, owner.mounted === self, self.delegate === owner else { return }
+                    owner.editor.focused = self.window?.firstResponder === self
+                }
+            }
+
             var pasteAttachments: (() -> Void)?
             var submit: (() -> Void)?
             /// Snapshot kept only while the detached view sits in `documents`,

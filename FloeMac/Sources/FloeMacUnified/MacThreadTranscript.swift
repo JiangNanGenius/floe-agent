@@ -352,7 +352,10 @@ struct MacThreadTranscript: View {
         Group {
             if conversationID == nil {
                 ViewThatFits(in: .vertical) {
-                    FloeWorkbenchWelcomeHeader(icon: Image(nsImage: NSImage(named: "FloeBrand") ?? NSApp.applicationIconImage)) {
+                    FloeWorkbenchWelcomeHeader(
+                        icon: Image(nsImage: NSImage(named: "FloeBrand") ?? NSApp.applicationIconImage),
+                        showsHoliday: true
+                    ) {
                         Text(workspace.composerMode.prompt)
                     }
                     Text(workspace.composerMode.prompt).font(FloeTheme.Typography.title)

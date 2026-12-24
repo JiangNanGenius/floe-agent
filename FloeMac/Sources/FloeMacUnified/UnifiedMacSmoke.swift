@@ -31,6 +31,19 @@ import WebKit
 @MainActor
 final class UnifiedMacSmoke {
     static let flag = "--unified-smoke-report"
+    // Synthetic workbench only. An injected day never changes the system clock or playback history.
+    static let holidayPreviewDate: Date? = {
+        let args = CommandLine.arguments
+        guard args.contains(flag), args.contains("--interactive-workbench-only"),
+              let index = args.firstIndex(of: "--holiday-day"), index + 1 < args.count,
+              let day = Int(args[index + 1]), (10000101...99991231).contains(day) else { return nil }
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = .autoupdatingCurrent
+        let parts = DateComponents(year: day / 10000, month: day / 100 % 100, day: day % 100, hour: 12)
+        guard parts.isValidDate(in: calendar) else { return nil }
+        return calendar.date(from: parts)
+    }()
+
     let root: URL
     let report: URL
     let preferences: UserDefaults
@@ -96,6 +109,15 @@ final class UnifiedMacSmoke {
             throw BridgeFailure.unsafePath
         }
         self.root = root
+        if Self.holidayPreviewDate != nil, CommandLine.arguments.contains("--holiday-installed-theme") {
+            let source = report.deletingLastPathComponent().appendingPathComponent("sample.floeTheme")
+            let package = try FloeThemeSource.read(source)
+            let directory = root.appending(path: "FloeThemes", directoryHint: .isDirectory)
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+            let name = String(package.style.id.dropFirst("user:".count)) + ".floeTheme"
+            try package.data.write(to: directory.appendingPathComponent(name), options: .withoutOverwriting)
+            preferences.set(package.style.id, forKey: FloeThemeLibrary.selectionKey)
+        }
         if CommandLine.arguments.contains("--stage-bridge-agent-upgrade") {
             preferences.set("bridge", forKey: "floe.mac.launchMode")
         }
@@ -883,6 +905,15 @@ final class UnifiedMacSmoke {
         if CommandLine.arguments.contains("--interactive-workbench-only") {
             guard let agent = await readyFixtureWorkbench(model) else { finish(["opened": false]); return }
             if CommandLine.arguments.contains("--touch-dark") { NSApp.appearance = NSAppearance(named: .darkAqua) }
+            if Self.holidayPreviewDate != nil, CommandLine.arguments.contains("--holiday-conversation") {
+                let reply = MacComposerInputText.t("会议记录已整理。下一步请核对交付日期。",
+                                                   "Meeting notes organized. Check the delivery date next.")
+                guard await agent.verifyChatSmoke(reply: reply), let id = agent.selectedID else {
+                    finish(["opened": false])
+                    return
+                }
+                agent.notificationTaskID = id
+            }
             try? Data().write(to: report.appendingPathExtension("ready"))
             let stop = report.appendingPathExtension("done").path
             let deadline = ContinuousClock.now + .seconds(240)

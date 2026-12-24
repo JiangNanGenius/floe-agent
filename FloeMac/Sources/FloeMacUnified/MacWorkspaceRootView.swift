@@ -63,6 +63,9 @@ struct MacWorkspaceRootView: View {
     static let smokeRevealProjectRow = Notification.Name("FloeWorkbenchSmokeRevealProjectRow")
     #endif
     @ObservedObject var workspace: HostAgentWorkspace
+    @Environment(\.floeHolidayTheme) private var theme
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.floeAmbientActive) private var ambientActive
     let openSettings: () -> Void
     let openModelSettings: () -> Void
     let openPermissionSettings: () -> Void
@@ -176,6 +179,7 @@ struct MacWorkspaceRootView: View {
                     .padding(.trailing, 8)
                     .frame(minHeight: FloeTheme.minimumTarget + 8)
                     .background { titlebarDragArea }
+                    .background { MacSidebarWash() }
                     .background(FloeTheme.sidebarSurface)
                 }
                 .navigationSplitViewColumnWidth(min: 190, ideal: 220, max: 320)
@@ -430,6 +434,7 @@ struct MacWorkspaceRootView: View {
                         .frame(width: max(0, width - panelWidth - (split ? 6 : 0)))
                         .frame(maxHeight: .infinity)
                         .clipped()
+                        .environment(\.floeAmbientActive, ambientActive && !fullPanel)
                         .opacity(fullPanel ? 0 : 1)
                         .disabled(fullPanel)
                         .allowsHitTesting(!fullPanel)
@@ -666,6 +671,8 @@ struct MacWorkspaceRootView: View {
             .padding(.leading, 8)
             .frame(maxWidth: .infinity, alignment: .leading)
         }
+        .background { MacAmbientBackground() }
+        .background { MacSidebarWash() }
         .background(FloeTheme.sidebarSurface)
     }
 
@@ -910,18 +917,20 @@ struct MacWorkspaceRootView: View {
                     let question = workspace.isWaitingForAnswer(in: id)
                     Image(systemName: approval ? "hand.raised.fill" : (question ? "questionmark.bubble.fill" : "circle.fill"))
                         .font(.caption2)
-                        .foregroundStyle(approval || question ? .orange : .accentColor)
+                        .foregroundStyle(approval || question ? Color.orange : (theme?.accent(colorScheme) ?? .accentColor))
                         .accessibilityHidden(true)
                 }
             }
-            .labelStyle(MacWorkspaceLabelStyle(highlighted: highlighted))
+            .labelStyle(MacWorkspaceLabelStyle(highlighted: highlighted, selected: selected,
+                                               accent: theme?.accent(colorScheme)))
             .lineLimit(1)
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, 10)
             .font(font.weight(selected ? .medium : .regular))
             .frame(minHeight: FloeTheme.minimumTarget)
-            .background(selected ? Color.accentColor.opacity(highlighted ? 1 : 0.14) : Color.clear,
+            .background(selected && theme == nil ? Color.accentColor.opacity(highlighted ? 1 : 0.14) : Color.clear,
                         in: RoundedRectangle(cornerRadius: primary ? FloeTheme.minimumTarget / 2 : 6))
+            .floeHolidaySelection(selected, solid: highlighted)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -1154,12 +1163,15 @@ struct MacWorkspaceRootView: View {
                 }
             }
             Spacer(minLength: 0)
+                .background { MacTitleScene().frame(height: 44) }
             headerActions
+                .tint(theme?.accent(colorScheme))
         }
         .padding(.leading, leadingWindowInset > 0 ? leadingWindowInset : 16)
         .padding(.trailing, 12)
         .frame(minHeight: FloeTheme.minimumTarget + 8)
         .background { titlebarDragArea }
+        .background { MacTitleWash() }
         .background(FloeTheme.sidebarSurface)
     }
 
@@ -2027,16 +2039,119 @@ private extension View {
     }
 }
 
+/// Only the flexible interval between title and controls contains artwork.
+/// A narrow titlebar can give that space back without clipping a title or moving a button.
+private struct MacTitleScene: View {
+    @Environment(\.floeHolidayTheme) private var theme
+    @Environment(\.floeHolidayStart) private var start
+
+    var body: some View {
+        if let theme {
+            GeometryReader { bounds in
+                let span = max(0, bounds.size.width - 8)
+                let width = min(span, 296)
+                let spread = theme.holiday ? min(150, max(0, span - width) * 0.48) : 0
+                FloeThemeFrames(style: theme, start: start) { progress in
+                    if spread > 0 {
+                        // Keep both sets of light sources registered to the same artboard.
+                        ZStack {
+                            ForEach([true, false], id: \.self) { leading in
+                                FloeRibbonArtwork(style: theme, progress: progress)
+                                    .mask(LinearGradient(stops: [
+                                        .init(color: .black, location: 0.36),
+                                        .init(color: .clear, location: 0.51)
+                                    ], startPoint: leading ? .leading : .trailing,
+                                       endPoint: leading ? .trailing : .leading))
+                                    .offset(x: leading ? -spread / 2 : spread / 2)
+                            }
+                        }
+                    } else {
+                        FloeRibbonArtwork(style: theme, progress: progress)
+                    }
+                }
+                .frame(width: width, height: width * 72 / 480)
+                .frame(width: bounds.size.width, height: bounds.size.height)
+            }
+            .clipped()
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+        }
+    }
+}
+
+private struct MacTitleWash: View {
+    @Environment(\.floeHolidayTheme) private var theme
+
+    var body: some View {
+        if let theme {
+            let intensity = Double(theme.wash) / 100
+            ZStack {
+                LinearGradient(colors: [theme.primary.color.opacity(intensity),
+                                        theme.secondary.color.opacity(intensity * 0.35),
+                                        theme.primary.color.opacity(intensity)],
+                               startPoint: .leading, endPoint: .trailing)
+                if let texture = theme.texture {
+                    Image(decorative: texture, scale: 2).resizable(resizingMode: .tile)
+                        .opacity(0.055)
+                }
+            }
+            .clipped()
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+        }
+    }
+}
+
+/// Behind navigation and conversation chrome, never composited over user content.
+/// File previews, editors, canvases and approval cards keep their opaque surfaces.
+struct MacAmbientBackground: View {
+    var openSpace = false
+    @Environment(\.floeAmbientActive) private var active
+    @Environment(\.floeAmbientEffect) private var effect
+    @Environment(\.floeHolidayTheme) private var theme
+    @Environment(\.colorScheme) private var scheme
+
+    var body: some View {
+        if active && effect != "none" {
+            FloeThemeAtmosphere(effect: effect, density: theme?.density ?? 2, speed: theme?.speed ?? 100,
+                                wind: theme?.wind ?? 15, theme: theme, dark: scheme == .dark, openSpace: openSpace)
+        }
+    }
+}
+
+/// A continuation of the titlebar light, confined to the sidebar controls.
+private struct MacSidebarWash: View {
+    @Environment(\.floeHolidayTheme) private var theme
+
+    var body: some View {
+        if let theme {
+            LinearGradient(colors: [theme.secondary.color, theme.primary.color],
+                           startPoint: .topLeading, endPoint: .bottomTrailing)
+                .opacity(Double(theme.wash) / 100)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+        }
+    }
+}
+
 private struct MacWorkspaceLabelStyle: LabelStyle {
-    var highlighted = false
+    let highlighted: Bool
+    let selected: Bool
+    let accent: Color?
 
     func makeBody(configuration: Configuration) -> some View {
         HStack(spacing: 9) {
-            configuration.icon
-                .foregroundStyle(highlighted ? Color.white : FloeTheme.primary)
-                .frame(width: 19)
-            configuration.title
-                .foregroundStyle(highlighted ? Color.white : Color.primary)
+            if selected, accent != nil {
+                // The shared selection supplies contrasting text for both light and dark fills.
+                configuration.icon.frame(width: 19)
+                configuration.title
+            } else {
+                configuration.icon
+                    .foregroundStyle(highlighted ? Color.white : (accent ?? FloeTheme.primary))
+                    .frame(width: 19)
+                configuration.title
+                    .foregroundStyle(highlighted ? Color.white : Color.primary)
+            }
         }
     }
 }
