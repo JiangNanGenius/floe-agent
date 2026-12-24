@@ -1,0 +1,563 @@
+{
+  "file": "ornaments.png",
+  "sha256": "f9e97cbe66b51c71e9aeecf0775a07411315f1b746bfc47a072084337910f8cc",
+  "pixels": [
+    640,
+    640
+  ],
+  "mode": "RGBA",
+  "tiles": [
+    {
+      "index": 0,
+      "key": "new_year",
+      "rect": [
+        0,
+        0,
+        128,
+        128
+      ],
+      "bbox_local_xyxy_exclusive": [
+        7,
+        12,
+        121,
+        115
+      ],
+      "padding_ltrb": [
+        7,
+        12,
+        7,
+        13
+      ]
+    },
+    {
+      "index": 1,
+      "key": "laba",
+      "rect": [
+        128,
+        0,
+        128,
+        128
+      ],
+      "bbox_local_xyxy_exclusive": [
+        7,
+        8,
+        121,
+        120
+      ],
+      "padding_ltrb": [
+        7,
+        8,
+        7,
+        8
+      ]
+    },
+    {
+      "index": 2,
+      "key": "lunar_eve",
+      "rect": [
+        256,
+        0,
+        128,
+        128
+      ],
+      "bbox_local_xyxy_exclusive": [
+        6,
+        8,
+        122,
+        120
+      ],
+      "padding_ltrb": [
+        6,
+        8,
+        6,
+        8
+      ]
+    },
+    {
+      "index": 3,
+      "key": "spring_festival",
+      "rect": [
+        384,
+        0,
+        128,
+        128
+      ],
+      "bbox_local_xyxy_exclusive": [
+        10,
+        6,
+        118,
+        122
+      ],
+      "padding_ltrb": [
+        10,
+        6,
+        10,
+        6
+      ]
+    },
+    {
+      "index": 4,
+      "key": "lantern",
+      "rect": [
+        512,
+        0,
+        128,
+        128
+      ],
+      "bbox_local_xyxy_exclusive": [
+        7,
+        12,
+        121,
+        116
+      ],
+      "padding_ltrb": [
+        7,
+        12,
+        7,
+        12
+      ]
+    },
+    {
+      "index": 5,
+      "key": "valentine",
+      "rect": [
+        0,
+        128,
+        128,
+        128
+      ],
+      "bbox_local_xyxy_exclusive": [
+        7,
+        15,
+        122,
+        113
+      ],
+      "padding_ltrb": [
+        7,
+        15,
+        6,
+        15
+      ]
+    },
+    {
+      "index": 6,
+      "key": "womens_day",
+      "rect": [
+        128,
+        128,
+        128,
+        128
+      ],
+      "bbox_local_xyxy_exclusive": [
+        11,
+        6,
+        117,
+        121
+      ],
+      "padding_ltrb": [
+        11,
+        6,
+        11,
+        7
+      ]
+    },
+    {
+      "index": 7,
+      "key": "qingming",
+      "rect": [
+        256,
+        128,
+        128,
+        128
+      ],
+      "bbox_local_xyxy_exclusive": [
+        6,
+        8,
+        122,
+        120
+      ],
+      "padding_ltrb": [
+        6,
+        8,
+        6,
+        8
+      ]
+    },
+    {
+      "index": 8,
+      "key": "easter",
+      "rect": [
+        384,
+        128,
+        128,
+        128
+      ],
+      "bbox_local_xyxy_exclusive": [
+        16,
+        7,
+        112,
+        121
+      ],
+      "padding_ltrb": [
+        16,
+        7,
+        16,
+        7
+      ]
+    },
+    {
+      "index": 9,
+      "key": "labour",
+      "rect": [
+        512,
+        128,
+        128,
+        128
+      ],
+      "bbox_local_xyxy_exclusive": [
+        7,
+        7,
+        122,
+        121
+      ],
+      "padding_ltrb": [
+        7,
+        7,
+        6,
+        7
+      ]
+    },
+    {
+      "index": 10,
+      "key": "mothers_day",
+      "rect": [
+        0,
+        256,
+        128,
+        128
+      ],
+      "bbox_local_xyxy_exclusive": [
+        8,
+        6,
+        120,
+        121
+      ],
+      "padding_ltrb": [
+        8,
+        6,
+        8,
+        7
+      ]
+    },
+    {
+      "index": 11,
+      "key": "childrens_day",
+      "rect": [
+        128,
+        256,
+        128,
+        128
+      ],
+      "bbox_local_xyxy_exclusive": [
+        13,
+        6,
+        115,
+        121
+      ],
+      "padding_ltrb": [
+        13,
+        6,
+        13,
+        7
+      ]
+    },
+    {
+      "index": 12,
+      "key": "dragon_boat",
+      "rect": [
+        256,
+        256,
+        128,
+        128
+      ],
+      "bbox_local_xyxy_exclusive": [
+        7,
+        8,
+        121,
+        120
+      ],
+      "padding_ltrb": [
+        7,
+        8,
+        7,
+        8
+      ]
+    },
+    {
+      "index": 13,
+      "key": "fathers_day",
+      "rect": [
+        384,
+        256,
+        128,
+        128
+      ],
+      "bbox_local_xyxy_exclusive": [
+        20,
+        7,
+        108,
+        121
+      ],
+      "padding_ltrb": [
+        20,
+        7,
+        20,
+        7
+      ]
+    },
+    {
+      "index": 14,
+      "key": "qixi",
+      "rect": [
+        512,
+        256,
+        128,
+        128
+      ],
+      "bbox_local_xyxy_exclusive": [
+        6,
+        10,
+        122,
+        118
+      ],
+      "padding_ltrb": [
+        6,
+        10,
+        6,
+        10
+      ]
+    },
+    {
+      "index": 15,
+      "key": "mid_autumn",
+      "rect": [
+        0,
+        384,
+        128,
+        128
+      ],
+      "bbox_local_xyxy_exclusive": [
+        7,
+        7,
+        122,
+        121
+      ],
+      "padding_ltrb": [
+        7,
+        7,
+        6,
+        7
+      ]
+    },
+    {
+      "index": 16,
+      "key": "national_day",
+      "rect": [
+        128,
+        384,
+        128,
+        128
+      ],
+      "bbox_local_xyxy_exclusive": [
+        7,
+        10,
+        122,
+        119
+      ],
+      "padding_ltrb": [
+        7,
+        10,
+        6,
+        9
+      ]
+    },
+    {
+      "index": 17,
+      "key": "double_ninth",
+      "rect": [
+        256,
+        384,
+        128,
+        128
+      ],
+      "bbox_local_xyxy_exclusive": [
+        6,
+        6,
+        122,
+        122
+      ],
+      "padding_ltrb": [
+        6,
+        6,
+        6,
+        6
+      ]
+    },
+    {
+      "index": 18,
+      "key": "halloween",
+      "rect": [
+        384,
+        384,
+        128,
+        128
+      ],
+      "bbox_local_xyxy_exclusive": [
+        7,
+        10,
+        121,
+        118
+      ],
+      "padding_ltrb": [
+        7,
+        10,
+        7,
+        10
+      ]
+    },
+    {
+      "index": 19,
+      "key": "thanksgiving",
+      "rect": [
+        512,
+        384,
+        128,
+        128
+      ],
+      "bbox_local_xyxy_exclusive": [
+        7,
+        7,
+        121,
+        121
+      ],
+      "padding_ltrb": [
+        7,
+        7,
+        7,
+        7
+      ]
+    },
+    {
+      "index": 20,
+      "key": "winter_solstice",
+      "rect": [
+        0,
+        512,
+        128,
+        128
+      ],
+      "bbox_local_xyxy_exclusive": [
+        6,
+        9,
+        121,
+        119
+      ],
+      "padding_ltrb": [
+        6,
+        9,
+        7,
+        9
+      ]
+    },
+    {
+      "index": 21,
+      "key": "christmas_eve",
+      "rect": [
+        128,
+        512,
+        128,
+        128
+      ],
+      "bbox_local_xyxy_exclusive": [
+        6,
+        7,
+        122,
+        121
+      ],
+      "padding_ltrb": [
+        6,
+        7,
+        6,
+        7
+      ]
+    },
+    {
+      "index": 22,
+      "key": "christmas",
+      "rect": [
+        256,
+        512,
+        128,
+        128
+      ],
+      "bbox_local_xyxy_exclusive": [
+        7,
+        7,
+        121,
+        121
+      ],
+      "padding_ltrb": [
+        7,
+        7,
+        7,
+        7
+      ]
+    },
+    {
+      "index": 23,
+      "key": "new_year_eve",
+      "rect": [
+        384,
+        512,
+        128,
+        128
+      ],
+      "bbox_local_xyxy_exclusive": [
+        8,
+        7,
+        120,
+        121
+      ],
+      "padding_ltrb": [
+        8,
+        7,
+        8,
+        7
+      ]
+    },
+    {
+      "index": 24,
+      "key": "teachers_day",
+      "rect": [
+        512,
+        512,
+        128,
+        128
+      ],
+      "bbox_local_xyxy_exclusive": [
+        7,
+        8,
+        121,
+        119
+      ],
+      "padding_ltrb": [
+        7,
+        8,
+        7,
+        9
+      ]
+    }
+  ],
+  "padding_min": 6,
+  "brand_preview_source_sha256": "19547864334816dbcf0b423bd755d18daeace86cd93ed897b8806a25509d25e2"
+}
