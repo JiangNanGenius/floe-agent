@@ -28,6 +28,60 @@ struct ProviderFormSpecAppTests {
 
     // MARK: - Supplier routes
 
+    @Test("Gemini search selects the correct primary endpoint for each role")
+    func geminiCatalogRoutes() throws {
+        let catalog = try #require(ProviderCatalogIndex.loadBundled())
+        let media = try #require(catalog.entry(presetID: "google"))
+        let chat = try #require(catalog.entry(presetID: "google-gemini-chat"))
+        let configured: Set<String> = [media.presetID, chat.presetID]
+        func results(_ role: ProviderCatalogServiceRole, _ query: String,
+                     _ filter: ProviderCatalogFilter = .all) -> [ProviderCatalogEntry] {
+            ProviderCatalogPicker.entries(in: catalog, role: role, query: query, filter: filter,
+                                          configuredPresetIDs: configured)
+        }
+        for name in ["Gemini", "谷歌", "generativelanguage.googleapis.com"] {
+            // Search also matches model IDs on aggregators such as OpenRouter.
+            let conversations = results(.conversation, name)
+            #expect(conversations.first == chat)
+            #expect(conversations.filter { $0.presetID == chat.presetID } == [chat])
+            #expect(!conversations.contains(media))
+            #expect(results(.image, name) == [media])
+            #expect(results(.video, name) == [media])
+        }
+        #expect(results(.conversation, "", .configured) == [chat])
+        #expect(results(.image, "", .configured) == [media])
+        #expect(results(.conversation, "", .available).contains(chat))
+        #expect(!results(.conversation, "").contains(media))
+        #expect(chat.baseURL?.path == "/v1beta/openai")
+        #expect(media.baseURL?.path == "/v1")
+        #expect(catalog.entry(presetID: media.presetID) == media)
+    }
+
+    @Test("A media-only catalog never prefills the image route for chat")
+    func olderGeminiCatalogKeepsManualChat() throws {
+        let current = try #require(ProviderCatalogIndex.loadBundled())
+        let media = try #require(current.entry(presetID: "google"))
+        var document = current.document
+        document.providers = [media]
+        let older = try ProviderCatalogIndex.validated(from: JSONEncoder().encode(document))
+        let chat = ProviderCatalogPicker.entries(in: older, role: .conversation, query: "",
+                                                 filter: .all, configuredPresetIDs: [media.presetID])
+        #expect(chat.isEmpty)
+        #expect(older.entry(presetID: media.presetID) == media)
+        #expect(ProviderEditorViewModel.presets(for: .conversation).contains(.custom))
+
+        // Local entries are valid for the dedicated on-device segment.
+        var local = media
+        local.presetID = "offline"
+        local.kind = .local
+        local.authStyle = "none"
+        document.providers = [local, media]
+        let mixed = try ProviderCatalogIndex.validated(from: JSONEncoder().encode(document))
+        let localMatches = ProviderCatalogPicker.entries(in: mixed, role: .conversation, query: "",
+                                                         filter: .local, configuredPresetIDs: [])
+        #expect(localMatches == [local])
+    }
+
     @Test("Role preset lists show implemented routes only")
     func rolePresetLists() {
         #expect(
