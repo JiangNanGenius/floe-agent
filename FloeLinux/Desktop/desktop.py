@@ -16,6 +16,7 @@ sys.path.insert(0, str(HERE.parent / "Tools"))
 sys.path.insert(0, str(HERE))
 from host import query
 import active_return
+import unsent_drafts
 import desktop_preferences as prefs
 import reading_panel
 import local_reading
@@ -200,7 +201,7 @@ class Window:
         settings.connect("activate", lambda *_: self.settings())
         self.win.add_action(settings)
         for name, key, invoke in (
-            ("new", "n", lambda: self.select(None)),
+            ("new", "n", lambda: self.recovery.new()),
             ("find", "f", lambda: self.library.search(True)),
             ("search", "<Shift>f", self.library.search),
             ("sidebar", "b", self.toggle),
@@ -250,7 +251,7 @@ class Window:
         self.search.connect("search-changed", lambda *_: self.sidebar())
         self.search.connect("stop-search", lambda *_: (self.search.set_text(""), self.search.hide()))
         self.rail.append(self.search)
-        self.new = button(tr("New task", "新建任务"), lambda: self.select(None), "document-new")
+        self.new = button(tr("New task", "新建任务"), lambda: self.recovery.new(), "document-new")
         self.rail.append(self.new)
         self.center = False
         self.center_name = tr("Task center", "任务中心")
@@ -304,6 +305,8 @@ class Window:
         bar.append(heading)
         self.running = active_return.Shortcut(self, sys.modules[__name__])
         bar.append(self.running.button)
+        self.recovery = unsent_drafts.Recovery(self, sys.modules[__name__])
+        bar.append(self.recovery.button)
         self.more = button(tr("Conversation actions", "会话操作"), self.current_menu, "view-more", only=True)
         bar.append(self.more)
         self.find_tasks = button(tr("Find in conversation", "查找当前会话"), lambda:self.library.search(True), "system-search", only=True)
@@ -461,6 +464,7 @@ class Window:
         self.composer.append(self.chips)
         top = box(spacing=6)
         self.input = gtk.TextView(wrap_mode=gtk.WrapMode.WORD_CHAR, top_margin=4, left_margin=5, right_margin=5)
+        self.input.set_editable(False)
         self.buf = self.input.get_buffer()
         self.buf.connect("changed", self.changed)
         self.buf.connect("mark-set", self.selection_changed)
@@ -556,7 +560,9 @@ class Window:
         if not self.busy:
             self.flush()
         self.closed = True
+        self.cancel_save()
         self.running.cancel()
+        self.recovery.cancel()
         self.reader.cancel.set()
         self.earlier.cancel.set()
         if self.art:
@@ -594,21 +600,26 @@ class Window:
         if self.edit and mark in (buf.get_insert(), buf.get_selection_bound()):
             self.queue_save()
 
-    def queue_save(self):
+    def cancel_save(self):
         if self.pending_save:
             glib.source_remove(self.pending_save)
+            self.pending_save = None
+
+    def queue_save(self):
+        if self.closed:
+            return
+        self.cancel_save()
+        owner = self.edit
 
         def later():
             self.pending_save = None
-            if not self.busy:
+            if not self.closed and not self.busy and self.edit is owner:
                 self.flush()
             return False
 
         self.pending_save = glib.timeout_add(300, later)
 
-    def flush(self):
-        if self.edit is None:
-            return True
+    def draft_values(self):
         updated = dict(
             self.edit,
             content=self.contents(),
@@ -620,12 +631,18 @@ class Window:
         )
         if self.saved_selection and self.saved_selection[0] == self.edit["operationID"]:
             updated["cursor"], updated["anchor"] = self.saved_selection[1:]
+        return updated
+
+    def flush(self, *, timeout=3):
+        if self.edit is None:
+            return True
+        updated = self.draft_values()
         # Undoing or retyping identical text can leave a fresh operation ID
         # even when the editor and selection match the stored draft.
         if updated == self.edit and self.edit["operationID"] == self.persisted_operation:
             return True
         try:
-            self.edit = draft(Store(self.root), self.project, self.task, updated)
+            self.edit = draft(Store(self.root), self.project, self.task, updated, timeout=timeout)
             self.persisted_operation = self.edit["operationID"]
             return True
         except (OSError, ValueError, Reject, sqlite3.Error):
@@ -637,8 +654,6 @@ class Window:
         self.task_mode = "agent"
         self.mode = "enqueue"
         self.edit = None
-        if not moved:
-            self.buf.set_text("")
         try:
             if prepared_home is None:
                 row = draft(Store(self.root), self.project, self.task)
@@ -648,13 +663,26 @@ class Window:
             self.buf.set_text("")
             return
         row = dict(row, taskMode=prefs.draft_mode(row, self.task, self.task_modes(), self.preferences))
-        # A move changes ownership, not the editor. Clearing identical text
-        # can release X11 PRIMARY while the destination dialog closes.
-        if not moved or self.contents() != row["content"]:
-            self.buf.set_text(row["content"])
-        self.buf.select_range(
-            self.buf.get_iter_at_offset(row["cursor"]), self.buf.get_iter_at_offset(row["anchor"])
-        )
+        # Clearing a selection before installing another releases X11 PRIMARY.
+        # Its late clear event would collapse the new selection and autosave it.
+        # Keep selection ownership across the replacement, with no shared undo.
+        content = row["content"]
+        if not self.task and self.buf.get_has_selection() and row["cursor"] != row["anchor"]:
+            self.buf.begin_irreversible_action()
+            try:
+                self.buf.insert(self.buf.get_start_iter(), content)
+                self.buf.select_range(
+                    self.buf.get_iter_at_offset(row["cursor"]), self.buf.get_iter_at_offset(row["anchor"])
+                )
+                self.buf.delete(self.buf.get_iter_at_offset(len(content)), self.buf.get_end_iter())
+            finally:
+                self.buf.end_irreversible_action()
+        else:
+            if not moved or self.contents() != content:
+                self.buf.set_text(content)
+            self.buf.select_range(
+                self.buf.get_iter_at_offset(row["cursor"]), self.buf.get_iter_at_offset(row["anchor"])
+            )
         self.edit = row
         self.persisted_operation = row["operationID"]
         self.task_mode = row.get("taskMode", "agent")
@@ -711,6 +739,7 @@ class Window:
                     self.model_name = model
                 if self.state == state and self.snapshot == detail and self.edit is not None:
                     self.plan_actions.awaiting = None
+                    self.recovery.sync()
                     return
                 for item in state["tasks"]:
                     # Older daemons do not publish native thread actions.
@@ -1030,6 +1059,7 @@ class Window:
 
     def header(self):
         self.running.sync()
+        self.recovery.sync()
         task = self.page == "task"
         space = self.page in ("files", "tools")
         self.sections.set_visible(space)
@@ -1308,7 +1338,7 @@ class Window:
             item.set_hexpand(True)
             item.set_tooltip_text(p["folder"])
             row.append(item)
-            row.append(button(tr("New task", "新建任务"), lambda k=pid: self.select(k), "list-add", only=True))
+            row.append(button(tr("New task", "新建任务"), lambda k=pid: self.recovery.new(k), "list-add", only=True))
             row.append(self.actions_button(project=p))
             self.nav.append(row)
             if show:

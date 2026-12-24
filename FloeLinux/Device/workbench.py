@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: MPL-2.0
 """Local workbench scope. No endpoint can authenticate as this principal."""
 
+from contextlib import nullcontext
 import re
 import sys
 from pathlib import Path
@@ -124,9 +125,9 @@ def draft_table(db):
     )
 
 
-def draft(store, project, task, change=None, *, restore=None, verify=None):
+def draft(store, project, task, change=None, *, restore=None, verify=None, db=None, timeout=3):
     """One home text and selection. Only the selected grant supplies files."""
-    with store.tx() as db:
+    with store.tx(timeout=timeout) if db is None else nullcontext(db) as db:
         if project:
             row = db.execute(
                 "SELECT project FROM grants WHERE grantID=? AND peer=?", (uid(project), LOCAL)
