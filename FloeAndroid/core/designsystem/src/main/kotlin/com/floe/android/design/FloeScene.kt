@@ -34,6 +34,12 @@ val LocalFloeScene = compositionLocalOf<FloeScene?> { null }
 
 data class SceneWings(val start: Float, val titleStart: Float, val titleEnd: Float, val end: Float)
 
+internal fun sceneWingScale(roomPx: Float, heightPx: Float, density: Float): Float {
+    if (!roomPx.isFinite() || !heightPx.isFinite() || !density.isFinite() || density <= 0f) return 0f
+    val scale = minOf(roomPx / 165f, 96f * density / 165f, (heightPx - 2f * density) / 72f)
+    return if (scale >= 54f * density / 165f) scale else 0f
+}
+
 @Composable
 fun Modifier.floeSceneHeader(
     wings: State<SceneWings?>? = null,
@@ -61,21 +67,16 @@ fun Modifier.floeSceneHeader(
                 }
                 val gaps = wings?.value
                 if (gaps != null) {
-                    // Translate the two original wings independently into the measured gaps.
-                    // Neither the title nor the hit targets move. In a packed bar use the top edge.
+                    // Only paint complete wings inside measured space left by the title and actions.
                     fun wing(start: Float, end: Float, source: Float) {
                         val room = end - start
-                        val packed = room < 54.dp.toPx()
-                        val w = if (packed) minOf(size.width / 4, 54.dp.toPx()) else minOf(room, 96.dp.toPx())
-                        val factor = minOf(w / 165f, (size.height - 2.dp.toPx()) / 72f)
-                        val x = if (packed) {
-                            if (source == 0f) 0f else size.width - factor * 165f
-                        } else start + (room - factor * 165f) / 2f
+                        val factor = sceneWingScale(room, size.height, density)
                         if (factor <= 0f) return
-                        translate(x - source * factor, if (packed) -24f * factor else (size.height - 72f * factor) / 2f) {
+                        val x = start + (room - factor * 165f) / 2f
+                        translate(x - source * factor, (size.height - 72f * factor) / 2f) {
                             scale(factor, factor, Offset.Zero) {
-                                clipRect(source, 0f, source + 165f, if (packed) 45f else 72f) {
-                                    artwork(scene, if (packed) .20f else .92f)
+                                clipRect(source, 0f, source + 165f, 72f) {
+                                    artwork(scene, .92f)
                                 }
                             }
                         }
