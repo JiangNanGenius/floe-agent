@@ -28,6 +28,7 @@ internal sealed partial class Runtime(Store store, Preferences settings) : IAsyn
         ReferenceEquals(run, Active) && !Stopping && revealRun?.Invoke() == true;
     public string Answer { get; private set; } = "";
     public Prompt? Pending { get; private set; }
+    internal bool Recovering { get; private set; }
     public bool Stopping => cancel?.IsCancellationRequested == true;
     private long started;
     private CancellationTokenSource? cancel;
@@ -118,7 +119,7 @@ internal sealed partial class Runtime(Store store, Preferences settings) : IAsyn
     }
     public async Task Steer(string text, string? operation = null, ProjectGrant? grant = null)
     {
-        if (Active == null || cancel == null || core == null || Stopping) throw new InvalidOperationException("No active run.");
+        if (Recovering || Active == null || cancel == null || core == null || Stopping) throw new InvalidOperationException("No active run.");
         var current = Active;
         string id = operation ?? Store.Uuid();
         Db.QueueGuidance(current, id, Clip(text, 500), grant);
@@ -159,26 +160,36 @@ internal sealed partial class Runtime(Store store, Preferences settings) : IAsyn
     }
 
     public async Task Run(Conversation thread, Message prompt, string? reservedRun = null, ProjectGrant? source = null, string? creation = null, string? webOperation = null, ComposerDraft? consumedDraft = null,
-        bool localPlan = false, PlanReview? confirmedPlan = null, GoalTurn? goal = null, WebProject? webProject = null)
+        bool localPlan = false, PlanReview? confirmedPlan = null, GoalTurn? goal = null, WebProject? webProject = null,
+        AnswerRecovery? recovery = null)
     {
         if (Active != null) throw new InvalidOperationException(T("已有任务在运行。", "A task is running."));
         var model = Settings.Current() ?? throw new InvalidOperationException(T("请先添加模型。", "Add a model first."));
         if (thread.Root != "" && !Directory.Exists(thread.Root)) throw new DirectoryNotFoundException(thread.Root);
         var secret = Db.Key(model.Id);
-        var history = Db.History(thread.Id, true).Where(m => m.Role is "user" or "assistant").ToList();
+        var profile = model;
+        if (recovery != null)
+        {
+            if (recovery.Task != thread || reservedRun != null || source != null || creation != null ||
+                webOperation != null || webProject != null || consumedDraft != null || localPlan ||
+                confirmedPlan != null || goal != null || Db.RecoveryFor(thread,model) != recovery)
+                throw new InvalidOperationException();
+            model = model with { Tools = false };
+        }
+        var history = Db.History(thread.Id, true, recovery?.Through).Where(m => m.Role is "user" or "assistant").ToList();
         long? planStamp = localPlan && thread.Mode == "plan" && source == null && webOperation == null
             ? Store.PlanStamp(thread.Root) : null;
         // The proposal stays model-authored. Only the desktop confirmation is a user instruction.
         if (confirmedPlan != null) history.Add(new("assistant", confirmedPlan.Body));
         // Keep execution guidance out of the user's stored message.
-        history.Add(goal is { Verify: false } ? prompt with
+        if (recovery == null) history.Add(goal is { Verify: false } ? prompt with
         {
             Content = T("先检查现状，只处理未完成的部分，报告证据和阻碍。不要重复已完成的操作。\n\n",
                 "Inspect current progress first. Work only on unmet criteria. Report evidence and blockers. Do not repeat completed actions.\n\n") + prompt.Content
         } : prompt);
         if (!model.Vision && history.Any(m => m.Images?.Length > 0)) throw new InvalidOperationException(T("请选择支持图片的模型。", "Choose a model with image support."));
         started = Store.Now;
-        var current = thread with { Updated = started, Run = reservedRun ?? Guid.NewGuid().ToString(), Outcome = "running" };
+        var current = thread with { Updated = started, Run = recovery?.Task.Run ?? reservedRun ?? Guid.NewGuid().ToString(), Outcome = "running" };
         if(source!=null && (!Settings.Executor || !Db.Authorized(source) || source.Root!=thread.Root))
             throw new UnauthorizedAccessException();
         bool webFiles = webProject?.Files == true;
@@ -186,7 +197,8 @@ internal sealed partial class Runtime(Store store, Preferences settings) : IAsyn
             webOperation != null && (source != null || Web?.Enabled != true || history.Count != 1 ||
             thread.Root != (webProject?.Root ?? "") || thread.Mode != (webFiles ? "agent" : "chat")))
             throw new UnauthorizedAccessException();
-        Db.StartRun(current, prompt, source, creation, webOperation, consumedDraft, confirmedPlan, goal, webProject,
+        if (recovery != null) Db.ResumeAnswer(current,recovery,profile);
+        else Db.StartRun(current, prompt, source, creation, webOperation, consumedDraft, confirmedPlan, goal, webProject,
             localEditor: consumedDraft != null && (secret.Length == 0 || !prompt.Content.Contains(secret, StringComparison.Ordinal)));
         // Closing the listener detaches the browser. An explicit project revocation
         // instead cancels the run and fences outstanding desktop approvals.
@@ -204,6 +216,8 @@ internal sealed partial class Runtime(Store store, Preferences settings) : IAsyn
         revealRun = () => (source == null || Settings.Executor && Db.Authorized(source) && Db.Owns(current, source)) &&
             (webProject == null || !webProject.Revoked && Db.WebStamp(webProject.Root) == webProject.Stamp) &&
             ReceiptMatches();
+        bool limited = false;
+        Recovering = recovery != null;
         Active = current; Answer = "";
         cancel = new(); var token = cancel.Token;
         Changed?.Invoke();
@@ -254,7 +268,7 @@ internal sealed partial class Runtime(Store store, Preferences settings) : IAsyn
                     extra.Add(item!["name"]!.GetValue<string>()); tools.Add(item.DeepClone());
                 }
             }
-            AddDelegationTools(tools, current, model, source, webOperation);
+            if (!Recovering) AddDelegationTools(tools, current, model, source, webOperation);
             var allowed = tools.Select(t => t!["name"]!.GetValue<string>()).ToHashSet();
             if (allowed.Count != tools.Count) throw new InvalidDataException("Tool name conflict");
             token.ThrowIfCancellationRequested();
@@ -287,6 +301,7 @@ internal sealed partial class Runtime(Store store, Preferences settings) : IAsyn
                     model = model.Model,
                     provider = model.Provider,
                     mode = executionMode,
+                    answerRecovery = recovery == null ? null : recovery.Continue ? "resume" : "retry",
                     messages,
                     tools,
                     db = Path.Combine(state, "engine.sqlite"),
@@ -308,6 +323,7 @@ internal sealed partial class Runtime(Store store, Preferences settings) : IAsyn
                             if (Answer.Length + text.Length > 4 * 1024 * 1024) throw new InvalidDataException("Response too large");
                             Answer += text; Changed?.Invoke(); break;
                         case "tool":
+                            if (Recovering) throw new InvalidDataException();
                             var name = (string)e["name"]!;
                             var call = (string)e["callId"]!;
                             if (!calls.Add(call) || calls.Count > 128) throw new InvalidDataException("Repeated or excessive tool calls");
@@ -385,7 +401,9 @@ internal sealed partial class Runtime(Store store, Preferences settings) : IAsyn
                             Db.Append(thread.Id, new("activity", activity));
                             await Send(new { v = 1, op = "result", id = current.Run, callId = call, text = result, error }, token, CheckWebRun);
                             break;
-                        case "done": outcome = "completed"; return;
+                        case "done":
+                            limited = (string?)e["stopReason"] == "maxTokens";
+                            outcome = "completed"; return;
                         case "error": throw new InvalidOperationException(text);
                         case "cancelled": outcome = "cancelled"; return;
                         default: throw new InvalidDataException("Unknown core event");
@@ -423,6 +441,8 @@ internal sealed partial class Runtime(Store store, Preferences settings) : IAsyn
                 var finished = current with { Updated = Store.Now, Outcome = outcome };
                 if (!ReceiptMatches()) outcome = "failed";
                 else if (goal != null) Db.FinishGoal(finished, Answer);
+                else if (recovery != null || consumedDraft != null && source == null && webOperation == null)
+                    Db.FinishAnswer(finished,Answer,profile,limited,recovery);
                 else
                 {
                     if (Answer.Length > 0) Db.Append(thread.Id, new("assistant", Answer));
@@ -441,7 +461,7 @@ internal sealed partial class Runtime(Store store, Preferences settings) : IAsyn
                 {
                     host = null;
                     extensions = null;
-                    cancel.Dispose(); cancel = null; revealRun = null; Active = null; Answer = "";
+                    cancel.Dispose(); cancel = null; revealRun = null; Recovering = false; Active = null; Answer = "";
                     Changed?.Invoke(); Finished?.Invoke(outcome);
                 }
             }

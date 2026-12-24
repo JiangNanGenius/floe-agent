@@ -307,16 +307,15 @@ internal sealed partial class Workbench
             }
         }
         stopRun.IsEnabled = !app.Stopping;
-        send.IsEnabled = !updating && (active == null || mine) &&
+        send.IsEnabled = !app.Recovering && !updating && (active == null || mine) &&
             prefs.Current() != null && (!string.IsNullOrWhiteSpace(input.Text) || attachments.Count > 0) && !app.Stopping;
         if (selected?.Mode == "goal" && (active == null ?
             db.GoalFor(selected)?.State is not ("paused" or "blocked" or "review") :
             mine && db.GoalFor(active)?.State != "working"))
             send.IsEnabled = false;
         send.Background = send.IsEnabled ? Blue : Brush.Parse("#677285");
+        recoverySlot.IsVisible = !hasPlanReceipt && recoverySlot.Child != null;
         if (failedPrompt.Child is Button edit) edit.IsEnabled = CanEditFailedInput();
-        retry.IsVisible = active == null && selected != null && !hasPlanReceipt && selected.Mode != "goal" && mode != "goal" &&
-            (!origins.TryGetValue(selected.Id, out var origin) || origin.Run != selected.Run) && selected.Outcome != "interrupted";
         RefreshQueue();
     }
 }

@@ -18,6 +18,11 @@ internal sealed partial class Store
           digest TEXT, FOREIGN KEY(owner,run) REFERENCES device_runs(owner,run) ON DELETE CASCADE,
           FOREIGN KEY(first_seq) REFERENCES messages(seq) ON DELETE CASCADE
         ) WITHOUT ROWID;
+        CREATE TABLE IF NOT EXISTS answer_recovery(
+          owner TEXT PRIMARY KEY REFERENCES local_prompt_sources(owner) ON DELETE CASCADE,
+          run TEXT NOT NULL, nonce TEXT NOT NULL, profile TEXT NOT NULL,
+          outcome TEXT NOT NULL, tail INTEGER NOT NULL, boundary INTEGER NOT NULL, answer_digest TEXT
+        ) WITHOUT ROWID;
         """);
 
     private static string? PromptDigest(string text)
@@ -46,10 +51,11 @@ internal sealed partial class Store
 
     internal sealed record PromptSource(long Sequence, long Stamp, string? Digest);
 
-    internal PromptSource? FailedInput(Conversation task, out string? text, bool editing = false)
+    internal PromptSource? FailedInput(Conversation task, out string? text, bool editing = false, bool recovery = false)
     {
         text = null;
-        if (task.Outcome is not ("failed" or "interrupted") || task.Mode is not ("agent" or "chat") ||
+        if ((recovery ? task.Outcome is not ("completed" or "failed" or "cancelled") :
+                        task.Outcome is not ("failed" or "interrupted")) || task.Mode is not ("agent" or "chat") ||
             task.Run == null || !CanonicalTaskId(task.Id) || !CanonicalTaskId(task.Run) || !MaySaveDraft(task.Id)) return null;
         using var cmd = Cmd("""
             SELECT s.first_seq,s.digest,
@@ -85,6 +91,7 @@ internal sealed partial class Workbench
     private Border failedPrompt = new();
     private void RefreshFailedPrompt()
     {
+        RefreshRecovery();
         failedPrompt.IsVisible = false;
         failedPrompt.Child = null;
         if (selected is not { Outcome: "failed" or "interrupted" } task || task.Mode != mode ||

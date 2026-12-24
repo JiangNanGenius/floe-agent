@@ -34,6 +34,13 @@ internal sealed partial class Workbench
                 image.Render(window); image.Save(Path.Combine(folder, name + ".png"));
             }
 #if DEBUG
+            if (Environment.GetEnvironmentVariable("FLOE_TEST_RECOVERY") is { } recoveryStage &&
+                int.TryParse(Environment.GetEnvironmentVariable("FLOE_TEST_RECOVERY_PORT"),out int recoveryPort) &&
+                recoveryPort is > 1023 and <= 65535)
+            {
+                await CheckAnswerRecovery(recoveryStage,recoveryPort,Screenshot);
+                return;
+            }
             if (Environment.GetEnvironmentVariable("FLOE_TEST_MESSAGE_LINKS") is "zh" or "en")
             {
                 await CheckMessageLinks(Screenshot);

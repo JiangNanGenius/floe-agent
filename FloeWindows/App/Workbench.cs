@@ -478,7 +478,7 @@ internal sealed partial class Workbench : Window
     {
         var original = input.Text;
         var text = original?.Trim() ?? "";
-        if (updating || closing || text == "" && attachments.Count == 0) return;
+        if (app.Recovering || updating || closing || text == "" && attachments.Count == 0) return;
         var active = app.Active;
         if (active != null && (!ViewingRun || app.Pending != null || app.Stopping)) return;
         if (active?.Mode == "goal" && db.GoalFor(active)?.State != "working") return;
@@ -578,14 +578,6 @@ internal sealed partial class Workbench : Window
             return;
         }
         await Launch(message, goal: turn);
-    }
-    async Task Retry()
-    {
-        if (TemporaryChatActive) return;
-        if (app.Active != null || selected == null || updating || (origins.TryGetValue(selected.Id, out var origin) && origin.Run == selected.Run) || selected.Outcome == "interrupted") return;
-        if (mode == "goal" || selected.Mode == "goal" || db.ReviewFor(selected) != null) return;
-        if (db.History(selected.Id, true).LastOrDefault(m => m.Role == "user") is { } message)
-            await Launch(message, false);
     }
     async Task Launch(Message message, bool consumeDraft = true, GoalTurn? goal = null)
     {

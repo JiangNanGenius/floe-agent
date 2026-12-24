@@ -58,6 +58,11 @@ public struct WireToolSpec: Codable, Sendable {
     }
 }
 
+public enum WireAnswerRecovery: String, Codable, Sendable {
+    case retry
+    case resume
+}
+
 /// `op: "start"` — launch one run. Exactly one run may be active per
 /// process; a second `start` while one is running is rejected with an
 /// `error` event.
@@ -73,6 +78,8 @@ public struct WireStartOperation: Codable, Sendable {
     /// Absolute path of the isolated engine database file.
     public var db: String
     public var conversationId: UUID
+    /// Optional local text-only recovery. Does not add a durable user message.
+    public var answerRecovery: WireAnswerRecovery?
 
     public init(id: String, baseUrl: String, key: String, model: String,
                 provider: WireProvider, mode: WireMode,
@@ -193,7 +200,7 @@ public enum WireOutboundEvent: Sendable {
     /// A model-requested tool invocation awaiting a `result` operation.
     case tool(id: String, callId: String, name: String, arguments: AnyJSON)
     /// The run finished normally (provider `completed`).
-    case done(id: String)
+    case done(id: String, lengthLimited: Bool = false)
     /// The run failed (provider error, transport failure, bad request).
     case error(id: String, text: String)
     /// The run was cancelled (`cancel` op or task cancellation).
@@ -218,9 +225,10 @@ public enum WireOutboundEvent: Sendable {
             container["name"] = name
             container["arguments"] = try JSONSerialization.jsonObject(
                 with: JSONEncoder().encode(arguments))
-        case .done(let id):
+        case .done(let id, let lengthLimited):
             container["id"] = id
             container["event"] = "done"
+            if lengthLimited { container["stopReason"] = "maxTokens" }
         case .error(let id, let text):
             container["id"] = id
             container["event"] = "error"

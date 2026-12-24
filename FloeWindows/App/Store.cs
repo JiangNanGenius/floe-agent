@@ -186,9 +186,9 @@ internal sealed partial class Store : IDisposable
         updated=excluded.updated,run=excluded.run,outcome=excluded.outcome
         """, t.Id, t.Title, t.Root, t.Mode, t.Updated, t.Run, t.Outcome);
     public void Delete(string id) => Exec("DELETE FROM threads WHERE id=@p0 AND outcome IS NOT 'running'", id);
-    public List<Message> History(string id, bool images = false)
+    public List<Message> History(string id, bool images = false, long? through = null)
     {
-        using var cmd = Cmd($"SELECT role,content,{(images ? "images,summary" : "NULL,NULL")} FROM messages LEFT JOIN attachment_summaries USING(seq) WHERE owner=@p0 ORDER BY seq", id);
+        using var cmd = Cmd($"SELECT role,content,{(images ? "images,summary" : "NULL,NULL")} FROM messages LEFT JOIN attachment_summaries USING(seq) WHERE owner=@p0 AND (@p1 IS NULL OR seq<=@p1) ORDER BY seq", id, through);
         using var r = cmd.ExecuteReader();
         List<Message> items = [];
         while (r.Read()) items.Add(new(r.GetString(0), r.GetString(1), r.IsDBNull(2) ? null :

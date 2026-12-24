@@ -105,7 +105,7 @@ public actor HostRunService {
         }
 
         let engine = ProviderRunEngine()
-        let configuration = ProviderRunEngine.Configuration(
+        var configuration = ProviderRunEngine.Configuration(
             runID: start.id,
             provider: provider,
             model: model,
@@ -117,6 +117,7 @@ public actor HostRunService {
             conversationID: start.conversationId,
             databasePath: URL(fileURLWithPath: start.db)
         )
+        configuration.answerRecovery = start.answerRecovery
         activeID = start.id
         activeEngine = engine
 
@@ -130,8 +131,8 @@ public actor HostRunService {
                         sink(.delta(id: runID, text: text))
                     case .tool(let callID, let name, let arguments):
                         sink(.tool(id: runID, callId: callID, name: name, arguments: arguments))
-                    case .done:
-                        sink(.done(id: runID))
+                    case .done(let lengthLimited):
+                        sink(.done(id: runID, lengthLimited: lengthLimited))
                     case .error(let text):
                         sink(.error(id: runID, text: text))
                     case .cancelled:

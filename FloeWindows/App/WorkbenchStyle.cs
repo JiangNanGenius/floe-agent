@@ -308,7 +308,6 @@ internal sealed partial class Workbench
         Place(actions, IconAction("attach", T("附件", "Attach"), Attach));
         Place(actions, input, 1);
         Place(actions, IconAction("expand", T("展开输入", "Expand composer"), ExpandComposer), 2);
-        retry = Place(actions, IconAction("retry", T("重试", "Retry"), Retry), 3);
         send = Place(actions, new Button(), 3);
         stopRun = Place(actions, new Button { IsVisible = false }, 4);
         input.TextChanged += (sender, _) => { if (sender == input) UpdateRunAction(); };
@@ -374,7 +373,8 @@ internal sealed partial class Workbench
             bottom.Children.Add(Box(hint, PendingSurface, 10));
         }
         failedPrompt = new Border { IsVisible = false, HorizontalAlignment = HorizontalAlignment.Left };
-        bottom.Children.Add(failedPrompt);
+        recoverySlot = new Border();
+        bottom.Children.Add(Row(recoverySlot, failedPrompt));
         bottom.Children.Add(compose);
         bottom.Children.Add(status);
     }

@@ -126,6 +126,48 @@ final class EngineLoopTests: XCTestCase {
         )
     }
 
+    func testLengthEvidenceAndTextOnlyContinuation() async throws {
+        for reason in [AgentEvent.StopReason.maxTokens, .endTurn, .stopSequence] {
+            let box = makeBox([[.textDelta(.init(text: "partial")), .completed(.init(stopReason: reason))]])
+            var config = makeConfiguration(adapter: ScriptAdapter(box: box))
+            config.messages.append(ProviderMessage(role: "assistant", text: "prefix"))
+            config.answerRecovery = .resume
+            config.toolSchemas = []
+            config.allToolNames = []
+            let engine = ProviderRunEngine()
+            var terminal: [Bool] = []
+            for try await event in await engine.run(config) {
+                if case .done(let limited) = event { terminal.append(limited) }
+            }
+            XCTAssertEqual(terminal, [reason == .maxTokens])
+            let wire = try WireOutboundEvent.done(id: "r", lengthLimited: terminal.first == true).encodedString()
+            XCTAssertEqual(wire.contains("maxTokens"), reason == .maxTokens)
+            XCTAssertEqual(wire.contains("stopReason"), reason == .maxTokens)
+            let request = try XCTUnwrap(box.recordedRequests().first)
+            XCTAssertEqual(request.messages.map(\.role), ["system", "user", "assistant", "user"])
+            XCTAssertEqual(request.messages.dropFirst().prefix(2).map(\.content), ["hi", "prefix"])
+            XCTAssertTrue(request.messages.last?.content.hasPrefix("Harness control:") == true)
+            XCTAssertTrue(request.toolSchemas.isEmpty)
+        }
+    }
+
+    func testRecoveryRejectsToolsAndDoesNotLoopOnMissingCompletion() async throws {
+        for script: [AgentEvent] in [[], [.toolRequest(makeCall(id: "c", name: "exec.shell", arguments: "{}"))]] {
+            let box = makeBox([script])
+            var config = makeConfiguration(adapter: ScriptAdapter(box: box))
+            config.answerRecovery = .retry
+            config.toolSchemas = []
+            config.allToolNames = []
+            var errors = 0
+            for try await event in await ProviderRunEngine().run(config) {
+                if case .error = event { errors += 1 }
+                else { XCTFail("unexpected event") }
+            }
+            XCTAssertEqual(errors, 1)
+            XCTAssertEqual(box.recordedRequests().count, 1)
+        }
+    }
+
     func testToolRoundTripEndsWithDone() async throws {
         let box = makeBox([
             [

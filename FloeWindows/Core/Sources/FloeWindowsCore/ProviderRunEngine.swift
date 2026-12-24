@@ -39,6 +39,7 @@ public actor ProviderRunEngine {
         /// Test seam: when set, used instead of the factory adapter resolved
         /// from `provider.wireProtocol`. Production always leaves this nil.
         public var adapterOverride: (any ProviderAdapter)?
+        public var answerRecovery: WireAnswerRecovery?
 
         public init(runID: String, provider: ProviderProfile, model: ModelProfile,
                     credentials: ProviderCredentials, messages: [ProviderMessage],
@@ -64,7 +65,7 @@ public actor ProviderRunEngine {
     public enum Event: Sendable {
         case delta(String)
         case tool(callID: String, name: String, arguments: AnyJSON)
-        case done
+        case done(lengthLimited: Bool)
         case error(String)
         case cancelled
     }
@@ -142,6 +143,13 @@ public actor ProviderRunEngine {
         var replayedPairs: [ReplayedToolPair] = []
         var emittedTerminal = false
 
+        if let action = config.answerRecovery {
+            guard config.toolSchemas.isEmpty, config.allToolNames.isEmpty,
+                  baseMessages.last?.role == (action == .resume ? "assistant" : "user") else {
+                emit(.error("invalid answer recovery"))
+                return
+            }
+        }
         history = try? await EngineHistory.open(path: config.databasePath)
         try? await history?.saveConversationIfNeeded(
             id: config.conversationID,
@@ -153,8 +161,19 @@ public actor ProviderRunEngine {
                 text: Self.plainText(of: message))
         }
 
+        // The continuation belongs to the provider context, never to user history.
+        if config.answerRecovery == .resume {
+            baseMessages.append(ProviderMessage(role: "user", text:
+                "Harness control: your previous reply reached the output length limit and was cut off. Continue that exact reply directly from the cut-off point without repeating earlier text, greetings or recaps. Finish in visible text only. Do not call tools."))
+        }
+
         var rounds = 0
         while !cancelRequested {
+            // A manual recovery authorizes one text request, never a second round.
+            if config.answerRecovery != nil && (rounds != 0 || !steerQueue.isEmpty) {
+                emit(.error("incomplete answer"))
+                return
+            }
             // Steered text becomes ordinary user turns at the next boundary.
             if !steerQueue.isEmpty {
                 for text in steerQueue {
@@ -190,6 +209,7 @@ public actor ProviderRunEngine {
             var roundReasoning = ""
             var providerError: String?
             var sawCompleted = false
+            var lengthLimited = false
 
             do {
                 for try await event in stream {
@@ -206,6 +226,10 @@ public actor ProviderRunEngine {
                         roundReasoning += summary.text
                         emit(.delta(summary.text))
                     case .toolRequest(var call):
+                        guard config.answerRecovery == nil else {
+                            emit(.error("unexpected tool request"))
+                            return
+                        }
                         // Providers emit wire-safe names; the wire protocol
                         // and runtime history use canonical dotted names.
                         call.toolName = CompatToolNames.canonicalName(call.toolName, request: request)
@@ -214,7 +238,8 @@ public actor ProviderRunEngine {
                         providerError = normalized.providerMessage.isEmpty
                             ? normalized.kind.rawValue
                             : normalized.providerMessage
-                    case .completed:
+                    case .completed(let completion):
+                        lengthLimited = !sawCompleted && completion.stopReason == .maxTokens
                         sawCompleted = true
                     case .usage, .toolResult:
                         break
@@ -262,7 +287,7 @@ public actor ProviderRunEngine {
 
             guard !roundCalls.isEmpty else {
                 // endTurn (or a completed event with no calls): the run is done.
-                emit(.done)
+                emit(.done(lengthLimited: lengthLimited && !roundText.isEmpty && roundReasoning.isEmpty))
                 emittedTerminal = true
                 return
             }
