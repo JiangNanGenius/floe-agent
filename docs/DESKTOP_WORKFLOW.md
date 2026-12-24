@@ -47,6 +47,10 @@ Local confirmation applies to that revision. Unsent additions in the composer st
 
 **Return to a running task.** From another regular conversation, Task center, Space or Creative, select the task status in the top bar. If several tasks are running in the background on Linux, select the number and choose by project and title. Your regular conversation keeps its draft and attachments. Returning to a task leaves any question or approval request open for you to handle.
 
+**Check where the handoff went.** In the conversation running the task, open **Task Inspector → Progress** at the top right to see whether this turn needs your input. Progress also works in personal conversations. In a narrow window, choose **Back** to return to your draft and selection.
+
+After the write completes, find `handoff.md` under **Task Inspector → Changes**. Only recorded, successful writes appear here. If someone changed the file later, Windows labels the preview as the current content. Linux previews text only when it matches the recorded version for this turn. Reopen it in **Files** to see later edits. If you declined a write, an older file with the same name may still exist.
+
 ## 4. Find the sentence again
 
 In a long conversation, choose **Load Earlier Messages** at the top. Use **Latest message** to return to the current reply. Browsing earlier pages does not resend those messages to the model.
