@@ -6,21 +6,36 @@ namespace Floe.Windows;
 internal sealed partial class Workbench
 {
     private Border taskReturn = new(), pageReturn = new(), temporaryReturn = new();
-    private Border? returnSlot;
+    private Border? returnSlot, inspectorReturn;
+    private Action? leaveInspector;
+
+    // A full-width inspector replaces the conversation header. Move the existing
+    // status there only while a question or approval is outstanding.
+    private void AttachInspectorReturn(Grid header, Action leave)
+    {
+        header.ColumnDefinitions.Add(new ColumnDefinition(GridLength.Auto));
+        inspectorReturn = Place(header, new Border(), header.ColumnDefinitions.Count - 1);
+        leaveInspector = leave;
+    }
+
     private object? returnPage;
     private Conversation? returnRun;
     private TextBlock? returnStatus;
     private Func<bool>? blockDocumentExit;
 
-    // Keep a single live action. Streaming and prompt changes must not replace
-    // the button between pointer down and pointer up. A page or run change must.
+    // Keep the hit target stable during streaming. An inspector shortcut
+    // belongs to one pending request, even within the same run.
     private void UpdateActiveReturn(bool recheck = false)
     {
-        var slot = TemporaryChatActive ? temporaryReturn : OnPage ? pageReturn : taskReturn;
-        var context = OnPage ? pageHeader.Content : null;
+        var pending = !TemporaryChatActive && !OnPage && inspector.IsVisible && !conversation.IsVisible &&
+            inspectorReturn != null && !app.Stopping && app.Pending is { Answer.Task.IsCompleted: false } request
+            ? request : null;
+        var slot = TemporaryChatActive ? temporaryReturn : OnPage ? pageReturn :
+            pending != null ? inspectorReturn! : taskReturn;
+        var context = OnPage ? pageHeader.Content : pending;
         var run = app.Active;
         bool hidden = run == null || slot == taskReturn && ViewingRun || recheck && !app.CanRevealRun(run);
-        if (hidden || returnSlot != slot || returnPage != context || !ReferenceEquals(returnRun, run))
+        if (hidden || returnSlot != slot || !ReferenceEquals(returnPage, context) || !ReferenceEquals(returnRun, run))
         {
             if (returnSlot != null) returnSlot.Child = null;
             returnSlot = null;
@@ -74,6 +89,20 @@ internal sealed partial class Workbench
         var live = db.Threads().Find(t => t.Id == run.Id);
         if (live == null || live.Run != run.Run || live.Root != run.Root || live.Outcome != "running" ||
             db.HistoryFlags().GetValueOrDefault(run.Id) == "archived") return;
+        if (source != null && returnSlot == inspectorReturn)
+        {
+            if (OnPage || conversation.IsVisible || !inspector.IsVisible || TemporaryChatActive ||
+                app.Pending is not { Answer.Task.IsCompleted: false } request ||
+                !ReferenceEquals(request, returnPage) || db.MaySaveDraft(live.Id) && db.InspectorScope(live) == null) return;
+            if (ViewingRun)
+            {
+                // Keep the mounted review (including choices and typed notes),
+                // and use the reader's own Back path to restore its scroll anchor.
+                if (ReferenceEquals(displayed, request) && selected?.Root == live.Root && project == live.Root)
+                    leaveInspector?.Invoke();
+                return;
+            }
+        }
         var scope = inCenter ? CurrentScope : null;
         Select(live, live.Root);
         if (OnPage || !ViewingRun) return;

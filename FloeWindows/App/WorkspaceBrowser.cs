@@ -125,8 +125,9 @@ internal sealed partial class Workbench
         grid.Margin = new(16);
         workspaceBrowser = grid;
         if (detached) detail.Content=grid; else inspector.Content=grid;
-        ResizeStage();
         var toolbar = Place(grid, GridOf("Auto,*,Auto"));
+        if (!detached) AttachInspectorReturn(toolbar, HideInspector);
+        ResizeStage();
         var crumb = Place(toolbar, Text("", 14, true), 1);
         crumb.Margin = new(8, 0);
         crumb.MaxLines = 2;

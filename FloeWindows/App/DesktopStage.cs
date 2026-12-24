@@ -123,10 +123,11 @@ internal sealed partial class Workbench
             notifications.Margin = OnPage || inspect ? new(0,0,0,60) : new(0,52,0,0);
         }
         page.IsVisible=OnPage;
-        UpdateActiveReturn();
         inspector.IsVisible=inspect;
         divider.IsVisible=split;
         conversation.IsVisible=!OnPage && (!inspect || split);
+        if (!inspect) { inspectorReturn=null; leaveInspector=null; }
+        UpdateActiveReturn();
         var columns=stage.ColumnDefinitions;
         columns[0].MinWidth=split?430:0;
         columns[0].Width=inspect && !split ? new GridLength(0) : GridLength.Star;

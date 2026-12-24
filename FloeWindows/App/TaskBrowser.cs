@@ -56,6 +56,7 @@ internal sealed partial class Workbench
         AutomationProperties.SetAutomationId(leave,"reader.return");
         Place(header, Row(leave,Single(T("只读网页","Read-only web"),15,true)));
         header.Margin = new(14,0);
+        AttachInspectorReturn(header, Return);
         bool Current()
         {
             if (taskBrowser != window || OnPage || TemporaryChatActive || Exiting || closing || updating ||

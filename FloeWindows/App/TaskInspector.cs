@@ -127,6 +127,7 @@ internal sealed partial class Workbench
             return Task.CompletedTask;
         }),2);
         AutomationProperties.SetAutomationId(close,"progress.close");
+        AttachInspectorReturn(head, HideInspector);
         void Adapt()
         {
             bool compact = stage.Bounds.Width < 760;

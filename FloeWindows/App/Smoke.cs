@@ -34,6 +34,12 @@ internal sealed partial class Workbench
                 image.Render(window); image.Save(Path.Combine(folder, name + ".png"));
             }
 #if DEBUG
+            if (int.TryParse(Environment.GetEnvironmentVariable("FLOE_TEST_PENDING_RETURN"),out int pendingPort) &&
+                pendingPort is > 1023 and <= 65535)
+            {
+                await CheckPendingReturn(pendingPort,Screenshot);
+                return;
+            }
             if (Environment.GetEnvironmentVariable("FLOE_TEST_SCHEDULE_RUNS") is { } runStage &&
                 int.TryParse(Environment.GetEnvironmentVariable("FLOE_TEST_SCHEDULE_PORT"),out int runPort) &&
                 runPort is > 1023 and <= 65535)
