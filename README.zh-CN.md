@@ -1,11 +1,11 @@
-<p align="center"><strong>Floe Agent · 用自己的模型，在 iPad 上做一个能打开、能修改的观星网站。</strong></p>
+<p align="center"><strong>Floe Agent · 把一页活动简报变成网站，直接在 iPad 上预览和修改。</strong></p>
 
-**从一条待办开始。** 在 [iOS / iPadOS 1.9.11 自签版](https://github.com/JiangNanGenius/floe-agent/releases/tag/v1.9.11) 的设置里开启「主动助理 · Beta」，让助理跟进项目里的 `Notes.md`。新增一行 `- [ ] 为观星网站制定上线计划`，在「活动」里查看草稿和验收方法。点「按计划新建任务」，核对项目和请求后再发送。
+**从一条待办开始。** 在主动助理（Beta）跟进的项目清单里写下 `- [ ] 为周末工作坊的网站制定上线计划`。在「活动」里看看先做什么、怎么检查结果。想让 Floe 动手做，点「按计划新建任务」，核对项目和请求后再发送。
 
-App Store 与 GitHub 分开更新。用商店版也可以直接从[网站演示](#看看-floe-如何工作)开始。
+使用 [iOS / iPadOS 1.9.11 自签版](https://github.com/JiangNanGenius/floe-agent/releases/tag/v1.9.11)，可在设置里开启主动助理，选择项目里的 `Notes.md`。使用 App Store 版，可以[直接做网站](#看看-floe-如何工作)。
 
 <p align="center">
-  <a href="https://www.floe-agent.com/features?utm_source=github&amp;utm_medium=referral&amp;utm_campaign=readme_demo_zh#film"><img src="docs/images/showcase/floe-zh.jpg" width="100%" alt="Floe Agent · 你的模型，你的文件，你的电脑。iPad 上的观星网站项目"></a>
+  <a href="https://www.floe-agent.com/features?utm_source=github&amp;utm_medium=referral&amp;utm_campaign=readme_demo_zh#film"><img src="docs/images/showcase/floe-zh.jpg" width="100%" alt="Floe Agent · 你的模型，你的文件，你的设备。iPad 手记中打开的周末创作工作坊简报"></a>
 </p>
 <p align="center"><a href="README.md">English</a> · <a href="https://www.floe-agent.com/?utm_source=github&amp;utm_medium=referral&amp;utm_campaign=readme_zh">floe-agent.com</a> · <a href="https://www.floe-agent.com/releases?utm_source=github&amp;utm_medium=referral&amp;utm_campaign=readme_zh">版本与更新</a> · <a href="docs/README.md">文档中心</a></p>
 
@@ -19,7 +19,7 @@ App Store 与 GitHub 分开更新。用商店版也可以直接从[网站演示]
 
 ## 看看 Floe 如何工作
 
-Floe 是开源的设备端 AI 工作台。连接自己的模型后，在 iPad 上试着让 Floe「做一个周末观星网站，附上出发前的装备清单」。预览网页，打开 HTML 改一行字，再刷新预览。
+Floe 是开源的设备端 AI 工作台。接入自己的模型，附上活动简报，告诉 Floe「给周六的工作坊做个网站，列出时间安排和要带的东西」。打开网页预览，在 HTML 里改一下开始时间，刷新就能看到变化。
 
 下次想接着改，打开同一份文件的助手，或到「任务中心 → 文件任务」按类型找回对话（iOS / iPadOS GitHub 1.9.11）。Android 1.0.36 可以从成果卡选择「加入当前项目」，指定目录和文件名，原文件会保留。
 

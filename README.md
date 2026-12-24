@@ -1,13 +1,13 @@
-<p align="center"><strong>Floe Agent · Use your own AI model to build and edit a stargazing site on iPad.</strong></p>
+<p align="center"><strong>Floe Agent · Turn a one-page workshop brief into a website on iPad.</strong></p>
 
-**Start with one to-do.** In the [self-signed iOS / iPadOS 1.9.11 build](https://github.com/JiangNanGenius/floe-agent/releases/tag/v1.9.11), enable Proactive Assistant (Beta) in Settings. Follow your project’s `Notes.md` and add `- [ ] Plan the launch of the stargazing site`. Review the draft and its acceptance checks in Activity. Choose **New task from plan**, check the project and request, then send.
+**Start with one to-do.** Add `- [ ] Plan the launch of our workshop website` to a project checklist that Proactive Assistant (Beta) follows. In Activity, review the proposed steps and how to check the result. Choose **New task from plan**, check the project and request, then send.
 
-The App Store and GitHub update separately. On the App Store version, start with the [website walkthrough](#see-floe-at-work).
+To try this in the [self-signed iOS / iPadOS 1.9.11 build](https://github.com/JiangNanGenius/floe-agent/releases/tag/v1.9.11), enable Proactive Assistant in Settings and select your project’s `Notes.md`. Using the App Store version? [Build the site directly](#see-floe-at-work).
 
 <p align="center">
-  <a href="https://www.floe-agent.com/en/features?utm_source=github&amp;utm_medium=referral&amp;utm_campaign=readme_demo_en#film"><img src="docs/images/showcase/floe-en.jpg" width="100%" alt="Floe Agent · Your models. Your files. Your machines. A stargazing website built on iPad"></a>
+  <a href="https://www.floe-agent.com/en/features?utm_source=github&amp;utm_medium=referral&amp;utm_campaign=readme_demo_en#film"><img src="docs/images/showcase/floe-en.jpg" width="100%" alt="Floe Agent · Your models. Your files. Your machines. The Workshop Brief PDF open in Notes on iPad"></a>
 </p>
-<p align="center"><a href="README.zh-CN.md">简体中文</a> · <a href="https://www.floe-agent.com/en?utm_source=github&amp;utm_medium=referral&amp;utm_campaign=readme_en">floe-agent.com</a> · <a href="https://www.floe-agent.com/en/releases?utm_source=github&amp;utm_medium=referral&amp;utm_campaign=readme_en">Releases &amp; updates</a> · <a href="docs/README.md">Documentation</a></p>
+<p align="center"><a href="README.zh-CN.md">Simplified Chinese</a> · <a href="https://www.floe-agent.com/en?utm_source=github&amp;utm_medium=referral&amp;utm_campaign=readme_en">floe-agent.com</a> · <a href="https://www.floe-agent.com/en/releases?utm_source=github&amp;utm_medium=referral&amp;utm_campaign=readme_en">Releases &amp; updates</a> · <a href="docs/README.md">Documentation</a></p>
 
 <p align="center">
   <a href="https://apps.apple.com/app/id6801209053"><img src="docs/images/install/app-store.svg" alt="Download Floe Agent on the App Store" width="144" height="56"></a>
@@ -19,11 +19,11 @@ The App Store and GitHub update separately. On the App Store version, start with
 
 ## See Floe at work
 
-Floe is an open-source AI workspace. Connect your own model on iPad and ask Floe to “build a weekend stargazing website with a packing checklist.” Preview the page, edit a line of HTML and refresh to see the change.
+Floe is an open-source AI workspace. Connect your own model, attach a workshop brief and ask, “Build a website for Saturday’s workshop. Include the schedule and a list of things to bring.” Preview the page, change the start time in the HTML and refresh to see the result.
 
 To pick up where you left off, reopen the file’s assistant or find the conversation by file type in Task Center → File Tasks (iOS / iPadOS GitHub 1.9.11). On Android 1.0.36, choose **Add to current project** on a result, then pick a folder and filename. The original stays in place.
 
-[**Watch the demo · 0:45**](https://www.floe-agent.com/en/features?utm_source=github&utm_medium=referral&utm_campaign=readme_demo_en#film) · [Watch on YouTube](https://www.youtube.com/watch?v=nwesxhIiXuw) · [Bilibili 中文版](https://www.bilibili.com/video/BV1mA4x6nETP/) · [Explore the interactive feature tour](https://www.floe-agent.com/en/features?utm_source=github&utm_medium=referral&utm_campaign=readme_en)
+[**Watch the demo · 0:45**](https://www.floe-agent.com/en/features?utm_source=github&utm_medium=referral&utm_campaign=readme_demo_en#film) · [Watch on YouTube](https://www.youtube.com/watch?v=nwesxhIiXuw) · [Bilibili (in Chinese)](https://www.bilibili.com/video/BV1mA4x6nETP/) · [Explore the interactive feature tour](https://www.floe-agent.com/en/features?utm_source=github&utm_medium=referral&utm_campaign=readme_en)
 
 Recorded on iOS/iPadOS. Android's workflows and limits are described in its [own guide](docs/ANDROID_GUIDE.md).
 
@@ -129,7 +129,7 @@ Mark up PDFs with Apple Pencil and ask the document assistant about a selection.
 
 Start with your platform; use the shared guide for models, tasks and files.
 
-- **First result** — [Quickstart](docs/QUICKSTART.md) · [中文快速开始](docs/QUICKSTART.zh-CN.md)
+- **First result** — [Quickstart](docs/QUICKSTART.md) · [Quickstart in Chinese](docs/QUICKSTART.zh-CN.md)
 - **iOS / iPadOS** — [Website guide index](https://www.floe-agent.com/docs/ios/en.html?utm_source=github&utm_medium=referral&utm_campaign=ios_docs_readme_en) · [Full manual](docs/USER_GUIDE.md) · [Workspace tutorials](docs/WORKSPACES_GUIDE.md)
 - **Windows 11 x64** — [Public preview setup and file tasks](docs/WINDOWS_GUIDE.md)
 - **Linux** — [Mobile runtimes and Windows WSL](docs/LINUX_GUIDE.md)
