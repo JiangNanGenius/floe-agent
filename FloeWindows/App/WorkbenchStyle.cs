@@ -230,12 +230,7 @@ internal sealed partial class Workbench
         catch { Notice(T("无法打开项目文件。", "Could not open project files."), true); }
     }
 
-    private void StartHome()
-    {
-        if (CheckTemporaryExit(StartHome)) return;
-        ResetHistory();
-        Select(null, "");
-    }
+    private void StartHome() => NewFromHome("");
 
     private void SidePanel(string? query)
     {
@@ -249,7 +244,9 @@ internal sealed partial class Workbench
             IsVisible = !string.IsNullOrEmpty(query), Margin = new(8, 0, 8, 8), CornerRadius = new(12) }, 0, 1);
         search.TextChanged += (source, _) => { if (source==search) FilterChanged(); };
         search.KeyDown += (_, e) => { if (e.Key == Key.Escape) { search.Text = ""; search.IsVisible = false; FocusComposer(); e.Handled = true; } };
-        newTask = Place(side, Do("", StartHome), 0, 2);
+        Button create = null!;
+        create = Do("", () => { if (newTask == create && create.IsEffectivelyVisible) StartHome(); });
+        newTask = Place(side, create, 0, 2);
         newTask.Margin = new(8, 7, 8, 2);
         var destinations = Place(side, new StackPanel { Margin = new(8, 1, 8, 6), Spacing = 2 }, 0, 3);
         remoteFilter = Do("", ToggleTaskCenter);

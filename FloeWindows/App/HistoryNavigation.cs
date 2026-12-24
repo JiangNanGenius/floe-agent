@@ -215,7 +215,13 @@ internal sealed partial class Workbench
                 return Task.CompletedTask;
             }
             var start = Place(line, Nav("folder", folder, StartProject));
-            var add = Place(line, IconAction("plus", T("新建任务 · ", "New task · ") + folder, StartProject), 1);
+            Button add = null!;
+            add = Place(line, IconAction("plus", T("新建任务 · ", "New task · ") + folder, () =>
+            {
+                if (add.IsAttachedToVisualTree() && add.IsEffectivelyVisible && WorkspaceRoots().Contains(root,WorkspaceFolder.Paths))
+                    NewFromHome(root);
+                return Task.CompletedTask;
+            }), 1);
             add.Background = Brushes.Transparent;
             if (!OnPage && !TemporaryChatActive && selected == null && WorkspaceFolder.Paths.Equals(root, project)) NavStyle(start, "folder", folder, true);
             start.MinHeight = 34;

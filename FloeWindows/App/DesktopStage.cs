@@ -148,6 +148,7 @@ internal sealed partial class Workbench
     }
     private void BeginPage()
     {
+        draftMenuVersion++;
         returnToResults = null;
         DiscardTemporaryChat();
         CloseTaskBrowser();

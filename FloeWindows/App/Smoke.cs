@@ -29,6 +29,11 @@ internal sealed partial class Workbench
                 using var image = new Avalonia.Media.Imaging.RenderTargetBitmap(new PixelSize((int)window.Bounds.Width, (int)window.Bounds.Height));
                 image.Render(window); image.Save(Path.Combine(folder, name + ".png"));
             }
+            if (Environment.GetEnvironmentVariable("FLOE_TEST_UNSENT") is { } draftStage)
+            {
+                await CheckUnsent(draftStage, Screenshot);
+                return;
+            }
             if (int.TryParse(Environment.GetEnvironmentVariable("FLOE_TEST_RETURN_PORT"), out int returnPort) &&
                 returnPort is > 1023 and <= 65535)
             {

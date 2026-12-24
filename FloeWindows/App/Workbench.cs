@@ -100,7 +100,8 @@ internal sealed partial class Workbench : Window
 
     public Workbench(Runtime runtime)
     {
-        if (Program.Smoke && Environment.GetEnvironmentVariable("FLOE_TEST_RETURN_PORT") != null)
+        if (Program.Smoke && (Environment.GetEnvironmentVariable("FLOE_TEST_RETURN_PORT") != null ||
+            Environment.GetEnvironmentVariable("FLOE_TEST_DRAFT_ID") != null))
             ShowActivated = false;
         app = runtime;
         db.PrepareQueue();
@@ -116,6 +117,7 @@ internal sealed partial class Workbench : Window
         (selected, project) = db.RestoreSelection();
         mode = selected?.Mode ?? prefs.DefaultMode;
         InitializeDrafts();
+        BindHomeScope();
         LayoutApp();
         app.Changed += Refresh;
         app.Output += text =>
@@ -230,7 +232,7 @@ internal sealed partial class Workbench : Window
         SidePanel(query);
         BuildStage();
         var column = conversation;
-        var top = GridOf("Auto,*,Auto,Auto,Auto,Auto,Auto");
+        var top = GridOf("Auto,*,Auto,Auto,Auto,Auto,Auto,Auto");
         top.MaxWidth = 800;
         var openSide = Place(top, IconAction("side", T("显示侧栏", "Show sidebar"), () => { SetSidebar(false); return Task.CompletedTask; }));
         sidebar.PropertyChanged += (_, e) => { if (e.Property == IsVisibleProperty) openSide.IsVisible = collapsed; };
@@ -257,6 +259,7 @@ internal sealed partial class Workbench : Window
             Item(T("导出会话", "Export conversation"), ChooseExport),
             Item(T("重命名", "Rename"), Rename), Item(T("删除会话", "Delete conversation"), Delete)), 5);
         taskReturn = Place(top, new Border(), 6);
+        BuildRecoveryMenu(top);
         Place(column, new Border { Child = top, Padding = new(24, 0), BorderBrush = Edge, BorderThickness = new(0, 0, 0, 1) });
         var body = GridOf("*", "Auto,*,Auto,Auto,Auto");
         body.MaxWidth = 800;
@@ -311,7 +314,11 @@ internal sealed partial class Workbench : Window
         input.PropertyChanged += (sender, e) =>
         {
             if (sender == input && (e.Property == TextBox.TextProperty || e.Property == TextBox.SelectionStartProperty ||
-                e.Property == TextBox.SelectionEndProperty)) ScheduleDraft();
+                e.Property == TextBox.SelectionEndProperty))
+            {
+                draftMenuVersion++;
+                ScheduleDraft();
+            }
         };
         input.GotFocus += (_, _) => compose.BorderBrush = Accent;
         input.LostFocus += (_, _) => compose.BorderBrush = Edge;
@@ -356,6 +363,7 @@ internal sealed partial class Workbench : Window
         else drafts.Remove(DraftTextKey);
         selected = next; project = next?.Root ?? root;
         RememberWorkspace(project);
+        BindHomeScope();
         try { db.RememberSelection(selected, project); }
         catch (Microsoft.Data.Sqlite.SqliteException) { Notice(T("无法保存侧栏位置。", "Could not save sidebar selection."), true); }
         mode = next?.Mode ?? prefs.DefaultMode;

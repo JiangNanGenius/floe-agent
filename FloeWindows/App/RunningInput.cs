@@ -323,7 +323,7 @@ internal sealed partial class Workbench
     private void RenderAttachments()
     {
         if (files.Tag is string[] old && old.SequenceEqual(attachments)) return;
-        if (files.Tag != null) ScheduleDraft();
+        if (files.Tag != null) { draftMenuVersion++; ScheduleDraft(); }
         var panel = files;
         files.Tag = attachments.ToArray();
         files.Children.Clear();

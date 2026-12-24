@@ -302,10 +302,10 @@ internal sealed partial class Workbench
             "project name opens empty task without inserting history");
         input.Text = "Project draft";
         input.SelectionStart = 0; input.SelectionEnd = 7;
-        AttachFiles([FileIn("keep.txt")]);
+        await AddPickedFiles([FileIn("keep.txt")]);
         await Pointer(newTask);
-        Require(project == "" && input.Text == "Project draft" && input.SelectedText == "Project" && attachments.Count == 0 &&
-            db.RestoreSelection() == (null, ""), "one launchpad text slot with project-bound attachments");
+        Require(project == "" && input.Text == "" && attachments.Count == 0 && recoverDraft == null &&
+            db.RestoreSelection() == (null, ""), "explicit new task separates the previous project draft");
         input.Text = "Adjusted draft";
         Width = MinWidth; Height = MinHeight;
         await Task.Delay(300);
@@ -314,7 +314,15 @@ internal sealed partial class Workbench
         Require(project == root && selected == null && OwnedWindows.Count == 0, "project plus targets the named folder without a picker");
         Width = 1180; Height = 800;
         await Task.Delay(260);
-        Require(input.Text == "Adjusted draft" && attachments.Single() == FileIn("keep.txt"), "same home text with original project attachments restored");
+        Require(input.Text == "" && attachments.Count == 0 && recoverDraft != null, "project plus leaves personal draft in its own scope");
+        await Pointer(recoverDraft!);
+        var choicesMenu = (MenuFlyout)recoverDraft!.Flyout!;
+        await Wait("recover menu", () => choicesMenu.IsOpen);
+        var recover = choicesMenu.Items.OfType<MenuItem>().First();
+        choicesMenu.Hide();
+        recover.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+        await Wait("recover project", () => input.Text == "Project draft");
+        Require(input.SelectedText == "Project" && attachments.Single() == FileIn("keep.txt"), "restore scoped text, selection and original attachment");
         await Pointer(files.GetLogicalDescendants().OfType<Button>().Single());
         await Task.Delay(180);
         var row = Named(projects, a.Title);
@@ -329,7 +337,7 @@ internal sealed partial class Workbench
         await Task.Delay(250);
         capture("archive", this);
         await Pointer(Named(centerRows, "恢复 " + a.Title));
-        Require(inCenter && centerPage == CenterPage.Archived && selected == null && input.Text == "Adjusted draft" &&
+        Require(inCenter && centerPage == CenterPage.Archived && selected == null && input.Text == "Project draft" &&
             db.Waiting(a.Id).Count == 1 && db.HistoryFlags().Count == 0, "restore preserves the current page, draft and unsent queue");
         await Pointer(Named(centerFilters, "需核对"));
         await Task.Delay(220);

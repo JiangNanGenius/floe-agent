@@ -105,6 +105,7 @@ internal sealed partial class Workbench
         CloseTaskBrowser();
         CloseTextFlow();
         if (!FlushDraft(transfer: true)) { LayoutApp(); return Task.CompletedTask; }
+        draftMenuVersion++;
         temporary = new(prefs.Current(), input.Text ?? "");
         try
         {
