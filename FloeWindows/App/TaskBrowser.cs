@@ -26,7 +26,7 @@ internal sealed partial class Workbench
     private Task OpenTaskBrowser()
     {
         if (OnPage || TemporaryChatActive || closing || updating || Exiting || selected == null || !compose.IsVisible) return Task.CompletedTask;
-        if (taskBrowser != null) return Task.CompletedTask;
+        if (taskBrowser != null || blockDocumentExit?.Invoke() == true) return Task.CompletedTask;
         CloseFiles();
         var reader = new TaskBrowserReader();
         var owner = (DraftKey, project, selected?.Run, input);

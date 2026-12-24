@@ -113,7 +113,7 @@ internal sealed partial class Workbench
     private void ResizeStage()
     {
         double width=stage.Bounds.Width;
-        bool inspect=(workspaceBrowser!=null || taskBrowser!=null) && !OnPage;
+        bool inspect=(workspaceBrowser!=null || taskBrowser!=null || progressPane!=null) && !OnPage;
         bool split=inspect && taskBrowser==null && width>=760;
         if (notifications != null)
         {
@@ -139,6 +139,7 @@ internal sealed partial class Workbench
     }
     private void CloseFiles()
     {
+        CloseProgress();
         disposeBrowser?.Invoke();
         disposeBrowser=null; fileBack=null;
         if (detail.Content==workspaceBrowser) detail.Content=null;

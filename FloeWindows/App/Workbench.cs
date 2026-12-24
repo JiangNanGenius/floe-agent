@@ -255,7 +255,11 @@ internal sealed partial class Workbench : Window
         taskReturn = new Border();
         if (home) Place(top, taskReturn, 4);
         BuildRecoveryMenu(top);
-        Place(top, IconAction("folder", T("项目文件", "Project files"), () => BrowseWorkspace(project)), home ? 6 : 4);
+        inspectorButton = null;
+        if (selected != null && db.MaySaveDraft(selected.Id))
+            inspectorButton = Place(top, InspectorButton(), 4);
+        else
+            Place(top, IconAction("folder", T("项目文件", "Project files"), () => BrowseWorkspace(project)), home ? 6 : 4);
         more = Place(top, Menu(IconAction("more", T("更多操作", "More actions"), () => Task.CompletedTask),
             Item(T("会话内查找", "Find in conversation") + "  Ctrl+F", FindInConversation),
             Item(T("移动草稿", "Move draft"), MoveComposerDraft),
@@ -645,6 +649,7 @@ internal sealed partial class Workbench : Window
         }
         UpdateRunAction();
         UpdateActiveReturn();
+        RefreshInspector();
         status.Text = ViewingRun && origins.GetValueOrDefault(app.Active!.Id) == null ? StateOf(app.Active!) : "";
         if (DraftUnavailable) status.Text = T("草稿无法恢复，自动保存已暂停。", "Could not restore drafts. Autosave paused.");
         else if (draftWriteFailed) status.Text = DraftFailure;

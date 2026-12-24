@@ -90,7 +90,7 @@ internal sealed partial class Runtime
         _ => T("执行操作", "Task action")
     };
 
-    private string StepState(string state, bool live) => state switch
+    internal string StepState(string state, bool live) => state switch
     {
         "completed" => T("已完成", "Completed"),
         "failed" => T("未完成", "Failed"),

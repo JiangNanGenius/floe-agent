@@ -332,7 +332,8 @@ internal sealed partial class Workbench
             await Task.Delay(220);
             async Task<Grid> Inspect(bool ordinary=true)
             {
-                await Click(this,T("项目文件","Project files"));
+                if (inspectorButton != null) await ChooseInspectorAction("files");
+                else await Click(this,T("项目文件","Project files"));
                 await Wait("opened",()=>workspaceBrowser!=null);
                 var pane=workspaceBrowser!;
                 var list=pane.GetLogicalDescendants().OfType<ListBox>().Single();

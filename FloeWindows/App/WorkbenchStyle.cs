@@ -44,6 +44,7 @@ internal sealed partial class Workbench
             "plus" => "M5 12H19 M12 5V19",
             "settings" => "M9 3L10 1H14L15 4L18 5L21 5L23 9L20 12L22 15L20 19L16 19L14 22H10L8 19L4 19L2 15L4 12L1 9L3 5L7 5Z M16 12A4 4 0 1 1 8 12A4 4 0 1 1 16 12",
             "devices" => "M11 17H3Q2 17 2 15V5Q2 4 3 4H19V7 M8 17V21 M5 21H11 M14 9H22V21H14Z M17 18H19",
+            "inspector" => "M5 4H19Q22 4 22 7V17Q22 20 19 20H5Q2 20 2 17V7Q2 4 5 4Z M15 4V20",
             "side" => "M5 4H19Q22 4 22 7V17Q22 20 19 20H5Q2 20 2 17V7Q2 4 5 4Z M9 4V20",
             "search" => "M17 10A7 7 0 1 1 3 10A7 7 0 1 1 17 10 M15 15L21 21",
             "more" => "M4 12H5 M11.5 12H12.5 M19 12H20",
@@ -196,6 +197,8 @@ internal sealed partial class Workbench
             if (query!=null && e.Key == Key.Escape && !search.IsFocused && !string.IsNullOrEmpty(query.Text))
             { query.Clear(); query.Focus(); e.Handled=true; return; }
         }
+        if (e.Key == Key.Escape && progressPane != null && !search.IsFocused)
+        { e.Handled = true; HideInspector(); return; }
         if (e.Key == Key.Escape && (OnPage || workspaceBrowser != null) && !search.IsFocused)
         {
             if (inCenter && selection != null) { EndSelection(); e.Handled=true; return; }
@@ -226,7 +229,11 @@ internal sealed partial class Workbench
 
     private async Task ProjectFilesShortcut()
     {
-        try { await BrowseWorkspace(project); }
+        try
+        {
+            if (selected != null && db.MaySaveDraft(selected.Id) && db.InspectorScope(selected) == null) return;
+            await BrowseWorkspace(project);
+        }
         catch { Notice(T("无法打开项目文件。", "Could not open project files."), true); }
     }
 

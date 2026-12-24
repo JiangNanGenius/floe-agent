@@ -80,9 +80,9 @@ internal sealed partial class Workbench
             workspaceAttachments.Remove(key);
     }
 
-    private async Task BrowseWorkspace(string root, bool detached=false)
+    private async Task BrowseWorkspace(string root, bool detached=false, bool showChanges=false)
     {
-        if (closing || updating || Exiting || (!detached && OnPage)) return;
+        if (closing || updating || Exiting || (!detached && OnPage) || blockDocumentExit?.Invoke() == true) return;
         CloseTaskBrowser();
         if (!detached && workspaceBrowser!=null) { CloseFiles(); FocusComposer(); return; }
         if (root.Length==0)
@@ -454,6 +454,6 @@ internal sealed partial class Workbench
             loading?.Dispose();
             ClearPreview();
         };
-        await Load(".",false);
+        await Load(".",showChanges);
     }
 }

@@ -78,6 +78,7 @@ internal sealed partial class Store
                     webOperation, webProject?.Id ?? "", t.Root, webProject?.Stamp ?? 0, webProject?.Files == true ? 1 : 0);
             }
             if (source != null) RecordOrigin(t, source, creation);
+            else if (webOperation == null) RecordInspectorStart(t);
             Exec("DELETE FROM local_prompt_sources WHERE owner=@p0", t.Id);
             if (localEditor && source == null && creation == null && webOperation == null && webProject == null &&
                 consumedDraft != null && plan == null && goal == null)
