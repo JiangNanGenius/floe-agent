@@ -66,14 +66,19 @@ internal sealed partial class Workbench
             await ChooseInspectorAction("files");
             await Wait("root", () => Loaded("Alpha/"));
         }
-        async Task Stage(string parent, params string[] names)
+        async Task Folder(string parent)
         {
-            await Open();
             List().SelectedIndex = List().Items.IndexOf(parent+"/");
             await Wait("folder", () => workspaceBrowser!.GetLogicalDescendants().OfType<Button>()
                 .Any(b => b.Content as string == T("打开文件夹","Open Folder")));
             await PressDesktopButton(workspaceBrowser!.GetLogicalDescendants().OfType<Button>()
                 .Single(b => b.Content as string == T("打开文件夹","Open Folder")));
+            await Wait("folder contents", () => Loaded("notes.txt"));
+        }
+        async Task Stage(string parent, params string[] names)
+        {
+            await Open();
+            await Folder(parent);
             await Wait("names", () => names.All(Loaded));
             await Press("select");
             foreach (string name in names) List().Selection.Select(List().Items.IndexOf(name));
@@ -131,6 +136,61 @@ internal sealed partial class Workbench
                 files.GetLogicalDescendants().OfType<TextBlock>().Any(t => t.Text == Path.Combine("Beta","notes.txt")),
                 "same names also distinguished on draft chips");
             capture(stage+"-list",this);
+            await Folder("Alpha");
+            List().SelectedIndex = List().Items.IndexOf("notes.txt");
+            await Wait("ordinary preview", () => Read("Alpha notes"));
+            var single = Btn("attachment.remove")!;
+            Check(single?.Content as string == T("从附件移除","Remove Attachment") &&
+                Btn("attach") == null && Btn("reload") != null && Safe(),"attached file offers direct removal");
+            capture(stage+"-single",this);
+            string alpha = Path.Combine(root,"Alpha","notes.txt");
+            var before = attachments.ToArray();
+            File.WriteAllText(alpha,"Other notes");
+            try
+            {
+                await Press("attachment.remove");
+                await Wait("changed file", () => Find<TextBlock>("workspace.status")?.Text ==
+                    T("文件已变更，请重新读取。","File changed. Reload before using it."));
+                Check(attachments.SequenceEqual(before) && Read("Alpha notes") && Safe(),
+                    "changed file cannot remove or replace the old reference");
+                await Press("reload");
+                await Wait("changed preview", () => Read("Other notes"));
+                Check(Btn("attach") == null && Btn("attachment.remove") == null &&
+                    attachments.SequenceEqual(before) && Safe(),"changed preview cannot rebind a staged attachment");
+            }
+            finally { File.WriteAllText(alpha,"Alpha notes"); }
+            await Press("reload");
+            await Wait("verified original", () => Read("Alpha notes") && Btn("attachment.remove") != null);
+            single!.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            await Task.Delay(150);
+            Check(attachments.SequenceEqual(before) && Safe(),"old preview removal ignored");
+            var live = Btn("attachment.remove")!;
+            if (zh)
+            {
+                Sql("CREATE TRIGGER no_single BEFORE INSERT ON composer_drafts BEGIN SELECT RAISE(ABORT,'fixture'); END");
+                try
+                {
+                    await PressDesktopButton(live);
+                    await Wait("single rollback", () => Find<TextBlock>("workspace.status")?.Text == DraftFailure);
+                    Check(attachments.SequenceEqual(before) && Safe() && Read("Alpha notes") &&
+                        db.ReadDrafts().Single(d => d.Slot == task.Id).Files.Length == 5,"single removal rollback");
+                }
+                finally { Sql("DROP TRIGGER no_single"); }
+            }
+            await PressDesktopButton(live);
+            await Wait("single removed", () => Btn("attach")?.IsEffectivelyEnabled == true);
+            var remaining = before.Where(f => f != alpha).ToArray();
+            Check(attachments.SequenceEqual(remaining) && db.ReadDrafts().Single(d => d.Slot == task.Id)
+                .Files.Select(f => f.Path).SequenceEqual(remaining) && List().SelectedItem as string == "notes.txt" &&
+                Btn("attachment.remove") == null && Read("Alpha notes") && attachments.Contains(beta) && Safe(),
+                "direct removal keeps current preview, order, picker and same-name sibling");
+            capture(stage+"-single-removed",this);
+            await Press("attach");
+            await Wait("attach again", () => workspaceBrowser == null);
+            live.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            await Task.Delay(150);
+            Check(attachments.SequenceEqual(remaining.Append(alpha)) && Safe(),"explicit reattach and expired remove");
+            await Open();
             var old = await Review(Path.Combine("Alpha","notes.txt"),true);
             await Wait("Alpha", () => Read("Alpha notes"));
             Check(!Read("Beta notes") && Btn("open") == null && Btn("insert") == null && Btn("attach") == null &&
@@ -200,6 +260,19 @@ internal sealed partial class Workbench
         Check(input.Text == prompt && input.SelectedText == prompt[1..3] && attachments.SequenceEqual([keep,beta]),
             "reopened draft and selection, removed subset stays removed");
         await Open();
+        List().SelectedIndex = List().Items.IndexOf("Keep.txt");
+        await Wait("picker preview", () => Read("Picker only"));
+        Check(Btn("attachment.remove") == null && Btn("attach") == null && attachments.SequenceEqual([keep,beta]),
+            "picker attachment is not converted to a project reference");
+        HideInspector();
+        await Open();
+        await Folder("Beta");
+        List().SelectedIndex = List().Items.IndexOf("notes.txt");
+        await Wait("ordinary reopened", () => Read("Beta notes") && Btn("attachment.remove") != null);
+        var oldDirect = Btn("attachment.remove")!;
+        Check(Btn("attach") == null && input.SelectedText == prompt[1..3],"reopened project attachment is removable");
+        HideInspector();
+        await Open();
         var prior = File.GetLastWriteTimeUtc(beta);
         File.WriteAllText(beta,"Fake notes");
         File.SetLastWriteTimeUtc(beta,prior);
@@ -219,6 +292,7 @@ internal sealed partial class Workbench
         Select(second,root);
         input.Text = "Different draft";
         await AddPickedFiles([keep]);
+        oldDirect.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
         stale.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
         await Open();
         Check(Btn("attachments")?.IsEffectivelyVisible == false && !Read("Beta notes") &&

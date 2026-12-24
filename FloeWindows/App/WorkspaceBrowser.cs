@@ -198,6 +198,7 @@ internal sealed partial class Workbench
         reviewButton.IsVisible = false;
         AutomationProperties.SetAutomationId(reviewButton,"workspace.attachments");
         FileReference? reviewing = null;
+        Action? refreshAttachmentAction = null;
         WorkspaceFolder.Item? displayedItem = null;
         bool viewingCopy = false;
         Func<Task>? duplicateFile = null, renameFile = null;
@@ -245,6 +246,7 @@ internal sealed partial class Workbench
             displayedItem = null;
             viewingCopy = false;
             duplicateFile = renameFile = null;
+            refreshAttachmentAction = null;
             textDirty = null;
             actions.IsVisible = true;
             view.IsEnabled = true;
@@ -323,7 +325,11 @@ internal sealed partial class Workbench
         {
             if (reviewing != null) Back();
             else if (choosing) _ = CheckBatch();
-            else UpdateReview();
+            else
+            {
+                UpdateReview();
+                refreshAttachmentAction?.Invoke();
+            }
         }
         if (!detached) refreshDraftReview = DraftFilesChanged;
         WorkspaceFolder.Item[] Chosen() => list.Selection.SelectedIndexes.Order()
@@ -822,24 +828,31 @@ internal sealed partial class Workbench
                     }
                     await Preview(item);
                 }
-                async Task Use(bool attach)
+                async Task Use(Func<bool>? attachmentCurrent = null, FileReference? remove = null)
                 {
-                    if (!Fresh(token) || !actions.IsEnabled || attach && detached) return;
+                    if (!Fresh(token) || !actions.IsEnabled || attachmentCurrent?.Invoke() == false) return;
+                    int attempt = submission;
                     actions.IsEnabled = false;
                     try
                     {
                         var bytes = await Task.Run(() => current.Read(item.Relative, WorkspaceFolder.MaxBytes, token), token);
-                        if (!Fresh(token)) return;
+                        if (!Fresh(token) || attachmentCurrent != null && (attempt != submission || !attachmentCurrent())) return;
                         if (!bytes.AsSpan().SequenceEqual(doc.Bytes))
                         {
                             info.Text=T("文件已变更，请重新读取。","File changed. Reload before using it.");
                             return;
                         }
-                        if (attach)
+                        if (attachmentCurrent != null)
                         {
-                            int existing = attachments.FindIndex(p => WorkspaceFolder.Paths.Equals(p, doc.Path));
-                            if (existing < 0) attachments.Add(doc.Path);
-                            else attachments[existing] = doc.Path;
+                            if (Store.PlanStamp(project) != current.Version) return;
+                            if (remove != null)
+                            {
+                                if (RemoveProjectAttachments(current,[remove],info))
+                                    info.Text = T("已从附件移除。","Attachment removed.");
+                                return;
+                            }
+                            if (attachments.Contains(doc.Path,WorkspaceFolder.Paths)) return;
+                            attachments.Add(doc.Path);
                             workspaceAttachments[(draft, doc.Path)] = new(current, item.Relative, doc.Hash);
                             draftVersions.Remove((draft, doc.Path));
                             ScheduleDraft();
@@ -985,7 +998,7 @@ internal sealed partial class Workbench
                         AppendPreviewText(current,item.Relative,doc,
                             () => OfficeExcerpt(Path.GetFileName(doc.Path),office,token),actions,info,CanQuote,token));
                 if (doc.External)
-                    ActionButton("open",T("用默认应用打开","Open in Default App"),()=>Use(false));
+                    ActionButton("open",T("用默认应用打开","Open in Default App"),()=>Use());
                 ActionButton("reload",T("重新读取","Reload"),Reload);
                 if (!detached && Editable() && CanChoose() && previewText != null && !string.IsNullOrEmpty(doc.Text))
                 {
@@ -1021,9 +1034,36 @@ internal sealed partial class Workbench
                 }
                 if (!detached && (doc.Text != null || doc.Image))
                 {
-                    var attach = ButtonOf(T("添加到本轮", "Attach to Turn"), () => Use(true), true);
-                    AutomationProperties.SetAutomationId(attach, "workspace.attach");
-                    actions.Children.Add(attach);
+                    var slot = new Border();
+                    actions.Children.Add(slot);
+                    void BindAttachment()
+                    {
+                        slot.Child = null;
+                        if (!Fresh(token) || !CanChoose()) return;
+                        // Only a reference owned by this draft and this exact preview is
+                        // removable here. Picker files stay under the composer's control.
+                        var attached = ProjectAttachments(current).FirstOrDefault(f =>
+                            f.Relative == item.Relative && WorkspaceFolder.Paths.Equals(f.Path,doc.Path));
+                        if (attached == null && attachments.Contains(doc.Path,WorkspaceFolder.Paths)) return;
+                        if (attached != null && attached.Digest != doc.Hash)
+                        {
+                            info.Text = T("附件已变更，请先从输入区移除。","Attachment changed. Remove it from the composer first.");
+                            return;
+                        }
+                        var editor = input;
+                        var identity = files.Tag;
+                        Button button = null!;
+                        bool Live() => slot.Child == button && button.IsEffectivelyVisible &&
+                            displayedItem == item && applied == (filter.Text ?? "") && !choosing &&
+                            input == editor && files.Tag == identity && CanChoose() && !DraftBusy &&
+                            !transferringWorkspaceFile && blockDocumentExit?.Invoke() != true;
+                        button = ButtonOf(attached == null ? T("添加到本轮","Attach to Turn") :
+                            T("从附件移除","Remove Attachment"), () => Use(Live,attached), attached == null);
+                        AutomationProperties.SetAutomationId(button,attached == null ? "workspace.attach" : "workspace.attachment.remove");
+                        slot.Child = button;
+                    }
+                    refreshAttachmentAction = BindAttachment;
+                    BindAttachment();
                 }
                 if (Editable() && !changes)
                 {
