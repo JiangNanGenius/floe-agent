@@ -30,11 +30,12 @@ def copy_editor(browser, project, path, snapshot, current):
     gtk, tr = ui.gtk, ui.tr
     source = PurePosixPath(path)
     fields = [f for f in snapshot["view"]["fields"] if f["editable"]]
+    owner = w.page, w.project, w.task, w.generation
     if not fields or not current():
         return
     layout = ui.margins(ui.box(True, 10), 18)
     dialog, _ = w.modal(tr("Edit a copy", "编辑副本"), panel=layout, width=530, height=470)
-    active = watch(w, ui, dialog, current)
+    active = watch(w, ui, dialog, lambda: current() and owner == (w.page, w.project, w.task, w.generation))
     layout.append(ui.label(path, "small"))
     options = gtk.DropDown.new_from_strings([f["label"] for f in fields])
     if snapshot["view"]["kind"] != "text":
@@ -98,10 +99,14 @@ def copy_editor(browser, project, path, snapshot, current):
                 )
                 return
             dialog.close()
-            browser.open(project, browser.folder, target)
+            if isinstance(target, local.OfficeCopy):
+                browser.open(project, browser.folder, target.path, saved_copy=target)
+            else:
+                browser.open(project, browser.folder, target)
 
         w.async_call(
-            lambda: local.copy_document(w.root, project, path, snapshot, leaf, changes.copy(), active), finish
+            lambda: local.copy_document(w.root, project, path, snapshot, leaf, changes.copy(), active,
+                                        receipt=True), finish
         )
 
     layout.append(ui.button(tr("Save a copy", "另存副本"), commit, "document-save-as", "primary"))

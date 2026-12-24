@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MPL-2.0
-"""Local GTK directory handoff. No shell, file opener or service endpoint."""
+"""Explicit local GTK handoff for directories or newly saved, verified Office copies."""
 
 import os
 import sqlite3
@@ -9,11 +9,11 @@ from pathlib import Path
 from desktop_ops import binding
 from files import parent
 from library import excluded
-from local_reading import identity, source
+from local_reading import OfficeCopy, identity, source
 from store import Reject, Store, check, verify_root
 
 
-def _dispatch(root, project, folder, path, stamp, active, launch):
+def _dispatch(root, project, folder, path, stamp, active, launch, *, saved=None):
     """Revalidate a workbench grant on the worker, up to Gio handoff."""
     check(active(), "cancelled")
     store = Store(root)
@@ -33,7 +33,9 @@ def _dispatch(root, project, folder, path, stamp, active, launch):
             check(target == base or base in target.parents, "notShared")
         check(active(), "cancelled")
         excluded(db, grant, path or "")
-        uri = target.as_uri()
+        if saved is not None:
+            check(matches(saved, project, path, stamp), "conflict")
+        uri = (base / path if saved else target).as_uri()
         check(uri.startswith("file:///") and not uri.startswith("file:////"), "notShared")
         # For a project, use the same dummy leaf as desktop_ops.browse.
         with parent(grant, path if path is not None else "entry") as (fd, leaf):
@@ -47,6 +49,10 @@ def _dispatch(root, project, folder, path, stamp, active, launch):
             check(target.resolve(strict=True) == target and os.path.samestat(target.lstat(), os.fstat(fd)),
                   "notShared")
             check(active(), "cancelled")
+            if saved is not None:
+                final = os.lstat(base / path)
+                check(not final.st_mode & 0o7111 and os.path.samestat(final, info)
+                      and (final.st_ctime_ns, final.st_mtime_ns) == tuple(stamp[1][2:]), "conflict")
             launch(uri)
 
 
@@ -154,4 +160,122 @@ def button(w, ui, project, status, *, path=None, stamp=None, current=lambda: Tru
             else tr("Show Containing Folder", "显示所在文件夹"))
     item = ui.button(name, clicked, "folder-open")
     item.connect("unmap", cancel)
+    return item
+
+
+_OFFICE = {
+    ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    ".xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    ".pptx": "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+}
+
+
+def matches(saved, pid, path, stamp):
+    return (isinstance(saved, OfficeCopy) and path and Path(path).suffix.lower() in _OFFICE
+            and (saved.project, saved.path, saved.stamp) == (pid, path, stamp))
+
+
+def applications(gio, path):
+    """Only local file handlers for this exact Office type. Never set a default."""
+    mime = _OFFICE[Path(path).suffix.lower()]
+    default = gio.AppInfo.get_default_for_type(mime, False)
+    result = []
+    for app in [default, *gio.AppInfo.get_all_for_type(mime)]:
+        if not app or not (app.supports_files() or app.supports_uris()) or (app is not default and not app.should_show()):
+            continue
+        if not any(app.equal(other) for other, _ in result):
+            result.append((app, app is default))
+    return result
+
+
+def open_with(w, ui, project, saved, status, current):
+    """One preview only. Opening the chooser never launches a program."""
+    gio, tr = ui.gio, ui.tr
+    pid, folder = project["id"], project["folder"]
+    title = tr("Open With…", "打开方式…")
+    pending = None
+    failed = tr("Could not open the copy. Check the file and app.", "无法打开副本，请检查文件和应用。")
+
+    def allowed():
+        row = next((p for p in (w.state or {}).get("projects", ()) if p["id"] == pid), None)
+        return not w.closed and not w.busy and current() and row and row["folder"] == folder and row["files"]
+
+    def choose():
+        nonlocal pending
+        if not item.get_mapped() or pending or not allowed() or not w.inspector.allowed():
+            return
+        dlg, page = w.modal(title, width=460, height=350)
+        request = pending = gio.Cancellable()
+        submitting = False
+        page.append(ui.label(Path(saved.path).name, "title", wrap=True))
+        note = ui.label(tr("Checking…", "正在核对…"), "small", wrap=True)
+        page.append(note)
+
+        def active():
+            return pending is request and not request.is_cancelled() and allowed()
+
+        def cancel(*_):
+            nonlocal pending
+            request.cancel()
+            if pending is request:
+                pending = None
+
+        def watch():
+            if pending is not request:
+                return False
+            if not active() or not item.get_mapped():
+                dlg.close()
+                return False
+            return True
+
+        dlg.connect("unrealize", cancel)
+        ui.glib.timeout_add(100, watch)
+
+        def finish(ok):
+            if watch():
+                dlg.close()
+                status.set_text("" if ok else failed)
+            return False
+
+        def completed(app, result, *_):
+            try:
+                ok = app.launch_uris_finish(result)
+            except (ui.glib.Error, OSError, TypeError, ValueError, AttributeError):
+                ok = False
+            ui.glib.idle_add(finish, ok)
+
+        def send(app):
+            nonlocal submitting
+            if submitting or not active():
+                return
+            submitting = True
+            page.set_sensitive(False)
+            note.set_visible(True)
+            note.set_text(tr("Checking…", "正在核对…"))
+
+            def work():
+                def launch(uri):
+                    app.launch_uris_async([uri], None, request, completed)
+                _dispatch(w.root, pid, folder, saved.path, saved.stamp, active, launch, saved=saved)
+                return True
+
+            w.async_call(work, lambda ok: None if ok else finish(False))
+
+        def loaded(apps):
+            if not watch():
+                return
+            if not apps:
+                note.set_text(tr("No compatible app available.", "没有可用的兼容应用。"))
+                return
+            note.set_visible(False)
+            for app, default in apps:
+                name = app.get_display_name()
+                if default:
+                    name = tr("Default", "默认程序") + " · " + name
+                page.append(ui.button(name, lambda handler=app: send(handler), "document-open"))
+
+        w.async_call(lambda: applications(gio, saved.path), loaded)
+
+    item = ui.button(title, choose, "document-open")
+    item.connect("unmap", lambda *_: pending.cancel() if pending else None)
     return item

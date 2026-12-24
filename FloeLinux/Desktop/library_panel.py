@@ -336,13 +336,14 @@ class Files:
         if preview.get_mapped():
             enter()
 
-    def open(self, pid, folder="", file=None):
+    def open(self, pid, folder="", file=None, *, saved_copy=None):
         ui, w, tr = self.ui, self.window, self.ui.tr
         if pid not in self.permitted() or (self.fixed and pid != w.project):
             self.projects = self.permitted()
             self.choose()
             return
         self.reset()
+        opening = w.page, w.project, w.task, w.generation
         self.suspended, self.file = None, file
         self.project, self.folder = pid, folder
         generation = self.generation
@@ -445,6 +446,13 @@ class Files:
                 def same_preview():
                     return (current() and not w.temp and owner == (w.project, w.task, w.generation)
                             and self.file == file and self.folder == folder and self.project == pid)
+
+                if saved_copy and opening == (w.page, *owner):
+                    if workspace_reveal.matches(saved_copy, pid, file, reply["stamp"]):
+                        content.prepend(workspace_reveal.open_with(
+                            w, ui, self.projects[pid], saved_copy, status, same_preview))
+                    else:
+                        status.set_text(tr("The saved copy changed.", "另存的副本已变更。"))
 
                 def duplicate():
                     if not same_preview() or not copy.get_sensitive() or not w.inspector.allowed():

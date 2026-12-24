@@ -589,7 +589,7 @@ def render_copy(name: str, data: bytes, updates: dict) -> bytes:
     return out
 
 
-def save_copy(dir_fd: int, name: str, data: bytes, *, before_link=None) -> None:
+def save_copy(dir_fd: int, name: str, data: bytes, *, before_link=None) -> tuple[int, int]:
     """Publish a verified new leaf in the caller's authorized, still-open directory."""
     _check(type(dir_fd) is int and dir_fd >= 0 and stat.S_ISDIR(os.fstat(dir_fd).st_mode))
     _check(isinstance(name,str) and name and name.strip()==name and name.isprintable()
@@ -625,3 +625,4 @@ def save_copy(dir_fd: int, name: str, data: bytes, *, before_link=None) -> None:
         finally:
             os.close(fd)
     os.fsync(dir_fd)
+    return owner.st_dev, owner.st_ino

@@ -5,6 +5,7 @@ import os
 import re
 import stat
 from pathlib import PurePosixPath
+from dataclasses import dataclass
 
 import conversation_mode as modes
 import document_preview as docs
@@ -174,12 +175,23 @@ def append_preview(root, project, task, path, snapshot, span, saved):
     return draft(store, project, task, change, verify=verify)
 
 
-def publish(db, grant, target, directory, data, active):
+@dataclass(frozen=True)
+class OfficeCopy:
+    project: str
+    path: str
+    stamp: tuple
+
+
+def publish(db, grant, target, directory, data, active, *, office_project=None):
     excluded(db, grant, text(target, 1024))
     with parent(grant, target) as (fd, leaf):
         check(identity(fd) == directory and os.fstat(fd).st_uid == os.geteuid())
         check(active())
-        docs.save_copy(fd, leaf, data)
+        created = docs.save_copy(fd, leaf, data)
+        if office_project is not None:
+            raw, stamp = source(db, grant, target)
+            check(raw == data and stamp[0] == directory and tuple(stamp[1][:2]) == created, "conflict")
+            return OfficeCopy(office_project, target, stamp)
         check(read_file(grant, target, len(data)) == data)
     return target
 
@@ -224,7 +236,7 @@ def duplicate_document(root, project, path, snapshot, suffix, active):
             raise Reject("conflict")
 
 
-def copy_document(root, project, path, snapshot, leaf, changes, active):
+def copy_document(root, project, path, snapshot, leaf, changes, active, *, receipt=False):
     src = PurePosixPath(path)
     check(leaf == PurePosixPath(leaf).name and src.suffix.lower() == PurePosixPath(leaf).suffix.lower())
     check(not snapshot["view"]["truncated"] and changes and active())
@@ -235,7 +247,9 @@ def copy_document(root, project, path, snapshot, leaf, changes, active):
     with store.tx() as db:
         grant = binding(store, db, project)
         check(source(db, grant, path)[1] == snapshot["stamp"])
-        return publish(db, grant, target, snapshot["stamp"][0], result, active)
+        office = receipt and src.suffix[1:].lower() in docs.MAIN
+        return publish(db, grant, target, snapshot["stamp"][0], result, active,
+                       office_project=project if office else None)
 
 
 # Never use the rendered model request, activity log, plan, file payloads or
