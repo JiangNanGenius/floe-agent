@@ -1692,29 +1692,29 @@ struct RootView: View {
             List(selection: $router.sidebarSelection) {
                 Section {
                     FloeWorkbenchSidebarItem(title: "workbench.new_task", systemImage: "square.and.pencil")
-                        .floeHolidaySelection(router.sidebarSelection == SidebarSelection.workbench(.newTask(workspaceID: nil)))
+                        .floeSidebarSelection(router.sidebarSelection == SidebarSelection.workbench(.newTask(workspaceID: nil)))
                         .tag(SidebarSelection.workbench(.newTask(workspaceID: nil)))
                         .accessibilityIdentifier("sidebar.workbench.new_task")
                     FloeWorkbenchSidebarItem(title: "app.floe_agent_app.task_center", systemImage: "checklist")
-                        .floeHolidaySelection(router.sidebarSelection == SidebarSelection.workbench(.overview))
+                        .floeSidebarSelection(router.sidebarSelection == SidebarSelection.workbench(.overview))
                         .tag(SidebarSelection.workbench(.overview))
                         .accessibilityIdentifier("sidebar.task_center")
                     if assistantEnabled {
                         Label(IDELanguageRunText.t("助理", "Assistant"), systemImage: "sparkles")
-                            .floeHolidaySelection(router.sidebarSelection == SidebarSelection.workbench(.assistant))
+                            .floeSidebarSelection(router.sidebarSelection == SidebarSelection.workbench(.assistant))
                             .tag(SidebarSelection.workbench(.assistant))
                             .accessibilityIdentifier("sidebar.proactiveAssistant")
                     }
                     FloeWorkbenchSidebarItem(title: "space.title", systemImage: "square.stack.3d.up")
-                        .floeHolidaySelection(router.sidebarSelection == SidebarSelection.more(.notes))
+                        .floeSidebarSelection(router.sidebarSelection == SidebarSelection.more(.notes))
                         .tag(SidebarSelection.more(.notes))
                         .accessibilityIdentifier("sidebar.notes")
                     FloeWorkbenchSidebarItem(title: "app.floe_agent_app.creative", systemImage: "rectangle.and.pencil.and.ellipsis")
-                        .floeHolidaySelection(router.sidebarSelection == SidebarSelection.more(.creative))
+                        .floeSidebarSelection(router.sidebarSelection == SidebarSelection.more(.creative))
                         .tag(SidebarSelection.more(.creative))
                         .accessibilityIdentifier("sidebar.creative")
                     FloeWorkbenchSidebarItem(title: "plugins.title", systemImage: "puzzlepiece.extension")
-                        .floeHolidaySelection(router.sidebarSelection == SidebarSelection.more(.skills))
+                        .floeSidebarSelection(router.sidebarSelection == SidebarSelection.more(.skills))
                         .tag(SidebarSelection.more(.skills))
                         .accessibilityIdentifier("sidebar.skills")
                 }
@@ -1946,7 +1946,7 @@ struct RootView: View {
                 onOpen: inlineSelection.isActive ? nil : { runID in router.openConversation(conversation.id, runID: runID) })
         }
         .lineLimit(1)
-        .floeHolidaySelection(router.sidebarSelection == SidebarSelection.workbench(.conversation(conversation.id)))
+        .floeSidebarSelection(router.sidebarSelection == SidebarSelection.workbench(.conversation(conversation.id)))
         .tag(SidebarSelection.workbench(.conversation(conversation.id)))
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("sidebar.conversation.\(conversation.id.uuidString)")
@@ -2645,6 +2645,29 @@ private enum LinuxStartupImagePromptUITestFixture {
 #if canImport(UIKit)
 /// A split view can put its toolbar outside the detail's bounds. Reserve the
 /// strip in the detail itself so artwork never sits on the first row or tools.
+// A native sidebar already draws a full-row selection. Keep that shape
+// and hit region; apply the palette to the label without an inner capsule.
+extension View {
+    func floeSidebarSelection(_ selected: Bool) -> some View {
+        modifier(FloeSidebarSelection(selected: selected))
+    }
+}
+
+private struct FloeSidebarSelection: ViewModifier {
+    let selected: Bool
+    @Environment(\.floeHolidayTheme) private var theme
+    @Environment(\.colorScheme) private var scheme
+
+    func body(content: Content) -> some View {
+        if let theme {
+            let accent = theme.accent(scheme)
+            content.tint(accent).foregroundColor(selected ? accent : nil)
+        } else {
+            content
+        }
+    }
+}
+
 struct FloeShellRibbon: ViewModifier {
     @Environment(\.floeHolidayTheme) private var theme
     @Environment(\.floeHolidayStart) private var start
@@ -2669,13 +2692,27 @@ struct FloeShellRibbon: ViewModifier {
 /// editors own their surfaces and never inherit this overlay.
 private struct FloeShellAtmosphere: View {
     let openSurface: Bool
+    @Environment(\.verticalSizeClass) private var verticalSize
     @Environment(\.floeAmbientEffect) private var effect
     @Environment(\.floeAmbientActive) private var active
     @Environment(\.floeHolidayTheme) private var theme
     @Environment(\.colorScheme) private var scheme
 
     var body: some View {
-        if active {
+        if active && !openSurface && theme != nil && (effect == "fireworks" || effect == "meteors") {
+            // These trajectories originate away from the margins. In split view
+            // the reading-column mask would completely hide them. Restrict them
+            // to the reserved header strip, including while the keyboard is up.
+            let strip: CGFloat = verticalSize == .compact ? 16 : 30
+            FloeThemeAtmosphere(effect: effect, density: theme?.density ?? 2, speed: theme?.speed ?? 100,
+                                wind: theme?.wind ?? 15, theme: theme, dark: scheme == .dark)
+                .frame(height: strip * 2)
+                .frame(height: strip, alignment: .top)
+                .clipped()
+                .frame(maxHeight: .infinity, alignment: .top)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+        } else if active {
             FloeThemeAtmosphere(effect: effect, density: theme?.density ?? 2, speed: theme?.speed ?? 100,
                                 wind: theme?.wind ?? 15, theme: theme, dark: scheme == .dark,
                                 openSpace: openSurface)

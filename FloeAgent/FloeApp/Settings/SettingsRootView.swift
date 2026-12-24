@@ -133,14 +133,14 @@ struct SettingsRootView: View {
                     Section {
                         ForEach(SettingsSection.mainCases) { section in
                             settingsRowLabel(for: section)
-                                .floeHolidaySelection(selection == section)
+                                .floeSidebarSelection(selection == section)
                                 .tag(section)
                                 .accessibilityIdentifier("settings.section.\(section.rawValue)")
                         }
                     }
                     Section {
                         settingsRowLabel(for: .updates)
-                            .floeHolidaySelection(selection == .updates)
+                            .floeSidebarSelection(selection == .updates)
                             .tag(SettingsSection.updates)
                             .accessibilityIdentifier("settings.section.updates")
                     }
