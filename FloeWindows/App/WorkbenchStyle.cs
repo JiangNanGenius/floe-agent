@@ -50,6 +50,7 @@ internal sealed partial class Workbench
             "search" => "M17 10A7 7 0 1 1 3 10A7 7 0 1 1 17 10 M15 15L21 21",
             "more" => "M4 12H5 M11.5 12H12.5 M19 12H20",
             "attach" => "M21 11L12 20C6 26 -2 17 4 11L12 3C17 -2 24 5 19 10L11 18C8 21 4 17 7 14L15 6",
+            "reasoning" => "M9 18H15 M10 21H14 M9 15C9 12 5 12 5 8A7 7 0 0 1 19 8C19 12 15 12 15 15Z M12 15V10L10 8 M12 10L14 8",
             "model" => "M5 5H19V19H5Z M9 9H15V15H9Z M9 2V5 M15 2V5 M9 19V22 M15 19V22 M2 9H5 M2 15H5 M19 9H22 M19 15H22",
             "mode" => "M4 21L17 8L14 5L1 18Z M10 9L13 12 M19 13V19 M16 16H22 M6 2V6 M4 4H8",
             "queue" => "M3 5H20 M3 11H13 M3 17H10 M18 13V21 M14 17H22",
@@ -338,7 +339,11 @@ internal sealed partial class Workbench
         })).Append(Item(T("配置模型", "Configure models"), ModelSettings)).ToArray());
         var folder = ButtonOf("", ChooseFolder);
         folder.IsVisible = mode != "chat";
-        var options = Row(model, folder, modes);
+        // The auto-hiding horizontal thumb can intercept clicks on the chips in narrow windows.
+        var options = new WrapPanel { ItemSpacing = 8, LineSpacing = 2, Children = { model } };
+        AddReasoning(options);
+        options.Children.Add(folder);
+        options.Children.Add(modes);
         refreshComposerProject = () =>
         {
             SetChip(folder, "folder", project == "" ? T("会话文件夹", "Project folder") : WorkspaceLabel(project), 156);
@@ -365,10 +370,7 @@ internal sealed partial class Workbench
         queuePanel = new StackPanel { Spacing = 4 };
         bottom.Children.Add(new ScrollViewer { MaxHeight = 106, Content = queuePanel });
         var attached = new ScrollViewer { MaxHeight = 96, Content = files };
-        var tools = new ScrollViewer { Content = options,
-            HorizontalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Auto,
-            VerticalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Disabled };
-        compose = Box(new StackPanel { Spacing = 6, Children = { attached, actions, tools } }, Surface);
+        compose = Box(new StackPanel { Spacing = 6, Children = { attached, actions, options } }, Surface);
         compose.BorderThickness = new(1); compose.BorderBrush = composerEdge; compose.CornerRadius = new(19);
         StyleComposer(compose,input,19);
         if (prefs.Current() == null)

@@ -105,6 +105,12 @@ internal sealed partial class Store : IDisposable
         CREATE TABLE IF NOT EXISTS web_runs(owner TEXT PRIMARY KEY REFERENCES threads(id) ON DELETE CASCADE,run TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS web_bindings(owner TEXT PRIMARY KEY REFERENCES web_runs(owner) ON DELETE CASCADE,
           run TEXT NOT NULL,operation TEXT UNIQUE NOT NULL,project TEXT NOT NULL,root TEXT NOT NULL,stamp INTEGER NOT NULL,files INTEGER NOT NULL);
+        CREATE TABLE IF NOT EXISTS composer_effort(
+            slot TEXT NOT NULL,binding TEXT NOT NULL,level TEXT NOT NULL,
+            owner TEXT REFERENCES threads(id) ON DELETE CASCADE,PRIMARY KEY(slot,binding));
+        CREATE TABLE IF NOT EXISTS run_effort(
+            owner TEXT PRIMARY KEY REFERENCES threads(id) ON DELETE CASCADE,
+            run TEXT NOT NULL,binding TEXT NOT NULL,mode TEXT NOT NULL,level TEXT NOT NULL);
         CREATE INDEX IF NOT EXISTS transcript ON messages(owner,seq);
         CREATE INDEX IF NOT EXISTS last_checklist ON messages(owner,seq) WHERE role='checklist';
         CREATE TABLE IF NOT EXISTS operations(peer TEXT,op TEXT,PRIMARY KEY(peer,op));

@@ -631,6 +631,7 @@ internal sealed partial class Workbench : Window
         {
             running = busy;
             if (selected != null) selected = db.Threads().Find(t => t.Id == selected.Id);
+            if (effortButton is { } button) _ = BindReasoning(button);
             LoadThreads(); ReadHistory();
         }
         else if (promptChanged || stopping != app.Stopping) LoadThreads();

@@ -47,7 +47,7 @@ internal sealed partial class Store
 internal sealed partial class Workbench
 {
     private Button? filePolicy;
-    private void AddFilePolicy(StackPanel options)
+    private void AddFilePolicy(Panel options)
     {
         filePolicy = null;
         if (mode is not ("agent" or "goal") || project.Length == 0 || TemporaryChatActive) return;
@@ -84,7 +84,7 @@ internal sealed partial class Workbench
             { Notice(T("未能保存文件审批设置。", "Could not save file review settings."), true); }
             return Task.CompletedTask;
         }
-        options.Children.Insert(3, Menu(choice,
+        options.Children.Insert(4, Menu(choice,
             Item(T("自动处理项目文件变更", "Apply project file changes automatically"), () => Change(false)),
             Item(T("更改项目文件前询问", "Ask before changing project files"), () => Change(true))));
     }

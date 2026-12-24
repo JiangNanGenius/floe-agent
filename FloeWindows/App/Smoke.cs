@@ -34,6 +34,12 @@ internal sealed partial class Workbench
                 image.Render(window); image.Save(Path.Combine(folder, name + ".png"));
             }
 #if DEBUG
+            if (Environment.GetEnvironmentVariable("FLOE_TEST_EFFORT") is { } effortStage &&
+                int.TryParse(Environment.GetEnvironmentVariable("FLOE_TEST_EFFORT_PORT"),out int effortPort))
+            {
+                await CheckReasoning(effortStage,effortPort,Screenshot);
+                return;
+            }
             if (Environment.GetEnvironmentVariable("FLOE_TEST_EXTENSION_EDITOR") is "zh" or "en")
             {
                 await CheckExtensionEditor(Screenshot);

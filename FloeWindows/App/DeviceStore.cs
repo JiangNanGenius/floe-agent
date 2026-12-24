@@ -39,7 +39,7 @@ internal sealed partial class Store
         g.Current() && Grants(g.Peer).Any(current => current == g);
 
     internal void StartRun(Conversation t, Message prompt, ProjectGrant? source, string? creation = null, string? webOperation = null, ComposerDraft? consumedDraft = null, PlanReview? plan = null, GoalTurn? goal = null, WebProject? webProject = null,
-        bool localEditor = false)
+        bool localEditor = false, RunEffort? effort = null)
     {
         Exec("BEGIN IMMEDIATE");
         try
@@ -61,9 +61,11 @@ internal sealed partial class Store
                 AdmitProposal(t, plan);
             }
             Exec("UPDATE plan_reviews SET state='superseded' WHERE owner=@p0 AND state IN ('pending','confirmed')", t.Id);
+            bool newChat = effort != null && t.Mode == "chat" && IsNewReviewOwner(t);
             bool adopt = source == null && webOperation == null && (t.Mode is "agent" or "plan" or "goal") && t.Root.Length != 0 &&
                 IsNewReviewOwner(t) && FileReviewChoice(null, t.Root) == true;
             Put(t);
+            BindRunEffort(t,newChat,effort);
             if (goal != null) SaveGoal(t, goal);
             if (adopt)
                 Exec("UPDATE file_reviews SET slot=@p0, owner=@p0 WHERE slot=@p1", t.Id, ReviewSlot(null, t.Root));

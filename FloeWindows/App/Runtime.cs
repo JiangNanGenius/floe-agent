@@ -161,7 +161,7 @@ internal sealed partial class Runtime(Store store, Preferences settings) : IAsyn
 
     public async Task Run(Conversation thread, Message prompt, string? reservedRun = null, ProjectGrant? source = null, string? creation = null, string? webOperation = null, ComposerDraft? consumedDraft = null,
         bool localPlan = false, PlanReview? confirmedPlan = null, GoalTurn? goal = null, WebProject? webProject = null,
-        AnswerRecovery? recovery = null)
+        AnswerRecovery? recovery = null, RunEffort? effort = null)
     {
         if (Active != null) throw new InvalidOperationException(T("已有任务在运行。", "A task is running."));
         var model = Settings.Current() ?? throw new InvalidOperationException(T("请先添加模型。", "Add a model first."));
@@ -174,8 +174,12 @@ internal sealed partial class Runtime(Store store, Preferences settings) : IAsyn
                 webOperation != null || webProject != null || consumedDraft != null || localPlan ||
                 confirmedPlan != null || goal != null || Db.RecoveryFor(thread,model) != recovery)
                 throw new InvalidOperationException();
+            effort = Db.PreviousEffort(thread);
             model = model with { Tools = false };
         }
+        if (effort != null && (source != null || webOperation != null || creation != null || goal != null ||
+            !effort.Matches(model,thread.Mode)))
+            throw new InvalidOperationException(T("模型或模式已更改，请核对思考强度。","Model or mode changed. Check reasoning effort."));
         var history = Db.History(thread.Id, true, recovery?.Through).Where(m => m.Role is "user" or "assistant").ToList();
         long? planStamp = localPlan && thread.Mode == "plan" && source == null && webOperation == null
             ? Store.PlanStamp(thread.Root) : null;
@@ -199,7 +203,7 @@ internal sealed partial class Runtime(Store store, Preferences settings) : IAsyn
             throw new UnauthorizedAccessException();
         if (recovery != null) Db.ResumeAnswer(current,recovery,profile);
         else Db.StartRun(current, prompt, source, creation, webOperation, consumedDraft, confirmedPlan, goal, webProject,
-            localEditor: consumedDraft != null && (secret.Length == 0 || !prompt.Content.Contains(secret, StringComparison.Ordinal)));
+            effort: effort, localEditor: consumedDraft != null && (secret.Length == 0 || !prompt.Content.Contains(secret, StringComparison.Ordinal)));
         // Closing the listener detaches the browser. An explicit project revocation
         // instead cancels the run and fences outstanding desktop approvals.
         bool ReceiptMatches() => webOperation == null || Db.WebRunMatches(current.Id, current.Run!, webOperation, webProject);
@@ -272,7 +276,7 @@ internal sealed partial class Runtime(Store store, Preferences settings) : IAsyn
             var allowed = tools.Select(t => t!["name"]!.GetValue<string>()).ToHashSet();
             if (allowed.Count != tools.Count) throw new InvalidDataException("Tool name conflict");
             token.ThrowIfCancellationRequested();
-            string exe = Path.Combine(AppContext.BaseDirectory, "Core", OperatingSystem.IsWindows() ? "FloeCoreHost.exe" : "FloeCoreHost");
+            string exe = EffortBinding.Host;
             using var process = new Process
             {
                 StartInfo = new ProcessStartInfo(exe)
@@ -291,22 +295,17 @@ internal sealed partial class Runtime(Store store, Preferences settings) : IAsyn
             try
             {
                 var messages = history.Select(m => new { role = m.Role, content = m.Content, images = m.Images ?? [] });
-                await Send(new
+                var start = new Dictionary<string,object?>
                 {
-                    v = 1,
-                    op = "start",
-                    id = current.Run,
-                    baseUrl = model.BaseUrl,
-                    key = secret,
-                    model = model.Model,
-                    provider = model.Provider,
-                    mode = executionMode,
-                    answerRecovery = recovery == null ? null : recovery.Continue ? "resume" : "retry",
-                    messages,
-                    tools,
-                    db = Path.Combine(state, "engine.sqlite"),
-                    conversationId = thread.Id
-                }, token, CheckWebRun);
+                    ["v"] = 1, ["op"] = "start", ["id"] = current.Run,
+                    ["baseUrl"] = model.BaseUrl, ["key"] = secret, ["model"] = model.Model,
+                    ["provider"] = model.Provider, ["mode"] = executionMode,
+                    ["answerRecovery"] = recovery == null ? null : recovery.Continue ? "resume" : "retry",
+                    ["messages"] = messages, ["tools"] = tools,
+                    ["db"] = Path.Combine(state, "engine.sqlite"), ["conversationId"] = thread.Id
+                };
+                if (effort != null) start["reasoningEffort"] = effort.Level;
+                await Send(start, token, CheckWebRun);
                 var calls = new HashSet<string>();
                 for (; ; )
                 {

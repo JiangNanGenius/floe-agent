@@ -18,6 +18,9 @@ internal sealed partial class Store
                 owner TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
                 batch TEXT NOT NULL, id TEXT PRIMARY KEY, preview TEXT NOT NULL,
                 attached INTEGER NOT NULL, payload TEXT NOT NULL, position INTEGER NOT NULL);
+            CREATE TABLE IF NOT EXISTS pending_effort(
+                id TEXT PRIMARY KEY REFERENCES pending_inputs(id) ON DELETE CASCADE,
+                binding TEXT NOT NULL,mode TEXT NOT NULL,level TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS pending_files(
                 id TEXT PRIMARY KEY REFERENCES pending_inputs(id) ON DELETE CASCADE,data BLOB NOT NULL) WITHOUT ROWID;
             CREATE INDEX IF NOT EXISTS pending_owner ON pending_inputs(owner);
@@ -54,7 +57,7 @@ internal sealed partial class Store
         return rows;
     }
 
-    internal void QueueInput(WaitingInput row, Message payload, ComposerDraft? consumedDraft = null)
+    internal void QueueInput(WaitingInput row, Message payload, ComposerDraft? consumedDraft = null, RunEffort? effort = null)
     {
         Exec("BEGIN IMMEDIATE");
         try
@@ -64,6 +67,8 @@ internal sealed partial class Store
                     (SELECT COALESCE(MAX(position),0)+1 FROM pending_inputs WHERE owner=@p0))
                 """,
                 row.Owner, row.Batch, row.Id, row.Preview, row.Attached, JsonSerializer.Serialize(payload));
+            if (effort != null)
+                Exec("INSERT INTO pending_effort VALUES(@p0,@p1,@p2,@p3)",row.Id,effort.Binding,effort.Mode,effort.Level);
             if (row.Attached && SealFiles(row.Owner,row.Id,payload.LocalFiles) is { } data)
                 Exec("INSERT INTO pending_files VALUES(@p0,@p1)",row.Id,data);
             if (consumedDraft != null)
@@ -174,7 +179,7 @@ internal sealed partial class Workbench
     private StackPanel queuePanel = new();
     private Button delivery = new(), stopRun = new();
     private readonly Dictionary<string, bool> queuePreference;
-    private sealed record Batch(string Owner, string Run, string Id, ModelProfile Model, string Mode, string Root, long Stamp);
+    private sealed record Batch(string Owner, string Run, string Id, ModelProfile Model, string Mode, string Root, long Stamp, RunEffort? Effort);
     private Batch? batch;
     private bool OwnBatch => ViewingRun && batch != null && batch.Owner == app.Active!.Id && batch.Run == app.Active.Run;
     private bool QueueMode => OwnBatch && queuePreference.GetValueOrDefault(DraftKey, prefs.QueueByDefault);
@@ -183,7 +188,7 @@ internal sealed partial class Workbench
     private (string? Id, string? Run, bool Local, int Revision)? shownQueue;
     private static long RootStamp(string path) => path.Length == 0 ? 0 : Directory.GetCreationTimeUtc(path).Ticks;
 
-    private Button PlaceDelivery(StackPanel options)
+    private Button PlaceDelivery(Panel options)
     {
         var owner = DraftKey;
         var button = Chip("queue", "", () => Task.CompletedTask, 112);
@@ -215,7 +220,7 @@ internal sealed partial class Workbench
             throw new InvalidOperationException(T("队列已满。", "Queue full."));
         var preview = input.Text?.Trim();
         if (string.IsNullOrEmpty(preview)) preview = Path.GetFileName(attachments.First());
-        db.QueueInput(new(active.Id, batch.Id, Store.Uuid(), RuntimeText(preview, 120), attachments.Count > 0), message, AfterAdmission());
+        db.QueueInput(new(active.Id, batch.Id, Store.Uuid(), RuntimeText(preview, 120), attachments.Count > 0), message, AfterAdmission(), batch.Effort);
         queueRevision++;
     }
 
@@ -223,14 +228,17 @@ internal sealed partial class Workbench
         PlanReview? confirmedPlan = null)
     {
         string run = confirmedPlan?.Operation ?? queued?.Id ?? Store.Uuid();
-        var group = new Batch(owner.Id, run, run, prefs.Current()!, owner.Mode, owner.Root, RootStamp(owner.Root));
+        var model = prefs.Current()!;
+        var effort = queued != null ? db.PendingEffort(queued) :
+            ChosenEffort(consumedDraft?.Slot == ComposerDraft.Home ? null : owner.Id, owner.Mode, model);
+        var group = new Batch(owner.Id, run, run, model, owner.Mode, owner.Root, RootStamp(owner.Root), effort);
         for (;;)
         {
             batch = group;
             try
             {
                 var runningTurn = app.Run(owner, message, group.Run, consumedDraft: consumedDraft,
-                    localPlan: owner.Mode == "plan", confirmedPlan: confirmedPlan);
+                    localPlan: owner.Mode == "plan", confirmedPlan: confirmedPlan, effort: group.Effort);
                 confirmedPlan = null;
                 consumedDraft = null;
                 if (!runningTurn.IsFaulted && queued != null)
@@ -248,7 +256,7 @@ internal sealed partial class Workbench
                 finished.Root != group.Root || RootStamp(group.Root) != group.Stamp) return;
             queued = db.Waiting(owner.Id).FirstOrDefault(q => q.Batch == group.Id);
             if (queued == null || editingQueue == queued.Id || db.WaitingMessage(queued) is not { } next) return;
-            group = group with { Run = queued.Id };
+            group = group with { Run = queued.Id, Effort = db.PendingEffort(queued) };
             message = next;
             owner = finished;
         }
@@ -277,6 +285,7 @@ internal sealed partial class Workbench
             {
                 Place(item, ButtonOf(T("立即追加", "Steer now"), async () =>
                 {
+                    var queuedEffort = db.PendingEffort(row);
                     if (!Current() || !OwnBatch || app.Pending != null || app.Stopping || preparing ||
                         db.WaitingMessage(row) is not { } msg || !db.RemoveWaiting(row)) return;
                     queueRevision++; RefreshQueue();
@@ -284,7 +293,7 @@ internal sealed partial class Workbench
                     catch
                     {
                         // An uncertain delivery must never run again automatically.
-                        db.QueueInput(row with { Batch = Store.Uuid() }, msg);
+                        db.QueueInput(row with { Batch = Store.Uuid() }, msg, effort: queuedEffort);
                         queueRevision++; RefreshQueue();
                         throw;
                     }
