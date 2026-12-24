@@ -1,13 +1,16 @@
-<p align="center">
-  <a href="https://www.floe-agent.com/en/features?utm_source=github&amp;utm_medium=referral&amp;utm_campaign=readme_demo_en#film"><img src="docs/images/showcase/floe-en.jpg" width="100%" alt="Floe Agent · Your models. Your files. Your machines. A stargazing website built on iPad"></a>
-</p>
+<p align="center"><strong>Floe Agent · Turn a one-page workshop brief into a website on iPad.</strong></p>
 
-<p align="center"><strong>An open-source AI workspace for code, documents and design. Bring your own model.</strong></p>
-<p align="center"><a href="README.zh-CN.md">简体中文</a> · <a href="https://www.floe-agent.com/en?utm_source=github&amp;utm_medium=referral&amp;utm_campaign=readme_en">floe-agent.com</a> · <a href="https://www.floe-agent.com/en/releases?utm_source=github&amp;utm_medium=referral&amp;utm_campaign=readme_en">Releases &amp; updates</a> · <a href="docs/README.md">Documentation</a></p>
+**Start with one to-do.** Add `- [ ] Plan the launch of our workshop website` to a project checklist that Proactive Assistant (Beta) follows. In Activity, review the proposed steps and how to check the result. Choose **New task from plan**, check the project and request, then send.
+
+To try this in the [self-signed iOS / iPadOS 1.9.11 build](https://github.com/JiangNanGenius/floe-agent/releases/tag/v1.9.11), enable Proactive Assistant in Settings and select your project’s `Notes.md`. Using the App Store version? [Build the site directly](#see-floe-at-work).
+
+<p align="center">
+  <a href="https://www.floe-agent.com/en/features?utm_source=github&amp;utm_medium=referral&amp;utm_campaign=readme_demo_en#film"><img src="docs/images/showcase/floe-en.jpg" width="100%" alt="Floe Agent · Your models. Your files. Your machines. The Workshop Brief PDF open in Notes on iPad"></a>
+</p>
+<p align="center"><a href="README.zh-CN.md">Simplified Chinese</a> · <a href="https://www.floe-agent.com/en?utm_source=github&amp;utm_medium=referral&amp;utm_campaign=readme_en">floe-agent.com</a> · <a href="https://www.floe-agent.com/en/releases?utm_source=github&amp;utm_medium=referral&amp;utm_campaign=readme_en">Releases &amp; updates</a> · <a href="docs/README.md">Documentation</a></p>
 
 <p align="center">
   <a href="https://apps.apple.com/app/id6801209053"><img src="docs/images/install/app-store.svg" alt="Download Floe Agent on the App Store" width="144" height="56"></a>
-  <a href="https://www.floe-agent.com/en?utm_source=github&amp;utm_medium=referral&amp;utm_campaign=beta_readme_en#beta"><img src="docs/images/install/testflight.svg" alt="Apply for TestFlight on the website" width="144" height="56"></a>
   <a href="https://altdirect.app/?url=https%3A%2F%2Fraw.githubusercontent.com%2FJiangNanGenius%2Ffloe-agent%2Fmain%2Ffeather.json"><img src="docs/images/install/self-signing.svg" alt="Self-signing stores: Feather and AltStore" width="144" height="56"></a>
   <a href="https://discord.gg/qRJJAV8hzT"><img src="docs/images/install/discord-en.png" alt="Join the Floe Discord community" width="144" height="56"></a>
 </p>
@@ -16,9 +19,11 @@
 
 ## See Floe at work
 
-Try asking Floe on iPad to “build a weekend stargazing website with a packing checklist.” Preview the page, edit a line of HTML and refresh to see the change.
+Floe is an open-source AI workspace. Connect your own model, attach a workshop brief and ask, “Build a website for Saturday’s workshop. Include the schedule and a list of things to bring.” Preview the page, change the start time in the HTML and refresh to see the result.
 
-[**Watch the demo · 0:45**](https://www.floe-agent.com/en/features?utm_source=github&utm_medium=referral&utm_campaign=readme_demo_en#film) · [Watch on YouTube](https://www.youtube.com/watch?v=nwesxhIiXuw) · [Bilibili 中文版](https://www.bilibili.com/video/BV1mA4x6nETP/) · [Explore the interactive feature tour](https://www.floe-agent.com/en/features?utm_source=github&utm_medium=referral&utm_campaign=readme_en)
+To pick up where you left off, reopen the file’s assistant or find the conversation by file type in Task Center → File Tasks (iOS / iPadOS GitHub 1.9.11). On Android 1.0.36, choose **Add to current project** on a result, then pick a folder and filename. The original stays in place.
+
+[**Watch the demo · 0:45**](https://www.floe-agent.com/en/features?utm_source=github&utm_medium=referral&utm_campaign=readme_demo_en#film) · [Watch on YouTube](https://www.youtube.com/watch?v=nwesxhIiXuw) · [Bilibili (in Chinese)](https://www.bilibili.com/video/BV1mA4x6nETP/) · [Explore the interactive feature tour](https://www.floe-agent.com/en/features?utm_source=github&utm_medium=referral&utm_campaign=readme_en)
 
 Recorded on iOS/iPadOS. Android's workflows and limits are described in its [own guide](docs/ANDROID_GUIDE.md).
 
@@ -28,11 +33,15 @@ Choose a build for your device in the [release centre](https://www.floe-agent.co
 
 | Product | Install or explore | What to know |
 | --- | --- | --- |
-| **Floe Agent · iOS / iPadOS** | [App Store](https://apps.apple.com/app/id6801209053) · [Apply for TestFlight](https://www.floe-agent.com/en?utm_source=github&utm_medium=referral&utm_campaign=beta_readme_en#beta) · [GitHub IPA releases](https://www.floe-agent.com/en/releases?platform=ios&utm_source=github&utm_medium=referral&utm_campaign=readme_en) | iOS/iPadOS 26+. App Store availability follows your storefront; TestFlight availability follows your test group. GitHub IPAs require your own signing. |
-| **Floe Agent · Android** | [Download the Full APK](https://www.floe-agent.com/en/releases?platform=android&utm_source=github&utm_medium=referral&utm_campaign=readme_en) · [Setup guide](docs/ANDROID_GUIDE.md) | Android 9+ ARM64, independently distributed. Check the selected release's prerelease status and installation requirements. |
-| **Floe Agent · Mac** | [Download for Mac](https://github.com/JiangNanGenius/floe-agent/releases/tag/floe-mac-v1.11.40) | Apple silicon, macOS 15+. Existing Floe Bridge users can choose **Check for Updates**. |
+| **Floe Agent · iOS / iPadOS** | [App Store](https://apps.apple.com/app/id6801209053) · [GitHub IPA 1.9.11](https://github.com/JiangNanGenius/floe-agent/releases/tag/v1.9.11) | iOS / iPadOS 26+. Store versions vary by region. Sign the GitHub IPA yourself. |
+| **Floe Agent · Android** | [1.0.36 Full APK](https://github.com/JiangNanGenius/floe-agent/releases/tag/android/v1.0.36) · [Setup](docs/ANDROID_GUIDE.md) | Android 9+ ARM64. Choose full-arm64-v8a.apk for the first install. |
+| **Floe Agent · Mac** | [1.11.40 DMG](https://github.com/JiangNanGenius/floe-agent/releases/tag/floe-mac-v1.11.40) · [Guide](docs/MAC_GUIDE.md) | Apple silicon, macOS 15+. In Agent or Bridge choose Check for Updates. |
+| **Windows 11 x64** | [1.0.0-preview.1 public preview](https://github.com/JiangNanGenius/floe-agent/releases/tag/floe-windows-v1.0.0-preview.1) · [Installation](docs/WINDOWS_GUIDE.md) | Setup EXE has no Authenticode signature. Check the source and SHA-256 first. |
+| **Linux environments** | [Mobile terminals and Windows WSL](docs/LINUX_GUIDE.md) | Only verified runtimes are listed. |
 
-App Store, TestFlight and GitHub releases update independently. Use the selected release notes and [dated channel status](docs/CURRENT_STATUS.md) to choose a build; publication on GitHub does not establish availability in an Apple channel.
+Follow computer tasks across devices (Beta) · [Mac](docs/MAC_GUIDE.md#device-sync) · [Windows](docs/WINDOWS_GUIDE.md#device-link)
+
+Check [public downloads](docs/PUBLIC_DOWNLOADS.md) for features and updates by channel.
 
 <details>
 <summary>Companion apps · Floe Bridge and Floe iOS Bridge</summary>
@@ -111,7 +120,7 @@ Mark up PDFs with Apple Pencil and ask the document assistant about a selection.
 
 - **Drawings & 3D** — On iOS/iPadOS, edit 2D drawings and native 3D models, continue with the work assistant, and present or export the result. [2D drawings](docs/USER_GUIDE.md#14-engineering-drawings-and-ai-review) · [3D workbench](docs/USER_GUIDE.md#3d-models-one-unified-workbench)
 - **Canvas & media** — Organize material on a canvas and work on image, video and audio projects in dedicated editors. [Canvas & media](docs/USER_GUIDE.md#15-canvas-images-audio-and-video)
-- **Voice & meetings** — Dictate drafts, hold voice conversations, record meetings, transcribe and organize notes with your selected services. [Voice](docs/USER_GUIDE.md#16-voice-input-and-transcription) · [Meeting workflows](docs/WORKSPACES_GUIDE.md#2-meetings-record-transcribe-minutes--185)
+- **Voice & meetings** — Dictate drafts, hold voice conversations, record meetings, transcribe and organize notes with your selected services. [Voice](docs/USER_GUIDE.md#16-voice-input-and-transcription) · [Meeting workflows](docs/IOS_RECIPES.md#from-meeting-audio-to-a-reminder)
 - **Skills & automation** — Discover reviewed skills, manage their dependencies and versions, and connect configured MCP and automation services. [Skill Hub on the web](https://www.floe-agent.com/en/skills?utm_source=github&utm_medium=referral&utm_campaign=readme_en) · [Skills & MCP](docs/USER_GUIDE.md#17-skills-mcp-mail-and-automation)
 
 [Space and specialist workbenches](docs/WORKSPACES_GUIDE.md) add workflows for diagrams, music, LaTeX, GIS, electronics, manufacturing and print preparation, depending on the chosen build. **Features vary by platform and release.** The Android guide covers its phone control, self-ADB, project Linux and external-editor workflows; Android CAD/3D preview is separate from the iOS modeling editor.
@@ -120,12 +129,14 @@ Mark up PDFs with Apple Pencil and ask the document assistant about a selection.
 
 Start with your platform; use the shared guide for models, tasks and files.
 
-- **First result** — [Quickstart](docs/QUICKSTART.md) · [中文快速开始](docs/QUICKSTART.zh-CN.md)
+- **First result** — [Quickstart](docs/QUICKSTART.md) · [Quickstart in Chinese](docs/QUICKSTART.zh-CN.md)
 - **iOS / iPadOS** — [Website guide index](https://www.floe-agent.com/docs/ios/en.html?utm_source=github&utm_medium=referral&utm_campaign=ios_docs_readme_en) · [Full manual](docs/USER_GUIDE.md) · [Workspace tutorials](docs/WORKSPACES_GUIDE.md)
+- **Windows 11 x64** — [Public preview setup and file tasks](docs/WINDOWS_GUIDE.md)
+- **Linux** — [Mobile runtimes and Windows WSL](docs/LINUX_GUIDE.md)
 - **Android** — [Website guide index](https://www.floe-agent.com/docs/android/en.html?utm_source=github&utm_medium=referral&utm_campaign=android_guide_readme_en) · [Android manual](docs/ANDROID_GUIDE.md) · [Android 9/10 USB activation](docs/ANDROID_GUIDE.md#32-android-910-one-time-usb-setup-from-a-computer)
 - **Shared workflows** — [Models, tasks & files](docs/SHARED_GUIDE.md)
 - **Bridge companions** — [Mac Bridge](docs/USER_GUIDE.md#mac-bridge-quickstart) · [iOS Bridge](FloeIOSBridge/INSTALL.md)
-- **Versions & installation** — [Release centre](https://www.floe-agent.com/en/releases?utm_source=github&utm_medium=referral&utm_campaign=readme_en) · [Channel status](docs/CURRENT_STATUS.md) · [Signing & sources](docs/FEATHER_SOURCE.md)
+- **Versions & installation** — [Release centre](https://www.floe-agent.com/en/releases?utm_source=github&utm_medium=referral&utm_campaign=readme_en) · [Channel status](docs/PUBLIC_DOWNLOADS.md) · [Signing & sources](docs/FEATHER_SOURCE.md)
 - **Troubleshooting** — [Common issues](docs/USER_GUIDE.md#20-troubleshooting) · [Support](SUPPORT.md)
 - **Development** — [Engineering guide](FloeAgent/README.md) · [Architecture](docs/ARCHITECTURE_OVERVIEW.md) · [Documentation hub](docs/README.md)
 

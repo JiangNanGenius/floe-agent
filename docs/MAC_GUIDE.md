@@ -1,7 +1,7 @@
-<!-- docs-updated: 2026-12-14 -->
+<!-- docs-updated: 2026-12-24 -->
 # Using Floe Agent on Mac
 
-[简体中文](MAC_GUIDE.zh-CN.md) · [Models and files](SHARED_GUIDE.md) · [Mac 1.11.35 download and release notes](https://github.com/JiangNanGenius/floe-agent/releases/tag/floe-mac-v1.11.35)
+[简体中文](MAC_GUIDE.zh-CN.md) · [Models and files](SHARED_GUIDE.md) · [Mac 1.11.40 download and release notes](https://github.com/JiangNanGenius/floe-agent/releases/tag/floe-mac-v1.11.40)
 
 You need an Apple silicon Mac running macOS 15 or later. Start with an empty folder and a short sample that contains no private data.
 
@@ -60,3 +60,16 @@ Add two empty folders as projects. Create a file named `review.txt` in each. Ide
 **Still seeing 64?** Search manually for “Verified”. If missing, check R2's saved path, access and indexing progress. If manual search finds it but the assistant cannot cite it, check the task project, source scope and approval result. If the assistant quotes R2 yet reports 64, ask it to show both original sentences side by side with their revision labels. Correct the comparison before considering an index rebuild.
 
 To reproduce the totals, unzip the [exercise files](https://www.floe-agent.com/docs/field-report.zip) in Finder, open a terminal in that directory and follow the [Python check](FIELD_REPORT.md#5-cross-check-with-python-and-test-a-bad-input).
+
+## Save and compare a project version
+
+1. On Mac 1.11.40, save a project version manually. Ask the agent to edit one document, then open project file changes and compare the differences.
+2. Undo just that file if the original can be verified. Before undoing the whole turn, review every changed file. Keep a separate copy if another editor introduced a conflict.
+3. Restore an older version into a separate folder. Open both files and compare them before deciding which to keep.
+
+<a id="follow-a-mac-task-from-a-paired-device"></a>
+<a id="device-sync"></a>
+
+## Device Sync (Beta) · Follow a Mac task
+
+In Mac Settings → Device Sync, enable remote control for one trusted device. Start a regular task on the Mac and check its name and progress on the paired device. Answer questions, review approvals, steer or stop the task. Execution stays on the Mac. File sharing needs separate permission. Turn off remote control for that device when finished.

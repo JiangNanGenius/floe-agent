@@ -1,7 +1,7 @@
-<!-- docs-updated: 2026-12-14 -->
+<!-- docs-updated: 2026-12-24 -->
 # 在 Mac 上使用 Floe Agent
 
-[English](MAC_GUIDE.md) · [模型与文件](SHARED_GUIDE.zh-CN.md) · [Mac 1.11.35 下载与更新说明](https://github.com/JiangNanGenius/floe-agent/releases/tag/floe-mac-v1.11.35)
+[English](MAC_GUIDE.md) · [模型与文件](SHARED_GUIDE.zh-CN.md) · [Mac 1.11.40 下载与更新说明](https://github.com/JiangNanGenius/floe-agent/releases/tag/floe-mac-v1.11.40)
 
 这份指南适用于 Apple 芯片、macOS 15 及以上的 Mac。第一次使用，准备一个空文件夹和一份不含敏感信息的材料，就能完成下面的练习。
 
@@ -60,3 +60,16 @@
 **回答为什么还停在 64？** 先手动搜索「已复核」。搜不到时检查 R2 的保存位置、访问权限和整理进度。手动能找到但助手没有引用时，核对当前任务的项目、检索来源和审批结果。助手已引用 R2 却写成 64 时，请它并排列出两条原句，分别标记初稿和复核版。此时优先纠正对比结果，重建索引没有必要。
 
 想复算两个数字，可下载[调查练习包](https://www.floe-agent.com/docs/field-report.zip)，在 Finder 解压后从相应目录打开终端，按[独立核算步骤](FIELD_REPORT.zh-CN.md#5-用-python-独立核算试一次错误输入)运行。
+
+## 保存一个可比较的项目版本
+
+1. 在 Mac 1.11.40 中，修改前先手动保存项目版本。让 Agent 只改一份文档，然后查看项目文件变更，逐项比较差异。
+2. 若只想撤回该文件，在能核对原件时选择单项撤销。要撤销整轮，先看清本轮还改了哪些文件。遇到外部编辑冲突时先保留当前副本。
+3. 需要旧版本时恢复到独立目录。分别打开两处同名文件核对，再决定保留哪一份。
+
+<a id="从已配对设备跟进-mac-任务"></a>
+<a id="device-sync"></a>
+
+## 设备同步（Beta） · 跟进 Mac 任务
+
+在 Mac「设置 → 设备同步」中只为指定的可信设备开启远程控制。先在 Mac 启动普通任务，再在另一端核对任务名称和进度。可以回答问题、审批、引导或停止任务。执行仍在 Mac，访问文件要单独授权。完成后回到同一设置关闭该设备的远程控制。
