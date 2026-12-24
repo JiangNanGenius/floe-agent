@@ -396,6 +396,23 @@ final class LocalSpeechModelStoreTests: XCTestCase {
         XCTAssertFalse(actualAt308)
     }
 
+    func testLaunchWithoutPendingInstallationDoesNotWriteDefaults() async throws {
+        let suite = "local-speech-launch.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let key = "voice.local.pendingInstallation"
+        let store = LocalSpeechModelStore(defaults: try SpeechLaunchDefaults.forStore(suite))
+        await store.restoreInstallation()
+        XCTAssertNil(defaults.object(forKey: key))
+
+        defaults.set(Data([0xff]), forKey: key)
+        XCTAssertNotNil(defaults.object(forKey: key))
+        await store.restoreInstallation()
+        XCTAssertNil(defaults.object(forKey: key))
+        await store.restoreInstallation()
+        XCTAssertNil(defaults.object(forKey: key))
+    }
+
     func testOldPendingTransferResumeIsDisabledAtLaunch() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
@@ -715,6 +732,19 @@ final class LocalSpeechModelStoreTests: XCTestCase {
             try await Task.sleep(for: .milliseconds(20))
         }
         XCTFail("Migration cleanup did not settle")
+    }
+}
+
+private final class SpeechLaunchDefaults: UserDefaults {
+    static func forStore(_ suite: String) throws -> sending UserDefaults {
+        try XCTUnwrap(SpeechLaunchDefaults(suiteName: suite))
+    }
+
+    override func removeObject(forKey defaultName: String) {
+        if defaultName == "voice.local.pendingInstallation" {
+            XCTAssertNotNil(object(forKey: defaultName), "A clean launch must not remove an absent preference")
+        }
+        super.removeObject(forKey: defaultName)
     }
 }
 
