@@ -538,7 +538,7 @@
     {
      "src": "FloeAgent/Sources/FloeTools/RunOutputSnapshotStore.swift",
      "dest": "Sources/FloeTools/RunOutputSnapshotStore.swift",
-     "sha256": "2212f43825039c1c0845f5df2a53b2571fa985c9a3d0edfea64765707bf3cd92",
+     "sha256": "796ebdda4dcf4533093794eac32494b24c5f9f4238eec15eb59e27b8d4711e11",
      "patches": [
       "windows-runoutput-snapshot"
      ]
@@ -740,7 +740,7 @@
     {
      "src": "FloeAgent/Sources/FloePersistence/ConversationMemorySources.swift",
      "dest": "Sources/FloePersistence/ConversationMemorySources.swift",
-     "sha256": "3e27e3b70020d1de74f925d4b9fc56008a4c86a8470a13674007cf1fe42ecbd1",
+     "sha256": "286cbb1acfa445a00ad430a2c83211eae384e5ad3b3ae84b7269adc69a07780a",
      "patches": []
     },
     {
