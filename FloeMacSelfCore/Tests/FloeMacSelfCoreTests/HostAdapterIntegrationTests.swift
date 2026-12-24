@@ -21,18 +21,18 @@ import GRDB
 @Suite("Mac self-core host provenance adapter")
 struct HostAdapterIntegrationTests {
 
-    @Test("Opening 1.10.7 and 1.11.31 databases preserves history across two launches", arguments: [63, 68])
+    @Test("Opening v63, v68 and v70 databases preserves history across two launches", arguments: [63, 68, 70])
     func migrateMacHistoryFromVersion63(version: Int) async throws {
         try await withSelfCoreTempDirectory { root in
             let databaseURL = root.appendingPathComponent("previous.sqlite")
             let conversationID = UUID()
             let messageID = UUID()
             try Self.seedVersion63(databaseURL, conversationID: conversationID, messageID: messageID)
-            if version == 68 {
+            if version == 68 || version == 70 {
                 let old = try DatabaseQueue(path: databaseURL.path)
                 var migrator = DatabaseMigrator()
                 DatabaseManager.registerMigrations(into: &migrator)
-                try migrator.migrate(old, upTo: "v68-device-history-paging")
+                try migrator.migrate(old, upTo: version == 70 ? "v70_conversation_memory" : "v68-device-history-paging")
                 try old.close()
             }
             let runtime = try FloeMacSelfRuntime(
@@ -41,6 +41,7 @@ struct HostAdapterIntegrationTests {
             )
             let receipt = try await runtime.bootstrap()
             #expect(receipt.schemaVersion == DatabaseManager.currentSchemaVersion)
+            #expect(receipt.schemaVersion == 71)
             let messages = try await runtime.conversationMessages(conversationID: conversationID)
             #expect(messages.map(\.id) == [messageID])
             #expect(messages.first?.content == "Saved before the update.")
@@ -255,7 +256,7 @@ struct HostAdapterIntegrationTests {
                 )
                 let error = await selfCoreError { _ = try await runtime.bootstrap() }
                 if futureVersion {
-                    #expect(error == .schemaMismatch(expected: 70, actual: 999))
+                    #expect(error == .schemaMismatch(expected: 71, actual: 999))
                 } else {
                     #expect(error == .authoritySchemaUnsupported("unknown_migration"))
                 }
@@ -267,7 +268,7 @@ struct HostAdapterIntegrationTests {
                     let admission = try db.tableExists("floe_mac_self_admission")
                     return (version, future, admission)
                 }
-                #expect(observed.0 == (futureVersion ? 999 : 70))
+                #expect(observed.0 == (futureVersion ? 999 : 71))
                 #expect(observed.1 == (futureVersion ? 0 : 1))
                 #expect(!observed.2)
                 try await reopened.close()
