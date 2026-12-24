@@ -589,7 +589,7 @@ def render_copy(name: str, data: bytes, updates: dict) -> bytes:
     return out
 
 
-def save_copy(dir_fd: int, name: str, data: bytes) -> None:
+def save_copy(dir_fd: int, name: str, data: bytes, *, before_link=None) -> None:
     """Publish a verified new leaf in the caller's authorized, still-open directory."""
     _check(type(dir_fd) is int and dir_fd >= 0 and stat.S_ISDIR(os.fstat(dir_fd).st_mode))
     _check(isinstance(name,str) and name and name.strip()==name and name.isprintable()
@@ -612,6 +612,8 @@ def save_copy(dir_fd: int, name: str, data: bytes) -> None:
             current = os.stat(temp,dir_fd=dir_fd,follow_symlinks=False)
             _check(stat.S_ISREG(current.st_mode) and current.st_nlink==1 and
                    os.path.samestat(stamp,current) and stamp.st_size==len(data))
+            if before_link is not None:
+                before_link()
             os.link(temp,name,src_dir_fd=dir_fd,dst_dir_fd=dir_fd,follow_symlinks=False)
     finally:
         try:

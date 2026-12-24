@@ -440,6 +440,33 @@ class Files:
                             "document-save-as",
                         )
                     )
+                owner = w.project, w.task, w.generation
+
+                def same_preview():
+                    return (current() and not w.temp and owner == (w.project, w.task, w.generation)
+                            and self.file == file and self.folder == folder and self.project == pid)
+
+                def duplicate():
+                    if not same_preview() or not copy.get_sensitive() or not w.inspector.allowed():
+                        return
+                    copy.set_sensitive(False)
+                    status.set_text(tr("Copying…", "正在复制…"))
+
+                    def finish(target):
+                        if not same_preview():
+                            return
+                        if target:
+                            self.open(pid, folder, target)
+                        else:
+                            status.set_text(tr("Copy not confirmed. Reload the folder.",
+                                               "未确认复制结果，请刷新目录。"))
+
+                    suffix = tr("copy", "副本")
+                    w.async_call(lambda: local_reading.duplicate_document(
+                        w.root, pid, file, reply, suffix, same_preview), finish)
+
+                copy = ui.button(tr("Duplicate", "制作副本"), duplicate, "edit-copy")
+                content.append(copy)
                 reveal_status = ui.label("", "small", True, visible=False)
                 content.append(
                     workspace_reveal.button(

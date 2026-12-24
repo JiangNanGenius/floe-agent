@@ -184,6 +184,46 @@ def publish(db, grant, target, directory, data, active):
     return target
 
 
+def duplicate_document(root, project, path, snapshot, suffix, active):
+    """Publish an exact copy of the previewed bytes next to the original."""
+    check(suffix in ("副本", "copy") and active())
+    src = PurePosixPath(path)
+    store = Store(root)
+    with store.tx(timeout=0.1) as db:
+        grant = binding(store, db, project)
+        data, stamp = source(db, grant, path)
+        check(stamp == snapshot["stamp"] and data == snapshot["data"], "conflict")
+        with parent(grant, path) as (fd, _):
+            check(identity(fd) == stamp[0] and os.fstat(fd).st_uid == os.geteuid(), "notShared")
+            max_bytes = min(255, os.fpathconf(fd, "PC_NAME_MAX"), 1024 - len(path.encode()) + len(src.name.encode()))
+
+            def recheck():
+                check(active(), "cancelled")
+                verify_source(db, grant, path, snapshot)
+
+            for i in range(1, 101):
+                tail = f" {suffix}" + ("" if i == 1 else f" {i}") + src.suffix
+                room = max_bytes - len(tail.encode())
+                check(room > 0, "tooLarge")
+                stem = src.stem.encode()[:room].decode("utf-8", "ignore")
+                check(stem, "tooLarge")
+                name = stem + tail
+                target = str(src.with_name(name))
+                excluded(db, grant, target)
+                try:
+                    os.stat(name, dir_fd=fd, follow_symlinks=False)
+                except FileNotFoundError:
+                    recheck()
+                    try:
+                        docs.save_copy(fd, name, data, before_link=recheck)
+                    except FileExistsError:
+                        # Do not retry failures after publication or an ambiguous write.
+                        continue
+                    check(read_file(grant, target, len(data)) == data, "conflict")
+                    return target
+            raise Reject("conflict")
+
+
 def copy_document(root, project, path, snapshot, leaf, changes, active):
     src = PurePosixPath(path)
     check(leaf == PurePosixPath(leaf).name and src.suffix.lower() == PurePosixPath(leaf).suffix.lower())
