@@ -76,7 +76,7 @@ internal sealed partial class Workbench
         return TranscriptText(message.Content);
     }
 
-    private Control RenderMessage(Message m, bool local)
+    private Control RenderMessage(Message m, bool local, long seq)
     {
         if (m.Role == "unreadable") return Text(T("消息无法读取", "Message unavailable"), 13);
         if (m.Role == "checklist")
@@ -98,8 +98,25 @@ internal sealed partial class Workbench
         SelectableTextBlock? userText = null;
         if (m.Role == "user")
         {
-            userText = Plain(content);
-            var bubble = Box(FoldText(userText, 8), Tint, 15, 16);
+            var body = new StackPanel { Spacing = 5 };
+            if (m.Attachments is { Names.Length: > 0 and <= 64 } summary)
+            {
+                if (summary.Text.Length != 0)
+                {
+                    userText = Plain(TranscriptText(summary.Text));
+                    body.Children.Add(FoldText(userText, 8));
+                }
+                for (int i=0; i<summary.Names.Length; i++)
+                    body.Children.Add(AttachmentRow(seq, summary, i, local));
+            }
+            else
+            {
+                userText = Plain(content);
+                body.Children.Add(FoldText(userText, 8));
+                if (m.Attachments != null)
+                    body.Children.Add(Text(T("附件预览不可用", "Attachment preview unavailable"), 13));
+            }
+            var bubble = Box(body, Tint, 15, 16);
             bubble.HorizontalAlignment = HorizontalAlignment.Right; bubble.MaxWidth = 624;
             stack.Children.Add(bubble);
         }
@@ -319,7 +336,8 @@ internal sealed partial class Workbench
         if (message.Role == "checklist") return ChecklistText(message) is { } plan ? [.. plan.Steps] : [];
         if (message.Role == "activity") return [ActivityText(message)];
         var value = TranscriptBody(message);
-        if (message.Role is "user" or "error") return [value];
+        if (message.Role == "user") return UserBlocks(message, value, T("[凭据]", "[Credential]"));
+        if (message.Role == "error") return [value];
         return AnswerBlocks(value);
     }
 
@@ -336,7 +354,7 @@ internal sealed partial class Workbench
             if (edge >= 0) value = value[..edge].TrimEnd();
         }
         if (SensitiveTaskText(value)) return [];
-        return message.Role == "user" ? [value] : AnswerBlocks(value);
+        return message.Role == "user" ? UserBlocks(message, value, placeholder) : AnswerBlocks(value);
     }
 
     private static bool SensitiveTaskText(string value) =>

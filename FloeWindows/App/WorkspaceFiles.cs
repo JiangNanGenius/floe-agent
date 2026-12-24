@@ -62,7 +62,7 @@ internal sealed partial class Runtime
     internal static bool WorkspaceHandleMatches(FileStream stream, string path) => SameFile(stream, path);
 }
 
-internal sealed class WorkspaceFolder
+internal sealed partial class WorkspaceFolder
 {
     internal const int MaxBytes = 8 * 1024 * 1024;
     internal static readonly StringComparer Paths = OperatingSystem.IsWindows()
@@ -210,9 +210,13 @@ internal sealed class WorkspaceFolder
     internal Document Preview(string relative, CancellationToken token)
     {
         string path = Resolve(relative, false);
-        string ext = Path.GetExtension(path).ToLowerInvariant();
         byte[] data = Read(relative, MaxBytes, token);
-        var digest = Utf8Text.Sha256Hex(data);
+        return DecodePreview(path,data,Utf8Text.Sha256Hex(data));
+    }
+
+    private static Document DecodePreview(string path,byte[] data,string digest)
+    {
+        string ext = Path.GetExtension(path).ToLowerInvariant();
         if (ext is ".png" or ".jpg" or ".jpeg" or ".webp")
         {
             using var stream = new MemoryStream(data, false);

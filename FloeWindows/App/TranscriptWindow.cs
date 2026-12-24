@@ -147,7 +147,7 @@ internal sealed partial class Workbench
         }
         foreach (var row in rows)
         {
-            var view = RenderMessage(row.Message, local);
+            var view = RenderMessage(row.Message, local, row.Seq);
             mounted.Add(row.Seq, view);
             transcript.Children.Add(view);
         }

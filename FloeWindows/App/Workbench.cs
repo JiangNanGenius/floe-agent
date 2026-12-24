@@ -540,11 +540,16 @@ internal sealed partial class Workbench : Window
         }
         var content = new StringBuilder(text); List<string> images = [];
         long total = 0;
+        var sources = new List<HistoryFile?>();
+        var rootVersion = originalFiles.Length is > 0 and <= 64 && originalProject.Length > 0 &&
+            (owner == null || db.MaySaveDraft(owner.Id)) ? Store.PlanStamp(originalProject) : null;
         foreach (var path in originalFiles)
         {
             var file = new FileInfo(path);
             var dataBytes = await ReadAttachmentBytes(path, 8L * 1024 * 1024 - total);
             total += dataBytes.Length;
+            if (rootVersion is long stamp)
+                sources.Add(await Task.Run(() => WorkspaceFolder.IndexFile(originalProject,stamp,path,dataBytes)));
             var mime = file.Extension.ToLowerInvariant() switch { ".png" => "png", ".jpg" or ".jpeg" => "jpeg", ".webp" => "webp", _ => null };
             if (mime != null)
             {
@@ -562,7 +567,8 @@ internal sealed partial class Workbench : Window
         if (owner!=selected || project!=originalProject || prefs.Current()!=chosen || original!=input.Text ||
             !originalFiles.SequenceEqual(attachments) || TemporaryChatActive || OnPage || closing || Exiting || updating || app.Active != active || originalMode != mode) return;
         var message = new Message("user", content.ToString(), images.Count > 0 ? images.ToArray() : null,
-            originalFiles.Length == 0 ? null : new AttachmentSummary(text, originalFiles.Select(f => Path.GetFileName(f)).ToArray()));
+            originalFiles.Length == 0 ? null : new AttachmentSummary(text, originalFiles.Select(f => Path.GetFileName(f)).ToArray()))
+            { LocalFiles=sources.Any(f=>f!=null) ? sources.ToArray() : null };
         if (active != null)
         {
             if (!QueueMode || !ViewingRun || app.Stopping || app.Pending != null) return;

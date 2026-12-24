@@ -44,7 +44,12 @@ internal sealed class Preferences
 internal record Conversation(string Id, string Title, string Root, string Mode, long Updated,
     string? Run = null, string? Outcome = null);
 internal record AttachmentSummary(string Text, string[] Names);
-internal record Message(string Role, string Content, string[]? Images = null, AttachmentSummary? Attachments = null);
+internal record Message(string Role, string Content, string[]? Images = null, AttachmentSummary? Attachments = null)
+{
+    // In-memory handoff to the local store only. Never serialized into model or device requests.
+    [System.Text.Json.Serialization.JsonIgnore]
+    internal HistoryFile?[]? LocalFiles { get; init; }
+}
 
 // The application dispatcher owns the sole writer. Searches use short-lived read-only connections.
 // The host transcript is also the history supplied to a newly spawned Swift process.
@@ -91,6 +96,8 @@ internal sealed partial class Store : IDisposable
         CREATE TABLE IF NOT EXISTS messages(seq INTEGER PRIMARY KEY,owner TEXT REFERENCES threads(id) ON DELETE CASCADE,role TEXT,content TEXT,images TEXT);
         CREATE TABLE IF NOT EXISTS attachment_summaries(
             seq INTEGER PRIMARY KEY REFERENCES messages(seq) ON DELETE CASCADE, summary TEXT NOT NULL) WITHOUT ROWID;
+        CREATE TABLE IF NOT EXISTS history_files(
+            seq INTEGER PRIMARY KEY REFERENCES messages(seq) ON DELETE CASCADE, data BLOB NOT NULL) WITHOUT ROWID;
         CREATE TABLE IF NOT EXISTS web_runs(owner TEXT PRIMARY KEY REFERENCES threads(id) ON DELETE CASCADE,run TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS web_bindings(owner TEXT PRIMARY KEY REFERENCES web_runs(owner) ON DELETE CASCADE,
           run TEXT NOT NULL,operation TEXT UNIQUE NOT NULL,project TEXT NOT NULL,root TEXT NOT NULL,stamp INTEGER NOT NULL,files INTEGER NOT NULL);
@@ -195,7 +202,16 @@ internal sealed partial class Store : IDisposable
             message.Role, message.Content, message.Images == null ? null : JsonSerializer.Serialize(message.Images));
         // WITHOUT ROWID preserves last_insert_rowid() for the run boundary.
         if (message.Attachments != null)
+        {
             Exec("INSERT INTO attachment_summaries VALUES(last_insert_rowid(),@p0)", JsonSerializer.Serialize(message.Attachments));
+            if (message.Role == "user" && message.LocalFiles != null && MaySaveDraft(id))
+            {
+                using var command = Cmd("SELECT last_insert_rowid()");
+                var seq = (long)command.ExecuteScalar()!;
+                if (SealFiles(id,seq.ToString(System.Globalization.CultureInfo.InvariantCulture),message.LocalFiles) is { } data)
+                    Exec("INSERT INTO history_files VALUES(@p0,@p1)",seq,data);
+            }
+        }
     }
 
     internal List<Message> DisplayHistory(string id)

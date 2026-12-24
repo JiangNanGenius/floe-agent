@@ -18,6 +18,8 @@ internal sealed partial class Store
                 owner TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
                 batch TEXT NOT NULL, id TEXT PRIMARY KEY, preview TEXT NOT NULL,
                 attached INTEGER NOT NULL, payload TEXT NOT NULL, position INTEGER NOT NULL);
+            CREATE TABLE IF NOT EXISTS pending_files(
+                id TEXT PRIMARY KEY REFERENCES pending_inputs(id) ON DELETE CASCADE,data BLOB NOT NULL) WITHOUT ROWID;
             CREATE INDEX IF NOT EXISTS pending_owner ON pending_inputs(owner);
             """);
         // StartRun commits the message and the reserved run id together. A
@@ -62,6 +64,8 @@ internal sealed partial class Store
                     (SELECT COALESCE(MAX(position),0)+1 FROM pending_inputs WHERE owner=@p0))
                 """,
                 row.Owner, row.Batch, row.Id, row.Preview, row.Attached, JsonSerializer.Serialize(payload));
+            if (row.Attached && SealFiles(row.Owner,row.Id,payload.LocalFiles) is { } data)
+                Exec("INSERT INTO pending_files VALUES(@p0,@p1)",row.Id,data);
             if (consumedDraft != null)
             {
                 if (row.Owner != consumedDraft.Slot) throw new InvalidOperationException();
@@ -78,7 +82,10 @@ internal sealed partial class Store
             SELECT payload FROM pending_inputs WHERE owner=@p0 AND batch=@p1 AND id=@p2
             AND NOT EXISTS (SELECT 1 FROM device_runs WHERE owner=@p0 AND run=@p2)
             """, row.Owner, row.Batch, row.Id);
-        return cmd.ExecuteScalar() is string json ? JsonSerializer.Deserialize<Message>(json) : null;
+        var message = cmd.ExecuteScalar() is string json ? JsonSerializer.Deserialize<Message>(json) : null;
+        if (!row.Attached || message?.Attachments == null) return message;
+        using var lookup = Cmd("SELECT data FROM pending_files WHERE id=@p0 AND length(data)<=@p1",row.Id,MaxFileIndex);
+        return message with { LocalFiles=UnsealFiles(row.Owner,row.Id,lookup.ExecuteScalar() as byte[]) };
     }
 
     internal void MoveFirst(WaitingInput row) =>
