@@ -6,25 +6,41 @@ namespace Floe.Windows;
 
 internal static partial class WorkspaceTransfer
 {
-    internal enum ChangeKind { SaveCopy, Duplicate, Rename }
+    internal enum ChangeKind { SaveCopy, Duplicate, Rename, TextCopy }
     internal sealed record VerifiedFile(string Relative, string Sha256, ChangeKind Kind = ChangeKind.SaveCopy);
 
     // Duplicate the original, not the preview (which may be truncated) or unsaved edits.
     // Restrict the destination to a new sibling and share the move/recycle commit gate.
-    internal static async Task<VerifiedFile> DuplicateAsync(WorkspaceFolder folder, string relative,
-        string digest, bool chinese, CancellationToken token, Func<bool> current)
+    internal static Task<VerifiedFile> DuplicateAsync(WorkspaceFolder folder, string relative,
+        string digest, bool chinese, CancellationToken token, Func<bool> current) =>
+        CopySiblingAsync(folder,relative,digest,chinese,token,current,null,null);
+
+    internal static Task<VerifiedFile> SaveTextCopyAsync(WorkspaceFolder folder, string relative,
+        WorkspaceFolder.Document original, Target parent, string edited, bool chinese,
+        CancellationToken token, Func<bool> current)
+    {
+        if (Path.GetDirectoryName(relative) is not { } directory ||
+            (directory.Length == 0 ? "." : directory) != parent.Relative ||
+            !WorkspaceFolder.Paths.Equals(Path.Combine(folder.Root,relative),original.Path))
+            throw new IOException();
+        var bytes = WorkspaceTextEdit.Encode(original,edited);
+        return CopySiblingAsync(folder,relative,original.Hash,chinese,token,current,parent,bytes);
+    }
+
+    private static async Task<VerifiedFile> CopySiblingAsync(WorkspaceFolder folder, string relative,
+        string digest, bool chinese, CancellationToken token, Func<bool> current, Target? expectedParent, byte[]? replacement)
     {
         await Gate.WaitAsync(token).ConfigureAwait(false);
         try
         {
-            return await Task.Run(() => Duplicate(folder,relative,digest,chinese,token,current),token)
+            return await Task.Run(() => Duplicate(folder,relative,digest,chinese,token,current,expectedParent,replacement),token)
                 .ConfigureAwait(false);
         }
         finally { Gate.Release(); }
     }
 
     private static VerifiedFile Duplicate(WorkspaceFolder folder, string relative, string digest,
-        bool chinese, CancellationToken token, Func<bool> current)
+        bool chinese, CancellationToken token, Func<bool> current, Target? expectedParent, byte[]? replacement)
     {
         void Check()
         {
@@ -40,6 +56,8 @@ internal static partial class WorkspaceTransfer
         using var pins = new DirectoryPins();
         pins.Hold(parent);
         var stamp = ProjectGrant.RootStamp(parent);
+        if (expectedParent != null && stamp != expectedParent.Stamp) throw new DocumentFlow.Changed();
+        string outputHash = replacement == null ? digest : Utf8Text.Sha256Hex(replacement);
         using var source = new FileStream(full,FileMode.Open,FileAccess.Read,FileShare.Read);
         void VerifySource()
         {
@@ -60,14 +78,24 @@ internal static partial class WorkspaceTransfer
         try
         {
             guard.EnsureChainCheckForCommit(staging);
-            File.Copy(full,staging,overwrite:false);
-            created = true;
+            if (replacement == null)
+            {
+                File.Copy(full,staging,overwrite:false);
+                created = true;
+            }
+            else
+            {
+                using var writer = new FileStream(staging,FileMode.CreateNew,FileAccess.Write,FileShare.None);
+                created = true;
+                writer.Write(replacement);
+                writer.Flush(true);
+            }
             using var held = Open(staging,true);
-            if (!Runtime.WorkspaceHandleMatches(held,staging) || held.Length != source.Length ||
+            if (!Runtime.WorkspaceHandleMatches(held,staging) || held.Length != (replacement?.LongLength ?? source.Length) ||
                 held.Length > WorkspaceFolder.MaxBytes) throw new IOException();
             var bytes = new byte[checked((int)held.Length)];
             held.ReadExactly(bytes);
-            if (Utf8Text.Sha256Hex(bytes) != digest) throw new DocumentFlow.Changed();
+            if (Utf8Text.Sha256Hex(bytes) != outputHash) throw new DocumentFlow.Changed();
 
             for (int n=1; n<=256; n++)
             {
@@ -96,9 +124,9 @@ internal static partial class WorkspaceTransfer
                 held.Dispose();
                 try
                 {
-                    if (Utf8Text.Sha256Hex(folder.Read(result,WorkspaceFolder.MaxBytes,CancellationToken.None)) != digest)
+                    if (Utf8Text.Sha256Hex(folder.Read(result,WorkspaceFolder.MaxBytes,CancellationToken.None)) != outputHash)
                         throw new IOException();
-                    return new(result,digest,ChangeKind.Duplicate);
+                    return new(result,outputHash,replacement == null ? ChangeKind.Duplicate : ChangeKind.TextCopy);
                 }
                 catch (Exception error) when (error is not OutOfMemoryException)
                 { throw new DocumentFlow.PublishedUnverified(result); }
@@ -111,7 +139,7 @@ internal static partial class WorkspaceTransfer
             if (created && Store.PlanStamp(parent) == stamp && Store.PlanStamp(folder.Root) == folder.Version)
             {
                 guard.EnsureChainCheckForCommit(staging);
-                if (Utf8Text.Sha256Hex(folder.Read(staged,WorkspaceFolder.MaxBytes,CancellationToken.None)) == digest)
+                if (Utf8Text.Sha256Hex(folder.Read(staged,WorkspaceFolder.MaxBytes,CancellationToken.None)) == outputHash)
                     File.Delete(staging);
             }
         }

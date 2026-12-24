@@ -201,6 +201,7 @@ internal sealed partial class Workbench
         WorkspaceFolder.Item? displayedItem = null;
         bool viewingCopy = false;
         Func<Task>? duplicateFile = null, renameFile = null;
+        Func<bool>? textDirty = null;
         var info = Place(footer, Text("", 12));
         info.Foreground = Muted;
         var done = Place(footer, Do(T("关闭", "Close"), () =>
@@ -244,6 +245,8 @@ internal sealed partial class Workbench
             displayedItem = null;
             viewingCopy = false;
             duplicateFile = renameFile = null;
+            textDirty = null;
+            actions.IsVisible = true;
             view.IsEnabled = true;
             probeExternal=null;
             actions.IsEnabled = true;
@@ -806,7 +809,7 @@ internal sealed partial class Workbench
                     return;
                 }
 
-                bool HasEdits() => documentDrafts.TryGetValue(current,out var drafts) &&
+                bool HasEdits() => textDirty?.Invoke() == true || documentDrafts.TryGetValue(current,out var drafts) &&
                     drafts.TryGetValue((item.Relative,doc.Hash),out var edits) && edits.Count>0;
                 async Task Reload()
                 {
@@ -820,7 +823,7 @@ internal sealed partial class Workbench
                 }
                 async Task Use(bool attach)
                 {
-                    if (!Fresh(token) || attach && detached) return;
+                    if (!Fresh(token) || !actions.IsEnabled || attach && detached) return;
                     actions.IsEnabled = false;
                     try
                     {
@@ -1023,6 +1026,29 @@ internal sealed partial class Workbench
                 }
                 if (Editable() && !changes)
                 {
+                    if (listedFolder is { } parent && MayDuplicate() && WorkspaceTextEdit.Supports(doc))
+                    {
+                        bool Live()
+                        {
+                            try
+                            {
+                                return CurrentFile() && listedFolder == parent && folder == parent.Relative &&
+                                    (!detached || WorkspaceFolder.Paths.Equals(normalized,spaceRoot) &&
+                                        WorkspaceRoots().Contains(normalized,WorkspaceFolder.Paths));
+                            }
+                            catch (Microsoft.Data.Sqlite.SqliteException) { return false; }
+                        }
+                        ActionButton("edit",T("编辑文本","Edit Text"), () =>
+                        {
+                            if (actions.IsEnabled && Live() && !transferringWorkspaceFile && !HasEdits())
+                            {
+                                probeExternal = null;
+                                textDirty = EditWorkspaceText(view,actions,info,current,parent,item.Relative,
+                                    doc,token,Live,copy => Load(folder,false,saved:copy));
+                            }
+                            return Task.CompletedTask;
+                        });
+                    }
                     Button? rename=null;
                     if (listedFolder!=null && MayDuplicate())
                     {
@@ -1036,7 +1062,7 @@ internal sealed partial class Workbench
                         duplicateFile = Duplicate;
                         var duplicate = ActionButton("duplicate",T("制作副本","Duplicate"),Duplicate);
                         ToolTip.SetTip(duplicate,T("制作副本","Duplicate") + "  Ctrl+D");
-                        if (saved is {Kind: WorkspaceTransfer.ChangeKind.Duplicate or WorkspaceTransfer.ChangeKind.Rename} && FocusManager?.GetFocusedElement() is not TextBox)
+                        if (saved is {Kind: WorkspaceTransfer.ChangeKind.Duplicate or WorkspaceTransfer.ChangeKind.Rename or WorkspaceTransfer.ChangeKind.TextCopy} && FocusManager?.GetFocusedElement() is not TextBox)
                         {
                             // Wait for the newly selected row to be realized. The list itself
                             // need not be focusable, and another pane may already own focus.
@@ -1168,9 +1194,9 @@ internal sealed partial class Workbench
             if (e.Key == Key.F5) { e.Handled = true; await Load(folder, changes); }
             else if (e.Key == Key.Enter && list.IsKeyboardFocusWithin) { e.Handled = true; await Enter(); }
         };
-        bool Dirty() => source != null && documentDrafts.TryGetValue(source, out var edits) && edits.Count > 0;
+        bool Dirty() => textDirty?.Invoke() == true || source != null && documentDrafts.TryGetValue(source, out var edits) && edits.Count > 0;
         TextBox? Editor() => view.GetVisualDescendants().OfType<TextBox>()
-            .FirstOrDefault(box => AutomationProperties.GetAutomationId(box) == "document.value");
+            .FirstOrDefault(box => AutomationProperties.GetAutomationId(box) is "document.value" or "workspace.text.editor");
         pendingOfficeEditor = () =>
         {
             if (!Dirty() || !Current() || source?.Version != Store.PlanStamp(normalized)) return null;
