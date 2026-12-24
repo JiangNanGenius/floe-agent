@@ -109,6 +109,31 @@ struct ProviderCatalogTests {
         #expect(index.search(query: "unknown", filter: .all, configuredPresetIDs: []).isEmpty)
     }
 
+    @Test("A full endpoint cannot match a sibling route, alias or hidden preset")
+    func exactEndpointSearch() {
+        let main = makeEntry("global", name: "Global", aliases: ["国际"], baseURL: "https://api.example.com/v1")
+        let plan = makeEntry("plan", name: "Plan", baseURL: "https://api.example.com/plan/v1")
+        let other = makeEntry("another", name: "Another", aliases: ["https://api.example.com/v1"],
+                              baseURL: "https://other.example.com/v1", domains: ["api.example.com"])
+        let hidden = makeEntry("azure", name: "Hidden")
+        let index = ProviderCatalogIndex(document: makeDocument([plan, other, hidden, main]))
+        func ids(_ query: String, _ filter: ProviderCatalogFilter = .all) -> [String] {
+            index.search(query: query, filter: filter, configuredPresetIDs: ["plan", "another"]).map(\.presetID)
+        }
+        #expect(ids("  HTTPS://API.EXAMPLE.COM:443/v1/  ") == ["global"])
+        #expect(ids("https://api.example.com/plan/v1", .configured) == ["plan"])
+        #expect(ids("https://api.example.com/v1", .configured).isEmpty)
+        #expect(ids("国际") == ["global"])
+        for invalid in [
+            "http://api.example.com/v1", "https://api.example.com:8443/v1", "https://api.example.com:/v1",
+            "https://user@api.example.com/v1", "https://api.example.com/v1?test", "https://api.example.com/v1#x",
+            "https://api.example.com/v1//", "https://api.example.com/plan/../v1", "https://api.example.com/V1",
+            "https://api.example.com", "https://api.example.com/v1/chat/completions", "https://api.example.com/%76%31"
+        ] {
+            #expect(ids(invalid).isEmpty)
+        }
+    }
+
     @Test("Substring matches remain searchable")
     func substringMatches() {
         let magnetar = makeEntry("magnetar", name: "Magnetar", baseURL: nil, domains: [], models: [])
