@@ -29,6 +29,45 @@ class Files:
         self.projects = {}
         self.attached = self.batch = self.filter = None
         self.page = ui.margins(ui.box(True, 10), 14)
+        keys = ui.gtk.EventControllerKey()
+        keys.set_propagation_phase(ui.gtk.PropagationPhase.CAPTURE)
+        keys.connect("key-pressed", self.key)
+        self.page.add_controller(keys)
+        self.preedit = False
+        self.reload = None
+
+    def can_navigate(self, generation):
+        w = self.window
+        return (
+            generation == self.generation and not self.preedit and not w.closed and not w.temp
+            and self.project in self.permitted() and self.page.get_mapped()
+            and (w.page == "task" and w.inspector_open and self.project == w.project
+                 and self.owner == (w.project, w.task) if self.fixed else w.page == "files")
+            and w.inspector.allowed()
+        )
+
+    def navigate(self, generation, folder, file=None):
+        if not self.can_navigate(generation):
+            return False
+        self.open(self.project, folder, file)
+        # Keep consecutive parent shortcuts in this pane after the focused row is removed.
+        if self.reload:
+            self.reload.grab_focus()
+        return True
+
+    def up(self, generation):
+        if not self.folder and not self.file:
+            return False
+        folder = self.folder if self.file else self.folder.rpartition("/")[0]
+        return self.navigate(generation, folder)
+
+    def key(self, _event, key, _code, mods):
+        ui = self.ui
+        if (key not in (ui.gdk.KEY_Up, ui.gdk.KEY_KP_Up)
+                or mods & ui.gtk.accelerator_get_default_mod_mask() != ui.gdk.ModifierType.ALT_MASK):
+            return False
+        focus = self.window.win.get_focus()
+        return bool(focus and focus.is_ancestor(self.page) and self.up(self.generation))
 
     def activate(self, project):
         self.projects = self.permitted()
@@ -52,6 +91,8 @@ class Files:
             self.filter.grab_focus()
 
     def reset(self):
+        self.preedit = False
+        self.reload = None
         self.attached = self.batch = self.filter = None
         self.generation += 1
         self.ui.clear(self.page)
@@ -163,28 +204,51 @@ class Files:
         generation = self.generation
         row = ui.box(spacing=4)
         self.page.append(row)
-        back = (
-            (lambda: self.open(pid, folder))
-            if file
-            else (lambda: self.open(pid, folder.rpartition("/")[0]))
-            if folder
-            else self.choose
-        )
+        name = w.project_name(self.projects[pid])
+        if not self.fixed:
+            w.space_root(name)
         if folder or file:
-            row.append(ui.button(tr("Back", "返回"), back, "go-previous", only=True))
-        if self.fixed:
+            caption = tr("Back", "返回") if file else tr("Enclosing Folder", "上一级")
+            up = ui.button(caption, lambda: self.up(generation), "go-previous" if file else "go-up", only=True)
+            if not file:
+                up.set_tooltip_text(caption + "  Alt+↑")
+            up.set_focus_on_click(False)
+            row.append(up)
+            root = ui.button(name, lambda: self.navigate(generation, ""))
+            root.set_focus_on_click(False)
+            caption = root.get_child().get_last_child()
+            caption.set_max_width_chars(12)
+            caption.add_css_class("link-label")
+            hint = tr("Go to Project Root", "返回项目根目录") + " · " + name
+            root.set_tooltip_text(hint)
+            root.update_property([ui.gtk.AccessibleProperty.LABEL], [hint])
+            row.append(root)
+            row.append(ui.box(hexpand=True) if self.fixed else ui.label("›", "small"))
+        elif self.fixed:
             row.append(ui.label(tr("Files", "文件"), "title"))
+        relative = file or folder or "/"
+        location = ui.label(relative, "small", hexpand=True)
+        location.set_tooltip_text(relative)
+        location.set_ellipsize(ui.pango.EllipsizeMode.MIDDLE)
+        # The 280–340 px inspector also holds close, refresh and preview actions.
+        if self.fixed and (folder or file):
+            self.page.append(location)
         else:
-            w.space_root(w.project_name(self.projects[pid]))
-        row.append(ui.label(file or folder or "/", "small", hexpand=True))
-        row.append(
-            ui.button(tr("Reload", "重新加载"), lambda: self.open(pid, folder, file), "view-refresh", only=True)
-        )
+            row.append(location)
+        self.reload = ui.button(tr("Reload", "重新加载"), lambda: self.navigate(generation, folder, file),
+                                "view-refresh", only=True)
+        row.append(self.reload)
         if self.fixed:
             row.append(ui.button(tr("Close files", "关闭文件"), w.close_inspector, "window-close", only=True))
         if not file:
             self.filter = ui.gtk.SearchEntry(placeholder_text=tr("Filter this folder", "筛选当前文件夹"), visible=False)
             self.page.append(self.filter)
+
+            def composing(_entry, value):
+                if generation == self.generation:
+                    self.preedit = bool(value)
+
+            self.filter.get_delegate().connect("preedit-changed", composing)
         content = ui.box(True, 4)
         listing = ui.scroll(content)
         self.page.append(listing)
@@ -310,9 +374,9 @@ class Files:
             for item in reply["entries"]:
                 path = str(PurePosixPath(folder) / item["name"])
                 go = (
-                    (lambda p=path: self.open(pid, p))
+                    (lambda p=path: self.navigate(generation, p))
                     if item["folder"]
-                    else (lambda p=path: self.open(pid, folder, p))
+                    else (lambda p=path: self.navigate(generation, folder, p))
                 )
                 if batch and not item["folder"]:
                     entry = batch.row(path, item["name"], go)
