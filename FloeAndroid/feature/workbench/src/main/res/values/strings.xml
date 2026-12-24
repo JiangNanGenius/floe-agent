@@ -312,6 +312,7 @@
     <string name="media_r2_count">Count %1$d</string>
     <string name="media_r2_count_value">Count: %1$d</string>
     <string name="media_r2_duration">Duration</string>
+    <string name="media_r2_aspect_first_frame">Aspect ratio follows the first frame</string>
     <string name="media_r2_aspect">Aspect</string>
     <string name="media_r2_resolution">Resolution</string>
     <string name="media_r2_source_image">Source image</string>

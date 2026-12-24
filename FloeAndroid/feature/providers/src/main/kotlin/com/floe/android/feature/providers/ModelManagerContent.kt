@@ -61,7 +61,12 @@ fun ModelManagerContent(
     val selectedIDs = remember(draft.models) {
         draft.models.filter { it.selectedForSave }.mapTo(HashSet()) { it.remoteModelID }
     }
-    val official = projected?.officialMediaModels.orEmpty()
+    val offers = projected?.officialMediaModels.orEmpty()
+    val official = remember(offers, draft.role, draft.supplier, draft.baseUrl) {
+        if (draft.role == ProviderServiceRoleUi.VIDEO) {
+            offers.filter { ProviderFormLogic.matchesVideoOffer(draft, it) }
+        } else offers
+    }
     val manualRemote = holder.manualModelRemote.value
     val manualValid = ProviderFormLogic.isManualModelAddValid(manualRemote)
 
@@ -112,10 +117,10 @@ fun ModelManagerContent(
                                         FloeText(
                                             media.displayName,
                                             style = Floe.typography.body,
-                                            maxLines = 1,
+                                            maxLines = if (media.displayName == media.remoteModelID) 2 else 1,
                                             overflow = TextOverflow.Ellipsis,
                                         )
-                                        FloeText(
+                                        if (media.displayName != media.remoteModelID) FloeText(
                                             media.remoteModelID,
                                             style = Floe.typography.evidence,
                                             color = Floe.colors.secondaryLabel,

@@ -381,6 +381,9 @@ data class OfficialMediaModelUi(
     val remoteModelID: String,
     /** Full template row staged locally when tapped (host-authored defaults). */
     val template: ModelDraftRowUi,
+    /** Origin of a suggestion. Never copied into account or model fields. */
+    val presetId: String? = null,
+    val endpoint: String? = null,
 )
 
 /* --------------------------------- draft ---------------------------------- */

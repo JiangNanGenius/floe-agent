@@ -287,7 +287,7 @@ extension G09R2GenerationService {
         guard platform.videoAdapter(provider) != nil else {
             throw G09R2Error(.modelUnavailable, detail: "adapterUnavailable")
         }
-        let providers = try await env.configuration.providers()
+        let providers = try await env.generationProviders()
         let models = try await env.configuration.models()
         let preferences = try? await env.configuration.preferences()
         let videoRoutes = VideoModelRegistry.routes(
@@ -553,7 +553,7 @@ extension G09R2GenerationService {
         guard let taskID = owned.job.providerTaskID else {
             throw G09R2Error(.renderUnsupported, detail: "providerCancelUnsupported")
         }
-        let providers = try await env.configuration.providers()
+        let providers = try await env.generationProviders()
         let models = try await env.configuration.models()
         let preferences = try? await env.configuration.preferences()
         let catalog = G09R2GenerationCatalog.build(

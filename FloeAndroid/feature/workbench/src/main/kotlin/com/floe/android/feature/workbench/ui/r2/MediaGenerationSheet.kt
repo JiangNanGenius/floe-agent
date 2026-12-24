@@ -20,6 +20,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -362,21 +363,26 @@ private fun VideoGenerationSection(controller: MediaEditorController) {
     SectionHeader(stringResource(R.string.media_r2_video_generation))
     var routeID by remember(routes) { mutableStateOf(routes.first().routeID) }
     val route = routes.firstOrNull { it.routeID == routeID } ?: routes.first()
-    var prompt by remember(route.routeID) { mutableStateOf("") }
-    var duration by remember(route.routeID) {
+    var prompt by remember(controller.project.id) { mutableStateOf("") }
+    var duration by remember(controller.project.id, route.routeID) {
         mutableStateOf(route.parameters.durationSeconds?.firstOrNull())
     }
-    var aspect by remember(route.routeID) {
-        mutableStateOf(route.parameters.aspectRatios?.firstOrNull())
-    }
-    var resolution by remember(route.routeID) {
+    val manualAspects = remember(controller.project.id) { mutableStateMapOf<String, String>() }
+    val aspect = route.parameters.preferredVideoAspect(manualAspects[route.routeID])
+    var resolution by remember(controller.project.id, route.routeID) {
         mutableStateOf(route.parameters.resolutions?.firstOrNull())
     }
-    var sourceAssetID by remember(route.routeID) { mutableStateOf<String?>(null) }
-    var review by remember { mutableStateOf<VideoReview?>(null) }
+    var sourceAssetID by remember(controller.project.id, route.routeID) { mutableStateOf<String?>(null) }
     val imageAssets = controller.project.assets.filter { it.kind == "image" }
     val supportsSource = route.parameters.supportsImageToVideo ||
         route.referenceImagePolicy.maxImages > 0
+    val frame = sourceAssetID?.takeIf { id -> supportsSource && imageAssets.any { it.id == id } }
+    val fixedAspect = route.parameters.aspectFollowsFrame(frame)
+    val effectiveAspect = route.parameters.videoAspect(aspect, frame)
+    // A change to the quoted request invalidates the old confirmation.
+    var review by remember(controller.project.id, route, prompt, duration, effectiveAspect, resolution, frame) {
+        mutableStateOf<VideoReview?>(null)
+    }
 
     RouteChips(routes, route.routeID) { routeID = it }
     FloePlainFormField(
@@ -401,12 +407,19 @@ private fun VideoGenerationSection(controller: MediaEditorController) {
             },
         )
     }
-    route.parameters.aspectRatios?.takeIf { it.isNotEmpty() }?.let { values ->
+    if (fixedAspect) {
+        FloeText(
+            stringResource(R.string.media_r2_aspect_first_frame),
+            style = Floe.typography.metadata,
+            color = Floe.colors.secondaryLabel,
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+        )
+    } else route.parameters.aspectRatios?.takeIf { it.isNotEmpty() }?.let { values ->
         OptionChips(
             label = stringResource(R.string.media_r2_aspect),
             values = values,
             selected = aspect,
-            onSelect = { aspect = it },
+            onSelect = { manualAspects[route.routeID] = it },
         )
     }
     route.parameters.resolutions?.takeIf { it.isNotEmpty() }?.let { values ->
@@ -417,7 +430,7 @@ private fun VideoGenerationSection(controller: MediaEditorController) {
             onSelect = { resolution = it },
         )
     }
-    if (supportsSource && imageAssets.isNotEmpty()) {
+    if ((supportsSource && imageAssets.isNotEmpty()) || sourceAssetID != null) {
         FloeText(
             stringResource(R.string.media_r2_source_image),
             style = Floe.typography.metadata,
@@ -434,7 +447,7 @@ private fun VideoGenerationSection(controller: MediaEditorController) {
                 onClick = { sourceAssetID = null },
                 tint = if (sourceAssetID == null) Floe.colors.accent else null,
             )
-            imageAssets.forEach { asset ->
+            if (supportsSource) imageAssets.forEach { asset ->
                 FloeCapsuleAction(
                     label = asset.originalName,
                     onClick = { sourceAssetID = asset.id },
@@ -460,12 +473,12 @@ private fun VideoGenerationSection(controller: MediaEditorController) {
                     route = route,
                     prompt = prompt.trim(),
                     duration = duration,
-                    aspect = aspect,
+                    aspect = effectiveAspect,
                     resolution = resolution,
-                    sourceAssetID = sourceAssetID,
+                    sourceAssetID = frame,
                 )
             },
-            enabled = prompt.isNotBlank() && !generation.videoSubmitting,
+            enabled = prompt.isNotBlank() && frame == sourceAssetID && !generation.videoSubmitting,
             tint = Floe.colors.accent,
         )
     }
@@ -480,7 +493,8 @@ private fun VideoGenerationSection(controller: MediaEditorController) {
                     stringResource(R.string.media_r2_duration_value,
                         String.format(Locale.US, "%.0fs", it))
                 },
-                pending.aspect?.let { stringResource(R.string.media_r2_aspect_value, it) },
+                if (fixedAspect) stringResource(R.string.media_r2_aspect_first_frame)
+                else pending.aspect?.let { stringResource(R.string.media_r2_aspect_value, it) },
                 pending.resolution?.let {
                     stringResource(R.string.media_r2_resolution_value, it)
                 },

@@ -41,7 +41,22 @@ data class GenerationParameterContract(
     val supportsImageToVideo: Boolean = false,
     val supportsFirstFrame: Boolean = false,
     val codecs: List<CodecContract> = emptyList(),
-)
+    val adaptiveFirstFrame: Boolean = false,
+) {
+    fun preferredVideoAspect(saved: String?): String? =
+        saved?.takeIf { aspectRatios?.contains(it) == true } ?: aspectRatios?.firstOrNull()
+
+    /** The manual selection remains untouched while a first frame fixes the aspect. */
+    fun aspectFollowsFrame(sourceAssetID: String?): Boolean =
+        adaptiveFirstFrame && supportsFirstFrame && sourceAssetID != null
+
+    fun videoAspect(selection: String?, sourceAssetID: String?): String? =
+        if (aspectFollowsFrame(sourceAssetID)) {
+            // Some adapters derive the ratio from the frame and accept no
+            // explicit aspect option. Never submit an unsupported token.
+            aspectRatios?.firstOrNull { it == "adaptive" }
+        } else selection
+}
 
 /**
  * Per-provider reference-image bounds. These are route-specific; the native

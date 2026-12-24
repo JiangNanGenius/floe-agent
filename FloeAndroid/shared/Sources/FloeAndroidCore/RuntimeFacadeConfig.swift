@@ -1146,7 +1146,22 @@ public actor ModelConfigurationFacade {
             maximumItems: ConfigPageBudget.maximumCatalogResultsPerPage
         ) { offset in
             var entry = results[offset]
-            if pickerProjection { entry.modelMetadata = nil }
+            if pickerProjection {
+                entry.modelMetadata = nil
+                // Only fill missing first-party video suggestions on the
+                // bundled native presets. Declared plan IDs stay verbatim.
+                if entry.availability == .available,
+                   entry.serviceOffers?.contains(where: { $0.role == .video }) != true,
+                   (entry.presetID == "volcengine" && entry.kind == .volcengineArk &&
+                        entry.baseURL?.absoluteString == "https://ark.cn-beijing.volces.com/api/v3") ||
+                   (entry.presetID == "google" && entry.kind == .googleGemini &&
+                        entry.baseURL?.absoluteString == "https://generativelanguage.googleapis.com/v1") {
+                    let ids = ProviderServiceOfferResolver.officialModelIDs(for: entry.kind, role: .video)
+                    if !ids.isEmpty {
+                        entry.serviceOffers = (entry.serviceOffers ?? []) + [.init(role: .video, models: ids)]
+                    }
+                }
+            }
             let data = try encoder.encode(entry)
             guard var object = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
                 throw ConfigDomainError(code: .persistenceUnavailable, reason: "catalogRowEncode")

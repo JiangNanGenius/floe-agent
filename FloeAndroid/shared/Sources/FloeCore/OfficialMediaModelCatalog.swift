@@ -2,11 +2,33 @@ import Foundation
 
 /// Versioned, product-owned presets for official first-party endpoints. The
 /// remote IDs remain editable because providers retire model revisions.
+///
+/// `verifiedAt`/`manifestVersion` record catalog review of the parameter
+/// contract only. They do not prove that a particular account, plan or region
+/// can call the model, and no model-listing probe upgrades that claim.
 public enum OfficialMediaModelCatalog {
-    public static let manifestVersion = 4
+    public static let manifestVersion = 5
     public static let verifiedAt = ISO8601DateFormatter().date(from: "2026-08-29T00:00:00Z")!
 
     private static let mediaRefreshDate = ISO8601DateFormatter().date(from: "2026-09-08T00:00:00Z")!
+
+    private static let seedanceReviewDate = ISO8601DateFormatter().date(from: "2026-12-24T00:00:00Z")!
+
+    // Beijing PAYG identifiers. Keep the existing first choice, and expose
+    // only the text and single first-frame routes implemented by Floe.
+    private static func seedance(
+        _ id: String, _ remoteID: String, _ name: String,
+        resolutions: [String], legacy: Bool = false
+    ) -> MediaModelDescriptor {
+        .init(id: id, provider: .volcengineArk, kind: .video,
+              remoteModelID: remoteID, displayName: name,
+              supportedAspectRatios: ["16:9", "4:3", "1:1", "3:4", "9:16", "21:9", "adaptive"],
+              supportedDurations: Array(4...(legacy ? 15 : 30)),
+              supportedQualities: resolutions, maximumReferenceAssets: 1,
+              supportsAudio: true, supportsWatermark: true, supportsSeed: legacy,
+              supportsPromptOptimization: legacy, region: "cn-beijing",
+              verifiedAt: seedanceReviewDate, manifestVersion: manifestVersion)
+    }
 
     public static let models: [MediaModelDescriptor] = [
         .init(id: "openai.gpt-image-2.5-flare", provider: .openAI, kind: .image,
@@ -74,13 +96,14 @@ public enum OfficialMediaModelCatalog {
               supportedResolutions: ["2K", "3K", "4K"], defaultResolution: "2K", maximumReferenceAssets: 10,
               supportsWatermark: true, supportsPromptOptimization: true,
               region: "cn-beijing", verifiedAt: mediaRefreshDate, manifestVersion: manifestVersion),
-        .init(id: "volcengine.seedance-2-5", provider: .volcengineArk, kind: .video,
-              remoteModelID: "doubao-seedance-2-5-260628", displayName: "Seedance 2.5",
-              supportedAspectRatios: ["16:9", "4:3", "1:1", "3:4", "9:16", "21:9"],
-              supportedDurations: Array(4...30),
-              supportedQualities: ["480p", "720p", "1080p"], maximumReferenceAssets: 1,
-              supportsAudio: true, supportsWatermark: true, region: "cn-beijing",
-              verifiedAt: mediaRefreshDate, manifestVersion: manifestVersion),
+        seedance("volcengine.seedance-2-5", "doubao-seedance-2-5-260628", "Seedance 2.5",
+                 resolutions: ["480p", "720p", "1080p", "4k"]),
+        seedance("volcengine.seedance-2-6-flash", "doubao-seedance-2-6-flash-261215", "Seedance 2.6 Flash",
+                 resolutions: ["480p", "720p", "1080p"]),
+        seedance("volcengine.seedance-2-6", "doubao-seedance-2-6-261215", "Seedance 2.6",
+                 resolutions: ["720p", "1080p", "4k"]),
+        seedance("volcengine.seedance-2-5-flash", "doubao-seedance-2-5-flash-261115", "Seedance 2.5 Flash",
+                 resolutions: ["480p", "720p"]),
 
         .init(id: "volcengine.seedream", provider: .volcengineArk, kind: .image,
               remoteModelID: "doubao-seedream-4-0-250828", displayName: "Seedream 4.0",
@@ -88,14 +111,12 @@ public enum OfficialMediaModelCatalog {
               supportedResolutions: ["1K", "2K", "4K"], defaultResolution: "2K", maximumReferenceAssets: 10,
               supportsWatermark: true, supportsSeed: true, supportsPromptOptimization: true,
               region: "cn-beijing", verifiedAt: verifiedAt, manifestVersion: manifestVersion),
-        .init(id: "volcengine.seedance", provider: .volcengineArk, kind: .video,
-              remoteModelID: "doubao-seedance-2-0-260128", displayName: "Seedance 2.0",
-              supportedAspectRatios: ["16:9", "4:3", "1:1", "3:4", "9:16", "21:9"],
-              supportedDurations: Array(4...15),
-              supportedQualities: ["480p", "720p", "1080p"], maximumReferenceAssets: 1,
-              supportsAudio: true, supportsWatermark: true, supportsSeed: true,
-              supportsPromptOptimization: true, region: "cn-beijing",
-              verifiedAt: verifiedAt, manifestVersion: manifestVersion),
+        seedance("volcengine.seedance", "doubao-seedance-2-0-260128", "Seedance 2.0",
+                 resolutions: ["480p", "720p", "1080p", "4k"], legacy: true),
+        seedance("volcengine.seedance-2-0-fast", "doubao-seedance-2-0-fast-260128", "Seedance 2.0 Fast",
+                 resolutions: ["480p", "720p"], legacy: true),
+        seedance("volcengine.seedance-2-0-mini", "doubao-seedance-2-0-mini-260615", "Seedance 2.0 Mini",
+                 resolutions: ["480p", "720p"], legacy: true),
 
         .init(id: "alibaba.qwen-image", provider: .alibabaModelStudio, kind: .image,
               remoteModelID: "qwen-image-3.0-pro", displayName: "Qwen Image 3.0 Pro",

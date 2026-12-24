@@ -418,6 +418,7 @@ class CreativeR2GenerationHost(
                 maxReferenceImages = parameters.int("maxReferenceImages") ?: 0,
                 supportsImageToVideo = parameters.bool("supportsImageToVideo") ?: false,
                 supportsFirstFrame = parameters.bool("supportsFirstFrame") ?: false,
+                adaptiveFirstFrame = parameters.bool("adaptiveFirstFrame") ?: false,
                 codecs = parameters.array("codecs")?.mapNotNull {
                     (it as? JsonObject)?.let { codec ->
                         CodecContract(

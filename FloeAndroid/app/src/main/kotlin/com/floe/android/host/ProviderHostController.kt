@@ -595,14 +595,19 @@ class ProviderHostController internal constructor(
         val configured = entries?.filter { it.isConfigured }?.map { it.catalogEntryId }?.toSet()
         updateDestination { state ->
             if (catalogPageGeneration.get() != generation) return@updateDestination state
-            state.copy(catalog = catalogWithCustom(state.catalog).copy(
+            val catalog = catalogWithCustom(state.catalog).copy(
                 officialProviders = entries ?: state.catalog.officialProviders,
                 configuredPresetIds = configured ?: state.catalog.configuredPresetIds,
                 refreshInFlight = false,
                 refreshAvailable = true,
                 networkActionsAvailable = networkAvailable(),
                 loadFailed = entries == null,
-            ))
+            )
+            // A catalog page may arrive after the user opened this editor.
+            val editor = state.editor
+            state.copy(catalog = catalog, editor = if (editor?.role == ProviderServiceRoleUi.VIDEO) {
+                editor.copy(officialMediaModels = videoOffers(editor.identity, catalog))
+            } else editor)
         }
     }
 
@@ -925,6 +930,15 @@ class ProviderHostController internal constructor(
         )
     }
 
+    private fun videoOffers(
+        identity: ProviderEditorIdentity,
+        catalog: SupplierCatalogUiState,
+    ): List<OfficialMediaModelUi> {
+        val id = existingProviderID(identity)
+        val kind = if (id == null) null else (ProviderWire.extrasFor(id)?.kind ?: return emptyList())
+        return ProviderWire.videoOffers(catalog, catalogKinds, kind)
+    }
+
     override fun editorOpened(identity: ProviderEditorIdentity) {
         editorOpened(identity, null)
     }
@@ -978,6 +992,9 @@ class ProviderHostController internal constructor(
                 availableProtocols = seed?.availableProtocols ?: seeded.availableProtocols,
                 discoverySupported = seed?.discoverySupported ?: seeded.discoverySupported,
                 offers = seed?.offers ?: seeded.offers,
+                officialMediaModels = if (identity.role == ProviderServiceRoleUi.VIDEO) {
+                    videoOffers(identity, destinationState.value.catalog)
+                } else seeded.officialMediaModels,
                 networkActionsAvailable = networkAvailable(),
                 networkActionsUnavailableReason = if (networkAvailable()) null else "unavailable",
             )
@@ -2319,6 +2336,11 @@ internal object ProviderWire {
             val role = offer.string("role")?.let { raw ->
                 ProviderServiceRoleUi.entries.firstOrNull { it.swiftRaw == raw }
             } ?: return@mapNotNull null
+            // A distinct connection cannot reuse this editor's credentials.
+            if (role == ProviderServiceRoleUi.VIDEO &&
+                (offer.string("baseURL")?.let { it != baseURL } == true ||
+                    offer.string("authStyle")?.let { it != obj.string("authStyle") } == true)
+            ) return@mapNotNull null
             val offerIDs = (offer["models"] as? JsonArray).orEmpty()
                 .mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
                 .filter { it.isNotBlank() }
@@ -2431,24 +2453,47 @@ internal object ProviderWire {
         // them (wire `serviceRoles`, decoded above).
         emptyList()
 
+    fun videoOffers(
+        catalog: SupplierCatalogUiState,
+        catalogKinds: Map<String, String>,
+        kind: String?,
+    ): List<OfficialMediaModelUi> {
+        // Match the same persisted ProviderKind that saveProvider will keep.
+        val compatible = catalog.officialProviders.filter { entry ->
+            val declared = catalogKinds[entry.catalogEntryId] ?: return@filter false
+            kind == null || kind == declared ||
+                (kind == "volcengineArk" && entry.catalogEntryId == "volcengine-agent-plan") ||
+                (kind == "alibabaStudio" && entry.catalogEntryId == "alibaba-token-plan") ||
+                (kind == "custom" && entry.catalogEntryId == "alibaba")
+        }
+        return officialMediaModels(
+            catalog.copy(officialProviders = compatible), ProviderServiceRoleUi.VIDEO,
+        )
+    }
+
     fun officialMediaModels(
         catalog: SupplierCatalogUiState,
         role: ProviderServiceRoleUi,
     ): List<OfficialMediaModelUi> = if (role != ProviderServiceRoleUi.CONVERSATION) {
         catalog.officialProviders
-            .filter { it.servedRoles.contains(role) }
+            .filter { it.servedRoles.contains(role) &&
+                (role != ProviderServiceRoleUi.VIDEO ||
+                    it.availability == com.floe.android.feature.providers.SupplierAvailabilityUi.SUPPORTED)
+            }
             .flatMap { supplier ->
                 supplier.serviceOfferModels[role].orEmpty().map { keyword ->
                     OfficialMediaModelUi(
                         displayName = keyword,
                         remoteModelID = keyword,
+                        presetId = supplier.catalogEntryId,
+                        endpoint = supplier.endpointAbsoluteString,
                         template = ModelDraftRowUi(
                             draftModelId = "official-${supplier.catalogEntryId}-$keyword",
                             savedModelId = null,
                             remoteModelID = keyword,
                             displayName = keyword,
                             enabled = true,
-                            hiddenFromPrimaryPicker = false,
+                            hiddenFromPrimaryPicker = role == ProviderServiceRoleUi.VIDEO,
                             capabilities = when (role) {
                                 ProviderServiceRoleUi.CONVERSATION ->
                                     setOf(ModelCapabilityUi.TEXT, ModelCapabilityUi.TOOLS)

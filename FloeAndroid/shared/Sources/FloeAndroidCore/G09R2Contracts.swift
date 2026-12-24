@@ -249,6 +249,8 @@ public struct G09R2GenerationParameterContractDTO: Codable, Sendable, Equatable 
     public var supportsImageToVideo: Bool
     public var supportsFirstFrame: Bool
     public var codecs: [G09R2CodecContractDTO]
+    /// Omitted by older runtimes and routes with a selectable aspect.
+    public var adaptiveFirstFrame: Bool? = nil
 }
 
 /// Per-route reference bounds. The native host validates an owned project

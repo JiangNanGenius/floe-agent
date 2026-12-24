@@ -180,6 +180,15 @@ public enum G09R2GenerationCatalog {
             }
             return nil
         }()
+        let followsFrame: Bool
+        if adapter is VolcengineVideoAdapter {
+            followsFrame = VolcengineVideoAdapter.requiresAdaptiveFirstFrame(remote)
+        } else if adapter is AlibabaVideoAdapter {
+            let family = AlibabaVideoWireRoute.resolve(modelRemoteID: remote)
+            followsFrame = family == .wan3 || family == .happyHorseImage
+        } else {
+            followsFrame = false
+        }
         let parameters = G09R2GenerationParameterContractDTO(
             sizes: nil,
             aspectRatios: contract.aspectRatios,
@@ -190,7 +199,8 @@ public enum G09R2GenerationCatalog {
             supportsImageToVideo: referenceMaximum > 0,
             supportsFirstFrame: referenceMaximum > 0
                 && contract.referenceMode == "first_frame",
-            codecs: [])
+            codecs: [],
+            adaptiveFirstFrame: followsFrame && referenceMaximum > 0 ? true : nil)
         let policy = G09R2ReferenceImagePolicyDTO(
             maxImages: referenceMaximum,
             maxBytesPerImage: Int64(VideoReferenceImagePolicy.maximumBytes),

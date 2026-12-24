@@ -41,6 +41,29 @@ public struct G09R2GenerationEnvironment: Sendable {
     }
 
     public var artifactRoot: URL { root.artifactStoreURL }
+
+    /// Android keeps preset identity outside the providers table. Join only
+    /// the current generation's live UUIDs, never a name or a previous list.
+    func generationProviders() async throws -> [ProviderProfile] {
+        let profiles = try await configuration.providers()
+        guard profiles.contains(where: {
+            $0.kind == .custom && VideoProviderAdapterFactory.isAgentPlanEndpoint($0.baseURL)
+        }) else { return profiles }
+        let bindings = try? await ProviderPresetSidecar(database: database).presetIDsByProvider()
+        return Self.boundProviders(profiles, bindings: bindings ?? [:])
+    }
+
+    static func boundProviders(
+        _ profiles: [ProviderProfile], bindings: [UUID: String]
+    ) -> [ProviderProfile] {
+        profiles.map { profile in
+            guard profile.kind == .custom,
+                  VideoProviderAdapterFactory.isAgentPlanEndpoint(profile.baseURL) else { return profile }
+            var bound = profile
+            bound.presetID = bindings[profile.id]
+            return bound
+        }
+    }
 }
 
 public struct G09R2DownloadReceipt: Sendable {
@@ -601,7 +624,7 @@ public final class G09R2GenerationService: @unchecked Sendable {
         let cluster = try await requireCluster(service, epoch: epoch)
         try await requireNoRootStop(service, epoch: epoch)
         let env = try await requireEnvironment(cluster, epoch: epoch)
-        let providers = try await env.configuration.providers()
+        let providers = try await env.generationProviders()
         let models = try await env.configuration.models()
         let preferences = try? await env.configuration.preferences()
         return G09R2GenerationCatalog.build(
@@ -621,7 +644,7 @@ public final class G09R2GenerationService: @unchecked Sendable {
         env: G09R2GenerationEnvironment, kind: G09R2GenerationKind,
         routeID: String, operation: RemoteImageOperation? = nil
     ) async throws -> (G09R2ModelRouteDTO, ProviderProfile, ModelProfile) {
-        let providers = try await env.configuration.providers()
+        let providers = try await env.generationProviders()
         let models = try await env.configuration.models()
         let preferences = try? await env.configuration.preferences()
         let catalog = G09R2GenerationCatalog.build(

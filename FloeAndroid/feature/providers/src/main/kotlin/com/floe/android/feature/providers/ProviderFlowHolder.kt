@@ -286,6 +286,9 @@ class ProviderFlowHolder(
     fun stageOfficialModel(identity: ProviderEditorIdentity, official: OfficialMediaModelUi): ProviderFlowResult {
         val slot = drafts.slot(identity.editorId) ?: return rejected(RejectedReason.NO_SESSION)
         if (!drafts.accepts(identity)) return ProviderFlowResult.Stale
+        if (identity.role == ProviderServiceRoleUi.VIDEO &&
+            !ProviderFormLogic.matchesVideoOffer(slot.snapshot.value, official)
+        ) return ProviderFlowResult.Stale
         val staged = ProviderFormLogic.stageOfficialMediaModel(
             existing = slot.snapshot.value.models,
             official = official,

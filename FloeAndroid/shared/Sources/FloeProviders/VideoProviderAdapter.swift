@@ -94,20 +94,28 @@ public protocol VideoProviderAdapter: Sendable {
 
 public struct VideoProviderAdapterFactory: Sendable {
     public init() {}
+    public static func isAgentPlanEndpoint(_ url: URL) -> Bool {
+        guard ProviderBillingEndpoint.resolve(url) == .volcengineAgentPlan,
+              let parts = URLComponents(url: url, resolvingAgainstBaseURL: false),
+              parts.percentEncodedHost?.lowercased() == "ark.cn-beijing.volces.com",
+              parts.user == nil, parts.password == nil,
+              parts.query == nil, parts.fragment == nil else { return false }
+        return parts.percentEncodedPath == "/api/plan/v3" || parts.percentEncodedPath == "/api/plan/v3/"
+    }
+
     public func adapter(for provider: ProviderProfile) -> (any VideoProviderAdapter)? {
-        // Token Plan video runs on the documented native DashScope task API.
+        // Subscription media stays on its own endpoint and credential.
+        // Account/tier entitlement is a server decision, not an adapter gate.
         if ProviderBillingEndpoint.resolve(provider.baseURL) == .alibabaTokenPlan {
             return AlibabaVideoAdapter()
         }
-        // A Volcengine Ark provider keeps its native video adapter on BOTH
-        // billing routes (iOS parity: the factory routes by kind only). The
-        // task path is built relative to the configured base URL
-        // (contents/generations/tasks), and the Agent Plan API mirrors the
-        // PAYG path suffix under /api/plan/v3 — the same pattern the image
-        // plan route documents; a real plan entitlement/API limitation
-        // surfaces as the ordinary provider error, never as a missing
-        // adapter. A non-Ark kind pointing at the plan host is still not
-        // promoted to a native protocol it does not own.
+        // The Android catalog stores the Agent Plan as a custom connection.
+        // An arbitrary custom profile at the same host is not a native route.
+        if provider.kind == .custom,
+           provider.presetID == ProviderBillingEndpoint.volcengineAgentPlan.rawValue,
+           Self.isAgentPlanEndpoint(provider.baseURL) {
+            return VolcengineVideoAdapter()
+        }
         return switch provider.kind {
         case .googleGemini: GoogleVideoAdapter()
         case .volcengineArk: VolcengineVideoAdapter()
@@ -489,8 +497,21 @@ public struct VolcengineVideoAdapter: VideoProviderAdapter {
         guard let id = json["id"] as? String else { throw RemoteVideoError.invalidResponse("Volcengine returned no task ID") }
         return .init(providerTaskID: id, estimatedCompletionAt: Date().addingTimeInterval(180), resultRetentionExpiresAt: nil)
     }
+    /// Shared by the model picker contract and the final request. A text-only
+    /// request still uses the user's chosen aspect ratio.
+    public static func requiresAdaptiveFirstFrame(_ remoteID: String) -> Bool {
+        switch VideoModelRegistry.seedanceDescriptor(remoteID)?.id {
+        case "volcengine.seedance-2-5", "volcengine.seedance-2-5-flash",
+             "volcengine.seedance-2-6", "volcengine.seedance-2-6-flash": true
+        case nil: VideoModelRegistry.normalizedIdentifier(remoteID).contains("seedance25")
+        default: false
+        }
+    }
+
     static func requestBody(_ request: RemoteVideoRequest) throws -> [String: Any] {
-        let latest = request.modelRemoteID.contains("seedance-2-5")
+        let descriptor = VideoModelRegistry.seedanceDescriptor(request.modelRemoteID)
+        // Preserve the existing conservative behavior for custom 2.5 aliases.
+        let legacyAlias = descriptor == nil && VideoModelRegistry.normalizedIdentifier(request.modelRemoteID).contains("seedance25")
         guard VideoReferenceImagePolicy.supportsReferenceImages(
             providerKind: .volcengineArk, modelRemoteID: request.modelRemoteID
         ) else {
@@ -511,19 +532,27 @@ public struct VolcengineVideoAdapter: VideoProviderAdapter {
         }
         var body: [String: Any] = ["model": request.modelRemoteID, "content": content]
         if let value = request.options.durationSeconds {
-            if latest && !(4...30).contains(value) { throw RemoteVideoError.invalidRequest("Seedance 2.5 supports 4–30 seconds") }
+            if let descriptor, !descriptor.supportedDurations.contains(value) {
+                throw RemoteVideoError.invalidRequest("Unsupported duration for \(descriptor.displayName)")
+            }
+            if legacyAlias && !(4...30).contains(value) { throw RemoteVideoError.invalidRequest("Seedance 2.5 supports 4–30 seconds") }
             body["duration"] = value
         }
-        if latest && !request.referenceAssetURLs.isEmpty { body["ratio"] = "adaptive" }
+        if !request.referenceAssetURLs.isEmpty && requiresAdaptiveFirstFrame(request.modelRemoteID) {
+            body["ratio"] = "adaptive"
+        }
         else if let value = request.options.aspectRatio { body["ratio"] = value }
         if let value = request.options.resolution {
-            if latest && !["480p", "720p", "1080p"].contains(value.lowercased()) { throw RemoteVideoError.invalidRequest("Unsupported Seedance 2.5 resolution") }
+            if let descriptor, !descriptor.supportedQualities.contains(value.lowercased()) {
+                throw RemoteVideoError.invalidRequest("Unsupported resolution for \(descriptor.displayName)")
+            }
+            if legacyAlias && !["480p", "720p", "1080p"].contains(value.lowercased()) { throw RemoteVideoError.invalidRequest("Unsupported Seedance 2.5 resolution") }
             body["resolution"] = value.lowercased()
         }
         if let value = request.options.includeAudio { body["generate_audio"] = value }
         if let value = request.options.watermark { body["watermark"] = value }
         if let value = request.options.seed {
-            guard !latest else { throw RemoteVideoError.invalidRequest("Seedance 2.5 does not support a fixed seed") }
+            guard descriptor?.supportsSeed ?? !legacyAlias else { throw RemoteVideoError.invalidRequest("This Seedance model does not support a fixed seed") }
             body["seed"] = value
         }
         return body

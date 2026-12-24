@@ -579,7 +579,7 @@ public final class G09R2AgentGenerationService: @unchecked Sendable {
     /// contract. Same catalog builder the UI flow uses.
     public func catalog(epoch: UInt64) async throws -> G09R2ModelCatalogDTO {
         let env = try await requireEnvironment(epoch: epoch)
-        let providers = try await env.configuration.providers()
+        let providers = try await env.generationProviders()
         let models = try await env.configuration.models()
         let preferences = try? await env.configuration.preferences()
         return G09R2GenerationCatalog.build(
@@ -629,7 +629,7 @@ public final class G09R2AgentGenerationService: @unchecked Sendable {
         guard let modelUUID = UUID(uuidString: route.routeID),
               let providerUUID = UUID(uuidString: route.providerID),
               let model = try await env.configuration.models().first(where: { $0.id == modelUUID }),
-              let provider = try await env.configuration.providers().first(where: { $0.id == providerUUID }),
+              let provider = try await env.generationProviders().first(where: { $0.id == providerUUID }),
               provider.isEnabled, model.isEnabled else {
             throw FloeError.invalidConfiguration("modelUnavailable")
         }

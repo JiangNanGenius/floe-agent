@@ -11,9 +11,33 @@
 
 package com.floe.android.feature.providers
 
+import java.net.URI
 import java.util.Locale
 
 object ProviderFormLogic {
+    /** Recheck both when displaying and when accepting a video suggestion.
+     * A custom endpoint or another billing route still allows manual IDs. */
+    fun matchesVideoOffer(draft: ProviderDraftSnapshot, offer: OfficialMediaModelUi): Boolean {
+        val supplier = draft.supplier ?: return false
+        if (draft.role != ProviderServiceRoleUi.VIDEO || offer.presetId.isNullOrBlank() ||
+            supplier.presetId != offer.presetId || supplier.catalogEntryId != offer.presetId ||
+            ModelCapabilityUi.VIDEO_GENERATION !in offer.template.capabilities
+        ) return false
+        val expected = videoEndpoint(offer.endpoint) ?: return false
+        return videoEndpoint(draft.baseUrl.trim()) == expected
+    }
+
+    private fun videoEndpoint(value: String?): Pair<String, String>? {
+        if (value.isNullOrBlank() || '%' in value) return null
+        val uri = try { URI(value) } catch (_: java.net.URISyntaxException) { return null }
+        val host = uri.host?.lowercase(Locale.ROOT) ?: return null
+        if (!uri.scheme.equals("https", ignoreCase = true) ||
+            uri.rawUserInfo != null || uri.rawQuery != null || uri.rawFragment != null ||
+            uri.rawAuthority.lowercase(Locale.ROOT) !in listOf(host, "$host:443")
+        ) return null
+        return host to uri.rawPath.removeSuffix("/")
+    }
+
 
     /** Capability bits the model editor exposes as user decisions
      * (⇄ iPad `userEditable`: vision/tools/image/video). TEXT and APPROVAL are

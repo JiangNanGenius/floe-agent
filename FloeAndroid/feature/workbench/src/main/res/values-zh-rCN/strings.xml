@@ -310,6 +310,7 @@
     <string name="media_r2_count">数量 %1$d</string>
     <string name="media_r2_count_value">数量：%1$d</string>
     <string name="media_r2_duration">时长</string>
+    <string name="media_r2_aspect_first_frame">画幅跟随首帧</string>
     <string name="media_r2_aspect">画幅</string>
     <string name="media_r2_resolution">分辨率</string>
     <string name="media_r2_source_image">源图片</string>
