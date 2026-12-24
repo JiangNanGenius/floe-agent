@@ -16,6 +16,7 @@ sys.path.insert(0, str(HERE.parent / "Tools"))
 sys.path.insert(0, str(HERE))
 from host import query
 import active_return
+import holiday_effects
 import attachment_selection
 import draft_attachment
 import task_inspector
@@ -243,6 +244,7 @@ class Window:
         self.win.set_child(shell)
         self.rail = box(True, width_request=220, hexpand=False)
         self.rail.add_css_class("rail")
+        self.rail.add_css_class("workspace-rail")
         shell.append(self.rail)
         frame = box()
         head = box(height_request=52, width_request=220, hexpand=False)
@@ -275,7 +277,11 @@ class Window:
         gear = button(tr("Settings", "设置"), self.settings, "gear", only=True)
         gear.set_halign(gtk.Align.START)
         gear.set_size_request(44, 44)
-        gear.get_child().get_first_child().set_pixel_size(21)
+        glyph = gear.get_child().get_first_child()
+        glyph.set_pixel_size(21)
+        glyph.set_from_paintable(gtk.IconPaintable.new_for_file(
+            gio.File.new_for_path(str(HERE / "settings-symbolic.svg")), 21, 1))
+        gear.add_css_class("home-gear")
         self.rail.append(gtk.Separator(margin_bottom=3))
         self.rail.append(gear)
 
@@ -283,6 +289,7 @@ class Window:
         shell.append(main)
         bar = box(spacing=5)
         bar.add_css_class("toolbar")
+        bar.add_css_class("workspace-bar")
         self.show_panel = button(tr("Show sidebar", "展开侧栏"), self.toggle, "sidebar-show", only=True)
         self.show_panel.set_visible(False)
         bar.append(self.show_panel)
@@ -337,7 +344,11 @@ class Window:
         titlebar(self.win, frame, True)
         self.pages = gtk.Stack(hhomogeneous=False, vhomogeneous=False, hexpand=True, vexpand=True)
         self.page_overlay = gtk.Overlay(child=self.pages, hexpand=True, vexpand=True)
-        main.append(self.page_overlay)
+        self.ambient = holiday_effects.ambient.field_class()(self.win, self)
+        scenery = gtk.Overlay(child=self.ambient, hexpand=True, vexpand=True)
+        scenery.add_overlay(self.page_overlay)
+        scenery.set_measure_overlay(self.page_overlay, True)
+        main.append(scenery)
         self.split = gtk.Paned(orientation=gtk.Orientation.HORIZONTAL)
         self.split.set_resize_start_child(True)
         self.split.set_resize_end_child(False)
@@ -422,12 +433,16 @@ class Window:
         self.empty = box(True, 12, valign=gtk.Align.CENTER, halign=gtk.Align.CENTER, vexpand=True)
         logo = gtk.Image.new_from_file(str(HERE.parent / "public/brand.png"))
         logo.set_pixel_size(52)
-        self.empty.append(logo)
+        self.holidays = holiday_effects.Welcome(self, sys.modules[__name__], logo)
+        bar.insert_child_after(self.holidays.ribbon, heading)
+        self.holidays.ribbon.connect("notify::visible", lambda art, *_: heading.set_hexpand(not art.get_visible()))
+        self.empty.append(self.holidays.view)
         welcome = label(tr("What should Floe do today?", "今天想让 Floe 完成什么？"), "title")
         welcome.add_css_class("page-heading")
         self.empty.append(welcome)
         self.body.append(self.empty)
         thread = box(True, 20, margin_top=24, margin_bottom=24)
+        thread.add_css_class("workspace-messages")
         self.feed = scroll(thread)
         self.body.append(self.feed)
         self.reader = reading_panel.Reader(self,sys.modules[__name__])
@@ -478,6 +493,7 @@ class Window:
         self.body.append(self.goals.card)
         self.composer = box(True, 5)
         self.composer.add_css_class("compose")
+        self.composer.add_css_class("workspace-input")
         self.chips = box(True, 2)
         self.composer.append(self.chips)
         top = box(spacing=6)
@@ -509,6 +525,7 @@ class Window:
         top.append(overlay)
         self.send = button(tr("Send", "发送"), self.submit, "go-up", "primary", True)
         self.send.set_valign(gtk.Align.START)
+        self.send.add_css_class("workspace-send")
         self.halt = button(tr("Stop", "停止"), self.stop, "media-playback-stop", only=True)
         self.halt.set_valign(gtk.Align.START)
         top.append(self.halt)
@@ -541,6 +558,8 @@ class Window:
         self.enlarge = button(tr("Edit draft", "编辑草稿"), self.editor, "view-fullscreen", only=True)
         self.enlarge.set_valign(gtk.Align.START)
         top.insert_child_after(self.enlarge, overlay)
+        for action in (self.enlarge, self.attach, self.strategy):
+            action.add_css_class("workspace-action")
         self.input.set_tooltip_text(tr("Ctrl+Enter to send", "Ctrl+回车发送"))
         self.composer.append(bottom)
         self.feed.connect("notify::visible", self.sync_answer)
@@ -572,6 +591,8 @@ class Window:
             "".join(f"@define-color {k} #{v[self.dark]};\n" for k, v in colors.items())
             + (HERE / "floe.css").read_text()
         )
+        if hasattr(self, "holidays"):
+            source += self.holidays.styles(self.dark)
         self.css.load_from_data(source.encode())
 
     def close(self, *_):
@@ -580,6 +601,7 @@ class Window:
         if not self.busy:
             self.flush()
         self.closed = True
+        self.holidays.close()
         self.cancel_save()
         self.running.cancel()
         self.recovery.cancel()
@@ -2481,6 +2503,7 @@ class Window:
             height=min(560, self.win.get_height() - 30),
         )
         col, model_page, device_page, storage_page = panels
+        self.holidays.settings_header(dialog)
         search = settings_search.Search(sys.modules[__name__], dialog, rail, main, panels, selector)
         self.providers(dialog, model_page, search)
         link_title = tr("Device Link", "设备互联") + " · Beta"

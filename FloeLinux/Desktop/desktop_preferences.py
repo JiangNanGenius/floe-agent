@@ -10,6 +10,7 @@ from store import Reject, check, decode, encode, uid, verify_root
 
 
 _NAME = "desktop-preferences.json"
+_HOLIDAY = "desktop-holidays.json"
 _OPTIONS = {
     "theme": ("system", "light", "dark"),
     "language": ("system", "zh", "en"),
@@ -32,26 +33,30 @@ def _directory(root):
         os.close(fd)
 
 
-def _record(fd):
+def _record(fd, name, limit=4096):
     try:
-        st = os.stat(_NAME, dir_fd=fd, follow_symlinks=False)
+        st = os.stat(name, dir_fd=fd, follow_symlinks=False)
     except FileNotFoundError:
         return None
     check(stat.S_ISREG(st.st_mode) and st.st_uid == os.geteuid() and st.st_nlink == 1)
-    check(stat.S_IMODE(st.st_mode) == 0o600 and st.st_size <= 4096)
+    check(stat.S_IMODE(st.st_mode) == 0o600 and st.st_size <= limit)
     return st
 
 
-def _read(fd):
-    before = _record(fd)
+def _document(fd, name, limit=4096):
+    before = _record(fd, name, limit)
     if before is None:
-        return _DEFAULTS.copy(), None
+        return {}, None
     flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
-    with os.fdopen(os.open(_NAME, flags, dir_fd=fd), "rb") as src:
+    with os.fdopen(os.open(name, flags, dir_fd=fd), "rb") as src:
         check(os.path.samestat(before, os.fstat(src.fileno())))
-        raw = src.read(4097)
+        raw = src.read(limit + 1)
     check(len(raw) == before.st_size)
-    values = decode(raw)
+    return decode(raw), before
+
+
+def _read(fd):
+    values, before = _document(fd, _NAME)
     check(all(k in _OPTIONS and v in _OPTIONS[k] for k, v in values.items()))
     return {**_DEFAULTS, **values}, before
 
@@ -73,26 +78,64 @@ def save(root, previous, key, value):
         current, before = _read(fd)
         check(current[key] in (previous[key], value), "conflict")
         current[key] = value
-        tmp = "." + _NAME + "." + uid()
-        out = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=fd)
-        try:
-            with os.fdopen(out, "wb") as dest:
-                dest.write(encode(current))
-                dest.flush()
-                os.fsync(dest.fileno())
-            after = _record(fd)
-            if before is None:
-                check(after is None, "conflict")
-            else:
-                check(after is not None and os.path.samestat(before, after)
-                      and before.st_ctime_ns == after.st_ctime_ns, "conflict")
-            here = os.fstat(fd)
-            check(verify_root(root, True) == (here.st_dev, here.st_ino))
-            os.replace(tmp, _NAME, src_dir_fd=fd, dst_dir_fd=fd)
-        except BaseException:
-            os.unlink(tmp, dir_fd=fd)
-            raise
+        _replace(root, fd, _NAME, current, before)
         return current
+
+
+def _replace(root, fd, name, current, before, limit=4096):
+    tmp = "." + name + "." + uid()
+    out = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=fd)
+    try:
+        with os.fdopen(out, "wb") as dest:
+            raw = encode(current)
+            check(len(raw) <= limit)
+            dest.write(raw)
+            dest.flush()
+            os.fsync(dest.fileno())
+        after = _record(fd, name, limit)
+        if before is None:
+            check(after is None, "conflict")
+        else:
+            check(after is not None and os.path.samestat(before, after)
+                  and before.st_ctime_ns == after.st_ctime_ns, "conflict")
+        here = os.fstat(fd)
+        check(verify_root(root, True) == (here.st_dev, here.st_ino))
+        os.replace(tmp, name, src_dir_fd=fd, dst_dir_fd=fd)
+    except BaseException:
+        os.unlink(tmp, dir_fd=fd)
+        raise
+
+
+def themes(root, *, enabled=None, day=None, update=None):
+    """Keep the local selection, packages and last played days in one atomic document."""
+    limit = 8 * 1024 * 1024
+    with _directory(root) as fd:
+        if enabled is not None or day or update:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        value, before = _document(fd, _HOLIDAY, limit)
+        if before is None:
+            value = {"enabled": True, "played": []}
+        value.setdefault("daily", "floe")
+        packages = value.setdefault("packages", {})
+        from theme_ambient import NAMES
+        check(value.setdefault("ambient", "auto") in tuple(NAMES))
+        check(value.keys() == {"enabled", "played", "daily", "packages", "ambient"})
+        check(type(value["enabled"]) is bool and type(value["daily"]) is str)
+        check(type(packages) is dict and all(type(v) is str and k.startswith("user:") for k, v in packages.items()))
+        days = value["played"]
+        check(type(days) is list and len(days) <= 32)
+        check(all(type(d) is str and len(d) == 8 and d.isascii() and d.isdigit() for d in days))
+        if update:
+            update(value)
+        elif enabled is not None and value["enabled"] != enabled:
+            check(type(enabled) is bool)
+            value["enabled"] = enabled
+        elif day and (value["enabled"] or value["daily"].startswith("user:")) and day not in days:
+            value["played"] = days[-31:] + [day]
+        else:
+            return value, False
+        _replace(root, fd, _HOLIDAY, value, before, limit)
+        return value, bool(day)
 
 
 def language(saved, cli, system):
@@ -143,6 +186,7 @@ def usage(root):
         for suffix in suffixes:
             count(fd, "database", "devices.sqlite3" + suffix)
         count(fd, "preferences", _NAME)
+        count(fd, "preferences", _HOLIDAY)
         try:
             folder = os.open("creative", _DIR, dir_fd=fd)
             try:
@@ -215,7 +259,10 @@ def mount(window, ui, dialog, general_card, storage_page):
             nonlocal saving
             if result is not None:
                 # Only change the in-use preferences explicitly edited here.
-                saved[key] = window.preferences[key] = result[key]
+                if key == "holiday":
+                    window.holidays.refresh()
+                else:
+                    saved[key] = window.preferences[key] = result[key]
                 if key == "theme":
                     window.dark = value == "dark"
                     window.theme()
@@ -228,7 +275,10 @@ def mount(window, ui, dialog, general_card, storage_page):
                     control.set_sensitive(name != "mode" or len(modes) > 1)
             saving = False
 
-        window.async_call(lambda: save(window.root, previous, key, value), applied)
+        if key == "holiday":
+            window.async_call(lambda: themes(window.root, enabled=value), applied)
+        else:
+            window.async_call(lambda: save(window.root, previous, key, value), applied)
 
     def toggle(widget, *_):
         if widget.get_active() != window.dark:
@@ -238,6 +288,9 @@ def mount(window, ui, dialog, general_card, storage_page):
     add(tr("Dark appearance", "深色外观"), switch, general_card)
     controls["theme"] = switch
     switch.connect("notify::active", toggle)
+    if hasattr(window, "holidays"):
+        import theme_panel
+        theme_panel.mount(window, ui, dialog, general_card, add, controls, commit)
     dropdown("language", tr("Language on restart", "语言（重启生效）"),
              {"system": tr("System", "跟随系统"), "zh": "中文", "en": "English"})
     supported = window.task_modes()

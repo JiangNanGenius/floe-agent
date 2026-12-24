@@ -13,6 +13,8 @@ ITEMS = (
         "深色外观",
         "dark mode light theme colour color 亮色 浅色 深色模式 主题 夜间",
     ),
+    ("style", 0, "Theme", "主题", "配色 外观 主题包 导入 GitHub import appearance 氛围特效 飘雪 ambient effects snow"),
+    ("holiday", 0, "Automatic holiday themes", "节日自动切换", "动画 节日彩蛋 节庆 animation"),
     ("language", 0, "Language on restart", "语言（重启生效）", "中文 英文 英语 Chinese English locale"),
     ("mode", 0, "New task mode", "新任务默认模式", "默认模式 计划 聊天 智能体 agent chat plan default mode"),
     ("web", 0, "WebUI", "WebUI", "web ui browser local browser 本机浏览器 网页 连接"),
