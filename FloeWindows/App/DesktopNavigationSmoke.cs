@@ -424,7 +424,7 @@ internal sealed partial class Workbench
                 Select(task,alpha);
                 var restricted=await Inspect(false);
                 Expect(!restricted.GetLogicalDescendants().OfType<Button>().Any(b=>AutomationProperties.GetAutomationId(b)
-                    is "workspace.move" or "workspace.trash" or "workspace.insert"),"no new actions for "+task.Title);
+                    is "workspace.move" or "workspace.trash" or "workspace.insert" or "workspace.quote"),"no new actions for "+task.Title);
                 CloseFiles();
             }
             Select(local,alpha);

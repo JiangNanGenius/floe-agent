@@ -11,6 +11,22 @@ namespace Floe.Windows;
 
 internal sealed partial class Workbench
 {
+    // SelectableTextBlock clears its range when focus goes to a toolbar button.
+    // Preserve it on this preview only. A new file receives its own control.
+    private sealed class FilePreviewText : SelectableTextBlock
+    {
+        protected override Type StyleKeyOverride => typeof(SelectableTextBlock);
+
+        protected override void OnLostFocus(Avalonia.Interactivity.RoutedEventArgs e)
+        {
+            int start = SelectionStart, end = SelectionEnd;
+            base.OnLostFocus(e);
+            if (start == end || SelectionStart != SelectionEnd) return;
+            SelectionStart = start;
+            SelectionEnd = end;
+        }
+    }
+
     private sealed record WorkspaceAttachment(WorkspaceFolder Folder, string Relative, string Hash);
     private readonly Dictionary<(string Draft, string Path), WorkspaceAttachment> workspaceAttachments = [];
     private Grid? workspaceBrowser;
@@ -669,10 +685,14 @@ internal sealed partial class Workbench
                 {
                     if (text.Length > 32768)
                     {
-                        text = text[..32768];
+                        // Do not cut a supplementary character in half at the preview boundary.
+                        text = text[..(char.IsHighSurrogate(text[32767]) ? 32767 : 32768)];
                         status.Text += T(" · 仅预览开头", " · Preview truncated");
                     }
-                    previewText=Plain(text);
+                    previewText = new FilePreviewText
+                    {
+                        Text = text, TextWrapping = TextWrapping.Wrap, FontSize = 15, LineHeight = 23, Foreground = Ink
+                    };
                     view.Content = new ScrollViewer { Content = previewText };
                 }
                 else view.Content = Text(recorded ? T("请在文件中查看。","View this document in Files.") :
@@ -708,7 +728,7 @@ internal sealed partial class Workbench
                     }
                     await Preview(item);
                 }
-                async Task Use(bool attach, bool insert=false)
+                async Task Use(bool attach)
                 {
                     if (!Fresh(token) || attach && detached) return;
                     actions.IsEnabled = false;
@@ -721,21 +741,7 @@ internal sealed partial class Workbench
                             info.Text=T("文件已变更，请重新读取。","File changed. Reload before using it.");
                             return;
                         }
-                        if (insert)
-                        {
-                            if (!Editable() || detached || !compose.IsVisible || previewText==null) return;
-                            string text = string.IsNullOrEmpty(previewText.SelectedText) ? doc.Text! : previewText.SelectedText;
-                            if (text.Length > 32768)
-                            {
-                                info.Text=T("请先选取不超过 32,768 个字符。","Select up to 32,768 characters first.");
-                                return;
-                            }
-                            string prior=input.Text??"";
-                            input.Text=prior+(prior.Length>0?"\n\n":"")+text;
-                            input.SelectionStart=input.SelectionEnd=input.CaretIndex=input.Text.Length;
-                            ScheduleDraft(); CloseFiles(); FocusComposer();
-                        }
-                        else if (attach)
+                        if (attach)
                         {
                             int existing = attachments.FindIndex(p => WorkspaceFolder.Paths.Equals(p, doc.Path));
                             if (existing < 0) attachments.Add(doc.Path);
@@ -787,12 +793,43 @@ internal sealed partial class Workbench
                     blockDocumentExit?.Invoke() != true;
                 if (office != null && !detached && Editable() && CanChoose())
                     ActionButton("quote",T("引用正文","Quote Body"), () =>
-                        QuoteOffice(current,item.Relative,doc,office,actions,info,CanQuote,token));
+                        AppendPreviewText(current,item.Relative,doc,
+                            () => OfficeExcerpt(Path.GetFileName(doc.Path),office,token),actions,info,CanQuote,token));
                 if (doc.External)
                     ActionButton("open",T("用默认应用打开","Open in Default App"),()=>Use(false));
                 ActionButton("reload",T("重新读取","Reload"),Reload);
-                if (!detached && Editable() && previewText!=null && !string.IsNullOrEmpty(doc.Text))
-                    ActionButton("insert",T("插入文本","Insert text"),()=>Use(false,true));
+                if (!detached && Editable() && CanChoose() && previewText != null && !string.IsNullOrEmpty(doc.Text))
+                {
+                    Task Append(bool quote)
+                    {
+                        if (!CanQuote()) return Task.CompletedTask;
+                        var selection = previewText.SelectedText;
+                        string text = string.IsNullOrEmpty(selection) ? doc.Text : selection;
+                        if (char.IsLowSurrogate(text[0]) || char.IsHighSurrogate(text[^1]))
+                        {
+                            info.Text = T("请选择完整字符。","Select complete characters.");
+                            return Task.CompletedTask;
+                        }
+                        if (quote && (text.Length > 32768 || System.Text.Encoding.UTF8.GetByteCount(text) > 32768))
+                        {
+                            info.Text = T("请选择不超过 32 KB 的正文。","Select up to 32 KB of text.");
+                            return Task.CompletedTask;
+                        }
+                        if (text.Length > 32768)
+                        {
+                            info.Text = T("请先选取不超过 32,768 个字符。","Select up to 32,768 characters first.");
+                            return Task.CompletedTask;
+                        }
+                        if (quote && text[0] == '\uFEFF' && (string.IsNullOrEmpty(selection) ||
+                            Math.Min(previewText.SelectionStart,previewText.SelectionEnd) == 0)) text = text[1..];
+                        bool CurrentSelection() => CanQuote() && previewText.SelectedText == selection;
+                        return AppendPreviewText(current,item.Relative,doc,
+                            () => quote ? SourceQuote(Path.GetFileName(doc.Path),text) : text,
+                            actions,info,CurrentSelection,token);
+                    }
+                    ActionButton("quote",T("引用正文","Quote Body"),()=>Append(true));
+                    ActionButton("insert",T("插入文本","Insert text"),()=>Append(false));
+                }
                 if (!detached && (doc.Text != null || doc.Image))
                 {
                     var attach = ButtonOf(T("添加到本轮", "Attach to Turn"), () => Use(true), true);

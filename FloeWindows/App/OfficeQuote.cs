@@ -22,14 +22,18 @@ internal sealed partial class Workbench
             if (part.Length > limit - body.Length) throw new QuoteTooLong();
             body.Append(part);
         }
-        if (body.Length == 0) return "";
-        string value = body.ToString().ReplaceLineEndings("\n");
-        if (SensitiveTaskText(filename) || SensitiveTaskText(value)) return "";
+        return SourceQuote(filename,body.ToString());
+    }
+
+    private static string SourceQuote(string filename, string text)
+    {
+        if (string.IsNullOrWhiteSpace(text) || SensitiveTaskText(filename) || SensitiveTaskText(text)) return "";
+        string value = text.ReplaceLineEndings("\n");
         return filename.ReplaceLineEndings(" ") + "\n\n> " + value.Replace("\n","\n> ");
     }
 
-    private async Task QuoteOffice(WorkspaceFolder folder, string relative, WorkspaceFolder.Document document,
-        DocumentFlow.Preview preview, WrapPanel actions, TextBlock info, Func<bool> current, CancellationToken token)
+    private async Task AppendPreviewText(WorkspaceFolder folder, string relative, WorkspaceFolder.Document document,
+        Func<string> excerpt, WrapPanel actions, TextBlock info, Func<bool> current, CancellationToken token)
     {
         if (!actions.IsEffectivelyEnabled || !actions.IsEffectivelyVisible || !current()) return;
         var editor = input;
@@ -42,7 +46,7 @@ internal sealed partial class Workbench
         {
             var quote = await Task.Run(() =>
             {
-                string result = OfficeExcerpt(Path.GetFileName(document.Path),preview,token);
+                string result = excerpt();
                 var bytes = folder.Read(relative,WorkspaceFolder.MaxBytes,token);
                 if (!bytes.AsSpan().SequenceEqual(document.Bytes)) throw new DocumentFlow.Changed();
                 return result;
@@ -57,7 +61,7 @@ internal sealed partial class Workbench
             if (version != draftMenuVersion || before != (after with { Files = before.Files }) ||
                 !before.Files.SequenceEqual(after.Files))
             {
-                info.Text = T("草稿已更改，请重新引用。","Draft changed. Quote again.");
+                info.Text = T("草稿已更改，请重试。","Draft changed. Try again.");
                 return;
             }
             if (Store.PlanStamp(project) != folder.Version) throw new DocumentFlow.Changed();

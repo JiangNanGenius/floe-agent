@@ -34,6 +34,11 @@ internal sealed partial class Workbench
                 image.Render(window); image.Save(Path.Combine(folder, name + ".png"));
             }
 #if DEBUG
+            if (Environment.GetEnvironmentVariable("FLOE_TEST_TEXT_QUOTE") is "zh" or "en")
+            {
+                await CheckTextQuote(Screenshot);
+                return;
+            }
             if (Environment.GetEnvironmentVariable("FLOE_TEST_OFFICE_QUOTE") is "zh" or "en")
             {
                 await CheckOfficeQuote(Screenshot);
