@@ -16,6 +16,7 @@ sys.path.insert(0, str(HERE.parent / "Tools"))
 sys.path.insert(0, str(HERE))
 from host import query
 import active_return
+import task_inspector
 import unsent_drafts
 import desktop_preferences as prefs
 import reading_panel
@@ -323,6 +324,8 @@ class Window:
         self.inspect_button = button(tr("Task files", "任务文件"), self.toggle_inspector, "folder-open", only=True)
         bar.append(self.projects_button)
         bar.append(self.inspect_button)
+        self.inspector = task_inspector.Inspector(self, sys.modules[__name__])
+        bar.append(self.inspector.button)
         bar.set_hexpand(True)
         frame.append(bar)
         titlebar(self.win, frame, True)
@@ -338,8 +341,8 @@ class Window:
         self.pages.add_named(self.space_files.page, "files")
         self.body = box(True, vexpand=True, margin_bottom=14)
         self.split.set_start_child(self.body)
-        self.split.set_end_child(self.task_files.page)
-        self.task_files.page.set_visible(False)
+        self.split.set_end_child(self.inspector.stack)
+        self.inspector.stack.set_visible(False)
         self.overview = box(True, 8, margin_bottom=10)
         self.overview_scroll = scroll(self.overview)
         self.archived = False
@@ -376,7 +379,7 @@ class Window:
             key = (width, shown, narrow, self.page)
             if key != self.layout_key:
                 self.body.set_visible(not narrow)
-                self.task_files.page.set_visible(shown)
+                self.inspector.stack.set_visible(shown)
                 self.compact_detail = narrow
                 self.layout_key = key
                 self.header()
@@ -563,6 +566,7 @@ class Window:
         self.cancel_save()
         self.running.cancel()
         self.recovery.cancel()
+        self.inspector.reset()
         self.reader.cancel.set()
         self.earlier.cancel.set()
         if self.art:
@@ -740,6 +744,7 @@ class Window:
                 if self.state == state and self.snapshot == detail and self.edit is not None:
                     self.plan_actions.awaiting = None
                     self.recovery.sync()
+                    self.inspector.sync()
                     return
                 for item in state["tasks"]:
                     # Older daemons do not publish native thread actions.
@@ -747,7 +752,7 @@ class Window:
                 self.state, self.snapshot = state, detail
                 self.space_files.invalidate()
                 self.task_files.invalidate()
-                if self.inspector_open and self.project not in self.task_files.permitted():
+                if self.inspector_open and not self.inspector.bound and self.project not in self.task_files.permitted():
                     self.close_inspector()
                 if (
                     detail
@@ -1025,16 +1030,19 @@ class Window:
             self.pages.remove(panel.layout)
 
     def close_inspector(self):
+        self.inspector.reset()
         self.inspector_open = False
         self.task_files.reset()
         self.layout_key = None
 
     def toggle_inspector(self):
-        if self.page != "task" or self.busy or not self.flush():
+        if self.page != "task" or not self.inspector.allowed() or not self.flush():
             return
-        if self.inspector_open:
+        if self.inspector_open and not self.inspector.bound:
             self.close_inspector()
         elif self.project in self.task_files.permitted():
+            self.close_inspector()
+            self.inspector.stack.set_visible_child_name("files")
             self.inspector_open = True
             self.task_files.activate(self.project)
 
@@ -1075,8 +1083,9 @@ class Window:
         if self.temp:
             self.title.set_text(tr("Temporary Chat", "临时聊天"))
             self.temp.enable()
+        self.inspector.sync()
         self.inspect_button.set_visible(
-            task and not self.compact_detail and self.project in self.task_files.permitted()
+            task and not self.task and not self.compact_detail and self.project in self.task_files.permitted()
         )
         self.subtitle.set_visible(False)
         self.more.set_visible(
@@ -2089,6 +2098,7 @@ class Window:
 
     def modal(self, title, parent=None, height=600, *, panel=None, width=680):
         self.running.cancel()
+        self.inspector.dismiss()
         dialog = gtk.Window(
             title=title,
             modal=True,

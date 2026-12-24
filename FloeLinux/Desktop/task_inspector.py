@@ -1,0 +1,361 @@
+# SPDX-License-Identifier: MPL-2.0
+"""Native read-only inspector. No new task, browser or device endpoints."""
+
+from collections import Counter
+import math
+import sqlite3
+import time
+from threading import Event
+
+import conversation_mode as modes
+import goal
+import local_reading
+import web_scope
+from store import Store, Reject, check, uid
+from workbench import LOCAL, get_task
+
+PAGE = 8
+ERRORS = (OSError, Reject, sqlite3.Error, ValueError, TypeError, KeyError, AttributeError, RecursionError)
+STATES = {
+    "queued": ("Queued", "排队中"),
+    "running": ("Running", "执行中"),
+    "waiting": ("Waiting", "等待中"),
+    "question": ("Waiting for answer", "待回答"),
+    "approval": ("Waiting for approval", "待审批"),
+    "cancelling": ("Stopping", "正在停止"),
+    "completed": ("Completed", "已完成"),
+    "cancelled": ("Cancelled", "已取消"),
+    "failed": ("Failed", "失败"),
+    "blocked": ("Blocked", "已阻止"),
+    "interrupted": ("Interrupted", "已中断"),
+    "paused": ("Paused", "已暂停"),
+    "pausing": ("Pausing", "正在暂停"),
+    "checking": ("Checking", "核查中"),
+    "stopped": ("Stopped", "已停止"),
+    "review": ("Needs review", "待核对"),
+    "verified": ("Verified", "已验收"),
+    "incomplete": ("Incomplete", "未完成"),
+}
+TOOLS = {
+    "files.list": ("List files", "列出文件"),
+    "files.read": ("Read file", "读取文件"),
+    "files.create": ("Create file", "创建文件"),
+    "files.edit": ("Edit file", "编辑文件"),
+    "user.question": ("Question", "提问"),
+    "plan.submit": ("Submit plan", "提交计划"),
+    "exec.shell": ("Command", "命令"),
+    "other": ("Tool", "工具"),
+}
+
+
+def owner(w):
+    t = w.snapshot
+    if (
+        w.closed
+        or w.page != "task"
+        or w.temp
+        or not w.task
+        or not t
+        or not w.state
+        or t.get("id") != w.task
+        or t.get("projectID") != w.project
+        or t.get("archived")
+        or not w.scope_available(w.state, w.project)
+        or not t.get("run")
+        or not t.get("thread")
+    ):
+        return None
+    return w.project, w.task, t["run"], t["thread"], w.generation
+
+
+def current(store, db, key):
+    project, task, run, thread, _ = key
+    row = get_task(store, db, task)
+    check(
+        row["id"] == task
+        and row["run"] == run
+        and row.get("thread", task) == thread
+        and row["grantPeer"] == row["peer"] == LOCAL
+        and modes.project_id(row) == project,
+        "notShared",
+    )
+    if "webOrigin" in row:
+        web_scope.verify(store, db, row)
+    check(
+        not db.execute(
+            "SELECT 1 FROM desktop_threads WHERE grantID=? AND thread=? AND archived=1", (row["grant"], thread)
+        ).fetchone(),
+        "notShared",
+    )
+    return row
+
+
+def valid(root, key):
+    try:
+        store = Store(root)
+        with store.tx(timeout=0.025) as db:
+            current(store, db, key)
+        return True
+    except ERRORS:
+        return False
+
+
+def timestamp(value):
+    if type(value) in (int, float) and 0 < value < 253402300799 - 978307200 and math.isfinite(value):
+        try:
+            return time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(value + 978307200))
+        except (OverflowError, OSError, ValueError):
+            pass
+    return ""
+
+
+def summary(row):
+    # Never format raw model progress, call IDs, argument data, paths or errors.
+    phase = row["phase"]
+    check(phase in STATES)
+    if phase == "waiting":
+        card = row.get("card", {})
+        if "pendingQuestion" in card:
+            phase = "question"
+        elif "pendingApproval" in card:
+            phase = "approval"
+    elif row.get("goal"):
+        state = goal.state(row)
+        if state == "stopping":
+            phase = "cancelling"
+        elif state in ("paused", "pausing", "stopped", "verified", "checking", "review") or (
+            state == "incomplete" and phase == "completed"
+        ):
+            phase = state
+    counts = Counter()
+    for item in row.get("activities", ()):
+        name = item.get("toolName")
+        state = item.get("state")
+        if state in ("completed", "failed"):
+            counts[(name if name in TOOLS else "other", state)] += 1
+    return (phase, timestamp(row.get("started")), timestamp(row.get("updated")), tuple(counts.items()))
+
+
+def progress(root, key, page, active):
+    project, task, run, thread, _ = key
+    check(type(page) is int and 0 <= page * PAGE < local_reading.transcript.MAX_TURNS)
+    store = Store(root)
+    result = []
+    with store.tx(timeout=0.1) as db:
+        current(store, db, key)
+        for index, row in enumerate(local_reading._backward(store, db, project, task, active)):
+            if not index:
+                check(row["run"] == run and row.get("thread", task) == thread, "notShared")
+            if "webOrigin" in row:
+                web_scope.verify(store, db, row)
+            check(
+                db.execute(
+                    "SELECT 1 FROM tasks WHERE id=? AND peer=? AND grantID=? AND project=? AND run=?",
+                    (uid(row["id"]), LOCAL, row["grant"], row["project"], uid(row["run"])),
+                ).fetchone(),
+                "notShared",
+            )
+            if index >= page * PAGE:
+                result.append(summary(row))
+                if len(result) == PAGE:
+                    break
+        check(active() and result)
+        return tuple(result), bool(row.get("previousTask"))
+
+
+class Inspector:
+    def __init__(self, w, ui):
+        self.w, self.ui = w, ui
+        self.menu = self.bound = self.request = self.data = None
+        self.number = 0
+        self.button = ui.button(ui.tr("Task Inspector", "任务检查器"), self.open, only=True)
+        icon = ui.gtk.IconPaintable.new_for_file(
+            ui.gio.File.new_for_path(str(ui.HERE / "inspector-symbolic.svg")), 18, 1
+        )
+        self.button.set_child(ui.gtk.Image.new_from_paintable(icon))
+        self.button.set_visible(False)
+        self.stack = ui.gtk.Stack(hhomogeneous=False, vhomogeneous=False)
+        self.stack.add_named(w.task_files.page, "files")
+        page = ui.margins(ui.box(True, 10), 14)
+        self.stack.add_named(page, "progress")
+        bar = ui.box(spacing=3)
+        bar.append(ui.label(ui.tr("Progress", "进度"), "title", hexpand=True))
+        self.newer = ui.button(
+            ui.tr("Newer turns", "较新轮次"), lambda: self.load(self.number - 1), "go-up", only=True
+        )
+        self.older = ui.button(
+            ui.tr("Earlier turns", "较早轮次"), lambda: self.load(self.number + 1), "go-down", only=True
+        )
+        for button in (self.newer, self.older):
+            button.set_visible(False)
+            bar.append(button)
+        bar.append(
+            ui.button(ui.tr("Hide Inspector", "隐藏检查器"), w.close_inspector, "window-close", only=True)
+        )
+        page.append(bar)
+        self.rows = ui.box(True, 12)
+        self.scroll = ui.scroll(self.rows)
+        page.append(self.scroll)
+
+    def dismiss(self):
+        if self.menu:
+            self.menu.popdown()
+        self.menu = None
+
+    def reset(self):
+        self.dismiss()
+        if self.request:
+            self.request.set()
+        self.bound = self.request = self.data = None
+        self.number = 0
+        self.ui.clear(self.rows)
+        self.newer.set_visible(False)
+        self.older.set_visible(False)
+
+    def allowed(self):
+        w = self.w
+        return not (
+            w.closed
+            or w.busy
+            or w.composing
+            or any(
+                d.get_visible() and d.get_modal() and d.get_transient_for() == w.win
+                for d in self.ui.gtk.Window.list_toplevels()
+            )
+        )
+
+    def sync(self):
+        w = self.w
+        key = owner(w)
+        self.button.set_visible(bool(key and not w.compact_detail))
+        if self.menu and (self.menu_key != key or w.compact_detail):
+            self.dismiss()
+        if self.bound:
+            if self.bound != key:
+                w.close_inspector()
+            elif not self.request:
+                self.load(self.number)
+
+    def open(self):
+        w, ui = self.w, self.ui
+        key = owner(w)
+        if self.menu or not key or w.compact_detail or not self.allowed():
+            return
+        self.menu_key = key
+        menu = self.menu = ui.gtk.Popover()
+        menu.set_parent(self.button)
+        if not menu.get_display().is_composited():
+            menu.set_has_arrow(False)
+            menu.add_css_class("running-flat")
+        col = ui.box(True, 3)
+
+        def closed(*_):
+            if self.menu is menu:
+                self.menu = None
+            menu.unparent()
+
+        def choose(action):
+            if self.menu is not menu or not menu.get_visible():
+                return
+            self.dismiss()
+            if key != owner(w) or not self.allowed():
+                return
+            if action == "hide":
+                w.close_inspector()
+            elif valid(w.root, key):
+                if action == "files":
+                    if not w.inspector_open or self.bound:
+                        w.toggle_inspector()
+                elif not self.bound:
+                    self.show(key)
+            else:
+                w.close_inspector()
+                w.refresh()
+
+        if w.project in w.task_files.permitted():
+            col.append(ui.button(ui.tr("Files", "文件"), lambda: choose("files"), "folder"))
+        col.append(ui.button(ui.tr("Progress", "进度"), lambda: choose("progress"), "view-list"))
+        if w.inspector_open:
+            col.append(ui.button(ui.tr("Hide Inspector", "隐藏检查器"), lambda: choose("hide"), "sidebar-show"))
+        menu.set_child(col)
+        menu.connect("closed", closed)
+        menu.popup()
+
+    def show(self, key):
+        w = self.w
+        if not w.flush():
+            return
+        w.close_inspector()
+        self.bound = key
+        w.inspector_open = True
+        self.stack.set_visible_child_name("progress")
+        self.load(0)
+
+    def load(self, number):
+        w, ui = self.w, self.ui
+        key = self.bound
+        if not key or key != owner(w) or number < 0:
+            return
+        if self.request:
+            self.request.set()
+        token = self.request = Event()
+        if self.data is None:
+            ui.clear(self.rows)
+            self.rows.append(ui.label(ui.tr("Loading…", "正在读取…"), "small"))
+
+        def finish(result):
+            if token.is_set() or self.request is not token or self.bound != key:
+                return
+            self.request = None
+            if key != owner(w) or not valid(w.root, key):
+                w.close_inspector()
+                return
+            if not result:
+                self.data = None
+                ui.clear(self.rows)
+                self.rows.append(ui.label(ui.tr("Progress unavailable", "无法读取进度"), "small", True))
+                self.older.set_visible(False)
+                self.newer.set_visible(self.number > 0)
+                return
+            if self.data == result and self.number == number:
+                return
+            if self.number != number:
+                self.scroll.get_vadjustment().set_value(0)
+            self.number, self.data = number, result
+            self.draw(*result)
+
+        w.async_call(lambda: progress(w.root, key, number, lambda: not token.is_set()), finish)
+
+    def draw(self, rows, more):
+        ui, tr = self.ui, self.ui.tr
+        ui.clear(self.rows)
+        self.newer.set_visible(self.number > 0)
+        self.older.set_visible(more)
+        for i, (phase, started, updated, activities) in enumerate(rows):
+            age = self.number * PAGE + i
+            if not more:
+                title = tr("Turn {}", "第 {} 轮").format(len(rows) - i)
+            elif not age:
+                title = tr("Current turn", "本轮")
+            elif age == 1:
+                title = tr("Previous turn", "上一轮")
+            else:
+                title = tr("{} turns earlier", "往前 {} 轮").format(age)
+            card = ui.box(True, 7)
+            card.add_css_class("card")
+            card.append(ui.label(title, "title"))
+            status = ui.box(spacing=6)
+            if phase in ("queued", "running", "checking", "pausing", "cancelling"):
+                status.append(ui.gtk.Spinner(spinning=True))
+            status.append(ui.label(tr(*STATES[phase]), wrap=True, hexpand=True))
+            card.append(status)
+            if started:
+                card.append(ui.label(tr("Created · ", "创建 · ") + started, "small", True))
+            if updated and updated != started:
+                card.append(ui.label(tr("Updated · ", "更新 · ") + updated, "small", True))
+            for (name, state), count in activities:
+                caption = tr(*TOOLS[name]) + " · " + tr(*STATES[state])
+                if count > 1:
+                    caption += f" × {count}"
+                card.append(ui.label(caption, wrap=True))
+            self.rows.append(card)
