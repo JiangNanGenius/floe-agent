@@ -90,6 +90,7 @@ def detail(t):
 
 def finish(db, t, phase):
     t["phase"] = phase
+    t.pop("answerJob", None)
     if phase != "failed":
         t.pop("nativeInput", None)
     for key in ("card", "expires", "decision"):

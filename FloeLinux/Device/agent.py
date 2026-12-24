@@ -14,6 +14,7 @@ from functools import lru_cache
 from pathlib import Path
 
 import conversation_mode as modes
+import answer_recovery
 import goal
 import library
 import models
@@ -280,7 +281,8 @@ class Worker:
                 "SELECT body FROM tasks WHERE phase IN ('running','waiting','cancelling','queued')"
             ).fetchall():
                 task = decode(row[0])
-                if task["phase"] == "queued" and not task.get("previousTask") and not task.get("goal"):
+                if (task["phase"] == "queued" and not task.get("previousTask") and not task.get("goal")
+                        and not task.get("answerJob")):
                     continue
                 if "stageIdentity" in task:
                     folder = self.store.root / (".run-" + uid(task["run"]))
@@ -381,6 +383,7 @@ class Worker:
                 current["reason"] = reason
             if outcome == "completed" and not self.stop.is_set():
                 advance(db, current)
+            answer_recovery.mark(self.store, db, current, t, outcome)
             finish(db, current, outcome)
         return True
 
@@ -420,6 +423,8 @@ class Worker:
             with self.store.tx() as db:
                 t = current(db)
                 if t["queue"] and t["phase"] == "running":
+                    task.pop("_plain", None)
+                    check(not task.get("answerJob"), "conflict")
                     queued = t["queue"]
                     t["queue"] = []
                     save(db, t)
@@ -642,8 +647,11 @@ class Worker:
                 )
             # Before start the engine has no active run to receive guidance.
             with self.store.tx() as db:
-                current(db)
+                current_task = current(db)
                 past = messages(db, task) if task.get("workbench") else []
+                action = answer_recovery.prepare(self.store, db, task, current_task) if task.get("workbench") else None
+            if action:
+                tools = []
             if checking:
                 # Only the original objective and criterion lines are user-authored.
                 past.append(dict(role="user", content=task["goal"]["objective"]))
@@ -670,7 +678,10 @@ class Worker:
                     ),
                     *past,
                     dict(role="user", content=prompt),
+                    *([dict(role="assistant", content=task["output"][task.get("answerOffset", 0):])]
+                      if action == "resume" else []),
                 ],
+                **(dict(answerRecovery=action) if action else {}),
             )
             seen = set()
             for line in lines(proc, poll, timeout=300 if checking else 3600):
@@ -678,6 +689,10 @@ class Worker:
                 check(e["id"] == rid and e["v"] == 1)
                 kind = e["event"]
                 if kind == "done":
+                    if action:
+                        check(task.get("_received"), "providerFailure")
+                    if e.get("stopReason") == "maxTokens":
+                        task["_limited"] = True
                     if checking:
                         with self.store.tx() as db:
                             text(current(db)["goal"]["review"], 32768)
@@ -698,10 +713,17 @@ class Worker:
                             t["goal"]["review"] += e["text"]
                             check(len(t["goal"]["review"].encode()) <= 32768, "tooLarge")
                         else:
+                            if action and e["text"]:
+                                if action == "retry" and not task.get("_received") and t["output"]:
+                                    t["output"] += "\n\n"
+                                    t["answerOffset"] = len(t["output"])
+                                task["_received"] = True
                             t["output"] += e["text"]
                             check(len(t["output"].encode()) <= 1048576, "tooLarge")
                         save(db, t)
                 elif kind == "tool":
+                    task.pop("_plain", None)
+                    check(not action, "providerFailure")
                     call = text(e["callId"])
                     check(call not in seen and len(seen) < 64)
                     seen.add(call)

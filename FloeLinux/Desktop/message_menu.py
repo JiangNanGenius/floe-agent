@@ -32,7 +32,7 @@ def code_blocks(text):
     return blocks
 
 
-def menu(ui, target, actions, name):
+def menu(ui, target, actions, name, recovery=None):
     gtk, tr = ui.gtk, ui.tr
     trigger = gtk.MenuButton(icon_name="view-more-symbolic", valign=gtk.Align.START, has_frame=False)
     trigger.set_tooltip_text(name)
@@ -88,6 +88,17 @@ def menu(ui, target, actions, name):
         nonlocal action, point
         action, enabled, existing, *extra = actions(point)
         ui.clear(codes)
+        extra_action = recovery() if recovery and action else None
+        if extra_action:
+            title, icon, invoke_answer = extra_action
+            bound = action
+
+            def recover():
+                if bound is action and pop.get_visible():
+                    pop.popdown()
+                    invoke_answer()
+
+            codes.append(ui.button(title, recover, icon))
         if action and extra and extra[0]:
             offer_codes(action, extra[0])
         if action and len(extra) > 1:
@@ -143,11 +154,11 @@ def menu(ui, target, actions, name):
     return trigger
 
 
-def message(ui, label, field, actions):
+def message(ui, label, field, actions, recovery=None):
     prompt = field == "prompt"
     name = ui.tr("Message actions", "消息操作") if prompt else ui.tr("Answer actions", "回答操作")
     row = ui.box(spacing=4)
-    control = menu(ui, label, actions, name)
+    control = menu(ui, label, actions, name, recovery)
     if prompt:
         row.set_halign(ui.gtk.Align.END)
         row.append(control)
@@ -243,7 +254,11 @@ def regular(w, ui, label, field, cid=None):
 
     if hasattr(ui, "gtk"):
         message_links.attach(w, ui, label, cid, field)
-    return message(ui, label, field, actions)
+    def recovery():
+        if cid is None and w.snapshot and (field == "prompt") == (not w.snapshot.get("answer")):
+            return w.answer_action()
+
+    return message(ui, label, field, actions, recovery)
 
 
 def private(chat, label, index):

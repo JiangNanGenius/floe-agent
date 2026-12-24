@@ -7,6 +7,7 @@ import workbench
 from continuation import replay, tables
 from files import DENY, parent, read_file
 import conversation_mode as modes
+import answer_recovery
 import conversation_move
 import goal
 import models
@@ -227,6 +228,13 @@ def details(store, db, t):
         revision=t.get("order", 0),
     )
     library.decorate(db, t, result)
+    if answer_recovery.active(t):
+        result["recoveringAnswer"] = True
+    if t.get("answerOffer"):
+        result["answerRecovery"] = answer_recovery.offer(store, db, t, result)
+    if (t.get("answerManual") and not result.get("answerRecovery") and not t.get("nextTask")
+            and not result["archived"] and t["phase"] in ("cancelled", "completed")):
+        result["answerManual"] = True
     if t["phase"] == "failed":
         cfg = models.current(db)
         if models.available(store, cfg):
@@ -522,6 +530,10 @@ def request(store, req):
             modes.require_project(t, req["projectID"])
         if modes.is_ordinary(t):
             check(req.get("files", []) == [], "notShared")
+        if req["mode"] == "recoverAnswer":
+            answer_recovery.request(store, db, t, req)
+            return details(store, db, t)
+        check(not answer_recovery.active(t) or req["mode"] == "read", "conflict")
         if req["mode"] == "executePlan":
             return details(store, db, execute_plan(store, db, t, req))
         if req["mode"] == "organize":

@@ -72,7 +72,7 @@ class Clipboard(unittest.TestCase):
         self.label.get_root.return_value = self.w.win
 
     def select(self, cid=None, field="prompt"):
-        with patch.object(menu, "message", side_effect=lambda ui, label, name, actions: actions(None)):
+        with patch.object(menu, "message", side_effect=lambda ui, label, name, actions, recovery=None: actions(None)):
             run, _, _, blocks = menu.regular(
                 self.w, SimpleNamespace(tr=lambda en, zh: en), self.label, field, cid
             )

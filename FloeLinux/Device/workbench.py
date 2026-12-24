@@ -222,7 +222,7 @@ def guide(store, req):
     """Native composer only. Bind input to the original task and grant even on retry."""
     with store.tx() as db:
         t = get_task(store, db, req["task"])
-        check(not t.get("goal"), "conflict")
+        check(not t.get("goal") and not t.get("answerJob"), "conflict")
         modes.require_project(t, req["projectID"])
         if modes.is_ordinary(t):
             check(req.get("files", []) == [], "notShared")
@@ -595,6 +595,10 @@ def api(store, method, path, body, *, native=False):
         if not native:
             web_scope.verify(store, db, t)
         if match[2]:
-            fields(body, "operationID")
+            if native and t.get("answerJob"):
+                fields(body, "operationID run")
+                check(uid(body["run"]) == t["run"], "conflict")
+            else:
+                fields(body, "operationID")
             cancel_private(db, t, uid(body["operationID"]))
         return view(t) if native else dict(view(t), projectID=t["webOrigin"]["revision"])

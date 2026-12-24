@@ -453,3 +453,13 @@ In a completed local Agent or Chat conversation, open **Task Inspector → Sched
 Reopen the panel to see the next run, skipped time and last result. Pause and Cancel schedule affect future runs only. Stop queued work from the conversation. Resuming a repeat skips elapsed times. Archiving pauses a schedule. Cancel it before moving the conversation. Deleting the conversation or revoking its project removes the schedule. After a manual turn, a model or folder change, or a failed run, review the latest turn and schedule again.
 
 The existing local execution service must stay running, even if you close the desktop. Times missed during shutdown, sleep or a polling gap over 15 seconds are skipped. Intervals use elapsed hours, so local times may shift with daylight saving. Interrupted turns are never replayed automatically after a restart.
+
+## 继续与重试 · Continue and Retry
+
+本机智能体和聊天会话的最新一轮，如果模型明确报告达到输出长度上限且有可见文字，可点输入区上方或回答菜单中的「继续」。它会接着原回答生成，不把续写指令写成用户消息。普通结束、断流或旧核心未提供原因时，不推断截断。你手动停止已发出的纯文本请求后，可以点「重试」。它仅重用原请求和此前的会话上下文，保留已显示的文字，另起一段展示新回答。
+
+每次须主动点击。生成期间可停止，不能使用工具、排队或引导。草稿和未发附件不会提交。涉及附件、工具、指引、待发项或无法确认归属时，请先核对原消息及操作后新建任务。计划、目标、临时聊天、网页和远程任务不支持此操作。失败编辑和中断续办沿用原入口。
+
+In the latest local Agent or Chat turn, choose **Continue** above the composer or in the answer menu when the provider explicitly reports an output limit and the reply contains visible text. The continuation instruction stays out of the conversation. A normal finish, a disconnected stream or an older engine without a reason does not offer Continue. After manually stopping a plain text request, choose **Retry** to send the original request with its preceding context. The previous text stays visible and the new answer starts separately.
+
+Each attempt requires a click. You can stop it. Tools, queueing and guidance are unavailable during recovery. Drafts and unsent files stay separate. If files, tools, guidance or queued messages are involved, or the request cannot be verified, review the original message and actions before starting a new task. Plan, Goal, temporary, web and remote conversations are excluded. Failed prompt editing and interrupted task review keep their existing entry points.

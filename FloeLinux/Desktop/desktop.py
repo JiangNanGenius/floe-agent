@@ -458,6 +458,9 @@ class Window:
         self.setup.set_margin_bottom(12)
         self.setup.set_visible(False)
         self.body.append(self.setup)
+        self.answer_controls = box(spacing=8)
+        self.answer_controls.set_visible(False)
+        self.body.append(self.answer_controls)
         self.failed_request = None
         self.failed_button = button(tr("Edit in New Task", "在新任务中编辑"), self.edit_failed, "document-edit")
         self.failed_button.set_halign(gtk.Align.START)
@@ -532,6 +535,8 @@ class Window:
         top.insert_child_after(self.enlarge, overlay)
         self.input.set_tooltip_text(tr("Ctrl+Enter to send", "Ctrl+回车发送"))
         self.composer.append(bottom)
+        self.feed.connect("notify::visible", self.sync_answer)
+        self.body.connect("notify::visible", self.sync_answer)
         self.feed.connect("notify::visible", self.sync_failed)
         self.body.connect("notify::visible", self.sync_failed)
         self.body.append(self.composer)
@@ -817,6 +822,46 @@ class Window:
             return True
         return False
 
+    def answer_action(self):
+        t, state = self.snapshot or {}, self.state or {}
+        offer = t.get("answerRecovery")
+        if not (offer and offer.get("action") in ("resume", "retry") and self.edit
+                and not self.busy and not self.closed and self.page == "task" and not self.temp
+                and self.body.get_visible() and self.feed.get_visible() and not t.get("nextTask")
+                and not t.get("archived") and not t.get("modelChanged") and not state.get("setup")
+                and self.task == t["id"] and self.project == t["projectID"]
+                and self.scope_available(state, self.project)):
+            return None
+        identity = self.generation, self.project, self.task, t["run"], offer["revision"]
+
+        def invoke():
+            if (self.closed or self.composing or self.busy or not self.snapshot or not self.edit
+                    or self.page != "task" or self.temp or not self.feed.get_visible() or not self.body.get_visible()
+                    or self.snapshot.get("answerRecovery") != offer
+                    or identity != (self.generation, self.project, self.task, self.snapshot["run"], offer["revision"])
+                    or not self.flush()):
+                return
+            req = dict(action="compose", mode="recoverAnswer", task=t["id"], projectID=t["projectID"],
+                       run=t["run"], change=offer["action"], revision=offer["revision"],
+                       confirmed=True, operationID=uid())
+            self.mutate(lambda: self.call(**req))
+
+        if offer["action"] == "resume":
+            return tr("Continue", "继续"), "go-next", invoke
+        return tr("Retry", "重试"), "view-refresh", invoke
+
+    def sync_answer(self, *_):
+        clear(self.answer_controls)
+        action = self.answer_action()
+        if action:
+            title, icon, invoke = action
+            self.answer_controls.append(button(title, invoke, icon))
+        elif (self.snapshot or {}).get("answerManual") and self.feed.get_visible():
+            self.answer_controls.append(label(tr(
+                "Review the original message, files and actions before starting a new task.",
+                "请核对原消息、附件和操作后再编辑新任务。"), "small", True))
+        self.answer_controls.set_visible(bool(self.answer_controls.get_first_child()))
+
     def sync_failed(self, *_):
         task, state = self.snapshot or {}, self.state or {}
         offer = task.get("failedPrompt")
@@ -898,6 +943,7 @@ class Window:
                 and (self.project is not None or not self.files)
                 and not self.state.get("setup")
                 and self.current_task_mode() in self.task_modes()
+                and not (self.snapshot or {}).get("recoveringAnswer")
                 and not (self.snapshot or {}).get("goal")
                 and (not self.goals.creating or self.goals.available())
                 and self.edit
@@ -1640,6 +1686,7 @@ class Window:
         self.earlier.sync()
         self.locate_center_hit()
         self.sync_failed()
+        self.sync_answer()
         past = t.get("history", []) if t else []
         owner = task_inspector.owner(self)
         original_key = (owner, t.get("attachments") if t else None, history_attachment.allowed(self, self.project))
@@ -1763,7 +1810,8 @@ class Window:
         self.policy.set_visible(bool(self.state))
         self.policy.set_sensitive(not self.busy)
         live = bool(t and t["canStop"] and not goal)
-        self.controls(project, live)
+        recovering = bool(t and t.get("recoveringAnswer"))
+        self.controls(project, live and not recovering)
         self.halt.set_visible(live)
         self.halt.set_sensitive(live and not self.busy)
         editable = not self.task or live or bool(t and t.get("follow")) or bool(goal)
@@ -1777,12 +1825,12 @@ class Window:
             tr("Describe your goal", "描述你的目标") if self.goals.creating
             else tr("Draft", "草稿") if goal
             else live_title
-            if live
+            if live and not recovering
             else tr("Continue the conversation", "继续对话")
             if t
             else tr("Describe a task for Floe", "描述你想让 Floe 完成的任务")
         )
-        self.send.set_visible(not goal)
+        self.send.set_visible(not goal and not recovering)
         caption = tr("Set goal", "设置目标") if self.goals.creating else live_title if live else tr("Send", "发送")
         self.send.get_child().get_first_child().set_from_icon_name(
             ("go-next-symbolic" if guiding else "list-add-symbolic") if live else "go-up-symbolic"
@@ -2071,6 +2119,8 @@ class Window:
         if self.task and self.snapshot and self.snapshot["canStop"] and not self.busy:
             path = "/api/tasks/" + self.task + "/stop"
             data = dict(operationID=uid())
+            if self.snapshot.get("recoveringAnswer"):
+                data["run"] = self.snapshot["run"]
             task = self.task
 
             def cancel():
