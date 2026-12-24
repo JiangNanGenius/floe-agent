@@ -181,7 +181,7 @@ def available(root, key):
 
 
 class Inspector:
-    browser = None
+    browser = link_request = None
 
     def __init__(self, w, ui):
         self.w, self.ui = w, ui
@@ -225,6 +225,7 @@ class Inspector:
         self.menu = None
 
     def reset(self):
+        self.link_request = None
         self.dismiss()
         if self.browser:
             self.browser.close()
@@ -276,6 +277,7 @@ class Inspector:
             return
         import task_browser
 
+        self.link_request = None
         self.menu_key = key
         menu = self.menu = ui.gtk.Popover()
         menu.set_parent(self.button)

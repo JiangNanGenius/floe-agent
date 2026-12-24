@@ -3,6 +3,7 @@
 
 import json
 import os
+import re
 from pathlib import Path
 import stat
 from urllib.parse import urlsplit
@@ -12,6 +13,7 @@ import time
 from threading import Event
 
 import host
+from history_panel import ScrollRestore
 import local_reading
 import public_page
 import task_inspector as panel
@@ -115,6 +117,12 @@ def append(root, key, service, saved, result):
         return draft(store, key[0], key[1], updated, db=db)
 
 
+def matches(text, query):
+    if not query or len(query) > 256:
+        return []
+    return [m.span() for m in re.finditer(re.escape(query), text, re.IGNORECASE)]
+
+
 class Browser:
     def __init__(self, inspector, service):
         self.i, self.w, self.ui = inspector, inspector.w, inspector.ui
@@ -137,6 +145,7 @@ class Browser:
         self.back = icon(tr("Back", "后退"), lambda: self.step(-1), "go-previous")
         self.next = icon(tr("Forward", "前进"), lambda: self.step(1), "go-next")
         self.reload = icon(tr("Reload", "重新加载"), self.retry, "view-refresh")
+        self.magnifier = icon(tr("Find on page", "在网页中查找"), self.find, "edit-find")
         bar.append(ui.box(hexpand=True))
         icon(tr("Hide Inspector", "隐藏检查器"), self.w.close_inspector, "window-close")
         row = ui.box(spacing=3)
@@ -148,12 +157,31 @@ class Browser:
         row.append(self.entry)
         row.append(ui.button(tr("Go", "前往"), lambda: self.start(self.entry.get_text()), "go-next", only=True))
         self.page.append(row)
+        self.findbar = ui.box(spacing=2)
+        self.query = gtk.Entry(hexpand=True, max_length=256, placeholder_text=tr("Find", "查找"))
+        self.query.set_width_chars(3)
+        self.query.update_property([gtk.AccessibleProperty.LABEL], [tr("Find on page", "在网页中查找")])
+        self.count = ui.label("", "small")
+        self.prev_match = ui.button(tr("Previous match", "上一处"), lambda: self.move(-1), "go-up", only=True)
+        self.next_match = ui.button(tr("Next match", "下一处"), lambda: self.move(1), "go-down", only=True)
+        close = ui.button(tr("Close find", "关闭查找"), self.end_find, "window-close", only=True)
+        for widget in (self.query, self.count, self.prev_match, self.next_match, close):
+            self.findbar.append(widget)
+        self.findbar.set_visible(False)
+        self.page.append(self.findbar)
+        self.hits, self.match = [], -1
+        self.query.connect("changed", self.search)
+        keys = gtk.EventControllerKey()
+        keys.set_propagation_phase(gtk.PropagationPhase.CAPTURE)
+        keys.connect("key-pressed", self.keypress)
+        self.findbar.add_controller(keys)
         self.note = ui.label(tr("Public HTTPS pages · Text only", "公开 HTTPS 网页 · 仅文本"), "small", True)
         self.page.append(self.note)
         self.view = gtk.TextView(editable=False, wrap_mode=gtk.WrapMode.WORD_CHAR, cursor_visible=True)
         self.body = self.view.get_buffer()
         self.scroll = ui.scroll(self.view)
         self.page.append(self.scroll)
+        self.restore = ScrollRestore(ui, self.scroll)
         self.links = gtk.DropDown()
         self.links.set_tooltip_text(tr("Page links", "网页链接"))
         self.links.set_hexpand(True)
@@ -167,15 +195,75 @@ class Browser:
         self.page.append(self.quote)
         self.body.connect("notify::has-selection", lambda *_: self.enable())
         self.linkbar.set_visible(False)
+        self.end_find(False)
         self.enable()
 
+    def find(self):
+        if self.magnifier.get_sensitive() and self.active():
+            self.findbar.set_visible(True)
+            self.query.grab_focus()
+            self.query.select_region(0, -1)
+
+    def keypress(self, _, key, code, mods):
+        gdk = self.ui.gdk
+        if key == gdk.KEY_Escape:
+            self.end_find()
+            return True
+        focus = self.w.win.get_focus()
+        if key in (gdk.KEY_Return, gdk.KEY_KP_Enter) and focus and focus.is_ancestor(self.query):
+            self.move(-1 if mods & gdk.ModifierType.SHIFT_MASK else 1)
+            return True
+        return False
+
+    def end_find(self, focus=True):
+        self.findbar.set_visible(False)
+        self.query.set_text("")
+        self.hits, self.match = [], -1
+        self.count.set_text("")
+        self.prev_match.set_sensitive(False)
+        self.next_match.set_sensitive(False)
+        if focus:
+            self.view.grab_focus()
+
+    def search(self, *_):
+        if not self.findbar.get_visible() or self.index < 0 or self.detached:
+            return
+        self.hits = matches(self.pages[self.index]["body"], self.query.get_text())
+        self.match = -1
+        self.prev_match.set_sensitive(len(self.hits) > 1)
+        self.next_match.set_sensitive(len(self.hits) > 1)
+        if self.hits:
+            self.move(1)
+        else:
+            self.body.place_cursor(self.body.get_iter_at_mark(self.body.get_insert()))
+            self.count.set_text("0/0" if self.query.get_text() else "")
+
+    def move(self, step):
+        if not self.hits or self.i.browser is not self or self.key != panel.owner(self.w):
+            return
+        self.restore.cancel()
+        self.match = (self.match + step) % len(self.hits)
+        start, end = self.hits[self.match]
+        self.count.set_text(f"{self.match + 1}/{len(self.hits)}")
+        self.body.select_range(self.body.get_iter_at_offset(start), self.body.get_iter_at_offset(end))
+        self.view.scroll_to_mark(self.body.get_insert(), 0.05, True, 0, 0.35)
+
+    def remember(self):
+        if not self.detached and self.index >= 0 and not self.restore.pending:
+            self.pages[self.index]["position"] = self.scroll.get_vadjustment().get_value()
+        self.restore.cancel()
+        self.end_find(False)
+        self.i.link_request = None
+
     def edited(self, *_):
+        self.i.link_request = None
         if self.pending:
             self.cancel()
             self.note.set_visible(False)
         self.enable()
 
     def enable(self):
+        self.magnifier.set_sensitive(self.index >= 0 and not self.detached)
         self.back.set_sensitive(self.index > 0 or (self.detached and self.index == 0))
         self.next.set_sensitive(not self.detached and 0 <= self.index < len(self.pages) - 1)
         self.reload.set_sensitive(bool(not self.pending and (self.index >= 0 or self.entry.get_text())))
@@ -200,6 +288,8 @@ class Browser:
 
     def close(self):
         self.cancel()
+        self.restore.cancel()
+        self.end_find(False)
         self.pages.clear()
         self.index = -1
         self.entry.set_text("")
@@ -232,6 +322,12 @@ class Browser:
             )
         )
         self.linkbar.set_visible(bool(links))
+        if page.get("position"):
+            self.restore.schedule(
+                self.scroll,
+                lambda: self.i.browser is self and not self.detached and self.pages[self.index] is page,
+                page["position"],
+            )
         self.enable()
 
     def step(self, amount):
@@ -240,6 +336,7 @@ class Browser:
         if not self.active() or not 0 <= self.index + amount < len(self.pages):
             return
         self.cancel()
+        self.remember()
         self.index += amount
         self.display()
 
@@ -260,6 +357,7 @@ class Browser:
         if not self.active() or not self.i.allowed():
             return
         self.cancel()
+        self.remember()
         self.detached = True
         self.entry.set_text(value)
         token = self.pending = Event()

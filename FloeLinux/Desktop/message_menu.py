@@ -4,6 +4,7 @@
 import re
 
 import local_reading
+import message_links
 
 
 def code_blocks(text):
@@ -89,6 +90,15 @@ def menu(ui, target, actions, name):
         ui.clear(codes)
         if action and extra and extra[0]:
             offer_codes(action, extra[0])
+        if action and len(extra) > 1:
+            run = action
+            options, launch = extra[1]
+
+            def visit(item):
+                pop.popdown()
+                launch(item)
+
+            message_links.offer(ui, codes, options, visit, lambda: run is action and pop.get_visible())
         codes.set_visible(bool(codes.get_first_child()))
         point = None
         copy.set_sensitive(bool(action))
@@ -220,8 +230,19 @@ def regular(w, ui, label, field, cid=None):
 
             w.async_call(lambda: local_reading.message(w.root, project, task, source, field), finish)
 
-        return apply, can_add(), bool(w.contents()), blocks
+        result = apply, can_add(), bool(w.contents()), blocks
+        options = message_links.links(visible)
+        if options:
 
+            def launch(item):
+                if active() and run == w.snapshot.get("run"):
+                    message_links.follow(w, ui, label, cid, field, visible, item)
+
+            return (*result, (options, launch))
+        return result
+
+    if hasattr(ui, "gtk"):
+        message_links.attach(w, ui, label, cid, field)
     return message(ui, label, field, actions)
 
 

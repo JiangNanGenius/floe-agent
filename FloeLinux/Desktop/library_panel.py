@@ -499,7 +499,11 @@ class Library:
                     return
             if w.page == "task":
                 focus = w.win.get_focus()
-                if w.inspector_open and (w.compact_detail or (focus and focus.is_ancestor(w.task_files.page))):
+                browser = w.inspector.browser if w.inspector_open else None
+                if browser and (w.compact_detail or (focus and focus.is_ancestor(browser.page))):
+                    browser.find()
+                    return
+                if w.inspector_open and not w.inspector.bound and (w.compact_detail or (focus and focus.is_ancestor(w.task_files.page))):
                     w.task_files.find()
                     return
                 if w.task:
