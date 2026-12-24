@@ -16,6 +16,7 @@ sys.path.insert(0, str(HERE.parent / "Tools"))
 sys.path.insert(0, str(HERE))
 from host import query
 import active_return
+import attachment_selection
 import task_inspector
 import settings_search
 import unsent_drafts
@@ -1883,16 +1884,44 @@ class Window:
         feedback = label("", "small", True)
         col.append(feedback)
 
+        tools = box()
+        col.insert_child_after(tools, listing)
+        generation = self.generation
+        serial = None
+
+        def mode(selecting):
+            path.set_visible(not selecting)
+            confirm.set_visible(not selecting)
+
         def browse(folder):
+            nonlocal serial
+            token = serial = object()
+            mode(False)
             clear(entries)
+            clear(tools)
             path.set_text("")
+            feedback.set_text("")
+
+            def live():
+                return (dialog.get_visible() and token is serial and owner == self.project
+                        and self.task is None and generation == self.generation)
+
+            def done():
+                dialog.close()
+                self.render()
 
             def show(response):
-                if not dialog.get_visible() or owner != self.project:
+                if not live():
                     return
                 if not response:
                     feedback.set_text(tr("Folder unavailable", "无法打开文件夹"))
                     return
+                batch = None
+                if attachment_selection.allowed(self, owner) and response["selection"][3]:
+                    batch = attachment_selection.Selection(
+                        self, sys.modules[__name__], response["selection"], feedback, live, done, mode
+                    )
+                    tools.append(batch.bar)
                 if folder:
                     entries.append(button(folder, lambda: browse(folder.rpartition("/")[0]), "go-up"))
                 for entry in response["entries"]:
@@ -1900,21 +1929,29 @@ class Window:
                     full = (folder + "/" if folder else "") + name
                     if entry["folder"]:
                         entries.append(button(name, lambda f=full: browse(f), "folder"))
+                    elif batch:
+                        entries.append(batch.row(full, name, lambda f=full: path.set_text(f)))
                     else:
                         entries.append(button(name, lambda f=full: path.set_text(f), "text-x-generic"))
 
-            self.async_call(
-                lambda: self.call(action="compose", mode="browse", projectID=owner, folder=folder), show
-            )
+            def load():
+                reply = self.call(action="compose", mode="browse", projectID=owner, folder=folder)
+                return attachment_selection.listing(self.root, owner, folder, reply)
 
-        browse("")
+            self.async_call(load, show)
 
         def add():
+            if not confirm.get_visible() or not confirm.get_sensitive():
+                return
+            token = serial
             file = path.get_text()
             confirm.set_sensitive(False)
 
             def finish(meta):
                 if not dialog.get_visible() or self.project != owner or self.task or not self.edit:
+                    return
+                if token is not serial or not confirm.get_visible() or path.get_text() != file:
+                    confirm.set_sensitive(True)
                     return
                 if (
                     not meta
@@ -1939,6 +1976,7 @@ class Window:
         confirm = button(tr("Add", "添加"), add, style="primary")
         confirm.set_halign(gtk.Align.END)
         col.append(confirm)
+        browse("")
 
     def remove_attachment(self, item):
         if not self.busy and item in self.files:

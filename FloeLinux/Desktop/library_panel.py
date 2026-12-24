@@ -6,6 +6,7 @@ from pathlib import PurePosixPath
 
 from store import Reject
 
+import attachment_selection as attachments
 import move_panel
 import local_reading
 import reading_panel
@@ -25,7 +26,7 @@ class Files:
         self.owner = None
         self.suspended = self.file = None
         self.projects = {}
-        self.filter = None
+        self.batch = self.filter = None
         self.page = ui.margins(ui.box(True, 10), 14)
 
     def activate(self, project):
@@ -50,11 +51,13 @@ class Files:
             self.filter.grab_focus()
 
     def reset(self):
-        self.filter = None
+        self.batch = self.filter = None
         self.generation += 1
         self.ui.clear(self.page)
 
     def leave(self):
+        if self.batch and self.batch.selecting:
+            self.batch.set_mode(False)
         if self.file:
             self.suspended = self.project, self.folder, self.file
             self.reset()
@@ -182,7 +185,8 @@ class Files:
             self.filter = ui.gtk.SearchEntry(placeholder_text=tr("Filter this folder", "筛选当前文件夹"), visible=False)
             self.page.append(self.filter)
         content = ui.box(True, 4)
-        self.page.append(ui.scroll(content))
+        listing = ui.scroll(content)
+        self.page.append(listing)
         status = ui.label(tr("Loading…", "正在读取…"), "small", True)
         self.page.append(status)
 
@@ -193,6 +197,8 @@ class Files:
                 and pid in self.permitted()
                 and (not file or (w.page == "task" and w.inspector_open if self.fixed else w.page == "files"))
             )
+
+        scoped = self.owner == (pid, None) and attachments.allowed(w, pid)
 
         def show(reply):
             if not current():
@@ -280,6 +286,21 @@ class Files:
                 status.set_text(tr("Showing a limited list", "仅显示部分文件"))
             elif not reply["entries"]:
                 status.set_text(tr("No accessible files", "暂无可访问文件"))
+            batch = None
+            if scoped and attachments.allowed(w, pid) and reply.get("selection") and reply["selection"][3]:
+                def live():
+                    return (current() and self.owner == (pid, None) and w.inspector.allowed()
+                            and (w.page == "task" and w.inspector_open if self.fixed else w.page == "files"))
+
+                def done():
+                    w.close_inspector()
+                    if w.page == "task":
+                        w.render()
+                    else:
+                        w.navigate("task")
+
+                self.batch = batch = attachments.Selection(w, ui, reply["selection"], status, live, done)
+                self.page.insert_child_after(batch.bar, listing)
             entries = []
             for item in reply["entries"]:
                 path = str(PurePosixPath(folder) / item["name"])
@@ -288,7 +309,10 @@ class Files:
                     if item["folder"]
                     else (lambda p=path: self.open(pid, folder, p))
                 )
-                entry = ui.button(item["name"], go, "folder" if item["folder"] else "text-x-generic")
+                if batch and not item["folder"]:
+                    entry = batch.row(path, item["name"], go)
+                else:
+                    entry = ui.button(item["name"], go, "folder" if item["folder"] else "text-x-generic")
                 entries.append((item["name"].casefold(), entry))
                 content.append(entry)
 
@@ -296,6 +320,8 @@ class Files:
                 key = search.get_text().strip().casefold()
                 for name, entry in entries:
                     entry.set_visible(key in name)
+                if batch:
+                    batch.filtered()
                 empty.set_visible(bool(key and entries) and not any(key in name for name, _ in entries))
 
             def stop(search):
@@ -313,7 +339,11 @@ class Files:
             w.async_call(lambda: local_reading.read_document(w.root, pid, file, current), show)
             return
         req = dict(mode="files", folder=folder)
-        w.async_call(lambda: w.call(action="compose", projectID=pid, **req), show)
+        def load():
+            reply = w.call(action="compose", projectID=pid, **req)
+            return attachments.listing(w.root, pid, folder, reply) if scoped else reply
+
+        w.async_call(load, show)
 
 
 class Library:
