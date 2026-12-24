@@ -66,6 +66,19 @@ Install your distribution’s `qrencode` package to enable **QR code** and `floe
 floe-tools qr --level M --scale 8 --output ./code.png < message.txt
 ```
 
+## 离线查找供应商和模型 · Offline provider lookup
+
+```bash
+floe-linux providers --human
+floe-linux providers --search "深寻" --human
+floe-linux providers --api anthropic --human
+floe-linux providers --provider deepseek --compact
+```
+
+两种包共用同一份公开目录。查询不需要状态目录，不读取工作台配置、不联网。默认输出 JSON 数组，未命中返回 `[]`。用 `--human` 查供应商 ID，配合 `--provider ID` 查看模型列表。可按别名、域名或模型 ID 搜索。仅列出当前 CLI 支持的 Chat Completions 和 Anthropic Messages。将需要的完整地址和模型 ID 传给 `chat`，不会自动切换配置。目录不验证账户权限，仍可手填目录外的模型。
+
+Both packages use the same public source. This offline lookup needs no task state or workbench settings. JSON is the default, with `[]` for no matches. Use `--human` to find a provider ID, then add `--provider ID` to list models. Search by alias, domain or model ID. Only Chat Completions and Anthropic Messages are listed. Pass the full endpoint and model ID to `chat` yourself. Lookup does not check account access or change configuration. Custom IDs remain supported.
+
 ## 对话
 
 预先配置 FLOE_MODEL、FLOE_ENDPOINT 和服务所需的 FLOE_API_KEY。通过进程环境注入密钥，程序不保存凭据。仅使用可信完整接口 URL，例如自管服务的 https://example.org/v1/chat/completions 或 http://127.0.0.1:8080/v1/chat/completions。仅回环 IP 允许 HTTP。拒绝重定向、URL 凭据和查询参数。显式 `--model`、`--endpoint` 优先，切换服务前请同步切换密钥。

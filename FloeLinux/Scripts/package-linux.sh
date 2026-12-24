@@ -57,6 +57,7 @@ if [[ -n "${FLOE_DEVICE_BIN:-}" ]]; then
 else
     bash Scripts/stage-tools.sh "$dest"
 fi
+/usr/bin/python3 -IB Scripts/stage-cli-providers.py "$dest"
 cp README.md "$dest/"
 mkdir -p "$dest/Scripts"
 install -m 755 Scripts/model-smoke-once.py "$dest/Scripts/"

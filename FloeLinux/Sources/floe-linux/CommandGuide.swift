@@ -14,7 +14,7 @@ struct CommandGuide {
 
     private func t(_ en: String, _ zh: String) -> String { chinese ? zh : en }
 
-    private var directory: URL {
+    var directory: URL {
         let executable = Bundle.main.executableURL ?? URL(fileURLWithPath: CommandLine.arguments[0])
         return executable.resolvingSymlinksInPath().deletingLastPathComponent()
     }
@@ -40,6 +40,9 @@ struct CommandGuide {
             "  floe-linux help chat     " + t("Chat and resume", "对话与续聊"),
             "  floe-linux help task     " + t("Run and track tasks", "执行与跟踪任务")
         ]
+        if installed(ProviderDirectory.file) {
+            rows.append("  floe-linux help providers " + t("Offline provider and model lookup", "离线查询供应商和模型"))
+        }
         if installed("floe-tools", executable: true) {
             rows.append("  floe-linux help tools    " + t("Offline tools", "离线工具"))
         }
@@ -113,6 +116,20 @@ struct CommandGuide {
         case "desktop" where wrapped && installed("Desktop/desktop.py"):
             return t("Open the GTK workbench in a graphical session.", "在图形会话中打开 GTK 工作台。")
                 + "\nfloe-linux desktop"
+        case "providers":
+            return [
+                t("Search the local chat catalog. No state or network access.",
+                  "离线查询对话目录，不读取任务状态或联网。"),
+                "floe-linux providers [--provider ID] [--api openai|anthropic] [--search TEXT] [--human|--compact]",
+                "floe-linux providers --human",
+                "floe-linux providers --api anthropic --human",
+                "floe-linux providers --provider deepseek --human",
+                "floe-linux providers --search deepseek --compact",
+                t("Chat Completions and Anthropic Messages only. Use the full endpoint with chat.",
+                  "仅列出 Chat Completions 和 Anthropic Messages，chat 使用完整地址。"),
+                t("Suggestions do not verify account access. Manual IDs still work.",
+                  "候选不代表账户权限。仍可手填模型 ID。")
+            ].joined(separator: "\n")
         case "chat":
             return [
                 t("Set FLOE_MODEL and FLOE_ENDPOINT first. Keep keys out of commands.",

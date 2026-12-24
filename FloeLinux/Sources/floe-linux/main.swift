@@ -283,6 +283,8 @@ do {
     let args = Array(CommandLine.arguments.dropFirst())
     if let help = try CommandGuide().help(args) {
         print(help)
+    } else if args.first == "providers" {
+        try ProviderDirectory.run(args, guide: CommandGuide())
     } else if args == ["--version"] {
         print(FloeLinuxCapabilityReport.version)
     } else {
