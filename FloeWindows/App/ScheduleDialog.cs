@@ -27,22 +27,25 @@ internal sealed partial class Workbench
         _ => T("待核对", "Needs review")
     };
 
-    private static string ScheduleTime(long utc, string zone)
+    private static string ScheduleTime(long utc, string zone, bool seconds = false)
     {
+        if (utc is < -62135596800000 or > 253402300799999) return "—";
         var time = DateTimeOffset.FromUnixTimeMilliseconds(utc);
-        try { return TimeZoneInfo.ConvertTime(time, TimeZoneInfo.FindSystemTimeZoneById(zone)).ToString("yyyy-MM-dd HH:mm zzz"); }
+        try { return TimeZoneInfo.ConvertTime(time, TimeZoneInfo.FindSystemTimeZoneById(zone)).ToString(seconds ? "yyyy-MM-dd HH:mm:ss zzz" : "yyyy-MM-dd HH:mm zzz"); }
         catch (Exception ex) when (ex is TimeZoneNotFoundException or InvalidTimeZoneException)
         { return time.ToString("yyyy-MM-dd HH:mm 'UTC'"); }
     }
 
     internal async Task ScheduleDialog()
     {
+        var origin = inCenter ? null : selected?.Id;
         string caption = T("定时任务", "Schedules");
         try { InitializeSchedules(Store.Now); }
         catch { Notice(T("无法打开定时任务，请检查可用空间。", "Could not open schedules. Check free space."), true); return; }
         string[] kinds = [T("单次", "Once"), T("每天", "Daily"), T("每周", "Weekly"),
             T("固定间隔", "Interval"), T("本轮成功后", "After this run succeeds")];
         var window = Dialog(caption, new Border(), 690, 620);
+        if (Program.Smoke) window.ShowActivated = false;
         window.MinWidth = 420; window.MinHeight = 380;
         var grid = GridOf("*", "Auto,*,Auto");
         grid.Margin = new(18);
@@ -57,6 +60,9 @@ internal sealed partial class Workbench
         window.Content = grid;
         bool listing = true;
         string? openOwner = null;
+        (ScheduleEntry Plan,ScheduleReceipt? Receipt,Conversation Chat,long Sequence)? destination = null;
+        int page = 0;
+        string unavailable = T("原任务不可用，请重新核对。","The original task is unavailable. Check it again.");
         var error = T("无法完成，请刷新后重试。", "Could not complete. Refresh and retry.");
         Button ActionButton(string label, Action callback, bool primary = false) => Do(label, () =>
         {
@@ -66,6 +72,7 @@ internal sealed partial class Workbench
         }, primary);
         void Page(string title, bool main = false)
         {
+            page++;
             listing = main;
             scheduleListWindow = main ? window : null;
             heading.Text = title;
@@ -75,11 +82,48 @@ internal sealed partial class Workbench
             statusText.Text = "";
             scroller.ScrollToHome();
         }
-        void Open(string id)
+        Button OpenButton(string label, ScheduleEntry row, ScheduleReceipt? receipt = null, bool primary = false)
         {
-            if (db.ScheduleOwner(id) == null) { statusText.Text = ScheduleLabel("scope"); return; }
-            openOwner = id;
-            window.Close();
+            int version = page;
+            return ActionButton(label, () =>
+            {
+                if (page != version || !window.IsVisible || closing || Exiting || updating || preparing || TemporaryChatActive ||
+                    blockDocumentExit?.Invoke() == true || TextFlowView.Composing(input)) return;
+                if (db.ScheduleDestination(row,receipt) is not { } target)
+                {
+                    statusText.Text = unavailable;
+                    return;
+                }
+                destination = (row,receipt,target.Chat,target.Sequence);
+                window.Close();
+            },primary);
+        }
+        void RunRow(ScheduleEntry row, ScheduleReceipt receipt, bool recent)
+        {
+            string kind = receipt.Kind switch { "manual" => T("手动", "Manual"), "follow" => kinds[4], _ => T("定时", "Scheduled") };
+            var zone = row.Plan.Pattern.Zone;
+            var times = ScheduleTime(receipt.Due ?? receipt.Started, zone, true);
+            if (!recent && receipt.Ended != null && receipt.State is not ("skipped" or "missed"))
+            {
+                string end = ScheduleTime(receipt.Ended.Value, zone, true);
+                if (times != end) times += " → " + end;
+            }
+            var line = GridOf("*,Auto");
+            var info = Place(line,new StackPanel { Spacing = 4, Margin = new(0,0,8,0) });
+            if (recent)
+            {
+                var title = row.Plan.Title + (row.Plan.Root.Length > 0 ? "  ·  " + HistoryProject(row.Plan.Root) : "");
+                info.Children.Add(Single(title,14,true));
+            }
+            info.Children.Add(Text(kind + "  ·  " + ScheduleLabel(receipt.State),14,!recent));
+            info.Children.Add(Text(times,13));
+            if (db.ScheduleDestination(row,receipt) != null)
+            {
+                var open = Place(line,OpenButton(T("打开任务","Open Task"),row,receipt),1);
+                open.Foreground = Accent;
+                AutomationProperties.SetAutomationId(open,"schedule.openRun");
+            }
+            body.Children.Add(Box(line,GroupColor));
         }
         void History(ScheduleEntry row)
         {
@@ -90,17 +134,8 @@ internal sealed partial class Workbench
             body.Children.Add(Text(plan.Prompt));
             var receipts = db.ScheduleHistory(row.Id);
             if (receipts.Count == 0) body.Children.Add(Text(T("暂无运行记录", "No runs yet")));
-            foreach (var receipt in receipts)
-            {
-                string kind = receipt.Kind switch { "manual" => T("手动", "Manual"), "follow" => kinds[4], _ => T("定时", "Scheduled") };
-                var times = ScheduleTime(receipt.Due ?? receipt.Started, plan.Pattern.Zone);
-                if (receipt.Ended != null && receipt.State is not ("skipped" or "missed"))
-                    times += " → " + ScheduleTime(receipt.Ended.Value, plan.Pattern.Zone);
-                body.Children.Add(Box(new StackPanel { Spacing = 5, Children = {
-                    Text(kind + "  ·  " + ScheduleLabel(receipt.State), 14, true), Text(times, 13)
-                }}, GroupColor));
-            }
-            bottom.Children.Add(ActionButton(T("打开会话", "Open chat"), () => Open(row.Owner), true));
+            foreach (var receipt in receipts) RunRow(row,receipt,false);
+            bottom.Children.Add(OpenButton(T("打开会话", "Open chat"), row, primary:true));
         }
         void PauseOrResume(ScheduleEntry row)
         {
@@ -125,15 +160,16 @@ internal sealed partial class Workbench
             long now = Store.Now;
             bool consume = row.State == "enabled" && row.Due <= now;
             LaunchSchedule(row, owner!, now, !consume);
-            Open(row.Owner);
+            openOwner = row.Owner;
+            window.Close();
         }
         void ListPlans()
         {
             Page(caption, true);
             actions.Children.Add(ActionButton(T("新建", "New"), () => Edit(null), true));
             bottom.Children.Add(ActionButton(T("完成", "Done"), () => window.Close()));
-            var rows = db.ScheduleEntries();
-            var remote = db.FollowUps();
+            var rows = db.ScheduleEntries().Where(row => origin == null || row.Owner == origin).ToList();
+            var remote = origin == null ? db.FollowUps() : [];
             if (rows.Count == 0 && remote.Count == 0)
                 body.Children.Add(Text(T("在当前会话中安排一次或重复任务。", "Schedule a one-time or recurring task in this conversation.")));
             foreach (var row in rows)
@@ -148,7 +184,8 @@ internal sealed partial class Workbench
                     : row.State == "enabled" && row.Due <= Store.Now
                     ? T("等待启动", "Waiting to start") : ScheduleLabel(row.State);
                 var card = new StackPanel { Spacing = 5 };
-                if (row.State != "damaged") card.Children.Add(Text(plan.Title, 16, true));
+                if (row.State != "damaged") card.Children.Add(Text(plan.Title +
+                    (plan.Root.Length > 0 ? "  ·  " + HistoryProject(plan.Root) : ""), 16, true));
                 card.Children.Add(Text(row.State == "damaged" ? state : kind + "  ·  " + state));
                 if (row.Due is long due)
                     card.Children.Add(Text(ScheduleTime(due, pattern.Zone) + "  ·  " + pattern.Zone, 13));
@@ -156,7 +193,7 @@ internal sealed partial class Workbench
                 if (latest != null && !active)
                     card.Children.Add(Text(T("最近一次  ", "Last  ") + ScheduleLabel(latest.State), 13));
                 var controls = new WrapPanel();
-                controls.Children.Add(ActionButton(T("会话", "Chat"), () => Open(row.Owner)));
+                controls.Children.Add(OpenButton(T("会话", "Chat"),row));
                 controls.Children.Add(ActionButton(T("记录", "History"), () => History(row)));
                 if (!active && row.State != "damaged")
                 {
@@ -187,6 +224,10 @@ internal sealed partial class Workbench
             }
             if (rows.Count != 0) body.Children.Add(Text(T("应用或托盘运行时执行。休眠和退出期间错过的时段合并记录，不自动补发。",
                 "Runs while the app or tray is open. Missed times during sleep or exit are grouped and not replayed."), 13));
+            var plans = rows.Where(row => row.State != "damaged").ToDictionary(row => row.Id);
+            var recent = db.ScheduleHistory(null,12,origin).Where(run => plans.ContainsKey(run.Plan)).ToList();
+            if (recent.Count != 0) body.Children.Add(Text(T("最近运行","Recent Runs"),16,true));
+            foreach (var run in recent) RunRow(plans[run.Plan],run,true);
             if (remote.Count > 0) body.Children.Add(Text(T("项目跟进 Beta", "Project follow-ups Beta"), 16, true));
             foreach (var plan in remote)
             {
@@ -344,7 +385,30 @@ internal sealed partial class Workbench
         app.FollowUpsChanged += Reload;
         try { await window.ShowDialog(this); }
         finally { scheduleListWindow = null; app.FollowUpsChanged -= Reload; ScheduleChanged -= Reload; app.Changed -= PromptChanged; }
-        if (openOwner != null && db.ScheduleOwner(openOwner) is { } chat) Select(chat, chat.Root);
+        if (destination is { } requested)
+        {
+            if (closing || Exiting || updating || preparing || TemporaryChatActive || blockDocumentExit?.Invoke() == true) return;
+            try
+            {
+                if (db.ScheduleDestination(requested.Plan,requested.Receipt) != (requested.Chat,requested.Sequence))
+                {
+                    Notice(unavailable,true);
+                    return;
+                }
+                Select(requested.Chat,requested.Chat.Root);
+                if (!OnPage && selected == requested.Chat && requested.Sequence > 0 && textFlow != null)
+                {
+                    CloseTaskBrowser();
+                    CloseFiles();
+                    CloseTextFlow();
+                    ShowHistory(requested.Sequence);
+                    textFlow.TurnPage(requested.Sequence,0);
+                }
+            }
+            catch (Exception ex) when (ex is Microsoft.Data.Sqlite.SqliteException or InvalidCastException or IOException)
+            { Notice(unavailable,true); }
+        }
+        else if (openOwner != null && db.ScheduleOwner(openOwner) is { } chat) Select(chat, chat.Root);
         FocusComposer();
     }
 }

@@ -59,7 +59,7 @@ internal sealed record SchedulePlan(string Title, string Prompt, SchedulePattern
 
 internal sealed record ScheduleEntry(string Id, string Owner, SchedulePlan Plan, long? Due,
     string State = "enabled", int Revision = 0);
-internal sealed record ScheduleReceipt(string Run, long? Due, long Started, long? Ended, string State, string Kind);
+internal sealed record ScheduleReceipt(string Run, long? Due, long Started, long? Ended, string State, string Kind, string Plan);
 
 internal sealed partial class Store
 {
@@ -157,18 +157,50 @@ internal sealed partial class Store
         return rows;
     }
 
-    internal List<ScheduleReceipt> ScheduleHistory(string id, int count = 50)
+    internal List<ScheduleReceipt> ScheduleHistory(string? id, int count = 50, string? origin = null)
     {
-        using var c = Cmd("""
-            SELECT run,due,started,ended,state,kind FROM schedule_runs
-            WHERE plan=@p0 ORDER BY started DESC,rowid DESC LIMIT @p1
-            """, id, count);
+        const string fields = "SELECT run,due,started,ended,state,kind,plan FROM schedule_runs ";
+        const string order = " ORDER BY started DESC,rowid DESC LIMIT @p1";
+        using var c = id != null
+            ? Cmd(fields + "WHERE plan=@p0" + order, id, count)
+            : Cmd(fields + "WHERE @p0 IS NULL OR plan IN (SELECT id FROM schedule_plans WHERE owner=@p0)" + order,
+                origin, count);
         using var r = c.ExecuteReader();
         List<ScheduleReceipt> rows = [];
         while (r.Read())
             rows.Add(new(r.GetString(0), r.IsDBNull(1) ? null : r.GetInt64(1), r.GetInt64(2),
-                r.IsDBNull(3) ? null : r.GetInt64(3), r.GetString(4), r.GetString(5)));
+                r.IsDBNull(3) ? null : r.GetInt64(3), r.GetString(4), r.GetString(5), r.GetString(6)));
         return rows;
+    }
+
+    // A schedule slot may be reserved but never admitted. Only the actual
+    // owner/run boundary can identify a result, even when prompts repeat.
+    internal (Conversation Chat,long Sequence)? ScheduleDestination(ScheduleEntry row, ScheduleReceipt? receipt)
+    {
+        if (row.State == "damaged" || ScheduleOwner(row.Owner) is not { } owner ||
+            owner.Root != row.Plan.Root || InspectorScope(owner) is not { } scope ||
+            scope.Stamp != row.Plan.Stamp) return null;
+        using var plan = Cmd("SELECT 1 FROM schedule_plans WHERE id=@p0 AND owner=@p1 AND revision=@p2",
+            row.Id,row.Owner,row.Revision);
+        if (plan.ExecuteScalar() == null) return null;
+        if (receipt == null) return (owner,0);
+        if (receipt.Plan != row.Id || receipt.State is not ("running" or "completed" or "cancelled" or "failed" or "interrupted"))
+            return null;
+        using var target = Cmd("""
+            SELECT COALESCE((
+                SELECT MAX(m.seq) FROM messages m WHERE m.owner=d.owner AND m.seq>=d.first_seq
+                AND m.seq<COALESCE((SELECT MIN(n.first_seq) FROM device_runs n
+                    WHERE n.owner=d.owner AND n.first_seq>d.first_seq),9223372036854775807)
+                AND m.role IN ('assistant','error','proposal')
+            ),d.first_seq)
+            FROM schedule_runs s
+            JOIN device_runs d ON d.run=s.run AND d.owner=@p0
+            JOIN inspector_runs i ON i.run=d.run AND i.owner=d.owner AND i.scope=@p1
+            JOIN messages first ON first.seq=d.first_seq AND first.owner=d.owner AND first.role='user'
+            WHERE s.plan=@p2 AND s.run=@p3 AND s.started=@p4 AND s.state=@p5
+              AND (i.outcome=s.state OR (s.state='running' AND i.outcome IS NULL AND s.run=@p6))
+            """, owner.Id,scope.Key,row.Id,receipt.Run,receipt.Started,receipt.State,owner.Run);
+        return target.ExecuteScalar() is long sequence ? (owner,sequence) : null;
     }
 
     internal void CreateSchedule(ScheduleEntry entry, Conversation? create)
