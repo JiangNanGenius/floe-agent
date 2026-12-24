@@ -80,6 +80,8 @@ public struct WireStartOperation: Codable, Sendable {
     public var conversationId: UUID
     /// Optional local text-only recovery. Does not add a durable user message.
     public var answerRecovery: WireAnswerRecovery?
+    /// Optional explicit tier advertised by this core for this model. Nil preserves v1.
+    public var reasoningEffort: String?
 
     public init(id: String, baseUrl: String, key: String, model: String,
                 provider: WireProvider, mode: WireMode,

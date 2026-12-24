@@ -60,6 +60,9 @@ def validate(grant, row):
     for key in ("cursor", "anchor"):
         check(type(row[key]) is int and 0 <= row[key] <= len(content))
     modes.validate(row["taskMode"])
+    if "chatChoice" in row:
+        check(row["taskMode"] == "chat")
+        workbench.reasoning.validate_draft(row["chatChoice"])
     check(type(row["files"]) is list)
     if row["files"]:
         check(grant is not None and grant["files"], "notShared")
@@ -86,7 +89,7 @@ def exchange(store, scope, current, target, chosen=None, *, default="agent"):
             check(row and digest(row["body"]) == row["revision"], "conflict")
             replacement = decode(row["body"])
             check(replacement.pop("scope") == scope and replacement.pop("key") == chosen, "notShared")
-            check(set(replacement) == set(FIELDS))
+            check(set(replacement) - {"chatChoice"} == set(FIELDS))
             validate(grant, replacement)
             check(replacement["content"] or replacement["files"])
         if current["content"] or current["files"]:
@@ -94,7 +97,10 @@ def exchange(store, scope, current, target, chosen=None, *, default="agent"):
             created = max(time.time_ns(), stamp(latest[0]) + 1 if latest else 0)
             key = f"{PREFIX}{created:019d}:{uid()}"
             stamp(key)
-            body = encode(dict(scope=scope, key=key, **{k: current[k] for k in FIELDS}))
+            data = {k: current[k] for k in FIELDS}
+            if "chatChoice" in current:
+                data["chatChoice"] = current["chatChoice"]
+            body = encode(dict(scope=scope, key=key, **data))
             db.execute("INSERT INTO desktop_drafts VALUES(?,?,?,?)", (scope or "", key, digest(body), body))
         else:
             check(chosen is not None, "conflict")

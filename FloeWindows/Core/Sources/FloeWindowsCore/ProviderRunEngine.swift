@@ -40,6 +40,7 @@ public actor ProviderRunEngine {
         /// from `provider.wireProtocol`. Production always leaves this nil.
         public var adapterOverride: (any ProviderAdapter)?
         public var answerRecovery: WireAnswerRecovery?
+        public var reasoningPolicy: ProviderReasoningPolicy = .modelDefault
 
         public init(runID: String, provider: ProviderProfile, model: ModelProfile,
                     credentials: ProviderCredentials, messages: [ProviderMessage],
@@ -199,6 +200,7 @@ public actor ProviderRunEngine {
                 replayedToolPairs: replayedPairs,
                 toolSchemas: config.toolSchemas,
                 allToolNames: config.allToolNames,
+                reasoningPolicy: config.reasoningPolicy,
                 ephemeralTransport: false,
                 diagnosticRunID: config.runID
             ).refreshingRuntimeClock()

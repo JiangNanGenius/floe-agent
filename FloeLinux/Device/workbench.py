@@ -10,6 +10,7 @@ from continuation import access_task, cancel_private, replay, tables
 import conversation_mode as modes
 import goal
 import models
+import reasoning
 import library
 import web_scope
 from store import Reject, check, decode, digest, encode, now, text, uid
@@ -174,6 +175,8 @@ def draft(store, project, task, change=None, *, restore=None, verify=None, db=No
             modes.inherited(origin, change)
             if origin else modes.validate(change.get("taskMode", saved["taskMode"]))
         )
+        if body["taskMode"] == "chat" and "chatChoice" in change:
+            body["chatChoice"] = reasoning.validate_draft(change["chatChoice"])
         if task:
             body["mode"] = change.get("mode", "enqueue")
         else:
@@ -420,6 +423,9 @@ def state(store, db, native=False, target=None, project=None, desktop=False, loc
         result["moveThread"] = True
         result["taskModes"] = list(modes.MODES)
         result["modelBinding"] = cfg["binding"]
+        offer = reasoning.describe(store, db, cfg)
+        if offer:
+            result["reasoning"] = offer
         result["setup"] = not (
             cfg["executor"] and cfg.get("model") and cfg.get("baseUrl") and models.available(store, cfg)
         )
@@ -491,7 +497,7 @@ def legacy_ui_visible(task):
 
 def create(
     store, db, data, *, ordinary=False, attachments=None, verify=None,
-    expected_model=None, draft_revision=None, task_mode="agent", web=False,
+    expected_model=None, draft_revision=None, task_mode="agent", web=False, effort_request=None,
 ):
     modes.validate(task_mode)
     fields(data, "projectID operationID text")
@@ -512,6 +518,9 @@ def create(
         project = row["project"]
         permission = store.access(db, LOCAL, project, grant, workbench=True)
     payload = ["web", revision, grant, prompt] if web else ["workbench", grant, prompt]
+    if effort_request is not None:
+        check(not web and attachments is not None, "notShared")
+        payload.append(["reasoning", expected_model, effort_request["reasoningEffort"]])
     fingerprint = modes.fingerprint(payload + ([attachments] if attachments else []), task_mode)
     tables(db)
     previous = replay(db, op, fingerprint)
@@ -533,6 +542,8 @@ def create(
                 library.excluded(db, permission, text(item["path"], 1024))
         verify(permission, attachments)
     t = queued_task(db, project, grant, prompt, task_mode, cfg["binding"], ordinary)
+    if effort_request is not None:
+        t.update(reasoning.capture(store, db, effort_request, task_mode))
     if web:
         t["webOrigin"] = web_scope.origin(t, revision)
     if attachments:
@@ -551,6 +562,7 @@ def input_stamp(t):
     return digest(encode([
         t["id"], t["run"], t.get("thread"), t.get("previousTask"), t["project"], t["grant"],
         t["taskMode"], t["modelBinding"], t["prompt"], t.get("attachments", []),
+        *([t["reasoningEffort"]] if "reasoningEffort" in t else []),
     ]))
 
 

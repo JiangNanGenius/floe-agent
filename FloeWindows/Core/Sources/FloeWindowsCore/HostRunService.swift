@@ -50,13 +50,12 @@ public actor HostRunService {
         }
     }
 
-    private func startRun(_ start: WireStartOperation, sink: @escaping EventSink) async -> Result<Void, WireError> {
-        guard activeID == nil else { return .failure(.runAlreadyActive) }
-        guard let baseURL = URL(string: start.baseUrl), baseURL.scheme != nil else {
-            return .failure(.invalidConfiguration("baseUrl is not a valid URL"))
-        }
+    private static func profiles(
+        endpoint: WireProvider, baseURL: URL, name: String,
+        hasImages: Bool = false, hasTools: Bool = false
+    ) -> (ProviderProfile, ModelProfile) {
         let wireProtocol: ModelProtocol
-        switch start.provider {
+        switch endpoint {
         case .chat: wireProtocol = .openAIChatCompletions
         case .responses: wireProtocol = .openAIResponses
         case .anthropic: wireProtocol = .anthropicMessages
@@ -70,19 +69,91 @@ public actor HostRunService {
             kind: .custom,
             wireProtocol: wireProtocol,
             baseURL: baseURL,
-            displayName: "Windows Core (\(start.provider.rawValue))",
+            displayName: "Windows Core (\(endpoint.rawValue))",
             allowsPlainHTTP: allowsPlainHTTP
         )
         let capabilities = ModelCapabilities.defaultTextModel(for: wireProtocol)
-            .union(start.messages.contains { $0.images?.isEmpty == false } ? [.vision] : [])
-            .union(start.tools.isEmpty ? [] : [.tools])
+            .union(hasImages ? [.vision] : [])
+            .union(hasTools ? [.tools] : [])
         let model = ModelProfile(
             providerID: provider.id,
-            remoteModelID: start.model,
-            displayName: start.model,
+            remoteModelID: name,
+            displayName: name,
             limits: ModelLimits(contextTokens: 1_000_000, maxOutputTokens: 16_384),
             capabilities: capabilities
         )
+        return (provider, model)
+    }
+
+    // Resolve locally through the same adapter mappings used by the run. No
+    // discovery request, credentials, transcript, or auxiliary model call.
+    private static func choices(_ provider: ProviderProfile, _ model: ModelProfile) -> [String] {
+        var options: [String] = []
+        if AutomaticReasoningEffortSupport.supportsVariableEffort(provider: provider, model: model) {
+            var seen = Set<String>()
+            for level in ModelReasoningEffort.allCases where level != .automatic {
+                guard AutomaticReasoningEffortSupport.clamped(level, provider: provider, model: model) == level
+                    else { continue }
+                var probe = model
+                probe.reasoningEffort = level
+                if let wire = AutomaticReasoningEffortSupport.wireEffort(provider: provider, model: probe),
+                   seen.insert(wire).inserted {
+                    options.append(level.rawValue)
+                }
+            }
+        }
+        let fast = ChatReasoningSupport.resolve(.fast, provider: provider, model: model)
+        if fast.policy == .disabled || fast.level.map({ options.contains($0.rawValue) }) == true {
+            options.insert("fast", at: 0)
+        }
+        return options
+    }
+
+    /// One offline query on stdin, deliberately not a start operation.
+    public static func reasoningOptions(_ data: Data) -> [String] {
+        guard data.count <= 8192,
+              let fields = try? JSONDecoder().decode([String: String].self, from: data),
+              fields.count == 3,
+              let endpoint = fields["provider"].flatMap(WireProvider.init(rawValue:)),
+              let name = fields["model"], !name.isEmpty,
+              let address = fields["baseUrl"], let url = URL(string: address),
+              let scheme = url.scheme?.lowercased(), ["http", "https"].contains(scheme),
+              url.host != nil, url.user == nil, url.password == nil else { return [] }
+        let (provider, model) = profiles(endpoint: endpoint, baseURL: url, name: name)
+        return choices(provider, model)
+    }
+
+    static func resolveEffort(
+        _ value: String, mode: WireMode, provider: ProviderProfile, model: inout ModelProfile
+    ) -> ProviderReasoningPolicy? {
+        guard choices(provider, model).contains(value) else { return nil }
+        if value == "fast" {
+            guard mode == .chat else { return nil }
+            let result = ChatReasoningSupport.resolve(.fast, provider: provider, model: model)
+            model.reasoningEffort = result.level
+            return result.policy
+        }
+        guard let level = ModelReasoningEffort(rawValue: value) else { return nil }
+        model.reasoningEffort = level
+        return .modelDefault
+    }
+
+    private func startRun(_ start: WireStartOperation, sink: @escaping EventSink) async -> Result<Void, WireError> {
+        guard activeID == nil else { return .failure(.runAlreadyActive) }
+        guard let baseURL = URL(string: start.baseUrl), baseURL.scheme != nil else {
+            return .failure(.invalidConfiguration("baseUrl is not a valid URL"))
+        }
+        let (provider, initialModel) = Self.profiles(
+            endpoint: start.provider, baseURL: baseURL, name: start.model,
+            hasImages: start.messages.contains { $0.images?.isEmpty == false },
+            hasTools: !start.tools.isEmpty)
+        var model = initialModel
+        var policy: ProviderReasoningPolicy = .modelDefault
+        if let choice = start.reasoningEffort {
+            guard let resolved = Self.resolveEffort(choice, mode: start.mode, provider: provider, model: &model)
+                else { return .failure(.invalidConfiguration("Unsupported reasoning effort")) }
+            policy = resolved
+        }
         // The key stays in this in-memory value for the run's lifetime and is
         // never persisted, logged or re-transmitted beyond the provider
         // Authorization header built per request.
@@ -118,6 +189,7 @@ public actor HostRunService {
             databasePath: URL(fileURLWithPath: start.db)
         )
         configuration.answerRecovery = start.answerRecovery
+        configuration.reasoningPolicy = policy
         activeID = start.id
         activeEngine = engine
 

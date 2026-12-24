@@ -11,6 +11,7 @@ import answer_recovery
 import conversation_move
 import goal
 import models
+import reasoning
 import library
 from store import Reject, check, digest, encode, now, text, uid
 from tasks import control, fields, load, save
@@ -219,7 +220,7 @@ def details(store, db, t):
         and t["phase"] == "completed"
         and not t.get("nextTask")
         and not t.get("backlog"),
-        backlog=t.get("backlog", []),
+        backlog=[{k: x[k] for k in ("id", "text")} for x in t.get("backlog", [])],
         queueFront="webOrigin" not in t and not t.get("goal"),
         nextTask=t.get("nextTask"),
         previousTask=t.get("previousTask"),
@@ -228,6 +229,8 @@ def details(store, db, t):
         revision=t.get("order", 0),
     )
     library.decorate(db, t, result)
+    if reasoning.local(t) and not t.get("nextTask") and not result["archived"] and not result.get("modelChanged"):
+        result["nativeEffort"] = t.get("reasoningEffort", reasoning.DEFAULT)
     if answer_recovery.active(t):
         result["recoveringAnswer"] = True
     if t.get("answerOffer"):
@@ -355,6 +358,9 @@ def advance(db, t):
         effectLog=1,
         backlog=items,
     )
+    if "reasoningEffort" in entry:
+        check(reasoning.local(t) and child["modelBinding"] == t["modelBinding"], "conflict")
+        child["reasoningEffort"] = entry["reasoningEffort"]
     if modes.is_ordinary(t):
         child["ordinary"] = True
     if t.get("goalLocal"):
@@ -392,7 +398,8 @@ def follow(store, db, t, req):
     check(goal.past_turn(t) and not t.get("nextTask") and not t.get("backlog"), "conflict")
     check(t["run"] == uid(req["run"]), "notShared")
     modes.require_project(t, req["projectID"])
-    t["backlog"] = [dict(id=uid(), text=text(req["text"], 16384))]
+    tier = reasoning.capture(store, db, req, modes.mode(t), t)
+    t["backlog"] = [dict(id=uid(), text=text(req["text"], 16384), **tier)]
     child = advance(db, t)
     check(child, "busy")
     save(db, t)
@@ -401,7 +408,7 @@ def follow(store, db, t, req):
     return child
 
 
-def manage(db, t, req):
+def manage(store, db, t, req):
     op = uid(req["operationID"])
     mode = req["mode"]
     if mode in ("up", "down", "front"):
@@ -420,7 +427,8 @@ def manage(db, t, req):
     if mode == "enqueue":
         content = text(req["text"], 16384)
         check(len(items) < 20 and len(encode(items)) + len(encode(content)) < 128 * 1024, "busy")
-        items.append(dict(id=uid(), text=content))
+        tier = reasoning.capture(store, db, req, modes.mode(t), t)
+        items.append(dict(id=uid(), text=content, **tier))
         sent(db, t["grant"], t["id"], op)
     elif mode == "demote":
         check(req["revision"] == t.get("order", 0), "conflict")
@@ -480,8 +488,40 @@ def bulk_organize(store, db, req):
     return dict(changed=changed)
 
 
+def set_effort(store, db, req):
+    fields(req, "mode task run projectID modelBinding taskMode revision reasoningEffort", "action")
+    cfg = models.current(db)
+    check(cfg["executor"] and models.available(store, cfg) and cfg["binding"] == req["modelBinding"], "conflict")
+    mode = modes.validate(req["taskMode"])
+    if req["task"] is not None:
+        task = get_task(store, db, req["task"])
+        modes.require_project(task, req["projectID"])
+        modes.inherited(task, req)
+        check(task["run"] == req["run"] and reasoning.local(task), "notShared")
+        info = details(store, db, task)
+        check(info["follow"] and "nativeEffort" in info and not info.get("recoveringAnswer"), "conflict")
+    else:
+        check(req["run"] is None)
+        if req["projectID"] is not None:
+            binding(store, db, req["projectID"])
+    if mode != "chat":
+        return reasoning.set_model(store, db, cfg, req)
+    reasoning.allowed(store, cfg, mode, req["reasoningEffort"])
+    # Keep unsent preferences with the draft. The submitted turn is immutable.
+    row = workbench.draft(store, req["projectID"], req["task"], db=db)
+    check(row["revision"] == req["revision"] and (row["revision"] is None or row["taskMode"] == mode), "conflict")
+    row["taskMode"] = mode
+    row.update(operationID=uid(), chatChoice=dict(binding=cfg["binding"], value=req["reasoningEffort"]))
+    saved = workbench.draft(store, req["projectID"], req["task"], row, db=db)
+    return {key: saved[key] for key in ("revision", "operationID", "chatChoice")}
+
+
 def request(store, req):
     with store.tx() as db:
+        if req["mode"] == "reasoning":
+            return set_effort(store, db, req)
+        if "reasoningEffort" in req:
+            check(req["mode"] in ("start", "follow", "enqueue"))
         if req["mode"] != "start":
             check("ordinary" not in req, "notShared")
         if req["mode"] in ("goalStart", "goalControl"):
@@ -507,7 +547,7 @@ def request(store, req):
             return read_attachment(binding(store, db, req["projectID"]), req["path"])[0]
         if req["mode"] == "start":
             if req.get("ordinary") is True:
-                fields(req, "mode ordinary projectID operationID text files", "action taskMode modelBinding draftRevision")
+                fields(req, "mode ordinary projectID operationID text files", "action taskMode modelBinding draftRevision reasoningEffort")
             data = {k: req[k] for k in ("projectID", "operationID", "text")}
             files = req["files"]
             ordinary = req.get("ordinary", False)
@@ -520,6 +560,7 @@ def request(store, req):
                 attachments=files,
                 verify=verify_attachments,
                 expected_model=req.get("modelBinding"),
+                effort_request=req if "reasoningEffort" in req else None,
                 draft_revision=req.get("draftRevision"),
                 task_mode=modes.validate(req.get("taskMode", "agent")),
             )
@@ -543,5 +584,5 @@ def request(store, req):
             check(not library.decorate(db, t, dict(thread=t.get("thread", t["id"]),title=""))["archived"], "conflict")
             t = follow(store, db, t, req)
         elif req["mode"] != "read":
-            manage(db, t, req)
+            manage(store, db, t, req)
         return details(store, db, t)

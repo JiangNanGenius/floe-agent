@@ -541,7 +541,8 @@ class Window:
         self.mode_label = button(tr("Mode", "模式"), self.choose_task_mode, "system-run")
         self.mode_names = {"agent": tr("Agent","智能体"), "chat": tr("Chat","聊天"), "plan": tr("Plan","计划")}
         self.policy = button(tr("Permissions", "权限"), self.policy_details, "security-high")
-        for item in (self.model_button, self.assign, self.mode_label, self.policy):
+        self.effort_button = button(tr("Reasoning effort", "思考强度"), self.choose_effort, "speedometer")
+        for item in (self.model_button, self.assign, self.mode_label, self.effort_button, self.policy):
             item.add_css_class("composer-control")
             bottom.append(item)
         bottom.append(box(hexpand=True))
@@ -1270,6 +1271,84 @@ class Window:
     def current_task_mode(self):
         return (self.snapshot or {}).get("taskMode",self.task_mode)
 
+    def effort(self):
+        state, task = self.state or {}, self.snapshot or {}
+        offer = state.get("reasoning")
+        if (not offer or state.get("setup") or not self.edit or self.temp or self.goals.creating
+                or self.task and ("nativeEffort" not in task or task.get("recoveringAnswer"))):
+            return None
+        chat = self.current_task_mode() == "chat"
+        choices = [key for key in offer["options"] if chat or key != "fast"]
+        if not choices:
+            return None
+        current = offer["choice"]
+        if chat:
+            override = self.edit.get("chatChoice", {})
+            current = (override["value"] if override.get("binding") == state["modelBinding"]
+                       else task.get("nativeEffort", "automatic"))
+        return (current if current in choices else "automatic", ["automatic", *choices])
+
+    def choose_effort(self):
+        if self.busy or self.composing or not self.effort() or not self.flush():
+            return
+        owner = self.generation, self.project, self.task, self.edit["revision"]
+        mode = self.current_task_mode()
+        offer, binding = self.state["reasoning"], self.state["modelBinding"]
+        run = (self.snapshot or {}).get("run")
+        current, choices = self.effort()
+        dialog, col = self.modal(tr("Reasoning effort", "思考强度"), width=365, height=410)
+        col.append(label(tr("This conversation", "当前会话") if mode == "chat"
+                         else tr("For this model", "当前模型"), "small", True))
+
+        def choose(key):
+            if (not dialog.get_visible() or self.busy or not self.edit or not self.state
+                    or owner != (self.generation, self.project, self.task, self.edit["revision"])
+                    or self.state.get("modelBinding") != binding or self.state.get("reasoning") != offer
+                    or (self.snapshot or {}).get("run") != run or not self.effort()
+                    or self.current_task_mode() != mode or key == current):
+                dialog.close()
+                return
+            self.busy = True
+            self.generation += 1
+            version = self.generation
+            dialog.set_sensitive(False)
+            req = dict(action="compose", mode="reasoning", task=self.task, run=run, projectID=self.project,
+                       modelBinding=binding, taskMode=mode, reasoningEffort=key,
+                       revision=self.edit["revision"] if mode == "chat" else offer["revision"])
+
+            def finish(reply):
+                self.busy = False
+                dialog.close()
+                if (version != self.generation or not self.edit or not self.state
+                        or self.state.get("modelBinding") != binding
+                        or owner[1:] != (self.project, self.task, self.edit["revision"])):
+                    return
+                if reply:
+                    if mode == "chat":
+                        self.edit.update(reply)
+                        self.persisted_operation = reply["operationID"]
+                    else:
+                        self.state["reasoning"] = reply
+                        self.edit["operationID"] = uid()
+                        self.flush()
+                self.render()
+                if not reply:
+                    self.banner.set_text(tr("Couldn’t save. Check the model and try again.", "未保存，请核对模型后重试。"))
+                self.refresh()
+
+            self.async_call(lambda: self.call(**req), finish)
+
+        for option in choices:
+            col.append(button(self.effort_title(option), lambda key=option: choose(key),
+                              "object-select" if option == current else None,
+                              "selected" if option == current else None))
+
+    @staticmethod
+    def effort_title(key):
+        return {"automatic": tr("Auto", "自动"), "fast": tr("Fast", "快速"),
+                "low": tr("Low", "低"), "medium": tr("Medium", "中"),
+                "high": tr("High", "高"), "maximum": tr("Maximum", "最高")}[key]
+
     def choose_task_mode(self):
         if self.task or self.busy or not self.edit or not self.flush():
             return
@@ -1838,6 +1917,15 @@ class Window:
         self.mode_label.set_sensitive(bool(not self.busy and not self.task and self.edit and (len(available)>1 or mode not in available)))
         if self.state and (mode not in available or (goal_mode and not self.goals.available())):
             self.banner.set_text(tr("This service doesn't support the selected mode.","此服务不支持所选模式。"))
+        tier = self.effort()
+        self.effort_button.set_visible(bool(tier))
+        if tier:
+            name = self.effort_title(tier[0])
+            self.effort_button.get_child().get_last_child().set_text(name)
+            title = tr("Reasoning effort", "思考强度") + " · " + name
+            self.effort_button.set_tooltip_text(title)
+            self.effort_button.update_property([gtk.AccessibleProperty.LABEL], [title])
+            self.effort_button.set_sensitive(not self.busy and (not self.task or bool(t and t.get("follow"))))
         self.policy.set_visible(bool(self.state))
         self.policy.set_sensitive(not self.busy)
         live = bool(t and t["canStop"] and not goal)
@@ -2145,6 +2233,9 @@ class Window:
             self.goals.open("start")
             return
         data = dict(operationID=self.edit["operationID"], text=self.contents(), projectID=self.project)
+        tier = self.effort()
+        if tier and (not self.task or self.snapshot.get("follow") or self.mode != "guide"):
+            data.update(reasoningEffort=tier[0], modelBinding=self.state["modelBinding"])
         if self.task:
             data["task"] = self.task
             if self.snapshot.get("follow"):

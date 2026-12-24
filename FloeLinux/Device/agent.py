@@ -18,6 +18,7 @@ import answer_recovery
 import goal
 import library
 import models
+import reasoning
 import web_scope
 from continuation import access_task, check_dispatch, record_stamp
 from desktop_ops import advance, attachment_prompt, browse, messages
@@ -270,6 +271,7 @@ def shell(grant, command, poll, state):
 class Worker:
     def __init__(self, store, engine, stop, key=""):
         self.store, self.engine, self.stop = store, engine, stop
+        store.reasoning = reasoning.Catalog(Path(engine))
         self.credentials = key if isinstance(key, models.Session) else models.Session(store, key)
         # Accessed only while holding the store's BEGIN IMMEDIATE transaction.
         self.claimed = set()
@@ -391,6 +393,7 @@ class Worker:
         rid = task["run"]
         task_mode = modes.mode(task)
         ordinary = modes.is_ordinary(task)
+        tier = reasoning.wire(self.store, cfg, task)
         launch = [str(self.engine)]
         if sys.platform == "linux":
             launch = [sys.executable, "-IB", str(Path(__file__).with_name("child.py")), str(os.getpid()), *launch]
@@ -681,6 +684,7 @@ class Worker:
                     *([dict(role="assistant", content=task["output"][task.get("answerOffset", 0):])]
                       if action == "resume" else []),
                 ],
+                **tier,
                 **(dict(answerRecovery=action) if action else {}),
             )
             seen = set()

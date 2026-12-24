@@ -22,6 +22,17 @@ final class WireProtocolTests: XCTestCase {
         """
         let inbound = try WireInbound(jsonData: Data(json.utf8))
         guard case .start(let start) = inbound else { return XCTFail("expected start") }
+        XCTAssertNil(start.reasoningEffort)
+        let original = try JSONEncoder().encode(start)
+        XCTAssertNil((try JSONSerialization.jsonObject(with: original) as? [String: Any])?["reasoningEffort"])
+        var copy = start
+        copy.reasoningEffort = "high"
+        copy.answerRecovery = .resume
+        let roundTrip = try JSONDecoder().decode(WireStartOperation.self, from: JSONEncoder().encode(copy))
+        XCTAssertEqual(roundTrip.reasoningEffort, "high")
+        XCTAssertEqual(roundTrip.answerRecovery, .resume)
+        XCTAssertEqual(roundTrip.tools.first?.name, "exec.shell")
+        XCTAssertEqual(roundTrip.id, start.id)
         XCTAssertEqual(start.id, "run-1")
         XCTAssertEqual(start.provider, .chat)
         XCTAssertEqual(start.mode, .agent)
@@ -29,6 +40,20 @@ final class WireProtocolTests: XCTestCase {
         XCTAssertEqual(start.tools.count, 1)
         XCTAssertEqual(start.tools[0].name, "exec.shell")
         XCTAssertEqual(start.conversationId.uuidString, "2A183FBF-3F38-4D0F-9C6B-6D8E90123456")
+    }
+
+    func testOfflineReasoningChoices() {
+        func choices(_ provider: String, _ model: String) -> [String] {
+            HostRunService.reasoningOptions(Data("""
+            {"provider":"\(provider)","model":"\(model)","baseUrl":"http://127.0.0.1"}
+            """.utf8))
+        }
+        XCTAssertEqual(choices("chat", "other"), [])
+        XCTAssertEqual(choices("chat", "gpt-5"), ["fast", "low", "medium", "high"])
+        XCTAssertEqual(choices("responses", "gpt-5.2"), ["fast", "low", "medium", "high", "maximum"])
+        XCTAssertEqual(choices("anthropic", "other"), [])
+        XCTAssertEqual(choices("chat", "deepseek-chat"), []) // Unknown gateway dialect.
+        XCTAssertTrue(HostRunService.reasoningOptions(Data(repeating: 0, count: 9000)).isEmpty)
     }
 
     func testRejectsUnsupportedVersion() {

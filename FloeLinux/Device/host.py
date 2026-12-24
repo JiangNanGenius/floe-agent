@@ -166,6 +166,11 @@ class Host:
                     elif op == "compose":
                         reply = desktop_ops.request(self.store, req)
                     elif op == "desktop":
+                        catalog = getattr(self.store, "reasoning", None)
+                        if catalog:
+                            with self.store.tx() as db:
+                                selected = models.current(db)
+                            catalog.refresh(selected)
                         with self.store.tx() as db:
                             reply = workbench.state(self.store, db, desktop=True)
                             if getattr(self, "worker", None) and not self.stop.is_set():

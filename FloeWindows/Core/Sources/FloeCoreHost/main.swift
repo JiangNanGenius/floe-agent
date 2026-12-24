@@ -28,6 +28,14 @@ func writeDiagnostic(_ text: String) {
 }
 
 let writer = StdoutWriter()
+if CommandLine.arguments.dropFirst().elementsEqual(["--reasoning-options"]) {
+    let data = FileHandle.standardInput.readData(ofLength: 8193)
+    let options = HostRunService.reasoningOptions(data)
+    if let json = try? JSONEncoder().encode(options) {
+        writer.writeLine(String(decoding: json, as: UTF8.self))
+    }
+    exit(0)
+}
 let service = HostRunService()
 let sink: HostRunService.EventSink = { event in
     do {

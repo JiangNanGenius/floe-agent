@@ -4,6 +4,7 @@
 import conversation_mode as modes
 import library
 import models
+import reasoning
 from continuation import replay, tables
 from store import Reject, check, decode, digest, encode, uid
 from tasks import fields
@@ -15,7 +16,7 @@ TEXT_FIELDS = frozenset(
     """
     id run project grant peer grantPeer workbench localOnly ordinary taskMode modelBinding
     version phase started updated prompt output activities queue backlog effectLog order
-    thread threadTitle previousTask nextTask
+    thread threadTitle previousTask nextTask reasoningEffort
 """.split()
 )
 SOURCE = "action mode projectID task run thread version metadata"
@@ -29,6 +30,10 @@ def eligible(t):
         and t.get("peer") == t.get("grantPeer") == LOCAL
         and t.get("effectLog") == 1
         and t.get("taskMode", "agent") in ("agent", "chat")
+        and ("reasoningEffort" not in t or (
+            t["reasoningEffort"] in reasoning.LEVELS and
+            (t["reasoningEffort"] != "fast" or t["taskMode"] == "chat")
+        ))
         and t.keys() <= TEXT_FIELDS
         and t.get("queue") == []
         and t.get("backlog", []) == []
@@ -97,7 +102,10 @@ def inspect(db, req, source):
             d = draft[0]
             check(d["grantID"] == grant, "conflict")
             text = decode(d["body"])
-            fields(text, "content anchor cursor operationID", "taskMode mode files")
+            fields(text, "content anchor cursor operationID", "taskMode mode files chatChoice")
+            if "chatChoice" in text:
+                check(mode == "chat" and reasoning.validate_draft(text["chatChoice"])["binding"]
+                      == t.get("modelBinding"), "conflict")
             check(text.get("files", []) == [] and text.get("taskMode", mode) == mode, "conflict")
             revision = (d["revision"], digest(d["body"]))
         stamps.append((digest(row["body"]), revision))
