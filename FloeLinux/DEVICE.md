@@ -313,11 +313,11 @@ The project menu opens files and project tasks and changes the display name. Pin
 
 ### 主窗和创意模式 · Main window and Creative
 
-新建任务、任务中心、空间和创意模式共用侧栏。任务中心可回到原会话。空间默认进入文件，顶栏切换文件与工具箱。会话右上角「任务检查器」可打开「进度」，按轮次查看状态、记录时间和活动汇总，无项目也可查看。检查器只展示当前轮和先前轮次，每页 8 轮。提问和审批仍在原会话处理。有文件权限时可选「文件」，Ctrl+Alt+0 直达或关闭任务文件。宽窗可拖动分隔线，窄窗点左上返回。输入区可打开模型设置、选择项目、查看权限。未选项目时，回形针会先让你选择已有文件权限的项目。
+新建任务、任务中心、空间和创意模式共用侧栏。任务中心可回到原会话。空间默认进入文件，顶栏切换文件与工具箱。会话右上角「任务检查器」可打开「进度」，按轮次查看状态、记录时间和活动汇总，无项目也可查看。检查器只展示当前轮和先前轮次，每页 8 轮。提问和审批仍在原会话处理。有确切写入记录时，「变更」列出本轮创建或编辑的文件。点文件只读查看与记录版本一致的当前文本，不提供历史副本。有文件权限时可选「文件」，Ctrl+Alt+0 直达或关闭任务文件。宽窗可拖动分隔线，窄窗点左上返回。输入区可打开模型设置、选择项目、查看权限。未选项目时，回形针会先让你选择已有文件权限的项目。
 
 创意模式需发行版的 python3-pil 和可用字体。画布保存在本机状态目录的 creative 子目录。可添加文字、静态 PNG 或 JPEG，移动、重命名、导出新文件及从废纸篓恢复。仅支持简单单页画布。对于兼容的 Mac 快照，明确选择「另存基础副本」才会保存，副本不含原生编辑历史、同步和回执。复杂画布请在原应用中打开。
 
-New Task, Task Center, Space and Creative share the sidebar. Space starts on Files. Switch to Toolbox in the header. In a conversation, choose Task Inspector → Progress for status, recorded times and activity counts for the selected turn and earlier turns, eight per page. This also works without a project. Answer questions and review approvals in the conversation. With file access, choose Files or press Ctrl+Alt+0 to open or close task files. Drag its divider or use Back in a narrow window. The composer opens model settings, projects and permissions. Attaching before choosing a project lists only existing file grants.
+New Task, Task Center, Space and Creative share the sidebar. Space starts on Files. Switch to Toolbox in the header. In a conversation, choose Task Inspector → Progress for status, recorded times and activity counts for the selected turn and earlier turns, eight per page. This also works without a project. Answer questions and review approvals in the conversation. When there are recorded writes, Changes lists files created or edited in this turn. Select a file to preview its current text only if it matches the recorded version. This is not a historical copy. With file access, choose Files or press Ctrl+Alt+0 to open or close task files. Drag its divider or use Back in a narrow window. The composer opens model settings, projects and permissions. Attaching before choosing a project lists only existing file grants.
 
 Creative requires python3-pil and a supported font. Local canvases live under creative in the state directory. Add text or still PNG/JPEG images, move items, rename, export new files and restore from Trash. Only simple single pages are supported. Compatible Mac snapshots require explicit approval to save a basic copy without native history, sync or receipts. Open complex documents in their original application.
 

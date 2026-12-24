@@ -9,6 +9,7 @@ from threading import Event
 
 import conversation_mode as modes
 import goal
+import task_changes as changes
 import local_reading
 import web_scope
 from store import Store, Reject, check, uid
@@ -163,6 +164,22 @@ def progress(root, key, page, active):
         return tuple(result), bool(row.get("previousTask"))
 
 
+def changes_for(root, key, selected=None, *, metadata=False):
+    store = Store(root)
+    with store.tx(timeout=0.025 if metadata else 0.1) as db:
+        grant, entries = changes.records(store, db, current(store, db, key))
+        check(entries and (selected is None or selected in entries), "notShared")
+        preview = changes.inspect_file(grant, entries[selected], metadata=metadata) if selected else None
+        return tuple(entries), preview
+
+
+def available(root, key):
+    try:
+        return bool(changes_for(root, key, metadata=True)[0])
+    except ERRORS:
+        return False
+
+
 class Inspector:
     def __init__(self, w, ui):
         self.w, self.ui = w, ui
@@ -177,9 +194,12 @@ class Inspector:
         self.stack = ui.gtk.Stack(hhomogeneous=False, vhomogeneous=False)
         self.stack.add_named(w.task_files.page, "files")
         page = ui.margins(ui.box(True, 10), 14)
-        self.stack.add_named(page, "progress")
+        self.stack.add_named(page, "activity")
+        self.changes = False
+        self.selected = None
         bar = ui.box(spacing=3)
-        bar.append(ui.label(ui.tr("Progress", "进度"), "title", hexpand=True))
+        self.caption = ui.label("", "title", hexpand=True)
+        bar.append(self.caption)
         self.newer = ui.button(
             ui.tr("Newer turns", "较新轮次"), lambda: self.load(self.number - 1), "go-up", only=True
         )
@@ -206,7 +226,8 @@ class Inspector:
         self.dismiss()
         if self.request:
             self.request.set()
-        self.bound = self.request = self.data = None
+        self.bound = self.request = self.data = self.selected = None
+        self.changes = False
         self.number = 0
         self.ui.clear(self.rows)
         self.newer.set_visible(False)
@@ -234,7 +255,10 @@ class Inspector:
             if self.bound != key:
                 w.close_inspector()
             elif not self.request:
-                self.load(self.number)
+                if self.changes:
+                    self.load_changes(self.selected)
+                else:
+                    self.load(self.number)
 
     def open(self):
         w, ui = self.w, self.ui
@@ -266,13 +290,15 @@ class Inspector:
                 if action == "files":
                     if not w.inspector_open or self.bound:
                         w.toggle_inspector()
-                elif not self.bound:
-                    self.show(key)
+                elif not self.bound or self.changes != (action == "changes"):
+                    self.show(key, action)
             else:
                 w.close_inspector()
                 w.refresh()
 
         if w.project in w.task_files.permitted():
+            if available(w.root, key):
+                col.append(ui.button(ui.tr("Changes", "变更"), lambda: choose("changes"), "document-edit"))
             col.append(ui.button(ui.tr("Files", "文件"), lambda: choose("files"), "folder"))
         col.append(ui.button(ui.tr("Progress", "进度"), lambda: choose("progress"), "view-list"))
         if w.inspector_open:
@@ -281,15 +307,86 @@ class Inspector:
         menu.connect("closed", closed)
         menu.popup()
 
-    def show(self, key):
+    def show(self, key, action):
         w = self.w
         if not w.flush():
             return
         w.close_inspector()
         self.bound = key
         w.inspector_open = True
-        self.stack.set_visible_child_name("progress")
-        self.load(0)
+        self.stack.set_visible_child_name("activity")
+        self.changes = action == "changes"
+        if self.changes:
+            self.caption.set_text(self.ui.tr("Changes", "变更"))
+            self.load_changes(None)
+        else:
+            self.caption.set_text(self.ui.tr("Progress", "进度"))
+            self.load(0)
+
+    def load_changes(self, selected):
+        w, ui, key = self.w, self.ui, self.bound
+        if not key or key != owner(w) or not self.changes:
+            return
+        if self.request:
+            self.request.set()
+        token = self.request = Event()
+        if self.data is None or selected != self.selected:
+            self.data = None
+            self.selected = selected
+            ui.clear(self.rows)
+            self.scroll.get_vadjustment().set_value(0)
+            self.rows.append(ui.label(ui.tr("Loading…", "正在读取…"), "small"))
+
+        def finish(result):
+            if token.is_set() or self.request is not token or self.bound != key:
+                return
+            self.request = None
+            if not result or key != owner(w):
+                w.close_inspector()
+                return
+            entries, preview = result
+            try:
+                # Check ownership once more at delivery, without rereading the body on GTK.
+                rows, state = changes_for(w.root, key, selected, metadata=True)
+                if preview and state[0] != "match":
+                    preview = state
+                if entries != rows:
+                    self.load_changes(selected)
+                    return
+            except ERRORS:
+                w.close_inspector()
+                return
+            result = (entries, preview)
+            if self.data == result:
+                return
+            self.data = result
+            ui.clear(self.rows)
+
+            def navigate(entry):
+                if self.bound == key and self.data is result and self.allowed():
+                    self.load_changes(entry)
+
+            if selected:
+                self.rows.append(
+                    ui.button(ui.tr("All changes", "全部变更"), lambda: navigate(None), "go-previous")
+                )
+                self.rows.append(ui.label(selected.path, "title", True))
+                status, content = preview
+                self.rows.append(ui.label(ui.tr(*changes.LABELS[status]), "small", True))
+                if content is not None:
+                    self.rows.append(
+                        ui.label(content or ui.tr("Empty file", "空文件"), wrap=True, selectable=True)
+                    )
+                return
+            for entry in entries:
+                button = ui.button(entry.path, lambda e=entry: navigate(e))
+                card = ui.box(True, 5)
+                card.append(ui.label(entry.path, wrap=True))
+                card.append(ui.label(ui.tr(*changes.LABELS[entry.kind]), "small"))
+                button.set_child(card)
+                self.rows.append(button)
+
+        w.async_call(lambda: None if token.is_set() else changes_for(w.root, key, selected), finish)
 
     def load(self, number):
         w, ui = self.w, self.ui
