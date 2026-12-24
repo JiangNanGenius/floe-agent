@@ -407,14 +407,27 @@ internal sealed partial class Workbench
         if (files.Tag is string[] old && old.SequenceEqual(attachments)) return;
         if (files.Tag != null) { draftMenuVersion++; ScheduleDraft(); }
         var panel = files;
-        files.Tag = attachments.ToArray();
+        var identity = attachments.ToArray();
+        files.Tag = identity;
+        refreshDraftReview?.Invoke();
         files.Children.Clear();
+        var duplicates = attachments.CountBy(path => Path.GetFileName(path), WorkspaceFolder.Paths)
+            .Where(pair => pair.Value > 1).Select(pair => pair.Key).ToHashSet(WorkspaceFolder.Paths);
         foreach (var path in attachments)
         {
             var name = Path.GetFileName(path);
+            if (duplicates.Contains(name))
+            {
+                // Never expose an absolute picker path to distinguish duplicate labels.
+                var key = (DraftKey,path);
+                var relative = workspaceAttachments.GetValueOrDefault(key)?.Relative ??
+                    draftVersions.GetValueOrDefault(key)?.Relative;
+                if (!string.IsNullOrEmpty(relative) && !Path.IsPathRooted(relative))
+                    name = TaskTitle(relative,T("[凭据]","[Credential]"));
+            }
             var remove = IconAction("remove", T("移除附件 ", "Remove attachment ") + name, () =>
             {
-                if (files == panel && attachments.Remove(path)) { workspaceAttachments.Remove((DraftKey, path)); draftVersions.Remove((DraftKey, path)); Refresh(); FocusComposer(); }
+                if (files == panel && files.Tag == identity && attachments.Remove(path)) { workspaceAttachments.Remove((DraftKey, path)); draftVersions.Remove((DraftKey, path)); Refresh(); FocusComposer(); }
                 return Task.CompletedTask;
             });
             var label = Single(name, 12);

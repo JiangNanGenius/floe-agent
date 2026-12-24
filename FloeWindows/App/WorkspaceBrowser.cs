@@ -2,6 +2,7 @@
 using Avalonia.Automation;
 using Avalonia.Controls.Templates;
 using Avalonia.Input;
+using Avalonia.VisualTree;
 using Avalonia.Media.Imaging;
 using System.Diagnostics;
 using Floe.Windows.Host;
@@ -159,13 +160,18 @@ internal sealed partial class Workbench
         empty.HorizontalAlignment=HorizontalAlignment.Center;
         empty.VerticalAlignment=VerticalAlignment.Center;
         var actions = Place(preview, new WrapPanel(), 0, 3);
-        var footer = Place(grid, GridOf("*,Auto","Auto,Auto"), 0, 2);
+        var footer = Place(grid, GridOf("*,Auto,Auto","Auto,Auto"), 0, 2);
+        var reviewButton = Place(footer, IconAction("attach", T("项目附件","Project Attachments"),
+            () => Task.CompletedTask), 1);
+        reviewButton.IsVisible = false;
+        AutomationProperties.SetAutomationId(reviewButton,"workspace.attachments");
+        FileReference? reviewing = null;
         var info = Place(footer, Text("", 12));
         info.Foreground = Muted;
         var done = Place(footer, Do(T("关闭", "Close"), () =>
         {
             if (blockDocumentExit?.Invoke() == true) return;
-            if (stage.Bounds.Width < 760 && fileBack?.Invoke() == true) return;
+            if ((reviewing != null || stage.Bounds.Width < 760) && fileBack?.Invoke() == true) return;
             CloseFiles(); FocusComposer();
         }), 1);
         done.IsVisible=!detached;
@@ -189,6 +195,8 @@ internal sealed partial class Workbench
             workspaceBrowser==grid && (detached ? inSpace && !spaceTools : !OnPage && MatchesProject());
         CancellationToken Begin()
         {
+            reviewButton.Flyout?.Hide();
+            reviewing = null;
             loading?.Cancel();
             loading?.Dispose();
             loading = new();
@@ -237,12 +245,12 @@ internal sealed partial class Workbench
         Dictionary<WorkspaceFolder.Item,string> seen = [];
         var checks = new SemaphoreSlim(1,1);
         var bulk = Place(footer, GridOf("*,Auto,Auto"), 0, 1);
-        Grid.SetColumnSpan(bulk, 2);
+        Grid.SetColumnSpan(bulk, 3);
         bulk.IsVisible = false;
         var count = Place(bulk, Single("",12,true));
         var addSlot = Place(bulk, new Border(), 1);
         var cancelBatch = Place(bulk, Do(T("取消","Cancel"), EndBatch), 2);
-        selectBatch = Place(footer, Do(T("选择","Select"), () => StartBatch()), 1);
+        selectBatch = Place(footer, Do(T("选择","Select"), () => StartBatch()), 2);
         cancelBatch.Padding = new(6,8);
         AutomationProperties.SetAutomationId(selectBatch,"workspace.select");
         AutomationProperties.SetAutomationId(cancelBatch,"workspace.selection.cancel");
@@ -253,6 +261,28 @@ internal sealed partial class Workbench
             try { return db.MaySaveDraft(DraftTextKey); }
             catch (Microsoft.Data.Sqlite.SqliteException) { return false; }
         }
+        void UpdateReview()
+        {
+            reviewButton.Flyout?.Hide();
+            reviewButton.Flyout = null;
+            reviewButton.IsVisible = false;
+            if (closed || source is not { } current || !selectBatch.IsVisible) return;
+            var refs = ProjectAttachments(current);
+            if (refs.Length == 0) return;
+            reviewButton.Content = Row(Glyph("attach"),Single(refs.Length.ToString(),12,true));
+            Hint(reviewButton,T($"项目附件 · {refs.Length}",$"Project Attachments · {refs.Length}"));
+            reviewButton.Flyout = DraftAttachmentMenu(reviewButton,refs,
+                () => CanChoose() && !choosing && ProjectAttachments(current).SequenceEqual(refs),
+                file => Load(Path.GetDirectoryName(file.Relative) is { Length: > 0 } parent ? parent : ".", false, file));
+            reviewButton.IsVisible = true;
+        }
+        void DraftFilesChanged()
+        {
+            if (reviewing != null) Back();
+            else if (choosing) _ = CheckBatch();
+            else UpdateReview();
+        }
+        if (!detached) refreshDraftReview = DraftFilesChanged;
         WorkspaceFolder.Item[] Chosen() => list.Selection.SelectedIndexes.Order()
             .Where(i => i >= 0 && i < rows.Count).Select(i => rows[i]).ToArray();
         bool StartBatch()
@@ -326,11 +356,27 @@ internal sealed partial class Workbench
                 if (!Valid()) return;
                 seen = known;
                 info.Text = "";
+                var attached = ProjectAttachments(current);
+                var removals = attached.Where(f => picked.Any(item => item.Relative == f.Relative)).ToArray();
+                bool removing = removals.Length == picked.Length;
+                if (removals.Any(f => picked.Any(i => i.Relative == f.Relative && known[i] != f.Digest)))
+                {
+                    info.Text = T("附件已变更，请先从输入区移除。","Attachment changed. Remove it from the composer first.");
+                    return;
+                }
                 Button add = null!;
-                add = ButtonOf(T("添加为附件","Add as Attachments"), async () =>
+                add = ButtonOf(removing ? T("从附件移除","Remove Attachments") :
+                    T("添加为附件","Add as Attachments"), async () =>
                 {
                     if (addSlot.Child != add || !add.IsEffectivelyEnabled || !add.IsEffectivelyVisible || !Valid() ||
                         blockDocumentExit?.Invoke() == true) return;
+                    if (removing)
+                    {
+                        if (attached.SequenceEqual(ProjectAttachments(current)) && RemoveProjectAttachments(current,removals,info))
+                            EndBatch();
+                        return;
+                    }
+                    if (!attached.SequenceEqual(ProjectAttachments(current))) { await CheckBatch(); return; }
                     add.IsEnabled = false;
                     try { await CommitAttachmentBatch(current,picked,known,Valid,token); }
                     catch (Exception e) when (e is not OutOfMemoryException)
@@ -338,7 +384,7 @@ internal sealed partial class Workbench
                     finally { if (Fresh(token)) add.IsEnabled = true; }
                 }, true);
                 add.Padding = new(6,8);
-                AutomationProperties.SetAutomationId(add,"workspace.selection.attach");
+                AutomationProperties.SetAutomationId(add, removing ? "workspace.selection.remove" : "workspace.selection.attach");
                 addSlot.Child = add;
             }
             catch (Exception e) when (e is not OutOfMemoryException)
@@ -349,6 +395,15 @@ internal sealed partial class Workbench
         {
             if (choosing) { EndBatch(); return true; }
             if (blockDocumentExit?.Invoke() == true) return true;
+            if (reviewing != null)
+            {
+                showing = false;
+                Begin();
+                Adapt();
+                list.Focus();
+                if (list.SelectedIndex >= 0) list.ScrollIntoView(list.SelectedIndex);
+                return true;
+            }
             if (showing && Compact())
             {
                 showing=false;
@@ -364,6 +419,7 @@ internal sealed partial class Workbench
         async Task Up()
         {
             if (blockDocumentExit?.Invoke() == true) return;
+            if (reviewing != null) { Back(); return; }
             if (!detached && stage.Bounds.Width < 760 && (showing || folder == "."))
             {
                 CloseFiles(); FocusComposer(); return;
@@ -397,7 +453,8 @@ internal sealed partial class Workbench
             selectBatch.IsVisible = !choosing && listing.IsVisible && filter.IsVisible &&
                 !detached && !changes && (owner == null || originalTask != null) && !TemporaryChatActive &&
                 !DraftUnavailable && compose.IsVisible;
-            done.Content=stage.Bounds.Width < 760 ? T("文件列表","File list") : T("关闭","Close");
+            UpdateReview();
+            done.Content=reviewing != null || stage.Bounds.Width < 760 ? T("文件列表","File list") : T("关闭","Close");
             foreach (var button in new[]{up,filesButton,changesButton,refresh}) button.Padding = compact ? new(5,6) : new(10,8);
         }
         grid.SizeChanged+=(_,_)=>Adapt();
@@ -456,7 +513,7 @@ internal sealed partial class Workbench
             if (listing.IsVisible) { filter.Focus(); filter.SelectAll(); }
         }
 
-        async Task Load(string relative, bool journal)
+        async Task Load(string relative, bool journal, FileReference? review = null)
         {
             if (!Current() || journal && scope == null || blockDocumentExit?.Invoke() == true) return;
             EndBatch();
@@ -464,7 +521,8 @@ internal sealed partial class Workbench
             var token = Begin();
             findInFolder = journal ? null : FocusFilter;
             filter.IsVisible = false;
-            if (journal || relative != folder) filter.Clear();
+            if (journal || relative != folder || review != null &&
+                !Path.GetFileName(review.Path).Contains(filter.Text ?? "",StringComparison.OrdinalIgnoreCase)) filter.Clear();
             list.ItemsSource = null;
             snapshot = rows = [];
             folder = relative;
@@ -489,16 +547,28 @@ internal sealed partial class Workbench
                 filter.IsVisible = !journal;
                 Adapt();
                 ShowRows(filter.Text ?? "");
+                if (review == null || !CanChoose() || !ProjectAttachments(current).Contains(review)) return;
+                int index = rows.FindIndex(i => !i.Directory && i.Relative == review.Relative);
+                if (index < 0)
+                {
+                    info.Text = T("未找到原附件。","Original attachment not found.");
+                    return;
+                }
+                binding = true;
+                try { list.SelectedIndex = index; }
+                finally { binding = false; }
+                await Preview(rows[index], review);
             }
             catch (Exception e) when (e is not OutOfMemoryException) { Failure(token); }
         }
 
-        async Task Preview(WorkspaceFolder.Item item)
+        async Task Preview(WorkspaceFolder.Item item, FileReference? review = null)
         {
             if (!Current() || source is not { } current || !rows.Contains(item) ||
                 changes != (item.RecordedHash != null)) return;
             var token = Begin();
-            bool fromList = listing.IsKeyboardFocusWithin;
+            reviewing = review;
+            bool fromList = listing.IsKeyboardFocusWithin || review != null;
             showing=true;
             Adapt();
             if (fromList && !listing.IsVisible) up.Focus();
@@ -517,6 +587,20 @@ internal sealed partial class Workbench
                 var doc = await Task.Run(() => recorded ? current.PreviewChange(store,owner!,item,token)
                     : current.Preview(item.Relative,token),token);
                 if (!Fresh(token)) return;
+                if (review != null)
+                {
+                    if (!CanChoose() || !ProjectAttachments(current).Contains(review) ||
+                        review.Stamp != Store.PlanStamp(project) || doc.Hash != review.Digest || !WorkspaceFolder.Paths.Equals(doc.Path,review.Path))
+                    {
+                        info.Text = T("附件已变更，无法预览原内容。","Attachment changed. Original preview unavailable.");
+                        return;
+                    }
+                    if (doc.Text is { } raw && SensitiveTaskText(raw))
+                    {
+                        info.Text = T("无法安全预览此附件。","Cannot safely preview this attachment.");
+                        return;
+                    }
+                }
                 if (!recorded && (doc.Text != null || doc.Image)) seen[item] = doc.Hash;
                 var status = recorded ? version : info;
                 version.IsVisible = recorded;
@@ -550,6 +634,17 @@ internal sealed partial class Workbench
                 }
                 else view.Content = Text(recorded ? T("请在文件中查看。","View this document in Files.") :
                     T("请用已安装的应用查看此文档。", "Open this document in an installed app."));
+                if (review != null)
+                {
+                    var remove = Do(T("从附件移除","Remove Attachment"), () =>
+                    {
+                        if (Fresh(token) && reviewing == review && CanChoose() && blockDocumentExit?.Invoke() != true)
+                            RemoveProjectAttachments(current,[review],info);
+                    });
+                    AutomationProperties.SetAutomationId(remove,"workspace.attachment.remove");
+                    actions.Children.Add(remove);
+                    return;
+                }
                 if (recorded)
                 {
                     var reload = ButtonOf(T("重新读取","Reload"),() => Fresh(token) ? Preview(item) : Task.CompletedTask);
@@ -683,6 +778,10 @@ internal sealed partial class Workbench
 
         list.AddHandler(InputElement.PointerPressedEvent, (_, e) =>
         {
+            if (!choosing && !showing && list.SelectedIndex >= 0 && e.KeyModifiers == KeyModifiers.None &&
+                e.GetCurrentPoint(list).Properties.IsLeftButtonPressed && e.Source is Control hit &&
+                list.ContainerFromIndex(list.SelectedIndex) is { } row &&
+                (hit == row || row.IsVisualAncestorOf(hit))) list.SelectedIndex = -1;
             if (!choosing && selectBatch.IsEffectivelyVisible &&
                 (e.KeyModifiers & (KeyModifiers.Control | KeyModifiers.Shift)) != 0 &&
                 e.GetCurrentPoint(list).Properties.IsLeftButtonPressed && !StartBatch()) e.Handled = true;
@@ -697,7 +796,9 @@ internal sealed partial class Workbench
         async Task Enter()
         {
             int index = list.SelectedIndex;
-            if ((!choosing || list.Selection.Count == 1) && index >= 0 && index < rows.Count && rows[index].Directory) await Load(rows[index].Relative, false);
+            if (!choosing && !showing && index >= 0 && index < rows.Count && !rows[index].Directory)
+                await Preview(rows[index]);
+            else if ((!choosing || list.Selection.Count == 1) && index >= 0 && index < rows.Count && rows[index].Directory) await Load(rows[index].Relative, false);
         }
         list.DoubleTapped += async (_, _) => await Enter();
         filter.AddHandler(InputElement.KeyDownEvent, (_, e) =>
@@ -732,14 +833,18 @@ internal sealed partial class Workbench
         var accessCheck = new DispatcherTimer {Interval=TimeSpan.FromMilliseconds(500)};
         accessCheck.Tick += (_,_) =>
         {
-            if (closed || workspaceBrowser != grid || Authorized()) return;
+            if (closed || workspaceBrowser != grid ||
+                Authorized() && (reviewing == null || reviewing.Stamp == Store.PlanStamp(project))) return;
             CloseFiles();
             if (!closing && !Exiting) Notice(T("项目已更改或不可用。","Project changed or unavailable."),true);
         };
-        if (scope != null) accessCheck.Start();
+        if (scope != null || !detached && owner == null) accessCheck.Start();
         disposeBrowser=() =>
         {
             accessCheck.Stop();
+            if (!detached) refreshDraftReview = null;
+            reviewButton.Flyout?.Hide();
+            reviewButton.Flyout = null;
             findInFolder = null;
             blockDocumentExit = null;
             Activated-=OnActivation;
