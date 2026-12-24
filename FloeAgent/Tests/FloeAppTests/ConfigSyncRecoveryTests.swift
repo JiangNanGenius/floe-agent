@@ -58,6 +58,95 @@ struct ConfigSyncRecoveryTests: Sendable {
         Issue.record("Actual configuration waiters did not join")
         throw CancellationError()
     }
+    @Test func retryAfterOfflineLaunchRepeatsPreparationAndKeepsQueuedEdits() async throws {
+        let database = try DatabaseManager.inMemory()
+        try await database.migrate()
+        let store = ModelConfigurationStore(database: database)
+        let engine = ConfigSyncEngine(configurationStore: store, metadataStore: ConfigSyncMetadataStore(database: database))
+        let count = ConfigSyncAttemptCounter()
+        do {
+            try await engine.runConfigurationAttempt { _ in
+                await count.record()
+                // Stop before creating a CloudKit engine. A distinct second
+                // result proves the retry really re-entered preparation.
+                let code: CKError.Code = await count.value == 1 ? .networkUnavailable : .notAuthenticated
+                throw NSError(domain: CKErrorDomain, code: code.rawValue)
+            }
+            Issue.record("Expected simulated offline launch")
+        } catch { #expect((error as NSError).code == CKError.Code.networkUnavailable.rawValue) }
+        let cycle = await engine.transientRetryCycle
+        let generation: UInt64 = 0
+        let setting = ApplicationSettingRecord(key: "defaults.floe.settings.language", value: Data(#""en""#.utf8))
+        try await engine.saveApplicationSetting(setting)
+        let before = try await store.applicationSettingSnapshot(key: setting.key)
+        #expect(before.metadata?.pendingAction == .save)
+        await engine.executeTransientRetryTick(attempt: cycle, generation: generation)
+        #expect(await count.value == 2)
+        #expect(await engine.lastFailure?.reason == .signInRequired)
+        #expect(try await store.applicationSettingSnapshot(key: setting.key) == before)
+        await engine.executeTransientRetryTick(attempt: cycle, generation: generation)
+        #expect(await count.value == 2)
+    }
+
+    @Test func offlinePreparationIsRetiredOnPauseOrAccountChange() async throws {
+        for changeAccount in [false, true] {
+            let engine = ConfigSyncEngine()
+            let count = ConfigSyncAttemptCounter()
+            do {
+                try await engine.runConfigurationAttempt { _ in
+                    await count.record()
+                    throw NSError(domain: CKErrorDomain, code: CKError.Code.networkFailure.rawValue)
+                }
+                Issue.record("Expected offline preparation to fail")
+            } catch { #expect((error as NSError).code == CKError.Code.networkFailure.rawValue) }
+            let cycle = await engine.transientRetryCycle
+            await engine.reportApplicationSettingsFailure()
+            #expect(await engine.lastFailure?.reason == .temporarilyUnavailable)
+            if changeAccount {
+                await engine.configurationAccountDidChange()
+            } else {
+                await engine.setSynchronizationEnabled(false)
+                await engine.setSynchronizationEnabled(true)
+            }
+            await engine.executeTransientRetryTick(attempt: cycle, generation: 0)
+            await #expect(throws: Error.self) { try await engine.synchronize() }
+            #expect(await engine.lastFailure?.reason == .configurationUnavailable)
+            #expect(await count.value == 1)
+        }
+    }
+
+    @Test func foregroundBeforeConfigurationDoesNotPublishAnErrorOrSuccess() async throws {
+        let engine = ConfigSyncEngine()
+        try await engine.synchronizeOnForeground()
+        let before = await engine.configurationSnapshot()
+        guard case .paused = before.status else { Issue.record("Unprepared sync changed status"); return }
+        #expect(before.failure == nil && before.lastSyncAt == nil)
+        await engine.reportApplicationSettingsFailure()
+        let local = await engine.lastFailure
+        try await engine.synchronizeOnForeground()
+        #expect(local?.reason == .localSettingsUnavailable)
+        #expect(await engine.lastFailure?.reason == local?.reason)
+    }
+
+    @Test func foregroundRetriesOfflinePreparationWithoutReusingItAfterPause() async throws {
+        let engine = ConfigSyncEngine(), counter = ConfigSyncAttemptCounter()
+        await #expect(throws: Error.self) {
+            try await engine.runConfigurationAttempt { _ in
+                await counter.record()
+                throw NSError(domain: CKErrorDomain, code: CKError.Code.networkUnavailable.rawValue)
+            }
+        }
+        await #expect(throws: Error.self) { try await engine.synchronizeOnForeground() }
+        #expect(await counter.value == 2)
+        #expect(await engine.lastFailure?.reason == .temporarilyUnavailable)
+        await engine.setSynchronizationEnabled(false)
+        try await engine.synchronizeOnForeground()
+        await engine.setSynchronizationEnabled(true)
+        try await engine.synchronizeOnForeground()
+        #expect(await counter.value == 2)
+        #expect(await engine.lastFailure == nil)
+    }
+
     @Test func manualNilEngineFailureRecordsAVisibleSafeReason() async throws {
         let engine = ConfigSyncEngine()
         await #expect(throws: Error.self) { try await engine.synchronize() }

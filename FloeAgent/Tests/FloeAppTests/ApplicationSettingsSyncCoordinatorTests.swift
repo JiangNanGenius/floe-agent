@@ -4,6 +4,7 @@ import XCTest
 import CloudKit
 import GRDB
 import FloeCore
+import FloeModels
 import FloeSecurity
 import FloePersistence
 @testable import FloeSync
@@ -23,10 +24,12 @@ final class ApplicationSettingsSyncCoordinatorTests: XCTestCase {
         let keys: PortableSettingsFakeKeychain
         let coordinator: ApplicationSettingsSyncCoordinator
     }
-    private func fixture() async throws -> Fixture {
-        let suite = "portable-settings-app." + UUID().uuidString
+    private func fixture(suite: String = "portable-settings-app." + UUID().uuidString, url: URL? = nil) async throws -> Fixture {
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-        let database = try DatabaseManager.inMemory(); try await database.migrate()
+        let database: DatabaseManager
+        if let url { database = try DatabaseManager(path: url) }
+        else { database = try DatabaseManager.inMemory() }
+        try await database.migrate()
         let store = ModelConfigurationStore(database: database), metadata = ConfigSyncMetadataStore(database: database)
         let settings = SQLiteSettingsStore(database: database)
         let engine = ConfigSyncEngine(configurationStore: store, metadataStore: metadata)
@@ -192,6 +195,305 @@ final class ApplicationSettingsSyncCoordinatorTests: XCTestCase {
         XCTAssertEqual(try f.keys.read(account: rawASR), legacyASRBytes)
         let replacement = try f.asr.addProfile(legacyASR, credential: "synthetic-explicit-new-ASR")
         XCTAssertEqual(try f.asr.credential(for: replacement), "synthetic-explicit-new-ASR")
+    }
+
+    func testUnreadableLocalSettingDoesNotBlockOtherEditsOrBecomeDeletion() async throws {
+        let f = try await fixture()
+        defer { f.defaults.removePersistentDomain(forName: f.suite) }
+        let raw = "floe.settings.userQuestionDefaults.v1"
+        let key = ApplicationSettingPolicy.defaultsPrefix + raw
+        let original = Data(#"{"optionalTimeoutSeconds":30}"#.utf8)
+        f.defaults.set(original, forKey: raw)
+        await f.coordinator.start()
+        let before = try await f.store.applicationSettingSnapshot(key: key)
+        let unreadable = Data([0xff, 0])
+        f.defaults.set(unreadable, forKey: raw)
+        f.defaults.set("dark", forKey: "floe.settings.appearance")
+        let pass = await f.coordinator.flush()
+        let status = await f.engine.configurationSnapshot()
+        XCTAssertTrue(pass, "Healthy changes must progress. " + (status.failure?.message(chinese: true) ?? ""))
+        XCTAssertEqual(f.coordinator.heldSettings, [key])
+        let after = try await f.store.applicationSettingSnapshot(key: key)
+        XCTAssertEqual(after, before)
+        XCTAssertEqual(f.defaults.data(forKey: raw), unreadable)
+        let appearance = try await f.store.applicationSetting(key: "defaults.floe.settings.appearance")
+        XCTAssertEqual(appearance?.value, Data(#""dark""#.utf8))
+        let updated = Data(#"{"optionalTimeoutSeconds":45}"#.utf8)
+        f.defaults.set(updated, forKey: raw)
+        let recovered = await f.coordinator.flush()
+        XCTAssertTrue(recovered)
+        XCTAssertTrue(f.coordinator.heldSettings.isEmpty)
+        let repaired = try await f.store.applicationSetting(key: key)
+        XCTAssertEqual(repaired?.value, updated)
+    }
+
+    func testLegacyScalarTypesStayLocalWithoutTombstonesOrExceptions() async throws {
+        let f = try await fixture()
+        defer { f.defaults.removePersistentDomain(forName: f.suite) }
+        let raw = "floe.settings.appearance"
+        let key = ApplicationSettingPolicy.defaultsPrefix + raw
+        f.defaults.set("dark", forKey: raw)
+        await f.coordinator.start()
+        let saved = try await f.store.applicationSettingSnapshot(key: key)
+        XCTAssertEqual(saved.record?.value, Data(#""dark""#.utf8))
+        let malformed: [Any] = [Data([255]), Date(timeIntervalSince1970: 30), Double.infinity,
+                                Double.nan, [Data([1])], ["nested": Date(timeIntervalSince1970: 1)]]
+        for item in malformed {
+            f.defaults.set(item, forKey: raw)
+            let result = await f.coordinator.flush()
+            XCTAssertTrue(result)
+            XCTAssertTrue(f.coordinator.heldSettings.contains(key))
+            XCTAssertNil(f.defaults.object(forKey: raw) as? String)
+            let after = try await f.store.applicationSettingSnapshot(key: key)
+            XCTAssertEqual(after, saved)
+        }
+        f.defaults.set("light", forKey: raw)
+        await f.coordinator.flush()
+        XCTAssertTrue(f.coordinator.heldSettings.isEmpty)
+        let repaired = try await f.store.applicationSetting(key: key)
+        XCTAssertEqual(repaired?.value, Data(#""light""#.utf8))
+    }
+
+    func testPartiallyValidSpeechProfilesStayTogetherOnLocalAndRemoteChanges() async throws {
+        let f = try await fixture()
+        defer { f.defaults.removePersistentDomain(forName: f.suite) }
+        let raw = "voice.output.profiles.v1"
+        let profile = TTSSettingsSnapshot(provider: .alibaba, billingRoute: .tokenPlan, modelID: "original", voiceID: "speaker")
+        let key = ApplicationSettingPolicy.ttsProfilePrefix + ApplicationSettingPolicy.ttsBucket(profile)
+        f.defaults.set(try JSONEncoder().encode(["a": profile]), forKey: raw)
+        await f.coordinator.start()
+        let before = try await f.store.applicationSettingSnapshot(key: key)
+        XCTAssertNotNil(before.record?.value)
+        var edited = profile
+        edited.modelID = "local"
+        var invalid = TTSSettingsSnapshot.systemDefault
+        invalid.modelID = String(repeating: "z", count: 513)
+        let mixed = try JSONEncoder().encode(["a": edited, "b": invalid])
+        f.defaults.set(mixed, forKey: raw)
+        await f.coordinator.flush()
+        XCTAssertEqual(f.coordinator.heldSettings, [ApplicationSettingPolicy.ttsProfilePrefix])
+        let blocked = try await f.store.applicationSettingSnapshot(key: key)
+        XCTAssertEqual(blocked, before)
+        try await deliver(.init(key: key, value: nil, updatedAt: Date().addingTimeInterval(20)), to: f)
+        await f.coordinator.flush()
+        XCTAssertEqual(f.defaults.data(forKey: raw), mixed)
+        let deleted = try await f.store.applicationSettingSnapshot(key: key)
+        XCTAssertNotNil(deleted.record)
+        XCTAssertNil(deleted.record?.value)
+        XCTAssertNil(deleted.metadata?.pendingAction)
+        f.defaults.set(try JSONEncoder().encode(["a": profile]), forKey: raw)
+        await f.coordinator.flush()
+        XCTAssertTrue(f.coordinator.heldSettings.isEmpty)
+        let after = try await f.store.applicationSettingSnapshot(key: key)
+        XCTAssertEqual(after, deleted)
+        let recovered = try JSONDecoder().decode([String: TTSSettingsSnapshot].self, from: XCTUnwrap(f.defaults.data(forKey: raw)))
+        XCTAssertTrue(recovered.isEmpty)
+    }
+
+    func testUnreadableRecognitionStoreDoesNotReimportOlderPreferences() async throws {
+        let suite = "portable-asr-upgrade." + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let raw = CloudASRSettingsStore.storageKey
+        let legacy = Data(#"{"asrBaseURL":"https://legacy.example.test/v1","asrModelID":"fixture"}"#.utf8)
+        let unreadable = Data([0xff, 0])
+        defaults.set(legacy, forKey: CloudASRSettingsStore.legacyPreferencesKey)
+        defaults.set(unreadable, forKey: raw)
+        let f = try await fixture(suite: suite)
+        XCTAssertEqual(defaults.data(forKey: raw), unreadable)
+        await f.coordinator.start()
+        await f.coordinator.flush()
+        XCTAssertEqual(defaults.data(forKey: raw), unreadable)
+        XCTAssertTrue(f.coordinator.heldSettings.contains(ApplicationSettingPolicy.asrSelection))
+        let records = try await f.store.applicationSettings()
+        XCTAssertFalse(records.contains { $0.key == ApplicationSettingPolicy.asrSelection || ApplicationSettingPolicy.profileID($0.key) != nil })
+        XCTAssertEqual(defaults.data(forKey: CloudASRSettingsStore.legacyPreferencesKey), legacy)
+
+        // A genuinely absent store is still eligible for migration.
+        let cleanSuite = "portable-asr-legacy." + UUID().uuidString
+        let clean = try XCTUnwrap(UserDefaults(suiteName: cleanSuite))
+        defer { clean.removePersistentDomain(forName: cleanSuite) }
+        clean.set(legacy, forKey: CloudASRSettingsStore.legacyPreferencesKey)
+        let migrated = try await fixture(suite: cleanSuite)
+        XCTAssertEqual(migrated.asr.profiles.count, 1)
+        XCTAssertNotNil(clean.data(forKey: raw))
+    }
+
+    func testPreviouslyConfiguredInstallReadsEveryPortablePreference() async throws {
+        let f = try await fixture()
+        defer { f.defaults.removePersistentDomain(forName: f.suite) }
+        f.defaults.set(AppearancePreference.dark.rawValue, forKey: "floe.settings.appearance")
+        f.defaults.set(LanguagePreference.zhHans.rawValue, forKey: "floe.settings.language")
+        f.defaults.set(false, forKey: "floe.settings.reduceMotion")
+        f.defaults.set(true, forKey: "floe.settings.hapticsEnabled")
+        f.defaults.set(DateTimeDisplayStyle.relative.rawValue, forKey: "floe.settings.dateTimeStyle")
+        f.defaults.set(VoiceRecognitionLanguage.automatic.rawValue, forKey: VoiceRecognitionLanguage.defaultsKey)
+        f.defaults.set(VoiceRecognitionPreferences.Method.automatic.rawValue, forKey: VoiceRecognitionPreferences.methodKey)
+        f.defaults.set(ComposerHardwareReturnBehavior.newline.rawValue, forKey: ComposerHardwareReturnBehavior.defaultsKey)
+        f.defaults.set(DocumentAssistantLeavePolicy.ask.rawValue, forKey: DocumentAssistantLeavePolicy.defaultsKey)
+        try UserQuestionDefaults().save(to: f.defaults)
+        try await f.settings.setValue(StartPage.chat, forKey: AppSettingsKey.defaultStartPage)
+        try await f.settings.setValue(RunningInputMode.steer, forKey: AppSettingsKey.runningInputMode)
+        for key in [AppSettingsKey.verifyFinalAnswer, AppSettingsKey.semanticContextCompaction, AppSettingsKey.savesArtifacts] {
+            try await f.settings.setValue(true, forKey: key)
+        }
+        for key in [AppSettingsKey.executionTimeoutSeconds, AppSettingsKey.maxOutputBytes, AppSettingsKey.idleDisconnectMinutes] {
+            try await f.settings.setValue(0, forKey: key)
+        }
+        for key in [AppSettingsKey.sshDefaults, AppSettingsKey.vncDefaults] {
+            try await f.settings.setValue(RemoteSessionDefaults(), forKey: key)
+        }
+        try await f.settings.setValue(Float(0.5), forKey: "speech.rate")
+        try await f.settings.setValue(Float(1), forKey: "speech.pitch")
+        // Match SettingsCenter.persist<T>. Passing a non-optional String
+        // directly selects the raw JSON overload instead.
+        let voice: String? = "synthetic"
+        try await f.settings.setValue(voice, forKey: "speech.voiceIdentifier")
+        await f.coordinator.start()
+        let ok = await f.coordinator.flush()
+        XCTAssertTrue(ok)
+        XCTAssertTrue(f.coordinator.heldSettings.isEmpty)
+        let keys = Set(try await f.store.applicationSettings().map(\.key))
+        let expected = ApplicationSettingPolicy.defaultsKeys.map { "defaults." + $0 }
+            + ApplicationSettingPolicy.databaseKeys.map { "database." + $0 }
+        XCTAssertEqual(Set(expected).subtracting(keys), [])
+
+        let key = "database.speech.voiceIdentifier"
+        let before = try await f.store.applicationSettingSnapshot(key: key)
+        XCTAssertEqual(before.record?.value, Data(#""synthetic""#.utf8))
+        try await f.settings.setValue("synthetic", forKey: "speech.voiceIdentifier")
+        let captured = await f.coordinator.flush()
+        XCTAssertTrue(captured)
+        XCTAssertEqual(f.coordinator.heldSettings, [key])
+        let after = try await f.store.applicationSettingSnapshot(key: key)
+        XCTAssertEqual(after, before)
+        let raw: String? = try await f.settings.value(forKey: "speech.voiceIdentifier")
+        XCTAssertEqual(raw, "synthetic")
+    }
+
+    func testSpeechBindingFailureIsReportedSeparatelyAndCanBeRetried() async throws {
+        let f = try await fixture()
+        defer { f.defaults.removePersistentDomain(forName: f.suite) }
+        f.defaults.set("dark", forKey: "floe.settings.appearance")
+        var attempts = 0
+        let service = ApplicationSettingsSyncCoordinator(sync: f.engine, settings: f.settings,
+            defaults: f.defaults, asr: f.asr, prepareLegacyTTS: {
+                attempts += 1
+                return attempts == 1 ? 1 : 0
+            })
+        await service.start()
+        XCTAssertTrue(service.speechBindingPending)
+        let captured = try await f.store.applicationSetting(key: "defaults.floe.settings.appearance")
+        XCTAssertEqual(captured?.value, Data(#""dark""#.utf8))
+        let status = await f.engine.configurationSnapshot()
+        XCTAssertNil(status.failure)
+        let failures = await service.prepareLegacyCredentials()
+        XCTAssertEqual(failures, 0)
+        XCTAssertFalse(service.speechBindingPending)
+        XCTAssertEqual(attempts, 2)
+    }
+
+    func testNilSystemVoiceDoesNotPreventOtherSettingsFromBootstrapping() async throws {
+        let f = try await fixture()
+        defer { f.defaults.removePersistentDomain(forName: f.suite) }
+        let voice: String? = nil
+        try await f.settings.setValue(voice, forKey: "speech.voiceIdentifier")
+        f.defaults.set("en", forKey: "floe.settings.language")
+        await f.coordinator.start()
+        let pass = await f.coordinator.flush()
+        let status = await f.engine.configurationSnapshot()
+        XCTAssertTrue(pass, "System voice must be supported. " + (status.failure?.message(chinese: true) ?? ""))
+        let language = try await f.store.applicationSetting(key: "defaults.floe.settings.language")
+        XCTAssertEqual(language?.value, Data(#""en""#.utf8))
+    }
+
+    func testFreshInstallAndTwoDeviceChangesSurviveOfflineDatabaseReopen() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let url = directory.appendingPathComponent("configuration.sqlite")
+        let suite = "portable-settings-app." + UUID().uuidString
+        let peer = try await fixture()
+        defer {
+            peer.defaults.removePersistentDomain(forName: peer.suite)
+            UserDefaults(suiteName: suite)?.removePersistentDomain(forName: suite)
+        }
+        let language = "floe.settings.language", appearance = "floe.settings.appearance"
+        await peer.coordinator.start()
+        let installed = await peer.coordinator.flush()
+        XCTAssertTrue(installed)
+        XCTAssertTrue(peer.coordinator.heldSettings.isEmpty)
+        do {
+            let local = try await fixture(suite: suite, url: url)
+            await local.coordinator.start()
+            local.defaults.set(LanguagePreference.en.rawValue, forKey: language)
+            local.defaults.set(true, forKey: "floe.settings.hapticsEnabled")
+            local.defaults.set(try JSONEncoder().encode(TTSSettingsSnapshot.systemDefault), forKey: "voice.output.settings.v1")
+            try await local.settings.setValue(RunningInputMode.queue, forKey: AppSettingsKey.runningInputMode)
+            let captured = await local.coordinator.flush()
+            XCTAssertTrue(captured)
+            XCTAssertTrue(local.coordinator.heldSettings.isEmpty)
+            let records = try await local.store.applicationSettings()
+            for record in records { try await deliver(record, to: peer) }
+            let received = await peer.coordinator.flush()
+            XCTAssertTrue(received)
+            XCTAssertEqual(peer.defaults.string(forKey: language), "en")
+            let mode = try await peer.settings.value(forKey: AppSettingsKey.runningInputMode, as: RunningInputMode.self)
+            XCTAssertEqual(mode, .queue)
+            await local.engine.setSynchronizationEnabled(false)
+            local.defaults.set(LanguagePreference.zhHans.rawValue, forKey: language)
+            let queued = await local.coordinator.flush()
+            XCTAssertTrue(queued)
+            try await local.database.close()
+        }
+        peer.defaults.set(AppearancePreference.dark.rawValue, forKey: appearance)
+        let staged = await peer.coordinator.flush()
+        XCTAssertTrue(staged)
+        let reloaded = try await fixture(suite: suite, url: url)
+        await reloaded.coordinator.start()
+        let saved = try await reloaded.store.applicationSettingSnapshot(key: "defaults." + language)
+        XCTAssertEqual(saved.metadata?.pendingAction, .save)
+        try await deliver(XCTUnwrap(saved.record), to: peer)
+        let dark = try await peer.store.applicationSetting(key: "defaults." + appearance)
+        try await deliver(XCTUnwrap(dark), to: reloaded)
+        let localPass = await reloaded.coordinator.flush()
+        let peerPass = await peer.coordinator.flush()
+        XCTAssertTrue(localPass && peerPass)
+        XCTAssertEqual(peer.defaults.string(forKey: language), "zhHans")
+        XCTAssertEqual(reloaded.defaults.string(forKey: appearance), "dark")
+        XCTAssertTrue(reloaded.defaults.bool(forKey: "floe.settings.hapticsEnabled"))
+        peer.defaults.set(AppearancePreference.light.rawValue, forKey: appearance)
+        await peer.coordinator.flush()
+        let light = try await peer.store.applicationSetting(key: "defaults." + appearance)
+        try await deliver(XCTUnwrap(light), to: reloaded)
+        await reloaded.coordinator.flush()
+        XCTAssertEqual(reloaded.defaults.string(forKey: appearance), "light")
+        try await reloaded.database.close()
+    }
+
+    func testUpgradeProtectsMalformedAggregateOnIncomingUpdateUntilRepaired() async throws {
+        let f = try await fixture()
+        defer { f.defaults.removePersistentDomain(forName: f.suite) }
+        let key = ApplicationSettingPolicy.ttsSelection
+        let damaged = Data([0xff, 0])
+        f.defaults.set(damaged, forKey: "voice.output.settings.v1")
+        await f.coordinator.start()
+        XCTAssertEqual(f.coordinator.heldSettings, [key])
+        let cloudVoice = TTSSettingsSnapshot(provider: .alibaba, billingRoute: .tokenPlan, modelID: "remote", voiceID: "speaker")
+        let remote = ApplicationSettingRecord(key: key, value: try ApplicationSettingRecord.encodeValue(cloudVoice))
+        try await deliver(remote, to: f)
+        let pass = await f.coordinator.flush()
+        XCTAssertTrue(pass)
+        XCTAssertEqual(f.defaults.data(forKey: "voice.output.settings.v1"), damaged)
+        let persisted = try await f.store.applicationSettingSnapshot(key: key)
+        XCTAssertEqual(persisted.record?.value, remote.value)
+        XCTAssertNil(persisted.metadata?.pendingAction)
+        f.defaults.set(try JSONEncoder().encode(TTSSettingsSnapshot.systemDefault), forKey: "voice.output.settings.v1")
+        await f.coordinator.flush()
+        XCTAssertTrue(f.coordinator.heldSettings.isEmpty)
+        XCTAssertEqual(f.defaults.data(forKey: "voice.output.settings.v1"), remote.value)
+        let restored = try await f.store.applicationSettingSnapshot(key: key)
+        XCTAssertEqual(restored, persisted)
     }
 
     func testInterruptedInitialImportStaysEpochZeroUntilEveryKeyCommits() async throws {

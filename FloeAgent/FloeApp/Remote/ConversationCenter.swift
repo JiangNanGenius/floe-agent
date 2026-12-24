@@ -1312,7 +1312,7 @@ final class ConversationCenter: ObservableObject {
         isRefreshingForegroundConfiguration = true
         defer { isRefreshingForegroundConfiguration = false }
         guard await environment.configurationSync.synchronizationEnabled else { return }
-        try? await environment.configurationSync.synchronize()
+        try? await environment.configurationSync.synchronizeOnForeground()
         guard !Task.isCancelled else { return }
         await reloadPersistedModelConfiguration()
     }

@@ -8,7 +8,7 @@ import CloudKit
 /// No account IDs, record payloads, URLs or secret bytes enter this value.
 public struct ConfigSyncFailure: Sendable, Hashable {
     public enum Reason: String, Sendable, Hashable {
-        case signInRequired, temporarilyUnavailable, configurationUnavailable, synchronizationFailed
+        case signInRequired, temporarilyUnavailable, configurationUnavailable, synchronizationFailed, localSettingsUnavailable
     }
     public enum Phase: String, Sendable, Hashable { case configuration, synchronization }
     public let reason: Reason
@@ -58,6 +58,8 @@ public struct ConfigSyncFailure: Sendable, Hashable {
             chinese ? "请登录 iCloud 后重试配置同步。" : "Sign in to iCloud, then retry configuration sync."
         case .temporarilyUnavailable:
             chinese ? "配置同步暂不可用，请稍后重试。" : "Configuration sync is temporarily unavailable. Try again shortly."
+        case .localSettingsUnavailable:
+            chinese ? "暂时无法读写本机设置，请稍后重试同步。" : "Local settings couldn’t be read or saved. Retry sync shortly."
         case .configurationUnavailable:
             chinese ? "配置同步尚未就绪，请重试。" : "Configuration sync is not ready. Try again."
         case .synchronizationFailed:
