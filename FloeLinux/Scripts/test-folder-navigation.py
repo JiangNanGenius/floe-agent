@@ -98,5 +98,54 @@ class Navigation(unittest.TestCase):
         self.p.open.assert_not_called()
 
 
+    def preview(self):
+        self.ui.tr = lambda en, zh: en
+        self.w.project_name = lambda row: row["name"]
+        self.p.projects = self.p.permitted()
+        self.p.file = "one/two/record.docx"
+        self.p.root_link = Mock()
+
+    def test_label_change_leaves_editor_generation_intact(self):
+        self.preview()
+        self.w.state["projects"][0] = dict(id="a", files=True, name="Orders")
+        self.p.invalidate()
+        self.assertEqual(self.p.generation, 0)
+        self.assertEqual(self.p.file, "one/two/record.docx")
+        self.w.space_root.assert_called_once_with("Orders")
+        self.p.root_link.set_tooltip_text.assert_called_once_with("Go to Project Root · Orders")
+        self.ui.clear.assert_not_called()
+
+    def test_other_label_change_updates_disambiguation_in_inspector(self):
+        self.p.fixed = True
+        self.preview()
+        self.w.state["projects"][1] = dict(id="b", files=True, name="Other")
+        self.p.invalidate()
+        self.assertEqual(self.p.generation, 0)
+        self.assertEqual(self.p.projects["b"]["name"], "Other")
+        self.p.root_link.get_child().get_last_child().set_text.assert_called_once_with("Lab")
+        self.w.space_root.assert_not_called()
+
+    def test_rename_does_not_mask_scope_change(self):
+        for change in (dict(folder="/other"), dict(id="changed"), dict(files=False)):
+            with self.subTest(change=change):
+                self.w.state["projects"][0] = dict(id="a", files=True, name="Lab")
+                self.p = Files(self.w, self.ui, fixed=True)
+                self.p.project = "a"
+                self.preview()
+                self.w.state["projects"][0] = dict(id="a", files=True, name="New") | change
+                self.p.invalidate()
+                self.assertGreater(self.p.generation, 0)
+                self.assertIsNone(self.p.file)
+                self.assertIsNone(self.p.root_link)
+
+    def test_project_picker_still_refreshes(self):
+        self.p.projects = self.p.permitted()
+        self.p.project = None
+        self.p.choose = Mock()
+        self.w.state["projects"][0] = dict(id="a", files=True, name="New")
+        self.p.invalidate()
+        self.p.choose.assert_called_once_with()
+
+
 if __name__ == "__main__":
     unittest.main()

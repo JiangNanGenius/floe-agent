@@ -35,7 +35,7 @@ class Files:
         keys.connect("key-pressed", self.key)
         self.page.add_controller(keys)
         self.preedit = False
-        self.reload = None
+        self.reload = self.root_link = None
 
     def can_navigate(self, generation):
         w = self.window
@@ -79,9 +79,29 @@ class Files:
             self.choose()
 
     def invalidate(self):
-        if self.projects != self.permitted():
-            self.projects = self.permitted()
-            self.choose()
+        projects = self.permitted()
+        if self.projects == projects:
+            return
+        previous, self.projects = self.projects, projects
+        # Renaming a display label in another window cannot invalidate an
+        # editor. All changes to the set of grants or their roots still do.
+        if (self.file and self.project in projects and previous.keys() == projects.keys()
+                and all(dict(old, name=projects[key]["name"]) == projects[key]
+                        for key, old in previous.items())):
+            name = self.window.project_name(projects[self.project])
+            if not self.fixed:
+                self.window.space_root(name)
+            if self.root_link is not None:
+                self.label_root(self.root_link, name)
+            return
+        self.choose()
+
+    def label_root(self, button, name):
+        caption = button.get_child().get_last_child()
+        caption.set_text(name)
+        hint = self.ui.tr("Go to Project Root", "返回项目根目录") + " · " + name
+        button.set_tooltip_text(hint)
+        button.update_property([self.ui.gtk.AccessibleProperty.LABEL], [hint])
 
     def permitted(self):
         return {p["id"]: p for p in (self.window.state or {}).get("projects", []) if p["files"]}
@@ -93,7 +113,7 @@ class Files:
 
     def reset(self):
         self.preedit = False
-        self.reload = None
+        self.reload = self.root_link = None
         self.attached = self.batch = self.filter = None
         self.generation += 1
         self.ui.clear(self.page)
@@ -343,9 +363,8 @@ class Files:
             caption = root.get_child().get_last_child()
             caption.set_max_width_chars(12)
             caption.add_css_class("link-label")
-            hint = tr("Go to Project Root", "返回项目根目录") + " · " + name
-            root.set_tooltip_text(hint)
-            root.update_property([ui.gtk.AccessibleProperty.LABEL], [hint])
+            self.root_link = root
+            self.label_root(root, name)
             row.append(root)
             row.append(ui.box(hexpand=True) if self.fixed else ui.label("›", "small"))
         elif self.fixed:
