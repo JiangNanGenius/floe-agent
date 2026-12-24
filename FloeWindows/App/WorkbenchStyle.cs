@@ -180,6 +180,7 @@ internal sealed partial class Workbench
                 FocusManager?.GetFocusedElement() is TextBox active && TextFlowView.Composing(active)) return;
             if (e.KeyModifiers.HasFlag(KeyModifiers.Shift)) { FindTask(); return; }
             if (TemporaryChatActive) return;
+            if (taskBrowser != null) { findInReader?.Invoke(); return; }
             if (inCenter) { centerQuery.Focus(); centerQuery.SelectAll(); return; }
             if (!OnPage && selected != null && conversation.IsEffectivelyVisible && textFlow != null)
             { textFlow.Find(); return; }

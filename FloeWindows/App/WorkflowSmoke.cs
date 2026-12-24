@@ -15,6 +15,9 @@ internal sealed partial class Workbench
 
     private async Task<TaskBrowserReader.Page> ReadBrowserFixture(string value, CancellationToken token)
     {
+#if DEBUG
+        if (Program.Smoke && messageLinkFixture != null) return await messageLinkFixture(value,token);
+#endif
         if (!Program.Smoke || value != "https://example.invalid/reference") throw new InvalidDataException();
         if (browserBlocked != null)
         {

@@ -116,6 +116,9 @@ internal sealed partial class Workbench
                 if (m.Attachments != null)
                     body.Children.Add(Text(T("附件预览不可用", "Attachment preview unavailable"), 13));
             }
+            if (local && userText?.Text is { } visible && (m.Attachments != null ||
+                !(visible.Contains("\n--- ") || visible.StartsWith("--- ", StringComparison.Ordinal))))
+                Linkify(userText, visible);
             var bubble = Box(body, Tint, 15, 16);
             bubble.HorizontalAlignment = HorizontalAlignment.Right; bubble.MaxWidth = 624;
             stack.Children.Add(bubble);
@@ -129,7 +132,7 @@ internal sealed partial class Workbench
         {
             var answer = new StackPanel { Spacing = 10 };
             var lines = new List<string>();
-            RenderAnswer(answer, content, lines);
+            RenderAnswer(answer, content, lines, local && m.Role == "assistant");
             content = string.Join("\n\n", lines);
             stack.Children.Add(answer);
         }
@@ -393,9 +396,9 @@ internal sealed partial class Workbench
         return lines;
     }
 
-    private void RenderAnswer(StackPanel stack, string content, List<string> lines)
+    private void RenderAnswer(StackPanel stack, string content, List<string> lines, bool links)
     {
-        try { Render(stack, Markdown.Parse(content), lines); }
+        try { Render(stack, Markdown.Parse(content), lines, links); }
         catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or RegexMatchTimeoutException)
         {
             stack.Children.Clear();
@@ -404,7 +407,7 @@ internal sealed partial class Workbench
         }
     }
 
-    void Render(StackPanel stack, ContainerBlock doc, List<string> lines)
+    void Render(StackPanel stack, ContainerBlock doc, List<string> lines, bool links)
     {
         foreach (var block in doc)
         {
@@ -449,7 +452,7 @@ internal sealed partial class Workbench
             else if (block is ContainerBlock inner)
             {
                 var child = new StackPanel { Spacing = 4, Margin = new(14, 0, 0, 0) };
-                Render(child, inner, lines);
+                Render(child, inner, lines, links);
                 stack.Children.Add(inner is ListItemBlock ? RowWithLabel("•", child) : child);
             }
             else if (block is LeafBlock leaf)
@@ -457,7 +460,7 @@ internal sealed partial class Workbench
                 var text = Plain("");
                 if (leaf is HeadingBlock h) { text.FontSize = 23 - Math.Min(h.Level, 5); text.FontWeight = FontWeight.Bold; text.LineHeight = 30; }
                 if (leaf.Inline == null) text.Text = leaf.Lines.ToString();
-                else { text.Inlines!.Clear(); AddSpans(text, leaf.Inline, false, false); }
+                else { text.Inlines!.Clear(); AddSpans(text, leaf.Inline, links); }
                 string visible = text.Inlines is { Count: > 0 } runs
                     ? string.Concat(runs.OfType<Run>().Select(r => r.Text)) : text.Text ?? "";
                 if (visible.Length > 0) lines.Add(visible);
@@ -470,7 +473,7 @@ internal sealed partial class Workbench
         var grid = GridOf("Auto,*", "Auto");
         Place(grid, Text(prefix)).VerticalAlignment = VerticalAlignment.Top; Place(grid, body, 1); return grid;
     }
-    private static IEnumerable<(string Value, bool Bold, bool Italic, bool Code, bool Link)>
+    private static IEnumerable<(string Value, bool Bold, bool Italic, bool Code, bool Link, string? Target)>
         SpanValues(ContainerInline parent, bool bold, bool italic)
     {
         foreach (var node in parent)
@@ -478,8 +481,12 @@ internal sealed partial class Workbench
             if (node is ContainerInline group)
             {
                 foreach (var part in SpanValues(group, bold || node is EmphasisInline { DelimiterCount: 2 },
-                    italic || node is EmphasisInline { DelimiterCount: 1 })) yield return part;
-                if (group is LinkInline link) yield return (" (" + link.Url + ")", false, false, false, true);
+                    italic || node is EmphasisInline { DelimiterCount: 1 }))
+                    yield return group is LinkInline linked
+                        ? (part.Value,part.Bold,part.Italic,part.Code,part.Link,linked.IsImage ? "" : linked.Url ?? "")
+                        : part;
+                if (group is LinkInline link)
+                    yield return (" (" + link.Url + ")", false, false, false, true, link.IsImage ? "" : link.Url ?? "");
                 continue;
             }
             var value = node switch
@@ -489,13 +496,14 @@ internal sealed partial class Workbench
                 CodeInline code => code.Content,
                 _ => node.ToString() ?? ""
             };
-            yield return (value, bold, italic, node is CodeInline, false);
+            yield return (value, bold, italic, node is CodeInline, false, node is LiteralInline or AutolinkInline ? null : "");
         }
     }
 
-    void AddSpans(SelectableTextBlock text, ContainerInline parent, bool strong, bool emphasis)
+    void AddSpans(SelectableTextBlock text, ContainerInline parent, bool links)
     {
-        foreach (var (value, bold, italic, code, link) in SpanValues(parent, strong, emphasis))
+        Dictionary<Run,string> targets = [];
+        foreach (var (value, bold, italic, code, link, target) in SpanValues(parent, false, false))
         {
             var run = new Run(value);
             if (link) run.Foreground = Muted;
@@ -503,6 +511,8 @@ internal sealed partial class Workbench
             if (italic) run.FontStyle = FontStyle.Italic;
             if (code) { run.FontFamily = FontFamily.Parse("Cascadia Mono,Consolas,Menlo"); run.Background = Tint; }
             text.Inlines!.Add(run);
+            if (links && target != null) targets.Add(run,target);
         }
+        if (links) Linkify(text, targets:targets);
     }
 }

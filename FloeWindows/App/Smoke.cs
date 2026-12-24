@@ -34,6 +34,11 @@ internal sealed partial class Workbench
                 image.Render(window); image.Save(Path.Combine(folder, name + ".png"));
             }
 #if DEBUG
+            if (Environment.GetEnvironmentVariable("FLOE_TEST_MESSAGE_LINKS") is "zh" or "en")
+            {
+                await CheckMessageLinks(Screenshot);
+                return;
+            }
             if (int.TryParse(Environment.GetEnvironmentVariable("FLOE_TEST_HISTORY_PORT"), out int historyPort)
                 && historyPort is > 1023 and <= 65535)
             {

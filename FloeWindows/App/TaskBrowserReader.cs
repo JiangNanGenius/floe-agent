@@ -24,6 +24,12 @@ internal sealed class TaskBrowserReader
     // Shape checks also apply to displayed links. WebTools enforces public DNS and redirects per hop.
     internal static Uri? PublicUri(string address, Uri? relativeTo = null)
     {
+        try { return Normalize(address,relativeTo); }
+        catch (Exception ex) when (ex is UriFormatException or ArgumentException) { return null; }
+    }
+
+    private static Uri? Normalize(string address, Uri? relativeTo)
+    {
         if (address.Length is 0 or > 4096 || address.StartsWith('#') || address.Contains('\\') ||
             address.Any(c => char.IsControl(c) || c is >= '\u202a' and <= '\u202e' or >= '\u2066' and <= '\u2069'))
             return null;

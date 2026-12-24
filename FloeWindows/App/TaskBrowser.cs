@@ -23,28 +23,51 @@ internal sealed partial class Workbench
         ResizeStage();
     }
 
-    private Task OpenTaskBrowser()
+    private Task OpenTaskBrowser() => OpenTaskBrowser(null);
+
+    private Task OpenTaskBrowser(Uri? initial)
     {
         if (OnPage || TemporaryChatActive || closing || updating || Exiting || selected == null || !compose.IsVisible) return Task.CompletedTask;
         if (taskBrowser != null || blockDocumentExit?.Invoke() == true) return Task.CompletedTask;
         CloseFiles();
         var reader = new TaskBrowserReader();
-        var owner = (DraftKey, project, selected?.Run, input);
+        var originalTask = selected;
+        var originalScope = initial == null ? null : db.InspectorScope(originalTask);
+        if (initial != null && originalScope == null) return Task.CompletedTask;
+        var owner = (DraftKey, project, selected.Run, input);
+        var originalOffset = scroll.Offset;
+        int originalPage = pageVersion;
         var window = GridOf("*","52,*");
         void Return()
         {
             if (taskBrowser != window) return;
+            bool current = Current();
             CloseTaskBrowser();
+            if (!current) return;
             FocusComposer();
+            Dispatcher.UIThread.Post(() =>
+            {
+                if (owner == (DraftKey, project, selected?.Run, input) && pageVersion == originalPage &&
+                    !OnPage && taskBrowser == null && conversation.IsEffectivelyVisible) scroll.Offset = originalOffset;
+            },DispatcherPriority.Background);
         }
-        var header = Place(window, Row(Do(T("返回","Back"), Return), Single(T("只读网页","Read-only web"),15,true)));
+        var header = Place(window, GridOf("*,Auto"));
+        var leave = Do(T("返回","Back"), Return);
+        AutomationProperties.SetAutomationId(leave,"reader.return");
+        Place(header, Row(leave,Single(T("只读网页","Read-only web"),15,true)));
         header.Margin = new(14,0);
-        bool Current() => taskBrowser == window && !Exiting && !closing && !updating &&
-            owner == (DraftKey, project, selected?.Run, input) && input.IsAttachedToVisualTree();
+        bool Current()
+        {
+            if (taskBrowser != window || OnPage || TemporaryChatActive || Exiting || closing || updating ||
+                owner != (DraftKey, project, selected?.Run, input) || !input.IsAttachedToVisualTree()) return false;
+            try { return originalScope == null || InspectorCurrent(originalTask,originalScope); }
+            catch { return false; }
+        }
         var pages = new List<Page>();
+        var positions = new Dictionary<Page,ReadingPosition>(ReferenceEqualityComparer.Instance);
         int index = -1;
         CancellationTokenSource? pending = null;
-        var layout = GridOf("*", "Auto,Auto,*,Auto");
+        var layout = GridOf("*", "Auto,Auto,Auto,*,Auto");
         layout.Margin = new(14);
         Place(window, layout, 0, 1);
         var tools = Place(layout, GridOf("Auto,Auto,*,Auto"));
@@ -81,11 +104,13 @@ internal sealed partial class Workbench
             Padding = new(12, 8), CornerRadius = new(8), BorderThickness = new(0), VerticalAlignment = VerticalAlignment.Center
         }, 3);
         go.Margin = new(6, 0, 0, 0);
-        var heading = Place(layout, Single("", 18, true), 0, 1);
+        var heading = Place(layout, Single("", 18, true), 0, 2);
         heading.Margin = new(6, 14, 6, 8);
         var contents = new StackPanel { Spacing = 12, Margin = new(8, 4, 14, 8) };
-        var scrollPage = Place(layout, new ScrollViewer { Content = contents }, 0, 2);
-        var footer = Place(layout, GridOf("*,Auto,Auto"), 0, 3);
+        var scrollPage = Place(layout, new ScrollViewer { Content = contents }, 0, 3);
+        var find = new ReaderFind(this,layout,header,scrollPage);
+        findInReader = find.Find;
+        var footer = Place(layout, GridOf("*,Auto,Auto"), 0, 4);
         footer.Margin = new(4, 10, 0, 0);
         var note = Place(footer, Text("", 13));
         note.Foreground = Muted;
@@ -100,6 +125,10 @@ internal sealed partial class Workbench
         TextBox? article = null;
         bool displaying = false;
 
+        AutomationProperties.SetAutomationId(back,"reader.back");
+        AutomationProperties.SetAutomationId(next,"reader.forward");
+        AutomationProperties.SetAutomationId(cite,"reader.quote");
+        AutomationProperties.SetAutomationId(scrollPage,"reader.scroll");
         back.Click += (_, _) => Move(-1);
         next.Click += (_, _) => Move(1);
         refresh.Click += async (_, _) =>
@@ -136,14 +165,21 @@ internal sealed partial class Workbench
         void Move(int change)
         {
             if (!Current() || index + change < 0 || index + change >= pages.Count) return;
+            SavePosition();
             CancelRead();
             index += change;
             ShowPage();
         }
 
+        void SavePosition()
+        {
+            if (index >= 0) positions[pages[index]] = find.Save();
+        }
+
         void UpdateButtons()
         {
             scrollPage.IsEnabled = pending == null;
+            find.Busy(pending!=null);
             address.IsReadOnly = pending != null;
             kind.IsEnabled = pending == null;
             back.IsEnabled = index > 0;
@@ -170,11 +206,12 @@ internal sealed partial class Workbench
             displaying = false;
             UpdateButtons();
             heading.Text = page?.Title ?? "";
-            if (page == null) { address.Focus(); return; }
+            if (page == null) { find.Bind(null,null); address.Focus(); return; }
             if (page.Text.Length != 0)
             {
                 // One native selection can span paragraphs. No HTML, rich links or embedded resources.
                 var text = new TextBox {
+                    ClearSelectionOnLostFocus=false, IsInactiveSelectionHighlightEnabled=true,
                     Text = page.Text, TextWrapping = TextWrapping.Wrap, AcceptsReturn = true, IsReadOnly = true,
                     Background = Brushes.Transparent, BorderThickness = new(0), Padding = new(10),
                     FontSize = 16, LineHeight = 25, Foreground = Ink
@@ -191,6 +228,8 @@ internal sealed partial class Workbench
                         cite.IsEnabled = text.SelectionStart != text.SelectionEnd && pending == null;
                 };
             }
+            find.Bind(article,positions.GetValueOrDefault(page));
+            find.Busy(pending!=null);
             if (page.Partial) note.Text = T("页面较长，仅显示部分内容。", "Only part of the page is shown.");
             if (page.Search && page.Links.Count == 0) note.Text = T("没有可打开的结果。", "No readable results.");
             if (!page.Search && page.Links.Count > 0) contents.Children.Add(Caption(T("链接", "Links")));
@@ -215,6 +254,7 @@ internal sealed partial class Workbench
         async Task Load(string value, bool search, bool replace = false)
         {
             if (!Current() || pending != null || string.IsNullOrWhiteSpace(value)) return;
+            SavePosition();
             var endpoint = prefs.SearchEndpoint;
             var taskMode = mode;
             using var request = new CancellationTokenSource(TimeSpan.FromSeconds(35));
@@ -240,6 +280,8 @@ internal sealed partial class Workbench
                     if (pages.Count > 12) pages.RemoveAt(0);
                     index = pages.Count - 1;
                 }
+                foreach (var old in positions.Keys.Where(key=>!pages.Any(item=>ReferenceEquals(item,key))).ToArray())
+                    positions.Remove(old);
                 ShowPage();
             }
             catch (Exception ex)
@@ -291,7 +333,7 @@ internal sealed partial class Workbench
             input.Text = draft + (draft.Length == 0 ? "" : "\n\n") + quote + "\n" + T("来源", "Source") + " · " + source;
             input.SelectionStart = input.SelectionEnd = input.CaretIndex = input.Text.Length;
             Return();
-            Activate();
+            if (!Program.Smoke) Activate();
             FocusComposer();
         }
 
@@ -321,7 +363,18 @@ internal sealed partial class Workbench
         };
         window.KeyDown += (_, e) =>
         {
-            if (e.Key == Key.Escape) { e.Handled = true; if (pending == null) Return(); else StopLoading(); }
+            if (e.Handled || taskBrowser != window) return;
+            if (e.Key == Key.Escape)
+            {
+                e.Handled = true;
+                if (pending != null) StopLoading();
+                else if (!find.Close()) Return();
+            }
+            if (e.Key == Key.F3 && e.KeyModifiers is KeyModifiers.None or KeyModifiers.Shift)
+            {
+                e.Handled = true;
+                find.Step(e.KeyModifiers == KeyModifiers.Shift ? -1 : 1);
+            }
             if (e.Key == Key.L && (e.KeyModifiers & (KeyModifiers.Control | KeyModifiers.Meta)) != 0)
             {
                 e.Handled = true; address.Focus(); address.SelectAll();
@@ -334,6 +387,8 @@ internal sealed partial class Workbench
             editor.DetachedFromVisualTree -= Detached;
             CancelRead();
             ForgetRetry();
+            positions.Clear();
+            findInReader = null;
             pages.Clear();
             contents.Children.Clear();
             article = null;
@@ -344,6 +399,11 @@ internal sealed partial class Workbench
         inspector.Content = window;
         ResizeStage();
         address.Focus();
+        if (initial != null)
+        {
+            address.Text = initial.AbsoluteUri;
+            return Load(initial.AbsoluteUri,false);
+        }
         return Task.CompletedTask;
     }
 
