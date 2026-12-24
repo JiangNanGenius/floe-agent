@@ -20,7 +20,8 @@ catalog signature authenticates each ZIP's digest. Existing iOS archives and
 signatures are never rewritten to add Android support.
 
 `android/guides.json` explicitly authors Android variants of the four
-script-free guides. Their guide text is shared; their manifests declare
+script-free guides. The Android-specific text, tool lists and release notes live in
+`android/sources/`. The manifests declare
 `android` and generic `linux`, without declaring iOS support. This is not
 evidence that a native tool, model or binary runs on every architecture.
 Scripted packages need separately authored and qualified runtime metadata.
@@ -34,7 +35,7 @@ archive bytes to match. The existing publication workflows build and verify
 both channels, then commit their artifacts together. A new endpoint becomes
 usable only after that signed commit is published and independently read back.
 
-iOS 与 Android 使用各自目录和不可变安装包路径。普通指南复用正文，平台声明
+iOS 与 Android 使用各自目录和不可变安装包路径。四份 Android 指南的正文、工具和更新说明由 `android/sources/` 独立维护，平台声明
 分别维护；依赖脚本或二进制的内容不能仅靠改平台名称就标记为兼容。新增渠道
 必须完成签名、发布和回读，未发布的目录不算用户已经可用。
 

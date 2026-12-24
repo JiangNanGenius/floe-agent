@@ -1,0 +1,9 @@
+{
+  "name": "Network Diagnostics",
+  "description": "Check device connectivity, DNS and service availability within the requested scope.",
+  "minimumAppVersion": "0.1.0",
+  "releaseNotes": {
+    "en": "Check device connectivity, DNS and service availability within the requested scope.",
+    "zh-Hans": "检查设备连接、DNS 和服务可达性，仅在明确要求时发现局域网设备。"
+  }
+}

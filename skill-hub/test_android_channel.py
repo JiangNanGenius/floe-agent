@@ -23,8 +23,8 @@ class AndroidChannelTests(unittest.TestCase):
         self.addCleanup(self.temporary.cleanup)
         self.root = Path(self.temporary.name) / "skill-hub"
         self.root.mkdir()
-        shutil.copytree(android.ROOT / "sources", self.root / "sources")
-        (self.root / "android").mkdir()
+
+        shutil.copytree(android.ROOT / "android/sources", self.root / "android/sources")
         shutil.copy2(android.ROOT / "android/guides.json", self.root / "android/guides.json")
         self.key = Ed25519PrivateKey.generate()
         public = self.key.public_key().public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw)
@@ -65,13 +65,30 @@ class AndroidChannelTests(unittest.TestCase):
             self.assertEqual(manifest["platforms"], ["android", "linux"])
             self.assertNotIn("ios", manifest["platforms"])
             self.assertFalse(entry["executionVerified"])
-            self.assertEqual(files["SKILL.md"], (self.root / "sources" / identifier / "SKILL.md").read_bytes())
+            self.assertEqual(files["SKILL.md"], (self.root / "android/sources" / identifier / "SKILL.md").read_bytes())
         for name in ("catalog.json", "catalog.sig"):
             self.assertEqual(before[name], self.snapshot()[name])
         after = self.snapshot()
         android.run(staged=True)
         android.run(check=True)
         self.assertEqual(after, self.snapshot())
+
+    def test_tool_discovery_uses_only_the_reviewed_android_surface(self):
+        outputs, packages, _ = android.candidates()
+        for package in packages:
+            files = build.unpack(outputs[self.root.parent / package["path"]])
+            manifest = json.loads(files["floe.json"])
+            self.assertEqual(manifest["tools"], android.GUIDE_TOOLS[package["id"]])
+            self.assertEqual(manifest["capabilities"], [])
+            self.assertTrue(manifest["tools"])
+            for tool in manifest["tools"]:
+                self.assertIn("`" + tool + "`", files["SKILL.md"].decode())
+        path = self.root / "android/sources/floe-video/floe.json"
+        manifest = json.loads(path.read_bytes())
+        manifest["tools"].append("video.inspect")
+        path.write_bytes(build.encoded(manifest))
+        with self.assertRaises(ValueError):
+            android.candidates()
 
     def test_tampered_archive_rejected(self):
         android.run()
@@ -83,7 +100,7 @@ class AndroidChannelTests(unittest.TestCase):
 
     def test_same_version_content_or_metadata_change_rejected(self):
         android.run()
-        source = self.root / "sources/floe-pdf/SKILL.md"
+        source = self.root / "android/sources/floe-pdf/SKILL.md"
         original = source.read_bytes()
         source.write_bytes(original + b"\nChanged Android content\n")
         with self.assertRaises(ValueError):
@@ -97,7 +114,7 @@ class AndroidChannelTests(unittest.TestCase):
             android.run(staged=True)
 
     def test_scripts_and_symlinks_are_not_inferred_compatible(self):
-        source = self.root / "sources/floe-pdf"
+        source = self.root / "android/sources/floe-pdf"
         scripts = source / "scripts"
         scripts.mkdir()
         (scripts / "audit.py").write_text("print('unqualified')\n")

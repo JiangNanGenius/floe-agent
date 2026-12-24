@@ -1,0 +1,19 @@
+{
+  "id": "floe-video",
+  "schemaVersion": 1,
+  "version": "1.0.1",
+  "capabilities": [],
+  "tools": [
+    "exec.shell",
+    "video.cancel",
+    "video.generate",
+    "video.models",
+    "video.status"
+  ],
+  "platforms": [
+    "android",
+    "linux"
+  ],
+  "scriptRuntime": "none",
+  "pythonPackages": []
+}

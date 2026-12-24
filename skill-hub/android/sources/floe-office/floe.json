@@ -1,0 +1,19 @@
+{
+  "id": "floe-office",
+  "schemaVersion": 1,
+  "version": "1.5.0",
+  "capabilities": [],
+  "tools": [
+    "document.office.edit",
+    "exec.shell",
+    "jobs.result",
+    "jobs.status",
+    "jobs.submit"
+  ],
+  "platforms": [
+    "android",
+    "linux"
+  ],
+  "scriptRuntime": "none",
+  "pythonPackages": []
+}

@@ -1,0 +1,9 @@
+{
+  "name": "Office Documents",
+  "description": "Edit supported Office documents in the current conversation and verify the saved copy.",
+  "minimumAppVersion": "0.1.0",
+  "releaseNotes": {
+    "en": "Edit supported Office documents in the current conversation and verify the saved copy.",
+    "zh-Hans": "在当前会话中按文档上下文编辑办公文件，保存后重新核对内容。"
+  }
+}

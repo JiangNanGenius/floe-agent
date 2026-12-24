@@ -1,0 +1,9 @@
+{
+  "name": "Video Studio",
+  "description": "Inspect and convert media in the task Linux environment and check availability before generating video.",
+  "minimumAppVersion": "0.1.0",
+  "releaseNotes": {
+    "en": "Inspect and convert media in the task Linux environment and check availability before generating video.",
+    "zh-Hans": "在任务的 Linux 环境中检查与转换媒体文件，生成视频前先确认模型可用。"
+  }
+}

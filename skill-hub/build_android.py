@@ -18,6 +18,40 @@ import build
 
 ROOT = Path(__file__).resolve().parent
 CHANNEL = "skill-hub/android"
+# Discovery only. Tool execution still requires runtime registration and approval.
+GUIDE_TOOLS = {
+    "floe-pdf": [
+        "exec.shell",
+        "jobs.cancel",
+        "jobs.result",
+        "jobs.status",
+        "jobs.submit"
+    ],
+    "floe-office": [
+        "document.office.edit",
+        "exec.shell",
+        "jobs.result",
+        "jobs.status",
+        "jobs.submit"
+    ],
+    "floe-network": [
+        "network.dnsLookup",
+        "network.http",
+        "network.lanDiscover",
+        "network.ping",
+        "network.status",
+        "network.tcpProbe",
+        "network.traceroute",
+        "web.fetch"
+    ],
+    "floe-video": [
+        "exec.shell",
+        "video.cancel",
+        "video.generate",
+        "video.models",
+        "video.status"
+    ]
+}
 
 
 def candidates():
@@ -32,8 +66,9 @@ def candidates():
         if authored.get("source") != identifier:
             raise ValueError("Android guide source identity changed")
         version = build.validate_version(authored.get("version"))
-        folder = ROOT / "sources" / identifier
-        if folder.is_symlink() or not folder.is_dir():
+        folder = ROOT / "android" / "sources" / identifier
+        if (folder.parent.is_symlink() or folder.parent.parent.is_symlink()
+                or folder.is_symlink() or not folder.is_dir()):
             raise ValueError("Android guide source must be a plain directory")
         files = {}
         for path in sorted(folder.rglob("*")):
@@ -53,7 +88,12 @@ def candidates():
         build.validate_guide_metadata(files["SKILL.md"].decode(), manifest, release)
         if (manifest.get("id") != identifier or manifest.get("scriptRuntime") != "none"
                 or manifest.get("pythonPackages", []) or manifest.get("runtime") is not None):
-            raise ValueError("Only explicitly script-free guidance may share Android source text")
+            raise ValueError("Only explicitly script-free Android guidance is permitted")
+        if (manifest.get("platforms") != ["android", "linux"] or manifest.get("version") != version
+                or release["minimumAppVersion"] != policy["minimumAppVersion"]
+                or manifest.get("capabilities") != [] or manifest.get("tools") != GUIDE_TOOLS[identifier]
+                or set(files) != {"SKILL.md", "floe.json"}):
+            raise ValueError("Android guide differs from reviewed version, platform or tool scope")
         # This is an authored variant in a DIFFERENT immutable namespace, never
         # a rewrite of a published iOS manifest. Generic Linux remains accepted
         # by older Android runtime bindings; iOS does not match either value.

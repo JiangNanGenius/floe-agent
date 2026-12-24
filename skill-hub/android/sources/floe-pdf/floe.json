@@ -1,0 +1,19 @@
+{
+  "id": "floe-pdf",
+  "schemaVersion": 1,
+  "version": "1.3.1",
+  "capabilities": [],
+  "tools": [
+    "exec.shell",
+    "jobs.cancel",
+    "jobs.result",
+    "jobs.status",
+    "jobs.submit"
+  ],
+  "platforms": [
+    "android",
+    "linux"
+  ],
+  "scriptRuntime": "none",
+  "pythonPackages": []
+}
