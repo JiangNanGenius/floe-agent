@@ -8,6 +8,7 @@ import conversation_mode as modes
 import desktop_ops
 import task_inspector
 import task_schedule
+import schedule_runs
 from reading_panel import watch
 from store import Store, uid
 
@@ -76,7 +77,10 @@ def show(w, ui, key):
     if not available(w, key) or key != task_inspector.owner(w) or not w.inspector.allowed():
         return
     tr, gtk = ui.tr, ui.gtk
-    dialog, layout = w.modal(tr("Scheduled Tasks", "定时任务"), width=550, height=570)
+    pages = gtk.Stack(hhomogeneous=False, vhomogeneous=False)
+    layout = ui.margins(ui.box(True, 14), 22)
+    pages.add_named(ui.scroll(layout), "schedule")
+    dialog, _ = w.modal(tr("Scheduled Tasks", "定时任务"), panel=pages, width=550, height=570)
     w.schedule_window = dialog
     dialog.connect("unrealize", lambda *_: setattr(w, "schedule_window", None))
     active = watch(w, ui, dialog, lambda: task_inspector.owner(w) == key)
@@ -89,10 +93,71 @@ def show(w, ui, key):
     layout.append(notice)
     form = ui.box(True, 8)
     layout.append(form)
+    recent = ui.box(True, 6)
+    layout.append(recent)
+    selected = None
+    stale = False
     current = None
     pending = False
     editing = False
     polling = None
+
+    def back():
+        nonlocal selected, polling, stale
+        if selected is None or not active():
+            return
+        selected = polling = None
+        stale = False
+        output.set_text("")
+        pages.set_visible_child_name("schedule")
+        refresh()
+
+    detail = ui.margins(ui.box(True, 12), 22)
+    bar = ui.box(spacing=10)
+    bar.append(ui.button(tr("Back", "返回"), back, "go-previous", only=True))
+    heading = ui.label("", "title", hexpand=True)
+    bar.append(heading)
+    detail.append(bar)
+    output = ui.label("", "answer", True, selectable=True, valign=gtk.Align.START)
+    body = ui.scroll(output)
+    detail.append(body)
+    pages.add_named(detail, "result")
+    unavailable = tr("Run unavailable. Return to check the schedule.", "该轮已不可用，请返回核对安排。")
+
+    def open_run(source, item):
+        nonlocal selected, polling
+        if not active() or source is not current or pending or editing or selected is not None:
+            return
+        polling = None
+        selected = (source["revision"], item)
+        heading.set_text(date(item.due) + " · " + outcome(item.phase))
+        output.set_text(tr("Loading…", "正在读取…"))
+        body.get_vadjustment().set_value(0)
+        pages.set_visible_child_name("result")
+        refresh()
+
+    def outcome(phase):
+        return (tr("Cancelled", "已取消") if phase == "cancelled"
+                else tr(*PHASE.get(phase, PHASE["review"])))
+
+    def records(value):
+        ui.clear(recent)
+        rows = value.get("runs")
+        if rows is None:
+            return
+        recent.append(ui.label(tr("Recent Runs", "最近运行"), "section"))
+        if not rows:
+            recent.append(ui.label(unavailable, "small", True))
+        for item in rows:
+            line = ui.box(spacing=8)
+            caption = date(item.due) + " · " + outcome(item.phase)
+            line.append(ui.label(caption, wrap=True, hexpand=True))
+            if item.phase not in schedule_runs.ACTIVE:
+                name = tr("Open Task", "打开任务")
+                button = ui.button(name, lambda row=item: open_run(value, row), "go-next")
+                button.update_property([gtk.AccessibleProperty.LABEL], [name + " · " + caption])
+                line.append(button)
+            recent.append(line)
 
     def error():
         nonlocal current
@@ -100,6 +165,7 @@ def show(w, ui, key):
         notice.set_text(tr("Unavailable or changed. Reopen to check.", "任务不可用或已变化，请重新打开核对。"))
         ui.clear(summary)
         ui.clear(actions)
+        ui.clear(recent)
         form.set_sensitive(False)
 
     def send(mode, **extra):
@@ -135,6 +201,7 @@ def show(w, ui, key):
         editing = True
         ui.clear(summary)
         ui.clear(actions)
+        ui.clear(recent)
         ui.clear(form)
         form.set_sensitive(True)
         notice.set_text("")
@@ -221,6 +288,7 @@ def show(w, ui, key):
         current = value
         ui.clear(summary)
         ui.clear(actions)
+        records(value)
         notice.set_text("")
         actions.set_sensitive(True)
         def control(mode):
@@ -244,14 +312,9 @@ def show(w, ui, key):
             if plan["skipped"]:
                 summary.append(ui.label(tr("Skipped", "已跳过") + " · " + date(plan["skipped"]), "small", True))
             if plan["last"]:
-                outcome = (
-                    tr("Cancelled", "已取消")
-                    if plan["outcome"] == "cancelled"
-                    else tr(*PHASE.get(plan["outcome"], PHASE["review"]))
-                )
                 summary.append(
                     ui.label(
-                        tr("Last run", "上次执行") + " · " + date(plan["last"]) + " · " + outcome, wrap=True
+                        tr("Last run", "上次执行") + " · " + date(plan["last"]) + " · " + outcome(plan["outcome"]), wrap=True
                     )
                 )
             if state == "active":
@@ -284,16 +347,39 @@ def show(w, ui, key):
         nonlocal polling
         if not active():
             return False
-        if editing or pending or polling:
+        if editing or pending or polling or stale:
             return True
         token = polling = object()
+        target = selected
+
+        def read():
+            value = w.call(**data, mode="list")
+            if (value.get("plan") or {}).get("last"):
+                try:
+                    if target:
+                        if target[0] != value["revision"]:
+                            return None
+                        return schedule_runs.recent(w.root, key, *target)[1]
+                    value["runs"] = schedule_runs.recent(w.root, key, value["revision"])[0]
+                except task_schedule.ERRORS:
+                    value["runs"] = []
+            return None if target else value
 
         def finish(value):
-            nonlocal polling, current
+            nonlocal polling, current, stale
             if polling is not token:
                 return
             polling = None
             if not active() or editing:
+                return
+            if target:
+                if value is None or not schedule_runs.unchanged(w.root, key, *target):
+                    stale = True
+                    output.set_text(unavailable)
+                    return
+                content = value or tr("No displayable reply", "无可显示的回复")
+                if output.get_text() != content:
+                    output.set_text(content)
                 return
             if not value:
                 current = None
@@ -301,7 +387,7 @@ def show(w, ui, key):
             elif current != value:
                 render(value)
 
-        w.async_call(lambda: w.call(**data, mode="list"), finish)
+        w.async_call(read, finish)
         return True
 
     refresh()
