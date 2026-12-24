@@ -70,6 +70,7 @@ class Entry:
     candidates: tuple
     other: tuple
     restricted: bool
+    aliases: tuple
 
     def match(self, query):
         terms = [term for term in normalize(query[:128]).split() if term not in self.keywords]
@@ -87,15 +88,20 @@ class Entry:
         return self.protocol, self.url, model
 
 
-def entry(row):
+def entry(row, hosts):
     identity, name = plain(row["presetID"]), plain(row["name"])
-    keywords = normalize(" ".join((identity, name, *strings(row["aliases"]), *strings(row["domains"]))))
+    host = urlsplit(row.get("baseURL") or "").hostname or ""
+    # A legacy domain may now belong to a separate regional preset. Keep
+    # unclaimed domains searchable without ever making them request URLs.
+    legacy = (d for d in strings(row["domains"]) if d.lower() not in hosts)
+    aliases = tuple(dict.fromkeys((*strings(row["aliases"]), *legacy)))
+    keywords = normalize(" ".join((identity, name, *aliases, host)))
     ids = strings(row["models"])
     restricted = row["availability"] != "available" or identity in RESTRICTED
     protocol, title = PROTOCOLS.get((row["defaultProtocol"], row["authStyle"]), ("", ""))
     url = row.get("baseURL")
     if restricted or not protocol or not url:
-        return Entry(name, keywords, "", "", "", (), ids, restricted)
+        return Entry(name, keywords, "", "", "", (), ids, restricted, aliases)
     # Secondary services (image/video endpoints) never supply a chat URL.
     parsed = urlsplit(endpoint(url))
     if parsed.scheme != "https" or not parsed.hostname.isascii() or not url.isascii() or "%" in parsed.netloc:
@@ -104,7 +110,7 @@ def entry(row):
     choices, other = [], []
     for model in dict.fromkeys(ids):
         (choices if text_model(model, metadata.get(model, {})) else other).append(model)
-    return Entry(name, keywords, protocol, title, url, tuple(choices), tuple(other), False)
+    return Entry(name, keywords, protocol, title, url, tuple(choices), tuple(other), False, aliases)
 
 
 def load(path):
@@ -119,7 +125,8 @@ def load(path):
             return ()
         if not isinstance(rows, list) or len(rows) > 256 or len({r["presetID"] for r in rows}) != len(rows):
             return ()
-        return tuple(entry(row) for row in rows)
+        hosts = {urlsplit(row.get("baseURL") or "").hostname for row in rows}
+        return tuple(entry(row, hosts) for row in rows)
     except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError, Reject):
         return ()
 

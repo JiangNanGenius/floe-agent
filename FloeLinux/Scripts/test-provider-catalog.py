@@ -40,6 +40,21 @@ class DirectoryTests(unittest.TestCase):
         self.assertEqual(entry.match("one two"), ((), ()))
         self.assertEqual(entry.match("unknown"), ((), ()))
 
+    def test_regional_host_wins_over_legacy_domain(self):
+        local = "cn.example.invalid"
+        old = "old.example.invalid"
+        rows = [dict(self.row, domains=["api.example.invalid", local, old]),
+                dict(self.row, presetID="example-cn", name="Example CN", aliases=[local],
+                     domains=[local], baseURL="https://" + local + "/v1")]
+        self.path.write_text(json.dumps(dict(schemaVersion=1, providers=rows)))
+        global_row, region = catalog.load(self.path)
+        self.assertFalse(global_row.match(local)[0])
+        self.assertNotIn(local, global_row.aliases)
+        self.assertEqual(region.match(local)[0], region.candidates)
+        self.assertEqual(global_row.match(old)[0], global_row.candidates)
+        self.assertIn(old, global_row.aliases)
+        self.assertEqual(global_row.selection("chat-one")[1], self.row["baseURL"])
+
     def test_protocols_and_restrictions(self):
         for (wire, auth), (option, _) in catalog.PROTOCOLS.items():
             entry, = self.read(defaultProtocol=wire, authStyle=auth)

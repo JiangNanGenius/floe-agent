@@ -51,6 +51,10 @@ with tempfile.TemporaryDirectory() as tmp:
     for term in (row["name"], row["aliases"][0], row["endpoint"].split("/")[2], row["models"][0]):
         hits = json.loads(run("providers", "--search", term))
         assert any(h["id"] == row["id"] and row["models"][0] in h["models"] for h in hits)
+    for item in rows:
+        if item["id"] == "together" and item["endpoint"].startswith("https://api.together.ai/"):
+            result = json.loads(run("providers", "--search", "api.together.xyz"))
+            assert result == [p for p in public if p["id"] == "together"]
     detail = run("providers", "--provider", row["id"], "--human")
     assert row["endpoint"] in detail and "--model " + row["models"][0] in detail
     assert "未核验" in run("providers", "--human", zh=True)
