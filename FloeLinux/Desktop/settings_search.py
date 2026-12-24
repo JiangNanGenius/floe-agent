@@ -5,6 +5,7 @@ import unicodedata
 
 # key, page, English title, Chinese title, aliases. No paths, projects or configured values.
 ITEMS = (
+    ("skills", 4, "Skills", "技能", "Skill Hub SKILL.md 技能库 技能中心 本地技能"),
     ("general", 0, "General", "通用", "preferences 常规"),
     (
         "theme",
@@ -120,6 +121,7 @@ class Search:
     def attach(self, stack, back):
         self.stack, self.back = stack, back
         self.details = []
+        self.page_escape = {}
         self.dialog.settings_flow = self
         self.dialog.connect("close-request", lambda *_: any(d.busy() for d in self.details))
         self.dialog.connect("unrealize", self.dispose)
@@ -270,6 +272,9 @@ class Search:
             popup = self.popover(self.dialog)
             if popup:
                 popup.popdown()
+                return True
+            handle = self.page_escape.get(self.route.index)
+            if self.route.detail and not self.details and handle and handle():
                 return True
         if self.details and key == gdk.KEY_Escape and not (self.in_entry() and self.entry.get_text()):
             self.details[-1].back()

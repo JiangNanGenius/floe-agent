@@ -17,10 +17,11 @@ class SearchTests(unittest.TestCase):
 
     def test_names_and_aliases(self):
         for key, idx, en, zh, _ in ITEMS:
-            self.assertIn(idx, range(4))
+            self.assertIn(idx, range(5))
             for name in (en, zh):
                 self.assertIn(key, matches(name, self.keys))
         for key, words in {
+            "skills": ["Skill Hub", "技能库", "SKILL.md"],
             "link": ["DEVICE LINK beta", "设备互联 Beta", "跨设备", "配对"],
             "web": ["Web UI", "浏览器", "ＷｅｂＵＩ"],
             "auth": ["临时密钥", "API key"],

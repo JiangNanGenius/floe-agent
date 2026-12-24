@@ -17,6 +17,7 @@ import conversation_mode as modes
 import answer_recovery
 import goal
 import library
+import local_skills
 import models
 import reasoning
 import web_scope
@@ -532,6 +533,9 @@ class Worker:
                     check(type(value) is bool and (not value or "options" in args))
                 else:
                     text(value, 32768)
+            if name == "skill.read":
+                with self.store.tx() as db:
+                    return local_skills.read(current(db), pinned, args)
             if "webOrigin" in task:
                 with self.store.tx() as db:
                     current(db)
@@ -631,10 +635,15 @@ class Worker:
                 tools = [item for item in tools if item["name"] in ("user.question", "plan.submit")]
             if checking:
                 tools = [item for item in tools if item["name"] in goal.READ_TOOLS]
+            pinned = {}
             prompt = task["prompt"]
             if task.get("workbench"):
                 with self.store.tx() as db:
-                    current(db)
+                    live = current(db)
+                    if not checking and not ordinary and not answer_recovery.active(live):
+                        pinned = local_skills.snapshot(db, live)
+                        if pinned:
+                            tools.append(local_skills.schema(pinned))
                     if task_mode != "agent":
                         for item in task.get("attachments", []):
                             library.excluded(db, grant, item["path"])

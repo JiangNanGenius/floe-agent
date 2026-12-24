@@ -2579,6 +2579,10 @@ class Window:
         categories = [tr("General", "通用"), tr("Model providers", "模型供应商"), tr("Devices", "设备")]
         categories.append(tr("Data & storage", "数据与存储"))
         icons = ["gear", "preferences-other", "computer", "drive-harddisk"]
+        skills = (self.state or {}).get("localSkills") is True
+        if skills:
+            categories.append(tr("Skills", "技能"))
+            icons.append("application-x-addon")
         layout = box()
         rail = box(True, 6, width_request=196)
         rail.add_css_class("rail")
@@ -2596,7 +2600,7 @@ class Window:
         choices = []
         for i, name in enumerate(categories):
             page = margins(box(True, 14), 22)
-            heading = label(name, "title")
+            heading = label("Skill Hub" if i == 4 else name, "title")
             page.append(heading)
             pages.add_named(scroll(page), str(i))
             panels.append(page)
@@ -2655,12 +2659,16 @@ class Window:
             width=min(836, self.win.get_width() - 32),
             height=min(560, self.win.get_height() - 30),
         )
-        col, model_page, device_page, storage_page = panels
+        col, model_page, device_page, storage_page = panels[:4]
         self.holidays.settings_header(dialog)
         search = settings_search.Search(
             sys.modules[__name__], dialog, rail, panels, route, navigate, categories_page
         )
         search.attach(pages, back)
+        if skills:
+            import skill_panel
+            skill_panel.Skills(self, sys.modules[__name__], search, panels[4])
+            search.bind(skills=panels[4])
         before = self.page, self.task, self.project, self.generation
         def return_focus(*_):
             if (

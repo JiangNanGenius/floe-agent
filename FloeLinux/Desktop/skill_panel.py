@@ -1,0 +1,254 @@
+# SPDX-License-Identifier: MPL-2.0
+"""Local text skills in the existing native settings stack. No download authority."""
+
+from pathlib import Path
+import local_skills
+
+
+def filter_items(items, text):
+    words = text.casefold().split()
+    return [item for item in items if all(
+        word in (" ".join((item["id"], item.get("title", ""), item["description"]))).casefold() for word in words
+    )]
+
+
+class Skills:
+    def __init__(self, window, ui, flow, panel, *, previews=()):
+        self.window, self.ui, self.flow = window, ui, flow
+        self.panel = panel
+        # Supplied only by a caller with a verified read-only projection. No URL/file loader.
+        self.previews = tuple(previews)
+        self.return_id = None
+        flow.page_escape[4] = self.escape
+        self.items = []
+        self.token = None
+        self.chooser = None
+        self.loading = self.saving = False
+        tr, gtk = ui.tr, ui.gtk
+        row = ui.box(spacing=6)
+        self.query = gtk.SearchEntry(hexpand=True, placeholder_text=tr("Search skills", "搜索技能"))
+        self.query.update_property([gtk.AccessibleProperty.LABEL], [tr("Search skills", "搜索技能")])
+        self.query.connect("changed", self.render)
+        self.query.connect("activate", self.first)
+        self.query.connect("stop-search", lambda *_: self.query.set_text(""))
+        row.append(self.query)
+        self.add = ui.button(tr("Import SKILL.md", "导入 SKILL.md"), self.pick, "document-open")
+        row.append(self.add)
+        panel.append(row)
+        self.status = ui.label("", "small", True)
+        panel.append(self.status)
+        self.list = ui.box(True, 6)
+        panel.append(self.list)
+        panel.connect("map", self.load)
+        panel.connect("unmap", lambda *_: self.invalidate())
+        flow.dialog.connect("unrealize", lambda *_: self.invalidate())
+
+    def escape(self):
+        if self.active() and self.query.get_text():
+            self.query.set_text("")
+            self.query.grab_focus()
+            return True
+        # An empty SearchEntry would otherwise consume Escape before the dialog.
+        focus = self.flow.dialog.get_focus()
+        if (self.active() and self.flow.route.rail and not self.flow.entry.get_text() and focus
+                and (focus == self.query or focus.is_ancestor(self.query))):
+            self.flow.dialog.close()
+            return True
+        return False
+
+    def invalidate(self):
+        self.token = None
+        if self.chooser:
+            picker, self.chooser = self.chooser, None
+            picker.destroy()
+
+    def active(self):
+        return self.panel.get_mapped() and not self.flow.details and not self.saving
+
+    def load(self, *_):
+        if not self.active():
+            return
+        token = self.token = object()
+        self.loading = True
+        self.add.set_sensitive(False)
+        self.status.set_text(self.ui.tr("Loading…", "正在读取…"))
+        self.list.set_sensitive(False)
+
+        def finish(result):
+            if token is not self.token or not self.active():
+                return
+            self.loading = False
+            self.list.set_sensitive(True)
+            if result is None:
+                self.ui.clear(self.list)
+                self.items = []
+                self.status.set_text(self.ui.tr("Could not load skills.", "未能读取技能。"))
+                self.list.append(self.ui.button(self.ui.tr("Retry", "重试"), self.load))
+                return
+            self.items = result["skills"]
+            self.add.set_sensitive(True)
+            self.render()
+            target = self.actions.get(self.return_id, self.add)
+            if self.return_id and self.flow.dialog.get_focus() is None and target.get_mapped():
+                target.grab_focus()
+            self.return_id = None
+
+        self.window.async_call(lambda: self.window.call(action="skills", mode="list"), finish)
+
+    def first(self, *_):
+        first = self.list.get_first_child()
+        if isinstance(first, self.ui.gtk.Button) and first.get_mapped():
+            first.emit("clicked")
+
+    def render(self, *_):
+        if self.loading or not self.add.get_sensitive():
+            return
+        ui, tr = self.ui, self.ui.tr
+        ui.clear(self.list)
+        self.actions = {}
+        found = filter_items(self.items, self.query.get_text())
+        self.status.set_text(
+            tr("Local skills", "本地技能") if found else
+            tr("No matching skills", "没有匹配的技能") if self.query.get_text().strip() else
+            tr("Import a local SKILL.md to get started.", "可从本机导入 SKILL.md。")
+        )
+        for item in found:
+            action = ui.button(item["id"], lambda r=item: self.open(r), "go-next")
+            action.get_child().append(ui.label(
+                tr("Enabled", "已启用") if item["enabled"] else tr("Disabled", "已停用"), "small"
+            ))
+            self.actions[item["id"]] = action
+            self.list.append(action)
+            self.list.append(ui.label(item["description"], "small", True))
+
+        for item in filter_items(self.previews, self.query.get_text()):
+            self.status.set_text(tr("Skills", "技能"))
+            action = ui.button(item["title"], lambda r=item: self.discover(r), "go-next")
+            self.actions[item["id"]] = action
+            self.list.append(action)
+            self.list.append(ui.label(item["description"], "small", True))
+
+    def discover(self, row):
+        if not self.active() or self.loading or row not in self.previews:
+            return
+        self.return_id = row["id"]
+        _, page = self.flow.push(row["title"])
+        for text in (row["description"], row["version"], row["source"],
+                     self.ui.tr("This skill is not available on desktop yet.", "此技能暂未提供桌面版")):
+            page.append(self.ui.label(text, wrap=True))
+
+    def pick(self):
+        if self.chooser or not self.active() or not self.add.get_sensitive():
+            return
+        self.token = None
+        gtk, tr = self.ui.gtk, self.ui.tr
+        chooser = self.chooser = gtk.FileChooserNative.new(
+            tr("Choose SKILL.md", "选择 SKILL.md"), self.flow.dialog, gtk.FileChooserAction.OPEN,
+            tr("Preview", "预览"), tr("Cancel", "取消")
+        )
+        chooser.set_modal(True)
+        pattern = gtk.FileFilter()
+        pattern.set_name("SKILL.md")
+        pattern.add_pattern("SKILL.md")
+        chooser.add_filter(pattern)
+
+        def chosen(picker, result):
+            if picker is not self.chooser:
+                return
+            file = picker.get_file() if result == gtk.ResponseType.ACCEPT else None
+            self.chooser = None
+            picker.destroy()
+            if self.active() and file is not None:
+                self.preview(file.get_path() if file.is_native() else None)
+
+        chooser.connect("response", chosen)
+        chooser.show()
+
+    def preview(self, path):
+        if not self.active():
+            return
+        tr = self.ui.tr
+        token = self.token = object()
+        self.status.set_text(tr("Reading…", "正在读取…"))
+
+        def finish(item):
+            if not self.active() or token is not self.token:
+                return
+            if not item:
+                self.status.set_text(tr("Choose a valid UTF-8 SKILL.md up to 32 KiB.",
+                                        "请选择有效的 UTF-8 格式 SKILL.md，最大 32 KiB。"))
+                return
+            old = next((r for r in self.items if r["id"] == item["id"]), None)
+            self.open(dict(item, revision=old["revision"] if old else None), importing=True)
+
+        self.window.async_call(lambda: local_skills.read_file(Path(path)) if path else None, finish)
+
+    def open(self, row, importing=False):
+        if not self.active() or self.loading or (not importing and row not in self.items):
+            return
+        ui, tr = self.ui, self.ui.tr
+        self.return_id = row["id"]
+        detail, page = self.flow.push(row["id"], busy=lambda: self.saving)
+        hint = ui.label(tr("Reading…", "正在读取…"), "small", True)
+        page.append(hint)
+        actions = ui.box(spacing=8)
+        page.append(actions)
+        key = dict(id=row["id"], revision=row["revision"])
+
+        def change(mode, **values):
+            if self.saving or not detail.current():
+                return
+            self.saving = True
+            detail.step_back = None
+            actions.set_sensitive(False)
+            hint.set_text(tr("Saving…", "正在保存…"))
+
+            def finish(result):
+                self.saving = False
+                if not detail.current():
+                    return
+                if result is not None:
+                    detail.close()
+                else:
+                    hint.set_text(tr("Not saved. Go back and check the current version or limits.",
+                                     "未保存。请返回核对最新版本或数量上限。"))
+
+            self.window.async_call(lambda: self.window.call(action="skills", mode=mode, **key, **values), finish)
+
+        def confirm():
+            if self.saving or not detail.current():
+                return
+            ui.clear(actions)
+            detail.step_back = lambda: controls() or True
+            hint.set_text(tr("Remove this skill? The original file stays in place.",
+                             "移除此技能？原文件会保留。"))
+            actions.append(ui.button(tr("Cancel", "取消"), controls))
+            actions.append(ui.button(tr("Remove", "移除"), lambda: change("remove"), "edit-delete"))
+
+        def controls():
+            detail.step_back = None
+            ui.clear(actions)
+            if importing:
+                hint.set_text(tr("Save a disabled copy. Only the text is imported.", "仅保存文字副本，初始为停用。"))
+                name = tr("Replace", "替换") if row["revision"] else tr("Import", "导入")
+                actions.append(ui.button(name, lambda: change("import", source=row["source"]), style="primary"))
+            else:
+                hint.set_text(tr("When enabled, new project Agent tasks can send this text to the model on request.",
+                                 "启用后，新建项目智能体任务可按需将这份文字发给模型。"))
+                name = tr("Disable", "停用") if row["enabled"] else tr("Enable", "启用")
+                actions.append(ui.button(name, lambda: change("enable", enabled=not row["enabled"]), style="primary"))
+                actions.append(ui.button(tr("Remove", "移除"), confirm, "edit-delete"))
+
+        def show(result):
+            if not detail.current():
+                return
+            if not result or result["digest"] != row["digest"] or result["id"] != row["id"]:
+                hint.set_text(tr("Skill changed. Go back and reopen it.", "技能已变化，请返回重新打开。"))
+                return
+            page.append(ui.label(result["source"], wrap=True, selectable=True))
+            controls()
+
+        if importing:
+            show(row)
+        else:
+            self.window.async_call(lambda: self.window.call(action="skills", mode="detail", **key), show)

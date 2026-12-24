@@ -148,6 +148,9 @@ class Host:
                         return
                     if op == "web":
                         reply = self.browser.status(req["mode"])
+                    elif op == "skills":
+                        import local_skills
+                        reply = local_skills.request(self.store, req)
                     elif op == "web-scope":
                         reply = web_scope.request(self.store, req)
                     elif op == "provider":
@@ -176,6 +179,7 @@ class Host:
                             if getattr(self, "worker", None) and not self.stop.is_set():
                                 workbench.mark_active(self.store, db, reply["tasks"], self.worker.claimed)
                             reply["taskSchedules"] = True
+                            reply["localSkills"] = True
                             reply["temporaryChat"] = Path(__file__).with_name("temporary_provider.py").is_file()
                             reply["temporaryBinding"] = temporary.channel(models.current(db), self.temporary_epoch)
                     elif op == "resolve":

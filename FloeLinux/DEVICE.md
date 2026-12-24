@@ -72,6 +72,23 @@ In **Settings → Model providers**, choose an API type, endpoint and model ID. 
 
 A workbench override applies to the desktop and, within authorized projects, paired browsers. It does not enable remote execution or WebUI. **Use device settings** restores the existing executor configuration. Finish or stop active tasks before switching. Old results remain available within their grants, but a different provider cannot continue the old task.
 
+### 技能 · Skill Hub
+
+在带设备服务的桌面打开「设置 → 技能」，选择本机的 `SKILL.md`，核对预览，再导入。仅保存本机文字副本，导入和替换后均为停用。启用后，新启动的本机项目智能体首轮可通过 `skill.read` 按需把技能正文发给当前模型。请勿导入含凭据或私人资料的文件。技能不会增加文件、命令或联网权限。停用或移除影响后续任务，已经开始的任务保留启动时的文字快照。移除不会删除原文件。聊天、计划、临时会话、无项目任务、网页和远端不能读取技能。当前没有可安装的在线 Linux 技能包。
+
+In the desktop app with the device service, open **Settings → Skills**, choose a local `SKILL.md`, review it and import a text copy. Imports and replacements start disabled. After you enable a skill, new local project Agent tasks can send its text to the selected model on demand via `skill.read` in their first turn. Keep credentials and private data out of skills. Skills cannot grant file, command or network permissions. Disabling or removing a skill affects future tasks. Active tasks keep their original snapshot. Removing a skill leaves the original file intact. Chat, Plan, temporary sessions, personal tasks, WebUI and remote devices cannot read skills. There are no installable online Linux offers in this build.
+
+UTF-8，最大 32 KiB。仅接受以下两项单行元数据和纯文字正文，不执行脚本。最多保存 32 份，同时启用 12 份。
+UTF-8, up to 32 KiB. Use exactly these two single-line metadata fields and a text body. Scripts are never executed. Store up to 32 skills and enable up to 12.
+
+```markdown
+---
+name: desk-reading
+description: Summarize the supplied text.
+---
+Write a one-paragraph summary in the original language.
+```
+
 ### 桌面操作 · Desktop controls
 
 - 侧栏「任务中心」按授权列出工作台会话，优先显示待处理、需核对和执行中的任务。点条目打开原会话，在对应轮次回答、审批、停止或查看结果。中断或有未发送内容时，请先核对记录和项目文件。此处不展示其他设备的控制任务或普通 CLI 历史。
