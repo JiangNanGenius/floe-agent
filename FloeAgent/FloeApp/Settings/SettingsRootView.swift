@@ -167,6 +167,7 @@ struct SettingsRootView: View {
                             nestedHelpSettingsPage(page)
                         }
                 }
+                .modifier(FloeShellRibbon())
             }
         } else {
             // The settings sheet has no outer navigation container. Own the
@@ -203,13 +204,13 @@ struct SettingsRootView: View {
                     }
                 }
             }
+            .modifier(FloeShellRibbon())
         }
         }
         #if DEBUG && targetEnvironment(simulator)
         .frame(width: testPhoneWidth)
         .environment(\.horizontalSizeClass, testPhoneWidth == nil ? horizontalSizeClass : .compact)
         #endif
-        .floeHolidayRibbon()
         .environmentObject(environment)
         .sheet(isPresented: $showingSetupGuide) {
             OnboardingView(center: environment.conversationCenter)

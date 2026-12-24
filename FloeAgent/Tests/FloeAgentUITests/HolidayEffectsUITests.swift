@@ -20,7 +20,7 @@ final class HolidayEffectsUITests: XCTestCase {
             XCTAssertTrue(app.buttons["home.temporary.toggle"].firstMatch.waitForExistence(timeout: 25))
         }
         func screenshot(_ name: String) {
-            let image = XCTAttachment(screenshot: app.screenshot())
+            let image = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
             image.name = name
             image.lifetime = .keepAlways
             add(image)
@@ -82,11 +82,14 @@ final class HolidayEffectsUITests: XCTestCase {
 
     func testConversationAndWorkspace() {
         continueAfterFailure = false
+        let originalOrientation = XCUIDevice.shared.orientation
+        defer { XCUIDevice.shared.orientation = originalOrientation }
+        XCUIDevice.shared.orientation = .portrait
         let app = XCUIApplication()
         let args = ["--ui-test-skip-onboarding", "-ui-testing", "-ui-testing-ipad", "--ui-test-preserve-animations",
                     "-AppleLanguages", "(en)", "-AppleLocale", "en_US", "-floe.settings.appearance", "dark"]
         func snapshot(_ name: String) {
-            let a = XCTAttachment(screenshot: app.screenshot())
+            let a = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
             a.name = name
             a.lifetime = .keepAlways
             add(a)
@@ -98,6 +101,13 @@ final class HolidayEffectsUITests: XCTestCase {
         XCTAssertTrue(viewport.waitForExistence(timeout: 25))
         XCTAssertFalse(app.buttons["home.holiday.replay"].exists)
         snapshot("spring-thread")
+        // First visible content must stay below the shelf when the split
+        // view promotes the toolbar into the parent navigation bar.
+        let bars = app.navigationBars.allElementsBoundByIndex.filter {
+            $0.frame.midX > viewport.frame.minX && !$0.frame.isEmpty
+        }
+        let top = bars.map(\.frame.maxY).max() ?? app.frame.minY
+        XCTAssertGreaterThanOrEqual(viewport.frame.minY - top, 26)
         let editor = app.textViews["composer.input"].firstMatch
         XCTAssertTrue(editor.waitForExistence(timeout: 10))
         editor.tap()

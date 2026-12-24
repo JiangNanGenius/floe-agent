@@ -2090,7 +2090,7 @@ struct RootView: View {
         let destination = router.sidebarSelection ?? .workbench(router.workbenchSelection)
         return destinationContent(destination)
             .floeRouteFade(destination)
-            .floeHolidayRibbon()
+            .modifier(FloeShellRibbon())
             .overlay {
                 if ordinaryBrowserPreviewVisible && !isPhoneSidebarOpen && presentableInspectorRoute?.content != .browser {
                     FloeShellAtmosphere(openSurface: isOpenWelcome(destination))
@@ -2100,7 +2100,8 @@ struct RootView: View {
 
     private func isOpenWelcome(_ destination: SidebarSelection) -> Bool {
         switch destination {
-        case .workbench(.newTask), .workbench(.workspace): return true
+        case .workbench(.newTask), .workbench(.workspace):
+            return environment.conversationCenter.temporarySession == nil
         default: return false
         }
     }
@@ -2642,6 +2643,28 @@ private enum LinuxStartupImagePromptUITestFixture {
 
 
 #if canImport(UIKit)
+/// A split view can put its toolbar outside the detail's bounds. Reserve the
+/// strip in the detail itself so artwork never sits on the first row or tools.
+struct FloeShellRibbon: ViewModifier {
+    @Environment(\.floeHolidayTheme) private var theme
+    @Environment(\.floeHolidayStart) private var start
+    @Environment(\.verticalSizeClass) private var verticalSize
+
+    func body(content: Content) -> some View {
+        let height: CGFloat = theme == nil ? 0 : (verticalSize == .compact ? 16 : 30)
+        content.padding(.top, height)
+            .overlay(alignment: .top) {
+                if let theme {
+                    FloeThemeRibbon(style: theme, start: start, chrome: true)
+                        .frame(height: height)
+                        .clipped()
+                        .accessibilityHidden(true)
+                        .allowsHitTesting(false)
+                }
+            }
+    }
+}
+
 /// Keep the middle reading column and the composer clear. Sheets and document
 /// editors own their surfaces and never inherit this overlay.
 private struct FloeShellAtmosphere: View {
@@ -2654,21 +2677,24 @@ private struct FloeShellAtmosphere: View {
     var body: some View {
         if active {
             FloeThemeAtmosphere(effect: effect, density: theme?.density ?? 2, speed: theme?.speed ?? 100,
-                                wind: theme?.wind ?? 15, theme: theme, dark: scheme == .dark)
+                                wind: theme?.wind ?? 15, theme: theme, dark: scheme == .dark,
+                                openSpace: openSurface)
                 .mask {
                     GeometryReader { proxy in
-                        let margin = max(12, (proxy.size.width - 740) * 0.5)
-                        let edge = min(0.26, margin / max(1, proxy.size.width))
-                        let fade = openSurface ? 0.32 : edge
-                        LinearGradient(stops: [
-                            .init(color: .black, location: 0), .init(color: .black.opacity(0.8), location: fade * 0.5),
-                            .init(color: .clear, location: fade), .init(color: .clear, location: 1 - fade),
-                            .init(color: .black.opacity(0.8), location: 1 - fade * 0.5), .init(color: .black, location: 1)
-                        ], startPoint: .leading, endPoint: .trailing)
                         if openSurface {
-                            LinearGradient(colors: [.clear, .black.opacity(0.6), .clear],
-                                           startPoint: .top, endPoint: .bottom)
-                                .frame(height: proxy.size.height * 0.42)
+                            // The scene protects the logo. Fade out over the input controls.
+                            LinearGradient(stops: [
+                                .init(color: .black, location: 0.7),
+                                .init(color: .clear, location: 0.86)
+                            ], startPoint: .top, endPoint: .bottom)
+                        } else {
+                            let margin = max(12, (proxy.size.width - 740) * 0.5)
+                            let fade = min(0.26, margin / max(1, proxy.size.width))
+                            LinearGradient(stops: [
+                                .init(color: .black, location: 0), .init(color: .black.opacity(0.8), location: fade * 0.5),
+                                .init(color: .clear, location: fade), .init(color: .clear, location: 1 - fade),
+                                .init(color: .black.opacity(0.8), location: 1 - fade * 0.5), .init(color: .black, location: 1)
+                            ], startPoint: .leading, endPoint: .trailing)
                         }
                     }
                 }
