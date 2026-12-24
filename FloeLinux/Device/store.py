@@ -197,6 +197,9 @@ class Store:
 
     @staticmethod
     def forget_drafts(db, project):
+        if db.execute("SELECT 1 FROM sqlite_master WHERE name='task_schedules'").fetchone():
+            db.execute("DELETE FROM task_schedules WHERE grantID IN "
+                       "(SELECT grantID FROM grants WHERE peer='workbench' AND project=?)", (project,))
         if db.execute("SELECT 1 FROM sqlite_master WHERE name='desktop_threads'").fetchone():
             db.execute(
                 "DELETE FROM desktop_threads WHERE grantID IN "

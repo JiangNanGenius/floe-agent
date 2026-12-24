@@ -276,6 +276,7 @@ class Inspector:
         if self.menu or not key or w.compact_detail or not self.allowed():
             return
         import task_browser
+        import schedule_panel
 
         self.link_request = None
         self.menu_key = key
@@ -300,7 +301,9 @@ class Inspector:
             if action == "hide":
                 w.close_inspector()
             elif valid(w.root, key):
-                if action == "files":
+                if action == "schedule":
+                    schedule_panel.show(w,ui,key)
+                elif action == "files":
                     if not w.inspector_open or self.bound:
                         w.toggle_inspector()
                 elif action == "browser":
@@ -320,6 +323,8 @@ class Inspector:
         if service:
             col.append(ui.button(ui.tr("Browser", "浏览器"), lambda: choose("browser"), "web-browser"))
         col.append(ui.button(ui.tr("Progress", "进度"), lambda: choose("progress"), "view-list"))
+        if schedule_panel.available(w,key):
+            col.append(ui.button(ui.tr("Scheduled Tasks","定时任务"),lambda: choose("schedule"),"appointment-new"))
         if w.inspector_open:
             col.append(ui.button(ui.tr("Hide Inspector", "隐藏检查器"), lambda: choose("hide"), "sidebar-show"))
         menu.set_child(col)

@@ -15,6 +15,7 @@ import desktop_ops
 import follow
 import models
 import temporary
+import task_schedule
 import workbench
 import web_scope
 from agent import Worker, sandbox_binary
@@ -160,6 +161,8 @@ class Host:
                             )
                     elif op == "guide":
                         reply = workbench.guide(self.store, req)
+                    elif op == "task-schedule":
+                        reply = task_schedule.request(self.store, req)
                     elif op == "compose":
                         reply = desktop_ops.request(self.store, req)
                     elif op == "desktop":
@@ -167,6 +170,7 @@ class Host:
                             reply = workbench.state(self.store, db, desktop=True)
                             if getattr(self, "worker", None) and not self.stop.is_set():
                                 workbench.mark_active(self.store, db, reply["tasks"], self.worker.claimed)
+                            reply["taskSchedules"] = True
                             reply["temporaryChat"] = Path(__file__).with_name("temporary_provider.py").is_file()
                             reply["temporaryBinding"] = temporary.channel(models.current(db), self.temporary_epoch)
                     elif op == "resolve":
@@ -216,6 +220,7 @@ class Host:
                 if path.is_socket():
                     path.unlink()
                 self.worker.recover()
+                schedules = task_schedule.Clock()
                 self.browser = Browser(self.store)
                 listener.bind(str(path))
                 listener.listen(8)
@@ -230,6 +235,7 @@ class Host:
                         self.worker.cancel_queued(db)
                         if self.store.config(db) != self.cfg:
                             return
+                        schedules.tick(self.store, db)
                         if not started and models.current(db)["executor"]:
                             for _ in range(2):
                                 self.spawn(self.execute)

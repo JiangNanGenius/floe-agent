@@ -439,3 +439,17 @@ Scroll to the top of a local conversation with more than eight prior turns and c
 If the latest turn in a local Agent or Chat conversation fails, choose **Edit in New Task** above the composer. Review the original prompt in the same project and mode, then send it manually. Personal tasks stay outside projects. The failed run stays in history.
 
 New tasks share one text draft across projects. Attachments stay with their project. Floe won’t overwrite drafts, attachments or pending messages. Start a new task yourself if the original input can’t be verified, the failed run had attachments, or the original model or access is unavailable. For interrupted runs, use the existing review and resume flow.
+
+## 定时任务 · Scheduled Tasks
+
+在本机已完成的智能体或聊天会话中，打开「任务检查器 → 定时任务 → 新建定时任务」。单独填写下一轮的内容与未来 366 天内的本机时间。选择仅一次或每隔 1–168 小时，点「确认安排」。每个会话保留一项安排，未发草稿不会成为任务内容。项目和个人会话沿用各自的权限，工具审批仍须本人处理。
+
+再次打开可看下次执行、已跳过的时段和上次执行状态。暂停或取消只影响之后的安排，已入队的任务可在会话里停止。恢复重复安排只取未来的时段。归档自动暂停，移到其他工作区前请先取消，删除会话或撤回项目授权会清除安排。手动续轮、换模型、换根或上次未成功时，需核对后在最新轮重新安排。
+
+仅原有本机执行服务运行时触发。关闭桌面后，服务仍在运行才可继续。停止服务、休眠或轮询中断超过 15 秒时，跳过已过期的时段，不补发。重复间隔按实际小时计算，夏令时可能改变当地显示时刻。断电后已入队但中断的轮次不会自动重放。
+
+In a completed local Agent or Chat conversation, open **Task Inspector → Scheduled Tasks → New schedule**. Enter separate instructions for the next turn and a local time within 366 days. Choose Once or repeat every 1–168 hours, then select Schedule. Each conversation keeps one schedule. Unsent drafts stay separate. Personal and project conversations keep their original permissions and tool approvals.
+
+Reopen the panel to see the next run, skipped time and last result. Pause and Cancel schedule affect future runs only. Stop queued work from the conversation. Resuming a repeat skips elapsed times. Archiving pauses a schedule. Cancel it before moving the conversation. Deleting the conversation or revoking its project removes the schedule. After a manual turn, a model or folder change, or a failed run, review the latest turn and schedule again.
+
+The existing local execution service must stay running, even if you close the desktop. Times missed during shutdown, sleep or a polling gap over 15 seconds are skipped. Intervals use elapsed hours, so local times may shift with daylight saving. Interrupted turns are never replayed automatically after a restart.

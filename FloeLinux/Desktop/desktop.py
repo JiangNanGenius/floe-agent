@@ -767,6 +767,7 @@ class Window:
                     and detail["nextTask"]
                     and not self.earlier.origin
                     and not self.reading_history
+                    and not getattr(self, "schedule_window", None)
                     and not self.contents()
                     and not self.composing
                 ):

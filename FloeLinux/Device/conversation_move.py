@@ -132,6 +132,8 @@ def request(store, db, req):
             )
             return receipt
 
+    import task_schedule
+    task_schedule.change_owner(db, req["thread"], "check" if preview else "move")
     turns, stamp = inspect(db, req, source)
     if preview:
         options = []

@@ -68,6 +68,8 @@ def removable(t):
 
 def erase(db, t, thread):
     """Remove this chain only. Retain operation IDs so a lost response cannot replay work."""
+    import task_schedule
+    task_schedule.change_owner(db, thread, "delete")
     has_drafts = db.execute("SELECT 1 FROM sqlite_master WHERE name='desktop_drafts'").fetchone()
     project, grant = t["project"], t["grant"]
     while True:
@@ -128,6 +130,9 @@ def organize(db, t, req, *, bulk=False):
             check(current["canRemove"] and archived == (action == "restore"), "conflict")
         else:
             check(current["canRemove"] or action == "restore", "conflict")
+        if action == "archive":
+            import task_schedule
+            task_schedule.change_owner(db, thread, "archive")
         archived = action == "archive"
     else:
         check(action == "delete" and req.get("confirmed") is True and current["canRemove"], "conflict")
