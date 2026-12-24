@@ -42,9 +42,26 @@ internal sealed partial class Store
 
 internal sealed partial class Workbench
 {
+    // Same boundary as ModelDiscovery.OpenAIModelListResponse.Item. Malformed or new
+    // modalities do not remove models, and the account lookup always sees the raw IDs.
+    private static bool OnlyNonTextOutput(JsonElement item)
+    {
+        if (!item.TryGetProperty("architecture",out var arch) || arch.ValueKind != JsonValueKind.Object ||
+            !arch.TryGetProperty("output_modalities",out var outputs) || outputs.ValueKind != JsonValueKind.Array ||
+            outputs.GetArrayLength() is < 1 or > 16) return false;
+        foreach (var value in outputs.EnumerateArray())
+        {
+            if (value.ValueKind != JsonValueKind.String || value.GetString() is not { } text ||
+                System.Text.Encoding.UTF8.GetByteCount(text)>32 ||
+                text.Trim().ToLowerInvariant() is not ("audio" or "speech" or "transcription" or "image" or
+                    "video" or "embeddings" or "rerank" or "decisions")) return false;
+        }
+        return true;
+    }
+
     // Check discovery only. Some compatible services accept chat requests without listing models.
     private async Task<string> CheckModel(HttpClient client, ModelProfile model, string key, CancellationToken token,
-        Action<string[]> receive)
+        Action<string[],HashSet<string>> receive)
     {
         var endpoint = Endpoint(model.BaseUrl);
         var route = model.Provider == "anthropic" && endpoint.AbsolutePath == "/" ? "v1/models" : "models";
@@ -76,6 +93,7 @@ internal sealed partial class Workbench
             !doc.RootElement.TryGetProperty("data", out var items) || items.ValueKind != JsonValueKind.Array)
             throw new JsonException();
         var ids = new HashSet<string>(StringComparer.Ordinal);
+        var excluded = new HashSet<string>(StringComparer.Ordinal);
         bool found = false;
         foreach (var item in items.EnumerateArray())
         {
@@ -83,9 +101,16 @@ internal sealed partial class Workbench
             if (item.ValueKind != JsonValueKind.Object || !item.TryGetProperty("id", out var id) ||
                 id.ValueKind != JsonValueKind.String || id.GetString() is not { } value) continue;
             if (value == model.Model && value.Length > 0) found = true;
-            if (ids.Count < 1024 && ModelOption(value, key)) ids.Add(value);
+            if (!ModelOption(value,key)) continue;
+            if (OnlyNonTextOutput(item))
+            {
+                if (!ids.Contains(value)) excluded.Add(value);
+                continue;
+            }
+            excluded.Remove(value);
+            if (ids.Count < 1024) ids.Add(value);
         }
-        receive(ids.ToArray());
+        receive(ids.ToArray(),excluded);
         if (found) return T("连接成功，列表中有该模型。", "Connected. Model found in the list.");
         if (ids.Count == 0) return T("服务未返回可选模型，可手动填写 ID。", "No models returned. Enter an ID manually.");
         if (model.Model.Length == 0) return T("请选择模型或填写 ID。", "Choose a model or enter an ID.");

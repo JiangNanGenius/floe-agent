@@ -80,7 +80,9 @@ internal sealed partial class Workbench
         var preset = new ComboBox { ItemsSource = new[] { T("自定义", "Custom") }.Concat(catalog.Select(x => x.Name)).ToArray(),
             MaxDropDownHeight = 270 };
         var options = new ComboBox { PlaceholderText = T("选择模型", "Choose model"), MaxDropDownHeight = 270 };
+        var providerPicker = ProviderPicker(preset,catalog);
         string[] offered = [], discovered = [];
+        HashSet<string> nonChat = [];
         Control optionRow = null!;
         bool binding = false;
         var key = new TextBox { PasswordChar = '●', IsUndoEnabled = false };
@@ -90,6 +92,7 @@ internal sealed partial class Workbench
         var useDefault = Switch(false);
         var info = Text("", 13);
         var statusLine = Text("", 13);
+        AutomationProperties.SetAutomationId(statusLine,"settings.providerStatus");
         var list = new StackPanel { Spacing = 6 };
         ModelProfile? existing = null;
         CancellationTokenSource? checkingModel = null;
@@ -109,7 +112,7 @@ internal sealed partial class Workbench
         void RefreshOptions()
         {
             var suggestions = preset.SelectedIndex > 0 ? catalog[preset.SelectedIndex - 1].Models : [];
-            offered = discovered.Concat(suggestions).Distinct(StringComparer.Ordinal).ToArray();
+            offered = discovered.Concat(suggestions.Where(id => !nonChat.Contains(id))).Distinct(StringComparer.Ordinal).ToArray();
             optionRow.IsVisible = offered.Length > 0;
             options.IsDropDownOpen = false;
             options.SelectedIndex = -1;
@@ -119,6 +122,7 @@ internal sealed partial class Workbench
         void RefreshSource(bool match)
         {
             ResetCheck();
+            nonChat = [];
             discovered = [];
             if (match)
             {
@@ -173,7 +177,8 @@ internal sealed partial class Workbench
             if (next == null) return;
             using var source = new CancellationTokenSource(TimeSpan.FromSeconds(25));
             string result;
-            string[] received = [];
+            string[]? received = null;
+            HashSet<string> excluded = [];
             discovered = [];
             RefreshOptions();
             try
@@ -191,7 +196,7 @@ internal sealed partial class Workbench
                         throw new InvalidOperationException();
                     credential = db.Key(next.Id);
                 }
-                result = await CheckModel(client, next, credential, source.Token, ids => received = ids);
+                result = await CheckModel(client, next, credential, source.Token, (ids,hidden) => (received,excluded) = (ids,hidden));
             }
             catch (OperationCanceledException) { result = T("连接超时，请重试。", "Connection timed out. Try again."); }
             catch (System.Text.Json.JsonException) { result = T("列表格式不符，请检查地址和接口类型。", "Unexpected model list. Check the endpoint and API type."); }
@@ -200,8 +205,9 @@ internal sealed partial class Workbench
             if (checkingModel != source) return;
             checkingModel = null;
             test.Content = ProbeLabel();
-            if (received.Length != 0)
+            if (received != null)
             {
+                nonChat = excluded;
                 discovered = received;
                 RefreshOptions();
             }
@@ -285,7 +291,7 @@ internal sealed partial class Workbench
         var modelActions = new WrapPanel();
         optionRow = InputRow(T("可选模型", "Models"), options);
         var editor = new StackPanel { Spacing = 10, IsVisible = false, Children = {
-            Group(InputRow(T("名称", "Name"), name), InputRow(T("供应商", "Provider"), preset),
+            Group(InputRow(T("名称", "Name"), name), InputRow(T("供应商", "Provider"), providerPicker.Body),
                 InputRow(T("接口类型", "API type"), protocol), InputRow(T("服务地址", "Endpoint"), url),
                 InputRow(T("API 密钥", "API key"), key), optionRow, InputRow(T("模型 ID", "Model ID"), model)),
             removeKey, modelActions, statusLine,
@@ -295,6 +301,7 @@ internal sealed partial class Workbench
         var modelsPage = new StackPanel { Spacing = 10, Children = { list, editor }};
         void Edit(ModelProfile? item)
         {
+            providerPicker.Close();
             existing = item;
             binding = true;
             ResetCheck();
@@ -323,6 +330,7 @@ internal sealed partial class Workbench
         Button? addModel = null;
         void ShowModels(string message = "")
         {
+            providerPicker.Close();
             ResetCheck();
             existing = null;
             key.Text = "";
@@ -389,7 +397,7 @@ internal sealed partial class Workbench
         bool DoneWithModels() => currentPage == 1 && !editor.IsVisible && OtherSettings() == initialSettings;
         void ShowPage(int index)
         {
-            if (currentPage != index) { ResetCheck(); info.Text = ""; }
+            if (currentPage != index) { providerPicker.Close(); ResetCheck(); info.Text = ""; }
             currentPage = index;
             cancel.IsVisible = index == 1 && editor.IsVisible;
             save.Content = DoneWithModels() ? T("完成", "Done") : T("保存", "Save");
@@ -610,7 +618,8 @@ internal sealed partial class Workbench
             if (args.Key != Key.Escape || args.Handled || Dropdown() ||
                 args.Source is TextBox field && TextFlowView.Composing(field)) return;
             args.Handled = true;
-            if (editor.IsVisible && currentPage == 1) ShowModels();
+            if (editor.IsVisible && currentPage == 1 && providerPicker.Close()) preset.Focus();
+            else if (editor.IsVisible && currentPage == 1) ShowModels();
             else w.Close();
         };
         w.Closed += (_, _) =>
