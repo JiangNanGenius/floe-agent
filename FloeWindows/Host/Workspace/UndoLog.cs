@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 // Floe Windows Host — durable undo journal.
 //
-// Every mutating workspace tool (createFile / writeFile / applyPatch /
-// network.download) records the previous bytes here before its atomic commit.
+// Workspace writes append the previous bytes and the new digest after commit.
 // workspace.undo replays records newest-first: a created file is deleted, a
 // modified file is restored byte-for-byte. When the target changed after the
 // recorded write (sha256 mismatch), the record is refused fail-closed so undo
@@ -22,6 +21,9 @@ public sealed class UndoLog
     public sealed class Record
     {
         public long Seq { get; set; }
+        // Optional for backward compatibility. Never use these fields to authorize a write.
+        [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+        public string? TaskScope { get; set; }
         public string Utc { get; set; } = string.Empty;
         public string Path { get; set; } = string.Empty;      // workspace-relative, '/' separators
         public string Kind { get; set; } = string.Empty;      // create | write | patch | download
@@ -33,6 +35,15 @@ public sealed class UndoLog
     private readonly object _gate = new();
     private readonly string _directory;
     private readonly string _journalPath;
+    private readonly string? _taskScope;
+
+    public static string TaskScope(string owner, string root, long stamp)
+    {
+        var path = Path.TrimEndingDirectorySeparator(Path.GetFullPath(root));
+        if (OperatingSystem.IsWindows()) path = path.ToUpperInvariant();
+        return Utf8Text.Sha256Hex(Encoding.UTF8.GetBytes(owner + "/" +
+            stamp.ToString(System.Globalization.CultureInfo.InvariantCulture) + "/" + path));
+    }
     private readonly List<Record> _records = new();
 
     public UndoLog(string stateDirectory, string workspaceRoot)
@@ -41,6 +52,10 @@ public sealed class UndoLog
         {
             stateDirectory = Path.Combine(Path.GetTempPath(), "FloeWindowsHost");
         }
+        var owner = Path.GetFileName(stateDirectory);
+        if (workspaceRoot.Length > 0 && Guid.TryParseExact(owner, "D", out _) &&
+            Path.GetFileName(Path.GetDirectoryName(stateDirectory)) == "Tasks")
+            _taskScope = TaskScope(owner,workspaceRoot,Directory.GetCreationTimeUtc(workspaceRoot).Ticks);
         var rootKey = workspaceRoot.Length == 0
             ? "standalone"
             : Utf8Text.Sha256Hex(Encoding.UTF8.GetBytes(Path.GetFullPath(workspaceRoot).ToUpperInvariant()))[..16];
@@ -78,6 +93,7 @@ public sealed class UndoLog
             var record = new Record
             {
                 Seq = seq,
+                TaskScope = _taskScope,
                 Utc = DateTime.UtcNow.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", System.Globalization.CultureInfo.InvariantCulture),
                 Path = relativePath,
                 Kind = kind,

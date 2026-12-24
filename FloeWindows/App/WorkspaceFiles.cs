@@ -80,8 +80,11 @@ internal sealed class WorkspaceFolder
         catch (Exception e) when (e is ArgumentException or NotSupportedException or IOException) { return false; }
     }
 
-    internal sealed record Item(string Relative, bool Directory, string? Kind = null, string? RecordedHash = null)
+    internal sealed record Item(string Relative, bool Directory, string? Kind = null, string? RecordedHash = null,
+        long Sequence = 0, DateTimeOffset RecordedAt = default, long RecordedBytes = 0, bool Legacy = false)
     {
+        public bool Matches(Document current) => RecordedBytes == current.Bytes.LongLength &&
+            string.Equals(RecordedHash,current.Hash,StringComparison.OrdinalIgnoreCase);
         public override string ToString() => Directory ? Path.GetFileName(Relative) + "/" : Relative;
     }
     internal sealed record Document(string Path, byte[] Bytes, string? Text, string Hash, bool Image, bool External);
@@ -139,25 +142,52 @@ internal sealed class WorkspaceFolder
     // not construct an UndoLog (its constructor creates directories).
     internal List<Item> Changes(string store, string conversation, CancellationToken token)
     {
-        if (!Guid.TryParseExact(conversation, "D", out _)) throw new IOException();
+        if (!Store.CanonicalTaskId(conversation) || !Store.ExactCacheName(Path.Combine(store,"Tasks"),conversation))
+            throw new UnauthorizedAccessException();
+        Resolve(".",true);
+        string scope = UndoLog.TaskScope(conversation,Root,stamp);
+        long last = 0;
         var key = Utf8Text.Sha256Hex(Encoding.UTF8.GetBytes(Root.ToUpperInvariant()))[..16];
         var journal = Path.Combine("Tasks", conversation, "undo", key, "journal.jsonl");
         var history = new WorkspaceFolder(store);
         var entries = new List<Item>();
-        if (!File.Exists(Path.Combine(store, journal))) return entries;
-        var data = history.Read(journal, MaxBytes, token);
+        byte[] data;
+        try { data = history.Read(journal, MaxBytes, token); }
+        catch (Exception e) when (e is FileNotFoundException or DirectoryNotFoundException) { return entries; }
         foreach (var line in new UTF8Encoding(false, true).GetString(data).Split('\n', StringSplitOptions.RemoveEmptyEntries))
         {
             token.ThrowIfCancellationRequested();
             if (string.IsNullOrWhiteSpace(line)) continue;
             var record = JsonSerializer.Deserialize<UndoLog.Record>(line);
             if (record == null || string.IsNullOrEmpty(record.Path) || record.Path.Length > 4096 ||
-                record.Path.Any(char.IsControl) || record.AfterSha256?.Length != 64 ||
+                record.Path.Any(char.IsControl) || record.Path.Contains('\\') ||
+                record.Path.Split('/').Any(part => part is "" or "." or ".." || part.Contains(':') ||
+                    part.EndsWith(' ') || part.EndsWith('.')) || record.Seq <= last ||
+                record.AfterSha256?.Length != 64 || !record.AfterSha256.All(Uri.IsHexDigit) || record.AfterSize < 0 ||
+                !DateTimeOffset.TryParseExact(record.Utc,"yyyy-MM-dd'T'HH:mm:ss'Z'",System.Globalization.CultureInfo.InvariantCulture,
+                    System.Globalization.DateTimeStyles.AssumeUniversal,out var saved) ||
                 record.Kind is not ("write" or "create" or "patch" or "download")) throw new InvalidDataException();
-            entries.Add(new(record.Path, false, record.Kind, record.AfterSha256));
+            last = record.Seq;
+            if (record.TaskScope != null && record.TaskScope != scope) continue;
+            // Older journal dates have second precision. Do not attach entries that
+            // predate this folder, even if the name and task cache still match.
+            if (record.TaskScope == null && saved.UtcTicks + TimeSpan.TicksPerSecond <= stamp) continue;
+            entries.Add(new(record.Path,false,record.Kind,record.AfterSha256,record.Seq,saved,record.AfterSize,record.TaskScope==null));
         }
         entries.Reverse();
         return entries;
+    }
+
+    internal Document PreviewChange(string store,string owner,Item item,CancellationToken token)
+    {
+        // A stale row may have been undone or superseded while the list was open.
+        if (!Changes(store,owner,token).Contains(item)) throw new InvalidDataException();
+        Document document;
+        try { document = Preview(item.Relative,token); }
+        catch (Exception e) when (e is FileNotFoundException or DirectoryNotFoundException)
+        { throw new FileNotFoundException(); }
+        if (item.Legacy && !item.Matches(document)) throw new InvalidDataException();
+        return document;
     }
 
     internal byte[] Read(string relative, long limit, CancellationToken token)

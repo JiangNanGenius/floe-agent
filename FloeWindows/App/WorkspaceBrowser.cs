@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 using Avalonia.Automation;
+using Avalonia.Controls.Templates;
 using Avalonia.Input;
 using Avalonia.Media.Imaging;
 using System.Diagnostics;
@@ -80,6 +81,16 @@ internal sealed partial class Workbench
             workspaceAttachments.Remove(key);
     }
 
+    private async Task<Control> ReadOnlyOffice(WorkspaceFolder folder,string path,string hash,CancellationToken token)
+    {
+        var preview = await Task.Run(() => DocumentFlow.Open(folder,path,hash,token),token);
+        token.ThrowIfCancellationRequested();
+        var lines = preview.Fields.Take(128).Select(f => f.Value.Length > 512 ? f.Value[..512]+"…" : f.Value);
+        return new ScrollViewer { Content = Plain(preview.Fields.Count == 0
+            ? T("没有可预览的正文。","No visible text to preview.")
+            : string.Join("\n",lines) + (preview.Fields.Count>128 ? "\n…" : "")) };
+    }
+
     private async Task BrowseWorkspace(string root, bool detached=false, bool showChanges=false)
     {
         if (closing || updating || Exiting || (!detached && OnPage) || blockDocumentExit?.Invoke() == true) return;
@@ -98,6 +109,15 @@ internal sealed partial class Workbench
         string draft=DraftKey, store=db.DirectoryPath;
         string? owner=detached ? null : selected?.Id;
         var originalRun=selected?.Run;
+        var originalTask = owner != null && db.MaySaveDraft(owner) ? selected : null;
+        var scope = originalTask == null ? null : db.InspectorScope(originalTask);
+        if (originalTask != null && scope == null || showChanges && scope == null) return;
+        bool Authorized()
+        {
+            if (originalTask == null) return true;
+            try { return scope != null && InspectorCurrent(originalTask,scope); }
+            catch (Exception e) when (e is not OutOfMemoryException) { return false; }
+        }
         bool LocalTask() => !detached && !TemporaryChatActive && owner==selected?.Id && originalRun==selected?.Run &&
             (owner==null || !db.DeviceOrigins(out _).ContainsKey(owner) && !db.WebDraftOwners().Contains(owner));
         bool Editable() => !closing && !updating && !Exiting && !preparing && app.Active==null && app.Pending==null && (detached || LocalTask());
@@ -130,6 +150,7 @@ internal sealed partial class Workbench
         info.Foreground = Muted;
         var done = Place(footer, Do(T("关闭", "Close"), () =>
         {
+            if (blockDocumentExit?.Invoke() == true) return;
             if (stage.Bounds.Width < 760 && fileBack?.Invoke() == true) return;
             CloseFiles(); FocusComposer();
         }), 1);
@@ -147,7 +168,7 @@ internal sealed partial class Workbench
         void OnActivation(object? sender, EventArgs e) => probeExternal?.Invoke();
         Activated += OnActivation;
         List<WorkspaceFolder.Item> rows = [];
-        bool Current() => !closed && !Exiting && !closing && !updating && DraftKey == draft &&
+        bool Current() => !closed && !Exiting && !closing && !updating && DraftKey == draft && Authorized() &&
             workspaceBrowser==grid && (detached ? inSpace && !spaceTools : !OnPage && MatchesProject());
         CancellationToken Begin()
         {
@@ -178,10 +199,25 @@ internal sealed partial class Workbench
         }
 
         Button up = null!, filesButton = null!, changesButton = null!, refresh = null!;
+        string ActionName(WorkspaceFolder.Item item) => item.Kind switch
+        {
+            "create" => T("创建","Created"), "patch" => T("补丁","Patched"),
+            "download" => T("下载","Downloaded"), _ => T("修改","Modified")
+        };
+        string When(WorkspaceFolder.Item item) =>
+            item.RecordedAt.ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss",System.Globalization.CultureInfo.InvariantCulture);
+        var recordTemplate = new FuncDataTemplate<WorkspaceFolder.Item>((item,_) =>
+        {
+            var name = Single(item.Relative,14,true);
+            ToolTip.SetTip(name,item.Relative);
+            var detail = Caption($"{ActionName(item)}  ·  {When(item)}  ·  #{item.Sequence}");
+            return new StackPanel { Spacing=4, Margin=new(0,4), Children={name,detail} };
+        });
         bool showing=false;
         bool Compact() => grid.Bounds.Width<570;
         bool Back()
         {
+            if (blockDocumentExit?.Invoke() == true) return true;
             if (showing && Compact())
             {
                 showing=false;
@@ -196,6 +232,7 @@ internal sealed partial class Workbench
         fileBack=Back;
         async Task Up()
         {
+            if (blockDocumentExit?.Invoke() == true) return;
             if (!detached && stage.Bounds.Width < 760 && (showing || folder == "."))
             {
                 CloseFiles(); FocusComposer(); return;
@@ -208,7 +245,7 @@ internal sealed partial class Workbench
         AutomationProperties.SetAutomationId(up,"workspace.back");
         filesButton = ButtonOf(T("文件", "Files"), () => Load(folder, false));
         changesButton = ButtonOf(T("变更", "Changes"), () => Load(folder, true));
-        changesButton.IsVisible = owner != null;
+        changesButton.IsVisible = scope != null;
         refresh = ButtonOf(T("刷新", "Refresh"), () => Load(folder, changes));
         Place(toolbar, Row(filesButton, changesButton, refresh), 2);
         void Adapt()
@@ -220,8 +257,8 @@ internal sealed partial class Workbench
             preview.Margin=compact ? new(0) : new(16,0,0,0);
             panes.ColumnDefinitions[0].Width=compact ? new GridLength(showing?0:1,GridUnitType.Star) : new GridLength(2,GridUnitType.Star);
             panes.ColumnDefinitions[1].Width=compact ? new GridLength(showing?1:0,GridUnitType.Star) : new GridLength(3,GridUnitType.Star);
-            filesButton.IsVisible=owner!=null && (!compact || changes);
-            changesButton.IsVisible=owner!=null && (!compact || !changes);
+            filesButton.IsVisible=scope!=null && (!compact || changes);
+            changesButton.IsVisible=scope!=null && (!compact || !changes);
             up.IsEnabled=compact && showing || folder!="." || !detached;
             up.Content=compact && showing || !detached && folder=="." ? T("返回","Back") : T("上一级","Up");
             up.IsVisible=up.IsEnabled;
@@ -235,7 +272,7 @@ internal sealed partial class Workbench
 
         async Task Load(string relative, bool journal)
         {
-            if (!Current() || journal && owner == null) return;
+            if (!Current() || journal && scope == null || blockDocumentExit?.Invoke() == true) return;
             var token = Begin();
             list.ItemsSource = null;
             rows = [];
@@ -245,7 +282,7 @@ internal sealed partial class Workbench
             Adapt();
             filesButton.Background = journal ? Brushes.Transparent : Tint;
             changesButton.Background = journal ? Tint : Brushes.Transparent;
-            crumb.Text = journal ? selected?.Title : relative == "." ? WorkspaceLabel(normalized) : relative;
+            crumb.Text = journal ? T("变更","Changes") : relative == "." ? WorkspaceLabel(normalized) : relative;
             ToolTip.SetTip(crumb, journal ? selected?.Title : Path.Combine(normalized, relative));
             info.Text = T("正在读取…", "Loading…");
             try
@@ -257,10 +294,11 @@ internal sealed partial class Workbench
                     ? (current.Changes(store, owner!, token), false) : current.List(relative, token), token);
                 if (!Fresh(token)) return;
                 rows = items;
-                list.ItemsSource = rows.Select(item => journal ? item.Relative :
+                list.ItemTemplate = journal ? recordTemplate : null;
+                list.ItemsSource = journal ? rows : rows.Select(item =>
                     Path.GetFileName(item.Relative) + (item.Directory ? "/" : "")).ToList();
                 info.Text = limited ? T("仅显示前 5000 项", "First 5,000 items") :
-                    rows.Count != 0 ? T($"{rows.Count} 项", $"{rows.Count} items") :
+                    rows.Count != 0 ? T($"{rows.Count} 项", rows.Count==1 ? "1 item" : $"{rows.Count} items") :
                     journal ? T("本会话暂无文件变更", "No file changes in this conversation") :
                               T("空文件夹", "Empty folder");
             }
@@ -269,7 +307,8 @@ internal sealed partial class Workbench
 
         async Task Preview(WorkspaceFolder.Item item)
         {
-            if (!Current() || source is not { } current) return;
+            if (!Current() || source is not { } current || !rows.Contains(item) ||
+                changes != (item.RecordedHash != null)) return;
             var token = Begin();
             showing=true;
             Adapt();
@@ -283,18 +322,20 @@ internal sealed partial class Workbench
             }
             try
             {
-                var doc = await Task.Run(() => current.Preview(item.Relative, token), token);
+                bool recorded = item.RecordedHash != null;
+                if (recorded) label.Text += $"\n{ActionName(item)}  ·  {When(item)}";
+                var doc = await Task.Run(() => recorded ? current.PreviewChange(store,owner!,item,token)
+                    : current.Preview(item.Relative,token),token);
                 if (!Fresh(token)) return;
-                info.Text = item.RecordedHash == null ? $"{doc.Bytes.Length:N0} B" :
-                    item.RecordedHash != doc.Hash ? T("记录后有修改，正显示当前文件。", "Changed since this entry. Showing the current file.") :
-                    item.Kind switch {
-                        "create" => T("已创建", "Created"), "download" => T("已下载", "Downloaded"),
-                        "patch" => T("已应用补丁", "Patched"), _ => T("已修改", "Modified")
-                    };
+                info.Text = !recorded ? $"{doc.Bytes.Length:N0} B" : item.Matches(doc)
+                    ? T("当前文件与记录一致。","Current file matches this entry.")
+                    : T("记录后有修改，正显示当前文件。","Changed since this entry. Showing the current file.");
                 SelectableTextBlock? previewText=null;
                 if (DocumentFlow.Supports(item.Relative))
                 {
-                    var contents = await DocumentPreview(current, item.Relative, doc.Hash, token, () => Fresh(token));
+                    var contents = recorded
+                        ? await ReadOnlyOffice(current,item.Relative,doc.Hash,token)
+                        : await DocumentPreview(current, item.Relative, doc.Hash, token, () => Fresh(token));
                     if (!Fresh(token)) return;
                     view.Content = contents;
                 }
@@ -314,7 +355,15 @@ internal sealed partial class Workbench
                     previewText=Plain(text);
                     view.Content = new ScrollViewer { Content = previewText };
                 }
-                else view.Content = Text(T("请用已安装的应用查看此文档。", "Open this document in an installed app."));
+                else view.Content = Text(recorded ? T("请在文件中查看。","View this document in Files.") :
+                    T("请用已安装的应用查看此文档。", "Open this document in an installed app."));
+                if (recorded)
+                {
+                    var reload = ButtonOf(T("重新读取","Reload"),() => Fresh(token) ? Preview(item) : Task.CompletedTask);
+                    AutomationProperties.SetAutomationId(reload,"workspace.reload");
+                    actions.Children.Add(reload);
+                    return;
+                }
 
                 bool HasEdits() => documentDrafts.TryGetValue(current,out var drafts) &&
                     drafts.TryGetValue((item.Relative,doc.Hash),out var edits) && edits.Count>0;
@@ -420,7 +469,22 @@ internal sealed partial class Workbench
                     ActionButton("trash",T("移到回收站","Move to Recycle Bin"),()=>Transfer(true));
                 }
             }
-            catch (Exception e) when (e is not OutOfMemoryException) { Failure(token); }
+            catch (Exception e) when (e is not OutOfMemoryException)
+            {
+                if (!Fresh(token)) return;
+                if (item.RecordedHash == null) { Failure(token); return; }
+                ClearPreview();
+                label.Text = item.Relative;
+                info.Text = e switch
+                {
+                    FileNotFoundException or DirectoryNotFoundException =>
+                        T("当前文件已移走或删除。","The file was moved or deleted."),
+                    UnauthorizedAccessException => T("没有权限查看此文件。","Access to this file is restricted."),
+                    InvalidDataException => T("记录或版本无法核实，请刷新。","Cannot verify this entry or version. Refresh the list."),
+                    _ => T("当前文件不可用，请刷新。","Current file unavailable. Refresh the list.")
+                };
+                view.Content = null;
+            }
         }
 
         list.SelectionChanged += async (_, _) =>
@@ -445,8 +509,17 @@ internal sealed partial class Workbench
             info.Text = T("请先另存或还原文档修改。", "Save a copy or reset your document edits first.");
             return true;
         };
+        var accessCheck = new DispatcherTimer {Interval=TimeSpan.FromMilliseconds(500)};
+        accessCheck.Tick += (_,_) =>
+        {
+            if (closed || workspaceBrowser != grid || Authorized()) return;
+            CloseFiles();
+            if (!closing && !Exiting) Notice(T("项目已更改或不可用。","Project changed or unavailable."),true);
+        };
+        if (scope != null) accessCheck.Start();
         disposeBrowser=() =>
         {
+            accessCheck.Stop();
             blockDocumentExit = null;
             Activated-=OnActivation;
             closed=true;
