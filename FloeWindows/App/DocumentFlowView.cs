@@ -52,7 +52,7 @@ internal sealed partial class Workbench
             })
         });
         var editor = Place(panel, new TextBox { Margin = new(0, 8, 0, 4),
-            TextWrapping = TextWrapping.Wrap, MinHeight = 50, MaxHeight = 110 }, 0, 1);
+            ClearSelectionOnLostFocus = false, TextWrapping = TextWrapping.Wrap, MinHeight = 50, MaxHeight = 110 }, 0, 1);
         var actions = Place(panel, new WrapPanel(), 0, 2);
         var statusLine = Place(panel, Text("", 12), 0, 3);
         statusLine.Foreground = Muted;

@@ -34,7 +34,7 @@ internal sealed partial class Workbench
         var menu = new ContextMenu();
         Task ProjectTasks()
         {
-            if (Current() && !CheckTemporaryExit(() => _ = ProjectTasks()))
+            if (Current() && !BlockPageChange(() => _ = ProjectTasks()))
             {
                 BeginPage();
                 ResetHistory();

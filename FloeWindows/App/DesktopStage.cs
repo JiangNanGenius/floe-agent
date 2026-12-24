@@ -17,9 +17,14 @@ internal sealed partial class Workbench
     private Button creative=new();
     private (bool Space,bool Tools,CenterPage Center,string? Root,string Query) previous;
     private bool OnPage => inSpace || inCenter || inCreative;
+    // Check before changing the selected root, task, or search. Forced closure
+    // (e.g. loss of permission) must still be able to tear down the browser.
+    private bool BlockPageChange(Action proceed) =>
+        blockDocumentExit?.Invoke() == true || CheckTemporaryExit(proceed);
+
     private Task OpenCreative()
     {
-        if (inCreative || closing || Exiting || CheckTemporaryExit(() => _ = OpenCreative())) return Task.CompletedTask;
+        if (inCreative || closing || Exiting || BlockPageChange(() => _ = OpenCreative())) return Task.CompletedTask;
         previous=(inSpace,spaceTools,centerPage,centerRoot,centerQuery.Text??"");
         BeginPage();
         inCreative=true;
@@ -199,7 +204,7 @@ internal sealed partial class Workbench
 
     private Task ShowSpace(string? root=null)
     {
-        if (closing || updating || Exiting || CheckTemporaryExit(() => _ = ShowSpace(root))) return Task.CompletedTask;
+        if (closing || updating || Exiting || BlockPageChange(() => _ = ShowSpace(root))) return Task.CompletedTask;
         BeginPage();
         inSpace=true;
         spaceRoot=root ?? spaceRoot ?? project;
@@ -208,9 +213,10 @@ internal sealed partial class Workbench
         return Task.CompletedTask;
     }
 
-    private void SwitchSpace(bool tools)
+    private void SwitchSpace(bool tools, string? target = null)
     {
-        if (!inSpace) return;
+        if (!inSpace || blockDocumentExit?.Invoke() == true) return;
+        if (target != null) spaceRoot = target;
         CloseFiles();
         spaceTools=tools;
         var header=GridOf("Auto,*,Auto,Auto");
@@ -342,7 +348,7 @@ internal sealed partial class Workbench
                 var item=Item(WorkspaceLabel(r),()=>
                 {
                     if (inSpace && !spaceTools && pageHeader.Content==header)
-                    { spaceRoot=r; SwitchSpace(false); }
+                        SwitchSpace(false,r);
                     return Task.CompletedTask;
                 });
                 ToolTip.SetTip(item,r);
@@ -355,10 +361,11 @@ internal sealed partial class Workbench
             AutomationProperties.SetAutomationId(chip,"space.roots");
             var add=Place(header,IconAction("plus",T("添加工作区","Add workspace"),async ()=>
             {
+                if (!inSpace || pageHeader.Content != header || blockDocumentExit?.Invoke() == true) return;
                 var result=await StorageProvider.OpenFolderPickerAsync(new() { AllowMultiple=false });
-                if (!inSpace || pageHeader.Content!=header || result.FirstOrDefault()?.TryGetLocalPath() is not { } path) return;
+                if (!inSpace || pageHeader.Content!=header || blockDocumentExit?.Invoke() == true || result.FirstOrDefault()?.TryGetLocalPath() is not { } path) return;
                 if (!WorkspaceFolder.LocalName(path,out var root)) { Notice(T("请选择本地文件夹。","Choose a local folder."),true); return; }
-                db.RememberLocalRoot(root); spaceRoot=root; SwitchSpace(false); LoadThreads();
+                db.RememberLocalRoot(root); SwitchSpace(false,root); LoadThreads();
             }),2);
             if (spaceRoot!=null) _=BrowseWorkspace(spaceRoot,true);
             else

@@ -234,7 +234,7 @@ internal sealed partial class Workbench
     internal void ShowRemoteTasks()
     {
         Reveal();
-        if (CheckTemporaryExit(ShowRemoteTasks)) return;
+        if (BlockPageChange(ShowRemoteTasks)) return;
         BeginPage();
         centerRoot = null;
         centerPage = CenterPage.Remote;

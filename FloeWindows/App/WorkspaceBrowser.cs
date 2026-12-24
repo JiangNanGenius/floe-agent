@@ -963,6 +963,10 @@ internal sealed partial class Workbench
         {
             if (source == null || !documentDrafts.TryGetValue(source, out var edits) || edits.Count == 0) return false;
             info.Text = T("请先另存或还原文档修改。", "Save a copy or reset your document edits first.");
+            var editor = view.GetVisualDescendants().OfType<TextBox>()
+                .FirstOrDefault(box => box.IsEffectivelyVisible && box.IsEffectivelyEnabled &&
+                    AutomationProperties.GetAutomationId(box) == "document.value");
+            if (editor != null && !editor.IsFocused) editor.Focus();
             return true;
         };
         var accessCheck = new DispatcherTimer {Interval=TimeSpan.FromMilliseconds(500)};

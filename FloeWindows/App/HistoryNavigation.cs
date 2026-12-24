@@ -63,7 +63,7 @@ internal sealed partial class Workbench
 
     private void ToggleTaskCenter()
     {
-        if (CheckTemporaryExit(ToggleTaskCenter)) return;
+        if (BlockPageChange(ToggleTaskCenter)) return;
         var back = !OnPage ? returnToResults : null;
         BeginPage();
         ResetHistory();
@@ -208,7 +208,7 @@ internal sealed partial class Workbench
             var line = GridOf("*,Auto,Auto,Auto");
             Task StartProject()
             {
-                if (CheckTemporaryExit(() => _ = StartProject())) return Task.CompletedTask;
+                if (BlockPageChange(() => _ = StartProject())) return Task.CompletedTask;
                 ResetHistory();
                 folded.Remove(root);
                 Select(null, root);
@@ -293,7 +293,7 @@ internal sealed partial class Workbench
         void Open(Conversation current)
         {
             if (terms != (field.Text?.Trim() ?? "")) return;
-            if (CheckTemporaryExit(() => { if (Latest() is { } live) Open(live); })) return;
+            if (BlockPageChange(() => { if (Latest() is { } live) Open(live); })) return;
             search.Text = ""; search.IsVisible = false;
 
             folded.Remove(current.Root);
