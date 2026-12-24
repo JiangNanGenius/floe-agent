@@ -1345,7 +1345,7 @@
     {
      "src": "FloeAgent/Sources/FloeProviders/ProviderCatalog.swift",
      "dest": "Sources/FloeProviders/ProviderCatalog.swift",
-     "sha256": "5f5dd4fa5af68794e4dc534338d2bd57a428c304931112373b22ff92597fbfda",
+     "sha256": "07a32f25255a3875d0c3b51a1caf0c07dc02dfab03caef0ea942e41810da7d92",
      "patches": []
     },
     {
