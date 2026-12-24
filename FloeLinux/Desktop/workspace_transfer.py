@@ -9,7 +9,7 @@ import sys
 from pathlib import PurePosixPath
 
 from desktop_ops import binding
-from files import edit_target, parent
+from files import DENY, edit_target, parent
 from library import excluded
 from local_reading import identity, source
 from store import Reject, Store, check, digest, text
@@ -104,3 +104,47 @@ def move(root, project, path, snapshot, destination, keep_both, active):
                         check(os.path.samestat(moved, before), "conflict")
                         return target
                 raise Reject("conflict")
+
+
+def folder_stamp(fd):
+    st = os.fstat(fd)
+    check(st.st_uid == os.geteuid() and st.st_mode & stat.S_IWUSR and st.st_mode & stat.S_IXUSR, "notShared")
+    return st.st_dev, st.st_ino, st.st_ctime_ns
+
+
+def capture_folder(root, project, folder):
+    """Bind the create action to the directory before the service lists it."""
+    store = Store(root)
+    with store.tx(timeout=0.1) as db:
+        grant = binding(store, db, project)
+        excluded(db, grant, folder)
+        with parent(grant, (folder + "/" if folder else "") + "entry") as (fd, _):
+            return project, folder, folder_stamp(fd)
+
+
+def folder_name(name):
+    return (isinstance(name, str) and bool(name) and name.strip() == name and name.isprintable()
+            and not any(c in name for c in "/\\:") and not DENY.search(name) and len(name.encode()) <= 255)
+
+
+def create_folder(root, project, folder, snapshot, name, active):
+    """Create one child only. Never create ancestors or reuse an existing name."""
+    check(folder_name(name))
+    path = text((folder + "/" if folder else "") + name, 1024)
+    check(active(), "cancelled")
+    store = Store(root)
+    with store.tx(timeout=0.1) as db:
+        grant = binding(store, db, project)
+        excluded(db, grant, path)
+        with parent(grant, path) as (fd, leaf):
+            check(snapshot == (project, folder, folder_stamp(fd)), "conflict")
+            check(len(os.fsencode(leaf)) <= os.fpathconf(fd, "PC_NAME_MAX"), "tooLarge")
+            check(active(), "cancelled")
+            with parent(grant, path) as (current, _):
+                check(folder_stamp(current) == snapshot[2], "conflict")
+                os.mkdir(leaf, mode=0o700, dir_fd=fd)
+            with parent(grant, path) as (again, _):
+                check(identity(fd) == identity(again), "conflict")
+                created = os.stat(leaf, dir_fd=again, follow_symlinks=False)
+                check(stat.S_ISDIR(created.st_mode) and created.st_uid == os.geteuid(), "conflict")
+    return path

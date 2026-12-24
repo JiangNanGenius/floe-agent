@@ -188,3 +188,77 @@ def show(browser, project, path, snapshot, current):
     row.append(both)
     name.connect("changed", update)
     browse(folder)
+
+
+def new_folder(browser, snapshot):
+    w, ui = browser.window, browser.ui
+    tr, gtk = ui.tr, ui.gtk
+    project, folder, _ = snapshot
+    generation = browser.generation, w.generation
+    owner = w.project, w.task, w.page
+
+    def current():
+        return (generation == (browser.generation, w.generation) and owner == (w.project, w.task, w.page)
+                and not w.temp and project in browser.permitted() and browser.project == project
+                and browser.folder == folder and not browser.file and (not browser.fixed or w.inspector_open))
+
+    if not current() or not browser.can_navigate(generation[0]) or (browser.batch and browser.batch.selecting):
+        return
+    title = tr("New Folder", "新建文件夹")
+    dialog, layout = w.modal(title, width=440, height=260)
+    active = reading_panel.watch(w, ui, dialog, current)
+    layout.append(ui.label(w.project_name(browser.projects[project]) + " · /" + folder, "small"))
+    caption = tr("Folder name", "文件夹名称")
+    name = gtk.Entry(placeholder_text=caption)
+    name.update_property([gtk.AccessibleProperty.LABEL], [caption])
+    layout.append(name)
+    notice = ui.label("", "small", wrap=True)
+    layout.append(notice)
+    bar = ui.box(spacing=8, halign=gtk.Align.END)
+    layout.append(bar)
+    bar.append(ui.button(tr("Cancel", "取消"), dialog.close))
+
+    def valid():
+        leaf = name.get_text()
+        return bool(workspace_transfer.folder_name(leaf) and len((folder + "/" + leaf).encode()) <= 1024)
+
+    def changed(*_):
+        create.set_sensitive(valid())
+        notice.set_text("" if valid() or not name.get_text() else tr("Choose another name.", "请换一个名称。"))
+
+    def submit(*_):
+        if not active() or not create.get_sensitive() or not valid():
+            return
+        leaf = name.get_text()
+        dialog.set_focus(None)
+        create.set_sensitive(False)
+        name.set_sensitive(False)
+        notice.set_text(tr("Creating…", "正在创建…"))
+
+        def work():
+            try:
+                return workspace_transfer.create_folder(w.root, project, folder, snapshot, leaf, active)
+            except FileExistsError:
+                return False
+
+        def finish(result):
+            if not active():
+                return
+            if result is False:
+                name.set_sensitive(True)
+                name.grab_focus()
+                notice.set_text(tr("Name already in use.", "该名称已被使用。"))
+            elif not result:
+                notice.set_text(tr("Creation not confirmed. Reload the folder.", "未确认创建结果，请刷新目录。"))
+            else:
+                dialog.close()
+                browser.open(project, result)
+
+        w.async_call(work, finish)
+
+    create = ui.button(tr("Create", "创建"), submit, style="primary")
+    bar.append(create)
+    name.connect("changed", changed)
+    name.connect("activate", submit)
+    changed()
+    name.grab_focus()

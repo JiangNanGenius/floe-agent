@@ -13,6 +13,7 @@ import local_reading
 import reading_panel
 import transfer_panel
 import workspace_reveal
+import workspace_transfer
 
 
 class Files:
@@ -493,6 +494,15 @@ class Files:
 
                 self.batch = batch = attachments.Selection(w, ui, reply["selection"], status, live, done)
                 self.page.insert_child_after(batch.bar, listing)
+            if reply.get("newFolder"):
+                def create():
+                    if current():
+                        transfer_panel.new_folder(self, reply["newFolder"])
+
+                button = ui.button(tr("New Folder", "新建文件夹"), create, "folder-new", only=True)
+                row.insert_child_after(button, self.reload.get_prev_sibling())
+                if batch:
+                    batch.toggle = lambda selecting: button.set_sensitive(not selecting)
             entries = []
             for item in reply["entries"]:
                 path = str(PurePosixPath(folder) / item["name"])
@@ -532,7 +542,13 @@ class Files:
             return
         req = dict(mode="files", folder=folder)
         def load():
+            try:
+                snapshot = workspace_transfer.capture_folder(w.root, pid, folder)
+            except (OSError, Reject, sqlite3.Error, ValueError):
+                snapshot = None
             reply = w.call(action="compose", projectID=pid, **req)
+            if snapshot and reply:
+                reply["newFolder"] = snapshot
             return attachments.listing(w.root, pid, folder, reply) if scoped else reply
 
         w.async_call(load, show)
