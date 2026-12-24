@@ -189,8 +189,12 @@ internal sealed partial class Workbench
     private void RestorePage()
     {
         if (inCreative) DisplayCreative();
-        else if (inSpace) SwitchSpace(spaceTools);
-        else ResizeStage();
+        else if (inSpace) RenderSpace(spaceTools);
+        else
+        {
+            if (workspaceBrowser != null) inspector.Content = workspaceBrowser;
+            ResizeStage();
+        }
     }
     private void ShowCenter()
     {
@@ -219,6 +223,11 @@ internal sealed partial class Workbench
         if (target != null) spaceRoot = target;
         CloseFiles();
         spaceTools=tools;
+        RenderSpace(tools);
+    }
+
+    private void RenderSpace(bool tools)
+    {
         var header=GridOf("Auto,*,Auto,Auto");
         pageHeader.Content=header;
         var files=Do(T("文件","Files"),()=>SwitchSpace(false),!tools);
@@ -367,7 +376,8 @@ internal sealed partial class Workbench
                 if (!WorkspaceFolder.LocalName(path,out var root)) { Notice(T("请选择本地文件夹。","Choose a local folder."),true); return; }
                 db.RememberLocalRoot(root); SwitchSpace(false,root); LoadThreads();
             }),2);
-            if (spaceRoot!=null) _=BrowseWorkspace(spaceRoot,true);
+            if (workspaceBrowser != null) detail.Content = workspaceBrowser;
+            else if (spaceRoot!=null) _=BrowseWorkspace(spaceRoot,true);
             else
             {
                 var empty=new StackPanel { Spacing=10,VerticalAlignment=VerticalAlignment.Center, HorizontalAlignment=HorizontalAlignment.Center };

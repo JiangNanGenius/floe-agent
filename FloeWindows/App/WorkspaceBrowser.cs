@@ -30,6 +30,20 @@ internal sealed partial class Workbench
     private sealed record WorkspaceAttachment(WorkspaceFolder Folder, string Relative, string Hash);
     private readonly Dictionary<(string Draft, string Path), WorkspaceAttachment> workspaceAttachments = [];
     private Grid? workspaceBrowser;
+    private Func<TextBox?>? pendingOfficeEditor;
+
+    // A modal or a queued theme refresh may finish after a different file opens.
+    private void RefocusDocument(TextBox? expected)
+    {
+        if (expected == null) return;
+        Dispatcher.UIThread.Post(() =>
+        {
+            if (!closing && !Exiting && IsVisible && !OwnedWindows.Any() &&
+                expected.IsEffectivelyVisible && expected.IsEffectivelyEnabled &&
+                pendingOfficeEditor?.Invoke() == expected) expected.Focus();
+        }, DispatcherPriority.Loaded);
+    }
+
     private Action? findInFolder;
 
     private void RememberWorkspace(string root)
@@ -959,14 +973,28 @@ internal sealed partial class Workbench
             if (e.Key == Key.F5) { e.Handled = true; await Load(folder, changes); }
             else if (e.Key == Key.Enter && list.IsKeyboardFocusWithin) { e.Handled = true; await Enter(); }
         };
+        bool Dirty() => source != null && documentDrafts.TryGetValue(source, out var edits) && edits.Count > 0;
+        TextBox? Editor() => view.GetVisualDescendants().OfType<TextBox>()
+            .FirstOrDefault(box => AutomationProperties.GetAutomationId(box) == "document.value");
+        pendingOfficeEditor = () =>
+        {
+            if (!Dirty() || !Current() || source?.Version != Store.PlanStamp(normalized)) return null;
+            if (detached && (!WorkspaceFolder.Paths.Equals(spaceRoot,normalized) ||
+                !WorkspaceRoots().Contains(normalized,WorkspaceFolder.Paths))) return null;
+            return Editor();
+        };
+        grid.AttachedToVisualTree += (_,_) =>
+        {
+            if (!Dirty() || !Current()) return;
+            if (folder == ".") crumb.Text = WorkspaceLabel(normalized);
+            else ShowFolderPath();
+        };
         blockDocumentExit = () =>
         {
-            if (source == null || !documentDrafts.TryGetValue(source, out var edits) || edits.Count == 0) return false;
+            if (!Dirty()) return false;
             info.Text = T("请先另存或还原文档修改。", "Save a copy or reset your document edits first.");
-            var editor = view.GetVisualDescendants().OfType<TextBox>()
-                .FirstOrDefault(box => box.IsEffectivelyVisible && box.IsEffectivelyEnabled &&
-                    AutomationProperties.GetAutomationId(box) == "document.value");
-            if (editor != null && !editor.IsFocused) editor.Focus();
+            if (Editor() is { IsEffectivelyVisible: true, IsEffectivelyEnabled: true, IsFocused: false } editor)
+                editor.Focus();
             return true;
         };
         var accessCheck = new DispatcherTimer {Interval=TimeSpan.FromMilliseconds(500)};
@@ -985,6 +1013,7 @@ internal sealed partial class Workbench
             reviewButton.Flyout?.Hide();
             reviewButton.Flyout = null;
             findInFolder = null;
+            pendingOfficeEditor = null;
             blockDocumentExit = null;
             Activated-=OnActivation;
             closed=true;

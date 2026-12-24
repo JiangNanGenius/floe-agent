@@ -61,7 +61,9 @@ internal sealed partial class Workbench
         {
             if (!Current()) return;
             var prior = WorkspaceLabel(root);
+            var editor = pendingOfficeEditor?.Invoke();
             var name = (await InputDialog(T("项目显示名称","Project display name"),prior))?.Trim();
+            RefocusDocument(editor);
             if (string.IsNullOrEmpty(name) || name == prior || WorkspaceLabel(root) != prior ||
                 !WorkspaceRoots().Contains(root,WorkspaceFolder.Paths) || closing || Exiting) return;
             if (name.Length > 100 || name.Any(char.IsControl))

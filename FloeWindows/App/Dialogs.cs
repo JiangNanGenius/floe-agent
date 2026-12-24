@@ -35,6 +35,7 @@ internal sealed partial class Workbench
         var edit = new TextBox { Text = initial };
         var panel = new StackPanel { Spacing = 16, Children = { Text(caption, 18, true), edit } };
         var w = Dialog(caption, panel);
+        if (Program.Smoke && !ShowActivated) w.ShowActivated = false;
         void Save() { if (!string.IsNullOrWhiteSpace(edit.Text)) w.Close(edit.Text); }
         panel.Children.Add(Row(Do(T("取消", "Cancel"), () => w.Close(null)), Do(T("保存", "Save"), Save, true)));
         w.Opened += (_, _) => { edit.Focus(); edit.SelectAll(); };
@@ -516,16 +517,23 @@ internal sealed partial class Workbench
         ShowModels();
         if (!openModels) ShowPage(0);
         else if (prefs.Models.Count == 0) Edit(null);
+        var officeEditor = pendingOfficeEditor?.Invoke();
         await w.ShowDialog(this);
         if (devices.Child != null) RefreshDevicesInHistory();
         if (refreshLayout) { Program.ApplyTheme(prefs); LayoutApp(); }
         if (openArchive && !TemporaryChatActive && !closing && !Exiting)
         {
+            if (blockDocumentExit?.Invoke() == true) return;
             BeginPage();
             ResetHistory();
             centerQuery.Text = "";
             centerPage = CenterPage.Archived;
             LoadThreads();
+            return;
+        }
+        if (officeEditor != null)
+        {
+            if (!refreshLayout) RefocusDocument(officeEditor);
             return;
         }
         Dispatcher.UIThread.Post(() =>

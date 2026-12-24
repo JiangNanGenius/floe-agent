@@ -226,7 +226,11 @@ internal sealed partial class Workbench : Window
         CloseTaskBrowser();
         var draft = input.Text; var query = search.Text;
         Background = Surface; Foreground = Ink;
-        CloseFiles();
+        // Layout changes are not navigation. Retain the exact live Office pane,
+        // including its revision, pending edits, selection and access checks.
+        var retainedEditor = pendingOfficeEditor?.Invoke();
+        if (retainedEditor == null) CloseFiles();
+        else inspector.Content = null;
         detail.Content=null;
         shell = GridOf("220,*");
         SidePanel(query);
@@ -343,6 +347,7 @@ internal sealed partial class Workbench : Window
         Content = shell; RestorePage(); displayed = null; running = false;
         LoadThreads(); ReadHistory(); Refresh();
         RestoreTemporaryChat();
+        RefocusDocument(retainedEditor);
     }
     void Select(Conversation? next, string root)
     {
