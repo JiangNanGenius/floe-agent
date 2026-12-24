@@ -44,6 +44,44 @@ class Preview(unittest.TestCase):
     def detach(self):
         return item.remove(self.store.root, self.grant, self.row, 1, self.meta)
 
+    def clear_all(self):
+        return item.remove_all(self.store.root, self.grant, self.row, self.row["files"])
+
+    def test_clear_only_this_draft(self):
+        workbench.draft(self.store, self.second, None, dict(self.get(self.second), files=[self.second_file]))
+        self.row = self.get(self.grant)
+        with patch.object(desktop_ops, "read_attachment", side_effect=AssertionError):
+            saved = self.clear_all()
+        self.assertEqual(saved["files"], [])
+        for key in ("content", "anchor", "cursor", "taskMode", "project"):
+            self.assertEqual(saved[key], self.row[key])
+        self.assertEqual(self.get(self.second)["files"], [self.second_file])
+        self.assertEqual(workbench.draft(Store(self.store.root), self.grant, None), saved)
+        self.assertEqual(self.path.read_text(), self.body)
+        with self.assertRaises(Reject):
+            self.clear_all()
+
+    def test_clear_conflict(self):
+        for grant, files in ((self.second, self.row["files"]), (self.grant, []), (self.grant, [self.meta])):
+            with self.assertRaises(Reject):
+                item.remove_all(self.store.root, grant, self.row, files)
+        changed = self.save([self.meta])
+        with self.assertRaises(Reject):
+            self.clear_all()
+        self.assertEqual(self.get(self.grant), changed)
+
+    def test_clear_after_regrant(self):
+        with self.store.tx() as db:
+            self.store.grant(db, "workbench", self.project, "Lab", self.root, True, False, workbench=True)
+        with self.assertRaises(Reject):
+            self.clear_all()
+
+    def test_clear_write_failure(self):
+        with patch.object(workbench, "_put", side_effect=sqlite3.OperationalError("locked")):
+            with self.assertRaises(sqlite3.OperationalError):
+                self.clear_all()
+        self.assertEqual(self.get(self.grant), self.row)
+
     def test_original_read_and_folder(self):
         self.store = Store(self.store.root)
         self.assertEqual(self.view(), self.body)

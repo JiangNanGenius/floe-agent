@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MPL-2.0
-"""Local, version-bound preview and removal of a single project home attachment."""
+"""Local, version-bound preview and removal of project home attachments."""
 
 import os
 import stat
@@ -59,8 +59,20 @@ def remove(root, project, before, index, meta):
     check(project and before["project"] == project and before["revision"])
     files = before["files"].copy()
     check(0 <= index < len(files) <= 4 and files.pop(index) == meta)
+    return _update(root, project, before, files)
+
+
+def remove_all(root, project, before, displayed):
+    check(project and before["project"] == project and before["revision"])
+    check(0 < len(displayed) <= 4 and before["files"] == displayed, "conflict")
+    return _update(root, project, before, [], bulk=True)
+
+
+def _update(root, project, before, files, *, bulk=False):
     store = Store(root)
     with store.tx(timeout=0.025) as db:
+        if bulk:
+            check(desktop_ops.binding(store, db, project)["files"], "notShared")
         saved = workbench.draft(store, project, None, db=db)
         check(saved["revision"] == before["revision"] and saved["files"] == before["files"], "conflict")
         updated = dict(before, files=files, operationID=uid())
@@ -68,8 +80,12 @@ def remove(root, project, before, index, meta):
 
 
 def detach_one(w, project, index, meta, status, tr):
+    return _detach(w, status, tr, lambda: remove(w.root, project, w.draft_values(), index, meta))
+
+
+def _detach(w, status, tr, update):
     try:
-        updated = remove(w.root, project, w.draft_values(), index, meta)
+        updated = update()
     except selection.ERRORS:
         status.set_text(tr("Draft changed or unavailable.", "草稿已变化或不可用。"))
         return False
@@ -121,6 +137,28 @@ def menu(browser):
             entry.get_child().get_last_child().set_max_width_chars(35)
             entries.append(entry)
     if entries.get_first_child():
+        displayed = w.files.copy()
+        revision = None
+
+        def capture(*_):
+            nonlocal revision
+            revision = w.edit and w.edit["revision"]
+
+        def clear_all():
+            if (w.closed or w.busy or w.composing or w.page != "task" or not w.inspector_open
+                    or w.generation != generation or browser.attached is not bar or browser.project != project
+                    or browser.owner != (project, None) or not choice.get_mapped() or not popup.get_visible()
+                    or not selection.allowed(w, project) or not w.inspector.allowed()):
+                return
+            popup.popdown()
+            if revision != w.edit["revision"] or not revision:
+                w.banner.set_text(ui.tr("Draft changed or unavailable.", "草稿已变化或不可用。"))
+                return
+            _detach(w, w.banner, ui.tr, lambda: remove_all(w.root, project, w.draft_values(), displayed))
+
+        popup.connect("show", capture)
+        entries.append(ui.gtk.Separator())
+        entries.append(ui.button(ui.tr("Remove All", "全部移除"), clear_all, "list-remove"))
         bar.append(choice)
 
 
