@@ -28,7 +28,7 @@
     {
      "src": "FloeAgent/Sources/FloeCore/ApplicationSettingsSync.swift",
      "dest": "Sources/FloeCore/ApplicationSettingsSync.swift",
-     "sha256": "9fca25118fe5a5748bf1deba2cb44e54e122fc71b9fdc2f182d659a550e33345",
+     "sha256": "d5f378884f4b8d3361b94b0b0c1377666ae0122870d391de0349b303e04a3b8e",
      "patches": []
     },
     {
@@ -260,7 +260,7 @@
     {
      "src": "FloeAgent/Sources/FloeCore/OfficialMediaModelCatalog.swift",
      "dest": "Sources/FloeCore/OfficialMediaModelCatalog.swift",
-     "sha256": "32477ef7d2b445de55bbd30c6166d9c9e3c26b44ff8dda65d546970fc5a10c1c",
+     "sha256": "3bf30869be91c6779ef4d796a0084ab4de055123e5a732c5c653bd2f3a2c8cac",
      "patches": []
     },
     {
@@ -1186,7 +1186,7 @@
     {
      "src": "FloeAgent/Sources/FloePersistence/ModelConfigurationStore.swift",
      "dest": "Sources/FloePersistence/ModelConfigurationStore.swift",
-     "sha256": "3ff630033102529955e77a8ec131fe316db33dcab46f601ab9cd4627e3d8a69a",
+     "sha256": "6f1673dfa0fe60923b99ec5765667e35912ad6f18adebaf3701430a660834619",
      "patches": []
     },
     {
@@ -1471,13 +1471,13 @@
     {
      "src": "FloeAgent/Sources/FloeProviders/VideoModelRegistry.swift",
      "dest": "Sources/FloeProviders/VideoModelRegistry.swift",
-     "sha256": "3ecb1d4a2dc16d131bf988f86b65119725032fc18c435bafc540a6d1a540a399",
+     "sha256": "9bc393c597a224aa6c70b204683a266ae5625d62e4ff8308150faf0f4112efd8",
      "patches": []
     },
     {
      "src": "FloeAgent/Sources/FloeProviders/VideoProviderAdapter.swift",
      "dest": "Sources/FloeProviders/VideoProviderAdapter.swift",
-     "sha256": "f2d4285b76c119ff9396e55740eb2127e07cdb2fe86b080dde1ca0126c8a9c96",
+     "sha256": "4ecbf5c1699565c92795cfde50e4e735b96f61fe696181d211ef8529f5e10227",
      "patches": []
     },
     {
