@@ -232,7 +232,7 @@ internal sealed partial class Workbench : Window
         SidePanel(query);
         BuildStage();
         var column = conversation;
-        var top = GridOf("Auto,*,Auto,Auto,Auto,Auto,Auto,Auto");
+        var top = GridOf("Auto,*,Auto,Auto,Auto,Auto,Auto");
         top.MaxWidth = 800;
         var openSide = Place(top, IconAction("side", T("显示侧栏", "Show sidebar"), () => { SetSidebar(false); return Task.CompletedTask; }));
         sidebar.PropertyChanged += (_, e) => { if (e.Property == IsVisibleProperty) openSide.IsVisible = collapsed; };
@@ -250,7 +250,12 @@ internal sealed partial class Workbench : Window
         enter.Width = enter.Height = 44;
         Avalonia.Automation.AutomationProperties.SetAutomationId(enter, "home.temporary.toggle");
         temporaryEntry = Place(top, enter, 3);
-        Place(top, IconAction("folder", T("项目文件", "Project files"), () => BrowseWorkspace(project)), 4);
+        // Keep keyboard traversal in visual order on both the home and conversation headers.
+        bool home = selected == null;
+        taskReturn = new Border();
+        if (home) Place(top, taskReturn, 4);
+        BuildRecoveryMenu(top);
+        Place(top, IconAction("folder", T("项目文件", "Project files"), () => BrowseWorkspace(project)), home ? 6 : 4);
         more = Place(top, Menu(IconAction("more", T("更多操作", "More actions"), () => Task.CompletedTask),
             Item(T("会话内查找", "Find in conversation") + "  Ctrl+F", FindInConversation),
             Item(T("移动草稿", "Move draft"), MoveComposerDraft),
@@ -258,8 +263,7 @@ internal sealed partial class Workbench : Window
             Item(T("定时任务", "Schedules"), ScheduleDialog),
             Item(T("导出会话", "Export conversation"), ChooseExport),
             Item(T("重命名", "Rename"), Rename), Item(T("删除会话", "Delete conversation"), Delete)), 5);
-        taskReturn = Place(top, new Border(), 6);
-        BuildRecoveryMenu(top);
+        if (!home) Place(top, taskReturn, 6);
         Place(column, new Border { Child = top, Padding = new(24, 0), BorderBrush = Edge, BorderThickness = new(0, 0, 0, 1) });
         var body = GridOf("*", "Auto,*,Auto,Auto,Auto");
         body.MaxWidth = 800;

@@ -168,7 +168,7 @@ internal sealed partial class Workbench
         catch (Exception e) when (e is not OutOfMemoryException) { Notice(DraftFailure,true); return; }
         if (choices.Count == 0) return;
         var button = recoverDraft = Place(top,IconAction("schedule",T("恢复未发送草稿","Recover Unsent Draft"),
-            () => Task.CompletedTask),7);
+            () => Task.CompletedTask),5);
         button.Width = button.Height = 44;
         AutomationProperties.SetAutomationId(button,"workspace.recoverDraft");
         // Avalonia builds the presenter before Opening. Populate the rows first,
