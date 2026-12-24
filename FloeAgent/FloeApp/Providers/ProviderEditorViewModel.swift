@@ -470,10 +470,18 @@ final class ProviderEditorViewModel: ObservableObject {
                 }
                 continue
             }
+            let offered: [String]
+            if role == .conversation {
+                let policy = ConversationCandidatePolicy()
+                offered = resolution.models.filter { policy.accepts($0, metadata: entry?.modelMetadata?[$0]) }
+                if offered.isEmpty && !resolution.requiresDiscovery { continue }
+            } else {
+                offered = resolution.models
+            }
             states.append(ProviderServiceOfferState(
                 role: role,
                 isEnabled: additionalRoleModels[role] != nil,
-                models: resolution.models,
+                models: offered,
                 connection: resolution.connection,
                 isUsable: true,
                 endpoint: resolution.endpoint,
@@ -530,10 +538,11 @@ final class ProviderEditorViewModel: ObservableObject {
             let profile = try makeSaveRequest().get().profile
             let credentials = try connectionCredentials(for: profile)
             let adapter = adapterFactory.adapter(for: profile)
-            let discovered = try await adapter.listModels(
+            let listed = try await adapter.listModels(
                 provider: profile,
                 credentials: credentials
             )
+            let discovered = role == .conversation ? newChatSuggestions(listed, provider: profile) : listed
             guard !discovered.isEmpty else {
                 throw ProviderConnectionError.modelRequired
             }
@@ -898,7 +907,8 @@ final class ProviderEditorViewModel: ObservableObject {
             // settings row is immediately usable without local guessing.
             if serviceRole == .conversation {
                 stageSubscriptionModels()
-                for remoteID in serviceOfferSeedModels {
+                let policy = ConversationCandidatePolicy()
+                for remoteID in serviceOfferSeedModels where policy.accepts(remoteID, metadata: catalogModelMetadata(for: remoteID)) {
                     addManualModel(remoteID: remoteID, displayName: remoteID)
                 }
             } else {
@@ -1115,8 +1125,9 @@ final class ProviderEditorViewModel: ObservableObject {
                     provider: profile,
                     credentials: credentials
                 )
-                mergeDiscovered(models)
-                testState = .succeeded(modelCount: models.count)
+                let eligible = newChatSuggestions(models, provider: profile)
+                mergeDiscovered(eligible)
+                testState = .succeeded(modelCount: eligible.count)
             } else {
                 // The probe above already verified the selected chat model;
                 // do not claim a listing count this endpoint does not expose.
@@ -1420,6 +1431,17 @@ final class ProviderEditorViewModel: ObservableObject {
         defaultModelID = id
     }
 
+    private func newChatSuggestions(_ models: [ModelProfile], provider: ProviderProfile) -> [ModelProfile] {
+        let policy = ConversationCandidatePolicy()
+        let media = Set(ProviderServiceOfferResolver.officialModelIDs(for: provider.kind, role: .image)
+            + ProviderServiceOfferResolver.officialModelIDs(for: provider.kind, role: .video))
+        let metadata = resolvedCatalogEntry()?.modelMetadata
+        return models.filter {
+            $0.supportsChatAgentSurface && !media.contains($0.remoteModelID)
+                && policy.accepts($0.remoteModelID, metadata: metadata?[$0.remoteModelID])
+        }
+    }
+
     private func mergeDiscovered(_ discovered: [ModelProfile]) {
         let knownRemoteIDs = Set(candidateModels.map(\.remoteModelID))
         let normalized = discovered.map { discoveredModel in
@@ -1483,7 +1505,9 @@ final class ProviderEditorViewModel: ObservableObject {
         stagedSubscriptionModelIDs.removeAll()
         guard [.volcengineAgentPlan, .alibabaTokenPlan].contains(selectedPreset.id),
               let entry = resolvedCatalogEntry() else { return }
-        for remoteID in entry.models where !candidateModels.contains(where: { $0.remoteModelID == remoteID }) {
+        let policy = ConversationCandidatePolicy()
+        for remoteID in entry.models where policy.accepts(remoteID, metadata: entry.modelMetadata?[remoteID])
+            && !candidateModels.contains(where: { $0.remoteModelID == remoteID }) {
             let hadSelection = !selectedModelIDs.isEmpty
             addManualModel(remoteID: remoteID, displayName: remoteID)
             guard let row = candidateModels.last else { continue }

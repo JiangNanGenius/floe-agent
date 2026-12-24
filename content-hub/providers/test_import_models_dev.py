@@ -167,31 +167,31 @@ class ModelMetadataTests(unittest.TestCase):
         self.assertEqual(first, second)
 
 
-UNTOUCHED_PROVIDER_DIGESTS = {
-    'openai': '6094cde564a6dd902127b8dbcadf8ef051cea1ec2f1471515c4a5403fe71a3e6',
-    'anthropic': '18dcb6d4cebe6d0cca5a2079ce754e4294383f227990a1ba0da9c56b1d6688ca',
+REVIEWED_PROVIDER_DIGESTS = {
+    'openai': '44f793f1b4a0fd9e5031f22344e78ce8b41cedf92c16601af13bf2a8bc174faa',
+    'anthropic': '0cf8f2ba469874751b9302272043c34a7d10cd4ea21bc3f03ea05fe6dd4894f8',
     'deepseek': '60fb04639556045b4d1bd129f6c0f876bffd0606e786ce4033de2d4b9b50052b',
     'moonshot': 'ff51d55979404d00064154e4dbbcf26c178d944e66cd92372c0bc4e64c2c32dd',
     'zhipu': '8c63d48982778f72f4d51710a4292a07b57ae76e8be7c4013545583bf841ebd5',
     'minimax': 'ec86615f332022ed40a056ebc5ec70b11da3937637fd38449f022ceca923f875',
     'xai': '446c2d012b31704fd25980138c98a16ff3c23c3561a40cb5d41afa40b53e82a7',
-    'groq': '1d6ccdcdb54d4aba1d0ea342ad088ca3d88b32ce87adcae865d13bb00c185429',
+    'groq': 'b9c4bdf7674f893cd7e37e6449cb96ae51045f12e61fbc653ec671130bd52ec2',
     'mistral': 'c71087f5ca621b660677ee511b028800c372cf0438e20ff59162e3e366b3b72c',
-    'together': 'ca67554a8f1bcbfa4b5fdb6f1f63d8e22f88457a9b962de05ee54a367c382614',
+    'together': '2fdaa6aa9ecb83766a9ff2fe719ba2ea396335f4284531b749e6987ab8fb795b',
     'openrouter': 'e1d61e4a41398c633842c6ebf5d265b4b468de4dc249fcc09344f0e427e0d593',
     'fireworks': '684f57abd19e1c2b1ad923ab597c2dcd33ad3fdaf2825c407da948681d931083',
-    'siliconflow': '7b96eb0adabb242a27d483042d7560b74a54449ef7041da55680623d43063331',
+    'siliconflow': 'e90065dab2f7ab6b5b34903d35e01558a7c08680342ef28b183ffcdc70a37db0',
     'github-copilot': 'b404a79bff9ed7464ed9ae9a8ab85766bd325526c23de0d4522cc5be7311b3fb',
     'azure': '0ca88210731848e671cfcab54fbf7238b9a1809aaeddbf2c8cefac1b578111eb',
     'amazon-bedrock': '3c093bb8ce596603100526b3d5f74ddcd5760c33fe3fc9aa44530375761d6a8e',
     'google-vertex': '9674a3a934fa0915972ad9f32b2be0f93fd43bf9db4e99401a00182a966f8cb0',
 }
-ALIBABA_MODELS_DIGEST = '4df38185723829d601fe5d1613f949cd0405cc506b722bdc41ee24d0f0b6c8e4'
-ALIBABA_BASE_METADATA_DIGEST = 'b259ada0a6a21c53a8cc425e4f88779d4f73a7cd1810158c3287e48303a4044f'
-ALIBABA_STABLE_FIELDS_DIGEST = 'ea276cb53b24777c31b35caafbfbe16f7553cf2c2c4706f03a580879b37a08b5'
+ALIBABA_MODELS_DIGEST = '5ab21392c892343bcebc941e8af53b30d7639a61edbb2149a1cff5d2164a4090'
+ALIBABA_BASE_METADATA_DIGEST = '5ae47203ca3a86ed6f54c2c61fe6b8f510cccd60d84579a5f9744c91e1be4ea8'
+ALIBABA_STABLE_FIELDS_DIGEST = 'fd951e0628fe35e5d033d759f43d9066ec8077cc53921ceafa9900c9e4cad099'
 VOLCENGINE_STABLE_FIELDS_DIGEST = '3840e13de407ee4b6a4e6d2600520f5563d2e986bd6281ef468c563eaa7d95bd'
-GOOGLE_IMAGE_STABLE_FIELDS_DIGEST = 'aba1214c88523ff8a9f748bbb386db39c32642d4677ebda0f88721baafdb3bb9'
-GOOGLE_IMAGE_METADATA_DIGEST = 'e720a717c6ce06ec82cd61d96d9829fa2dd4e8c1c69084c9079eb4d4591bc09d'
+GOOGLE_IMAGE_STABLE_FIELDS_DIGEST = '05d8197bdf74e199675d36df32d6c7e91bd4eab21d0a28f97226608c50c60a3f'
+GOOGLE_IMAGE_METADATA_DIGEST = '69cb18152635b43854e6eca26a4465ae2a16edf8f658eb326993de07801fc316'
 GEMINI_CHAT_MODELS = sorted([
     'gemini-4-argon', 'gemini-3.8-flash', 'gemini-3.6-flash',
     'gemini-3.5-flash-lite', 'gemini-3.1-flash-lite',
@@ -330,8 +330,8 @@ class CommittedCatalogTests(unittest.TestCase):
                 offered += 1
                 self.assertIsNotNone(provider["baseURL"])
         self.assertEqual(offered, 19)
-        self.assertEqual(model_count, 616)
-        self.assertEqual(metadata_count, 456)
+        self.assertEqual(model_count, 560)
+        self.assertEqual(metadata_count, 401)
 
     def test_gemini_conversation_identity_and_legacy_image_offer_agree(self):
         providers = self.providers()
@@ -360,7 +360,7 @@ class CommittedCatalogTests(unittest.TestCase):
             'gemini-3.5-flash', 'gemini-3.1-flash-lite-preview',
             'gemini-3.1-flash-live-preview', 'gemini-3-pro-image-preview',
         }))
-        # The existing image route, IDs and image metadata are unchanged.
+        # Retiring two preview IDs preserves the image route and remaining metadata.
         self.assertEqual(digest({key: value for key, value in image.items()
                                  if key not in {'serviceOffers', 'modelMetadata'}}),
                          GOOGLE_IMAGE_STABLE_FIELDS_DIGEST)
@@ -374,9 +374,9 @@ class CommittedCatalogTests(unittest.TestCase):
         self.assertEqual(agent["serviceOffers"], [
             {"models": AGENT_PLAN_IMAGE, "role": "image"},
             {"models": ["doubao-seedance-2.0", "doubao-seedance-2.0-fast",
-                        "doubao-seedance-2.0-mini", "doubao-seedance-2.5"], "role": "video"},
+                        "doubao-seedance-2.0-mini", "doubao-seedance-2.5", "doubao-seedance-2.5-flash"], "role": "video"},
         ])
-        self.assertEqual(len(agent["modelMetadata"]), 20)
+        self.assertEqual(len(agent["modelMetadata"]), 21)
         self.assertEqual(
             agent["modelMetadata"]["ark-code-latest"],
             {"attachment": True, "contextTokens": 1_048_576, "input": ["image", "text"], "output": ["text"]},
@@ -462,9 +462,9 @@ class CommittedCatalogTests(unittest.TestCase):
         for hidden in ("github-copilot", "azure", "amazon-bedrock", "google-vertex"):
             self.assertIn(hidden, ids)
 
-    def test_override_patches_do_not_rewrite_the_upstream_baseline(self):
+    def test_reviewed_defaults_keep_pinned_fields_and_metadata(self):
         providers = self.providers()
-        for preset_id, expected in UNTOUCHED_PROVIDER_DIGESTS.items():
+        for preset_id, expected in REVIEWED_PROVIDER_DIGESTS.items():
             self.assertEqual(digest(providers[preset_id]), expected, preset_id)
 
         alibaba = providers["alibaba"]
@@ -511,6 +511,45 @@ class CommittedCatalogTests(unittest.TestCase):
         )
         self.assertNotIn("serviceOffers", volcengine)
 
+    def test_retirements_are_scoped_to_exact_defaults(self):
+        rules, evidence = imp.retirement_policy()
+        self.assertEqual(evidence["count"], 56)
+        providers = self.providers()
+        for key, rule in rules.items():
+            self.assertEqual(providers[key]["baseURL"], rule["baseURL"])
+            self.assertFalse(set(providers[key]["models"]) & rule["dates"].keys())
+        # New recommendations only. Never strip a named offer or a proxy.
+        row = dict(presetID="openai", baseURL="https://api.openai.com/v1",
+                   models=["gpt-5", "gpt-5.1", "gpt-5-custom", "gpt-5.3-codex-spark"],
+                   serviceOffers=[dict(role="image", models=["gpt-image-1"])],
+                   modelMetadata={"gpt-5": {"output": ["text"]}, "gpt-image-1": {"output": ["image"]}})
+        proxy = copy.deepcopy(row)
+        proxy["baseURL"] = "https://example.invalid/v1"
+        before = copy.deepcopy(proxy)
+        imp.apply_retirements([row, proxy], rules)
+        self.assertEqual(proxy, before)
+        self.assertEqual(row["models"], before["models"][1:])
+        self.assertEqual(row["modelMetadata"], {"gpt-image-1": {"output": ["image"]}})
+        self.assertEqual(row["serviceOffers"], before["serviceOffers"])
+        self.assertIn("deepseek-v4-flash", providers["volcengine-agent-plan"]["models"])
+        self.assertIn("Qwen/Qwen3.7-Max", providers["together"]["models"])
+
+    def test_reject_future_or_misdirected_retirements(self):
+        from unittest.mock import patch
+        original = json.loads(imp.RETIREMENTS_PATH.read_bytes())
+        for fault in ("day", "endpoint", "duplicate"):
+            doc = copy.deepcopy(original)
+            row = doc["providers"]["openai"]
+            if fault == "day":
+                row["dates"]["gpt-5"] = "2099-01-01"
+            if fault == "endpoint":
+                row["baseURL"] = "https://example.invalid"
+            raw = json.dumps(doc).encode()
+            if fault == "duplicate":
+                raw = b'{"schemaVersion":1,' + raw[1:]
+            with patch.object(Path, "read_bytes", return_value=raw), self.assertRaises(imp.CatalogError):
+                imp.retirement_policy()
+
     def test_source_record_matches_document_pin_and_overrides(self):
         source = json.loads(
             (Path(__file__).resolve().parent / "SOURCE.json").read_text(encoding="utf-8")
@@ -523,16 +562,17 @@ class CommittedCatalogTests(unittest.TestCase):
         self.assertEqual(source["providerCount"], len(document["providers"]))
         self.assertEqual(source["availableCount"], 19)
         self.assertEqual(source["unsupportedCount"], 4)
-        self.assertEqual(source["modelEntryCount"], 616)
-        self.assertEqual(source["modelMetadataEntryCount"], 456)
+        self.assertEqual(source["modelEntryCount"], 560)
+        self.assertEqual(source["modelMetadataEntryCount"], 401)
         self.assertEqual(source["serviceOfferCount"], 7)
-        self.assertEqual(source["serviceOfferModelEntryCount"], 26)
+        self.assertEqual(source["serviceOfferModelEntryCount"], 27)
         self.assertEqual(source["generatedBy"], "content-hub/providers/import_models_dev.py")
         self.assertEqual(
             source["generatedWith"],
             [
                 "content-hub/providers/import_models_dev.py",
                 "content-hub/providers/curated-overrides.json",
+                "content-hub/providers/retired-models.json",
             ],
         )
         curated = source["curatedOverrides"]
@@ -570,7 +610,7 @@ class DeclarativeOverrideTests(unittest.TestCase):
     def test_config_is_versioned_pinned_and_provenanced(self):
         overrides, raw = self.load()
         self.assertEqual(overrides["schemaVersion"], 1)
-        self.assertEqual(overrides["revision"], "2026-11-09.1")
+        self.assertEqual(overrides["revision"], "2026-12-24.1")
         self.assertEqual(overrides["upstreamPin"]["documentSHA256"], PIN)
         self.assertEqual(overrides["upstreamPin"]["fetchedAt"], "2026-10-15T12:36:41Z")
         expected = set(overrides["providerPatches"]) | {
@@ -596,9 +636,9 @@ class DeclarativeOverrideTests(unittest.TestCase):
         self.assertEqual(agent["serviceOffers"], [
             {"models": AGENT_PLAN_IMAGE, "role": "image"},
             {"models": ["doubao-seedance-2.0", "doubao-seedance-2.0-fast",
-                        "doubao-seedance-2.0-mini", "doubao-seedance-2.5"], "role": "video"},
+                        "doubao-seedance-2.0-mini", "doubao-seedance-2.5", "doubao-seedance-2.5-flash"], "role": "video"},
         ])
-        self.assertEqual(len(agent["modelMetadata"]), 20)
+        self.assertEqual(len(agent["modelMetadata"]), 21)
         token = providers["alibaba-token-plan"]
         self.assertEqual(token["models"], TOKEN_PLAN_MODELS)
         self.assertEqual(

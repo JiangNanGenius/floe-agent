@@ -52,6 +52,24 @@ private func makeEntry(
 
 @Suite("FloeProviders.ProviderCatalog")
 struct ProviderCatalogTests {
+    @Test func conversationSuggestionsRespectServiceAndPurpose() {
+        let official = ConversationCandidatePolicy()
+        for id in ["text-embedding-3-small", "mistral-embed", "vendor/bge-reranker-v2-m3", "rerank-v3",
+                   "qwen-vl-ocr", "PaddlePaddle/PaddleOCR-VL", "omni-moderation-latest",
+                   "whisper-large-v3", "tts-1", "llama-prompt-guard-2-22m", "gpt-image-2"] {
+            #expect(!official.accepts(id))
+        }
+        // No retirement inference for live provider results.
+        #expect(official.accepts("gpt-5"))
+        #expect(official.accepts("gpt-5.3-codex-spark"))
+        #expect(official.accepts("gpt-6.3-astra"))
+        #expect(official.accepts("rerank/embedded-chat"))
+        #expect(official.accepts("audio-chat", metadata: .init(output: ["audio", "text"])))
+        #expect(!official.accepts("unfamiliar", metadata: .init(output: ["audio"])))
+        #expect(official.accepts("vision", metadata: .init(input: ["image"], output: ["text"])))
+
+    }
+
 
     @Test("Exact name, alias and width-insensitive matches rank first")
     func exactMatches() {
@@ -222,7 +240,7 @@ struct ProviderCatalogTests {
                 == ["doubao-seedream-5-0-pro", "doubao-seedream-5.0-flash"])
         #expect(agentPlan.serviceOffers?.first { $0.role == .video }?.models
                 == ["doubao-seedance-2.0", "doubao-seedance-2.0-fast",
-                    "doubao-seedance-2.0-mini", "doubao-seedance-2.5"])
+                    "doubao-seedance-2.0-mini", "doubao-seedance-2.5", "doubao-seedance-2.5-flash"])
         #expect(agentPlan.modelMetadata?["doubao-seedream-5.0-lite"] == nil)
         #expect(agentPlan.modelMetadata?["doubao-seedream-5-0-pro"] != nil)
         #expect(agentPlan.modelMetadata?["doubao-seedream-5.0-flash"] != nil)

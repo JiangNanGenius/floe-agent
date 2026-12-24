@@ -14,42 +14,6 @@
       ],
       "kind": "openAI",
       "modelMetadata": {
-        "chatgpt-image-latest": {
-          "attachment": true,
-          "input": [
-            "image",
-            "text"
-          ],
-          "output": [
-            "image",
-            "text"
-          ],
-          "reasoning": false,
-          "toolCall": false
-        },
-        "gpt-4": {
-          "attachment": true,
-          "input": [
-            "text"
-          ],
-          "output": [
-            "text"
-          ],
-          "reasoning": false,
-          "toolCall": true
-        },
-        "gpt-4-turbo": {
-          "attachment": true,
-          "input": [
-            "image",
-            "text"
-          ],
-          "output": [
-            "text"
-          ],
-          "reasoning": false,
-          "toolCall": true
-        },
         "gpt-4.1": {
           "attachment": true,
           "input": [
@@ -76,35 +40,11 @@
           "reasoning": false,
           "toolCall": true
         },
-        "gpt-4.1-nano": {
-          "attachment": true,
-          "input": [
-            "image",
-            "text"
-          ],
-          "output": [
-            "text"
-          ],
-          "reasoning": false,
-          "toolCall": true
-        },
         "gpt-4o": {
           "attachment": true,
           "input": [
             "image",
             "pdf",
-            "text"
-          ],
-          "output": [
-            "text"
-          ],
-          "reasoning": false,
-          "toolCall": true
-        },
-        "gpt-4o-2024-05-13": {
-          "attachment": true,
-          "input": [
-            "image",
             "text"
           ],
           "output": [
@@ -150,54 +90,6 @@
           "reasoning": false,
           "toolCall": true
         },
-        "gpt-5": {
-          "attachment": true,
-          "input": [
-            "image",
-            "text"
-          ],
-          "output": [
-            "text"
-          ],
-          "reasoning": true,
-          "toolCall": true
-        },
-        "gpt-5-mini": {
-          "attachment": true,
-          "input": [
-            "image",
-            "text"
-          ],
-          "output": [
-            "text"
-          ],
-          "reasoning": true,
-          "toolCall": true
-        },
-        "gpt-5-nano": {
-          "attachment": true,
-          "input": [
-            "image",
-            "text"
-          ],
-          "output": [
-            "text"
-          ],
-          "reasoning": true,
-          "toolCall": true
-        },
-        "gpt-5-pro": {
-          "attachment": true,
-          "input": [
-            "image",
-            "text"
-          ],
-          "output": [
-            "text"
-          ],
-          "reasoning": true,
-          "toolCall": true
-        },
         "gpt-5.1": {
           "attachment": true,
           "input": [
@@ -222,18 +114,6 @@
           "reasoning": true,
           "toolCall": true
         },
-        "gpt-5.2-chat-latest": {
-          "attachment": true,
-          "input": [
-            "image",
-            "text"
-          ],
-          "output": [
-            "text"
-          ],
-          "reasoning": true,
-          "toolCall": true
-        },
         "gpt-5.2-pro": {
           "attachment": true,
           "input": [
@@ -244,18 +124,6 @@
             "text"
           ],
           "reasoning": true,
-          "toolCall": true
-        },
-        "gpt-5.3-chat-latest": {
-          "attachment": true,
-          "input": [
-            "image",
-            "text"
-          ],
-          "output": [
-            "text"
-          ],
-          "reasoning": false,
           "toolCall": true
         },
         "gpt-5.3-codex": {
@@ -488,44 +356,6 @@
           "reasoning": true,
           "toolCall": true
         },
-        "gpt-image-1": {
-          "attachment": true,
-          "input": [
-            "image",
-            "text"
-          ],
-          "output": [
-            "image"
-          ],
-          "reasoning": false,
-          "toolCall": false
-        },
-        "gpt-image-1-mini": {
-          "attachment": true,
-          "input": [
-            "image",
-            "text"
-          ],
-          "output": [
-            "image",
-            "text"
-          ],
-          "reasoning": false,
-          "toolCall": false
-        },
-        "gpt-image-1.5": {
-          "attachment": true,
-          "input": [
-            "image",
-            "text"
-          ],
-          "output": [
-            "image",
-            "text"
-          ],
-          "reasoning": false,
-          "toolCall": false
-        },
         "gpt-image-2": {
           "attachment": true,
           "input": [
@@ -552,79 +382,6 @@
           "reasoning": true,
           "toolCall": true
         },
-        "o1": {
-          "attachment": true,
-          "input": [
-            "image",
-            "pdf",
-            "text"
-          ],
-          "output": [
-            "text"
-          ],
-          "reasoning": true,
-          "toolCall": true
-        },
-        "o1-pro": {
-          "attachment": true,
-          "input": [
-            "image",
-            "text"
-          ],
-          "output": [
-            "text"
-          ],
-          "reasoning": true,
-          "toolCall": true
-        },
-        "o3": {
-          "attachment": true,
-          "input": [
-            "image",
-            "pdf",
-            "text"
-          ],
-          "output": [
-            "text"
-          ],
-          "reasoning": true,
-          "toolCall": true
-        },
-        "o3-mini": {
-          "attachment": false,
-          "input": [
-            "text"
-          ],
-          "output": [
-            "text"
-          ],
-          "reasoning": true,
-          "toolCall": true
-        },
-        "o3-pro": {
-          "attachment": true,
-          "input": [
-            "image",
-            "text"
-          ],
-          "output": [
-            "text"
-          ],
-          "reasoning": true,
-          "toolCall": true
-        },
-        "o4-mini": {
-          "attachment": true,
-          "input": [
-            "image",
-            "text"
-          ],
-          "output": [
-            "text"
-          ],
-          "reasoning": true,
-          "toolCall": true
-        },
         "text-embedding-3-small": {
           "attachment": false,
           "input": [
@@ -638,26 +395,15 @@
         }
       },
       "models": [
-        "chatgpt-image-latest",
-        "gpt-4",
-        "gpt-4-turbo",
         "gpt-4.1",
         "gpt-4.1-mini",
-        "gpt-4.1-nano",
         "gpt-4o",
-        "gpt-4o-2024-05-13",
         "gpt-4o-2024-08-06",
         "gpt-4o-2024-11-20",
         "gpt-4o-mini",
-        "gpt-5",
-        "gpt-5-mini",
-        "gpt-5-nano",
-        "gpt-5-pro",
         "gpt-5.1",
         "gpt-5.2",
-        "gpt-5.2-chat-latest",
         "gpt-5.2-pro",
-        "gpt-5.3-chat-latest",
         "gpt-5.3-codex",
         "gpt-5.3-codex-spark",
         "gpt-5.4",
@@ -676,17 +422,8 @@
         "gpt-6.1-sol",
         "gpt-daybreak-blue-latest",
         "gpt-daybreak-red-latest",
-        "gpt-image-1",
-        "gpt-image-1-mini",
-        "gpt-image-1.5",
         "gpt-image-2",
         "gpt-realtime-2.1",
-        "o1",
-        "o1-pro",
-        "o3",
-        "o3-mini",
-        "o3-pro",
-        "o4-mini",
         "text-embedding-3-small"
       ],
       "name": "OpenAI",
@@ -869,32 +606,6 @@
           "reasoning": true,
           "toolCall": true
         },
-        "claude-sonnet-4-5": {
-          "attachment": true,
-          "input": [
-            "image",
-            "pdf",
-            "text"
-          ],
-          "output": [
-            "text"
-          ],
-          "reasoning": true,
-          "toolCall": true
-        },
-        "claude-sonnet-4-5-20250929": {
-          "attachment": true,
-          "input": [
-            "image",
-            "pdf",
-            "text"
-          ],
-          "output": [
-            "text"
-          ],
-          "reasoning": true,
-          "toolCall": true
-        },
         "claude-sonnet-4-6": {
           "attachment": true,
           "input": [
@@ -948,8 +659,6 @@
         "claude-opus-4-8",
         "claude-opus-5",
         "claude-opus-5-5",
-        "claude-sonnet-4-5",
-        "claude-sonnet-4-5-20250929",
         "claude-sonnet-4-6",
         "claude-sonnet-5",
         "claude-sonnet-5-5"
@@ -1053,19 +762,6 @@
           "reasoning": true,
           "toolCall": false
         },
-        "gemini-3-pro-image-preview": {
-          "attachment": true,
-          "input": [
-            "image",
-            "text"
-          ],
-          "output": [
-            "image",
-            "text"
-          ],
-          "reasoning": true,
-          "toolCall": false
-        },
         "gemini-3.1-flash-image": {
           "attachment": true,
           "input": [
@@ -1073,20 +769,6 @@
             "pdf",
             "text",
             "video"
-          ],
-          "output": [
-            "image",
-            "text"
-          ],
-          "reasoning": true,
-          "toolCall": false
-        },
-        "gemini-3.1-flash-image-preview": {
-          "attachment": true,
-          "input": [
-            "image",
-            "pdf",
-            "text"
           ],
           "output": [
             "image",
@@ -1210,9 +892,7 @@
         "deep-research-preview-04-2026",
         "gemini-2.5-flash-image",
         "gemini-3-pro-image",
-        "gemini-3-pro-image-preview",
         "gemini-3.1-flash-image",
-        "gemini-3.1-flash-image-preview",
         "gemini-3.1-flash-lite-image"
       ],
       "name": "Google Gemini Images",
@@ -1274,17 +954,6 @@
           "toolCall": true
         },
         "MiniMax/MiniMax-M2.7": {
-          "attachment": false,
-          "input": [
-            "text"
-          ],
-          "output": [
-            "text"
-          ],
-          "reasoning": true,
-          "toolCall": true
-        },
-        "deepseek-v4-flash": {
           "attachment": false,
           "input": [
             "text"
@@ -1373,17 +1042,6 @@
           "reasoning": true,
           "toolCall": true
         },
-        "kimi-k2-thinking": {
-          "attachment": false,
-          "input": [
-            "text"
-          ],
-          "output": [
-            "text"
-          ],
-          "reasoning": true,
-          "toolCall": true
-        },
         "kimi-k2.5": {
           "attachment": false,
           "input": [
@@ -1415,19 +1073,6 @@
           "input": [
             "image",
             "text"
-          ],
-          "output": [
-            "text"
-          ],
-          "reasoning": true,
-          "toolCall": true
-        },
-        "kimi/kimi-k2.5": {
-          "attachment": false,
-          "input": [
-            "image",
-            "text",
-            "video"
           ],
           "output": [
             "text"
@@ -1482,18 +1127,6 @@
           "reasoning": true,
           "toolCall": true
         },
-        "qwen-vl-max": {
-          "attachment": false,
-          "input": [
-            "image",
-            "text"
-          ],
-          "output": [
-            "text"
-          ],
-          "reasoning": false,
-          "toolCall": true
-        },
         "qwen-vl-ocr": {
           "attachment": false,
           "input": [
@@ -1505,18 +1138,6 @@
           ],
           "reasoning": false,
           "toolCall": false
-        },
-        "qwen-vl-plus": {
-          "attachment": false,
-          "input": [
-            "image",
-            "text"
-          ],
-          "output": [
-            "text"
-          ],
-          "reasoning": false,
-          "toolCall": true
         },
         "qwen3-asr-flash": {
           "attachment": false,
@@ -1540,65 +1161,6 @@
           "reasoning": false,
           "toolCall": true
         },
-        "qwen3-coder-plus": {
-          "attachment": false,
-          "input": [
-            "text"
-          ],
-          "output": [
-            "text"
-          ],
-          "reasoning": false,
-          "toolCall": true
-        },
-        "qwen3-livetranslate-flash-realtime": {
-          "attachment": false,
-          "input": [
-            "audio",
-            "image",
-            "text",
-            "video"
-          ],
-          "output": [
-            "audio",
-            "text"
-          ],
-          "reasoning": false,
-          "toolCall": false
-        },
-        "qwen3-max": {
-          "attachment": false,
-          "input": [
-            "text"
-          ],
-          "output": [
-            "text"
-          ],
-          "reasoning": true,
-          "toolCall": true
-        },
-        "qwen3-next-80b-a3b-instruct": {
-          "attachment": false,
-          "input": [
-            "text"
-          ],
-          "output": [
-            "text"
-          ],
-          "reasoning": false,
-          "toolCall": true
-        },
-        "qwen3-next-80b-a3b-thinking": {
-          "attachment": false,
-          "input": [
-            "text"
-          ],
-          "output": [
-            "text"
-          ],
-          "reasoning": true,
-          "toolCall": true
-        },
         "qwen3-omni-flash": {
           "attachment": false,
           "input": [
@@ -1612,20 +1174,6 @@
             "text"
           ],
           "reasoning": true,
-          "toolCall": true
-        },
-        "qwen3-omni-flash-realtime": {
-          "attachment": false,
-          "input": [
-            "audio",
-            "image",
-            "text"
-          ],
-          "output": [
-            "audio",
-            "text"
-          ],
-          "reasoning": false,
           "toolCall": true
         },
         "qwen3-vl-plus": {
@@ -1755,17 +1303,6 @@
             "image",
             "text",
             "video"
-          ],
-          "output": [
-            "text"
-          ],
-          "reasoning": true,
-          "toolCall": true
-        },
-        "qwen3.6-max-preview": {
-          "attachment": false,
-          "input": [
-            "text"
           ],
           "output": [
             "text"
@@ -1939,7 +1476,6 @@
       "models": [
         "MiniMax-M2.5",
         "MiniMax/MiniMax-M2.7",
-        "deepseek-v4-flash",
         "deepseek-v4-flash-0731",
         "deepseek-v4-pro",
         "deepseek-v4.1-flash",
@@ -1947,24 +1483,14 @@
         "glm-5.1",
         "glm-5.2",
         "glm-5.3",
-        "kimi-k2-thinking",
         "kimi-k2.5",
         "kimi-k2.6",
         "kimi-k3",
-        "kimi/kimi-k2.5",
         "qwen-plus",
-        "qwen-vl-max",
         "qwen-vl-ocr",
-        "qwen-vl-plus",
         "qwen3-asr-flash",
         "qwen3-coder-flash",
-        "qwen3-coder-plus",
-        "qwen3-livetranslate-flash-realtime",
-        "qwen3-max",
-        "qwen3-next-80b-a3b-instruct",
-        "qwen3-next-80b-a3b-thinking",
         "qwen3-omni-flash",
-        "qwen3-omni-flash-realtime",
         "qwen3-vl-plus",
         "qwen3.5-122b-a10b",
         "qwen3.5-27b",
@@ -1975,7 +1501,6 @@
         "qwen3.6-27b",
         "qwen3.6-35b-a3b",
         "qwen3.6-flash",
-        "qwen3.6-max-preview",
         "qwen3.6-plus",
         "qwen3.7-flash",
         "qwen3.7-max",
@@ -2816,50 +2341,6 @@
           "reasoning": false,
           "toolCall": false
         },
-        "groq/compound": {
-          "attachment": false,
-          "input": [
-            "text"
-          ],
-          "output": [
-            "text"
-          ],
-          "reasoning": false,
-          "toolCall": false
-        },
-        "groq/compound-mini": {
-          "attachment": false,
-          "input": [
-            "text"
-          ],
-          "output": [
-            "text"
-          ],
-          "reasoning": false,
-          "toolCall": false
-        },
-        "llama-3.1-8b-instant": {
-          "attachment": false,
-          "input": [
-            "text"
-          ],
-          "output": [
-            "text"
-          ],
-          "reasoning": false,
-          "toolCall": true
-        },
-        "llama-3.3-70b-versatile": {
-          "attachment": false,
-          "input": [
-            "text"
-          ],
-          "output": [
-            "text"
-          ],
-          "reasoning": false,
-          "toolCall": true
-        },
         "meta-llama/llama-prompt-guard-2-22m": {
           "attachment": false,
           "input": [
@@ -2915,18 +2396,6 @@
           "reasoning": true,
           "toolCall": true
         },
-        "qwen/qwen3.6-27b": {
-          "attachment": true,
-          "input": [
-            "image",
-            "text"
-          ],
-          "output": [
-            "text"
-          ],
-          "reasoning": true,
-          "toolCall": true
-        },
         "qwen/qwen3.8-27b": {
           "attachment": true,
           "input": [
@@ -2966,16 +2435,11 @@
         "allam-2-7b",
         "canopylabs/orpheus-arabic-saudi",
         "canopylabs/orpheus-v1-english",
-        "groq/compound",
-        "groq/compound-mini",
-        "llama-3.1-8b-instant",
-        "llama-3.3-70b-versatile",
         "meta-llama/llama-prompt-guard-2-22m",
         "meta-llama/llama-prompt-guard-2-86m",
         "openai/gpt-oss-120b",
         "openai/gpt-oss-20b",
         "openai/gpt-oss-safeguard-20b",
-        "qwen/qwen3.6-27b",
         "qwen/qwen3.8-27b",
         "whisper-large-v3",
         "whisper-large-v3-turbo"
@@ -3589,18 +3053,6 @@
           "reasoning": true,
           "toolCall": true
         },
-        "MiniMaxAI/MiniMax-M3": {
-          "attachment": true,
-          "input": [
-            "image",
-            "text"
-          ],
-          "output": [
-            "text"
-          ],
-          "reasoning": true,
-          "toolCall": true
-        },
         "Qwen/Qwen2.5-7B-Instruct-Turbo": {
           "attachment": false,
           "input": [
@@ -3610,51 +3062,6 @@
             "text"
           ],
           "reasoning": false,
-          "toolCall": true
-        },
-        "Qwen/Qwen3-235B-A22B-Instruct-2507-tput": {
-          "attachment": false,
-          "input": [
-            "text"
-          ],
-          "output": [
-            "text"
-          ],
-          "reasoning": false,
-          "toolCall": true
-        },
-        "Qwen/Qwen3-Coder-480B-A35B-Instruct-FP8": {
-          "attachment": false,
-          "input": [
-            "text"
-          ],
-          "output": [
-            "text"
-          ],
-          "reasoning": false,
-          "toolCall": true
-        },
-        "Qwen/Qwen3-Coder-Next-FP8": {
-          "attachment": false,
-          "input": [
-            "text"
-          ],
-          "output": [
-            "text"
-          ],
-          "reasoning": false,
-          "toolCall": true
-        },
-        "Qwen/Qwen3.5-397B-A17B": {
-          "attachment": false,
-          "input": [
-            "image",
-            "text"
-          ],
-          "output": [
-            "text"
-          ],
-          "reasoning": true,
           "toolCall": true
         },
         "Qwen/Qwen3.5-9B": {
@@ -3691,17 +3098,6 @@
           "reasoning": false,
           "toolCall": true
         },
-        "deepseek-ai/DeepSeek-R1": {
-          "attachment": false,
-          "input": [
-            "text"
-          ],
-          "output": [
-            "text"
-          ],
-          "reasoning": true,
-          "toolCall": false
-        },
         "deepseek-ai/DeepSeek-V3": {
           "attachment": false,
           "input": [
@@ -3714,28 +3110,6 @@
           "toolCall": true
         },
         "deepseek-ai/DeepSeek-V3-1": {
-          "attachment": false,
-          "input": [
-            "text"
-          ],
-          "output": [
-            "text"
-          ],
-          "reasoning": true,
-          "toolCall": true
-        },
-        "deepseek-ai/DeepSeek-V4-Flash-0731": {
-          "attachment": false,
-          "input": [
-            "text"
-          ],
-          "output": [
-            "text"
-          ],
-          "reasoning": true,
-          "toolCall": true
-        },
-        "deepseek-ai/DeepSeek-V4-Pro-0813": {
           "attachment": false,
           "input": [
             "text"
@@ -3769,17 +3143,6 @@
           "reasoning": false,
           "toolCall": true
         },
-        "meta-llama/Llama-3.3-70B-Instruct-Turbo": {
-          "attachment": false,
-          "input": [
-            "text"
-          ],
-          "output": [
-            "text"
-          ],
-          "reasoning": false,
-          "toolCall": true
-        },
         "moonshotai/Kimi-K3": {
           "attachment": true,
           "input": [
@@ -3794,52 +3157,6 @@
           "toolCall": true
         },
         "nvidia/nemotron-3-ultra-550b-a55b": {
-          "attachment": false,
-          "input": [
-            "text"
-          ],
-          "output": [
-            "text"
-          ],
-          "reasoning": true,
-          "toolCall": true
-        },
-        "openai/gpt-oss-120b": {
-          "attachment": false,
-          "input": [
-            "text"
-          ],
-          "output": [
-            "text"
-          ],
-          "reasoning": true,
-          "toolCall": true
-        },
-        "thinkingmachines/Inkling": {
-          "attachment": true,
-          "input": [
-            "audio",
-            "image",
-            "text"
-          ],
-          "output": [
-            "text"
-          ],
-          "reasoning": true,
-          "toolCall": true
-        },
-        "zai-org/GLM-5": {
-          "attachment": false,
-          "input": [
-            "text"
-          ],
-          "output": [
-            "text"
-          ],
-          "reasoning": true,
-          "toolCall": true
-        },
-        "zai-org/GLM-5.1": {
           "attachment": false,
           "input": [
             "text"
@@ -3890,29 +3207,16 @@
         "LiquidAI/LFM2-24B-A2B",
         "MiniMaxAI/MiniMax-M2.5",
         "MiniMaxAI/MiniMax-M2.7",
-        "MiniMaxAI/MiniMax-M3",
         "Qwen/Qwen2.5-7B-Instruct-Turbo",
-        "Qwen/Qwen3-235B-A22B-Instruct-2507-tput",
-        "Qwen/Qwen3-Coder-480B-A35B-Instruct-FP8",
-        "Qwen/Qwen3-Coder-Next-FP8",
-        "Qwen/Qwen3.5-397B-A17B",
         "Qwen/Qwen3.5-9B",
         "Qwen/Qwen3.6-Plus",
         "Qwen/Qwen3.7-Max",
-        "deepseek-ai/DeepSeek-R1",
         "deepseek-ai/DeepSeek-V3",
         "deepseek-ai/DeepSeek-V3-1",
-        "deepseek-ai/DeepSeek-V4-Flash-0731",
-        "deepseek-ai/DeepSeek-V4-Pro-0813",
         "deepseek-ai/DeepSeek-V4.1-Flash",
         "essentialai/Rnj-1-Instruct",
-        "meta-llama/Llama-3.3-70B-Instruct-Turbo",
         "moonshotai/Kimi-K3",
         "nvidia/nemotron-3-ultra-550b-a55b",
-        "openai/gpt-oss-120b",
-        "thinkingmachines/Inkling",
-        "zai-org/GLM-5",
-        "zai-org/GLM-5.1",
         "zai-org/GLM-5.2",
         "zai-org/GLM-5.3",
         "zai-org/GLM-5.3-Flash"
@@ -4983,17 +4287,6 @@
           "reasoning": false,
           "toolCall": false
         },
-        "Pro/MiniMaxAI/MiniMax-M2.5": {
-          "attachment": false,
-          "input": [
-            "text"
-          ],
-          "output": [
-            "text"
-          ],
-          "reasoning": false,
-          "toolCall": true
-        },
         "Pro/deepseek-ai/DeepSeek-V3.2": {
           "attachment": false,
           "input": [
@@ -5030,17 +4323,6 @@
           "toolCall": true
         },
         "Pro/zai-org/GLM-5": {
-          "attachment": false,
-          "input": [
-            "text"
-          ],
-          "output": [
-            "text"
-          ],
-          "reasoning": true,
-          "toolCall": true
-        },
-        "Pro/zai-org/GLM-5.1": {
           "attachment": false,
           "input": [
             "text"
@@ -5529,12 +4811,10 @@
         "MiniMaxAI/MiniMax-M2.5",
         "MiniMaxAI/MiniMax-M3",
         "PaddlePaddle/PaddleOCR-VL-1.5",
-        "Pro/MiniMaxAI/MiniMax-M2.5",
         "Pro/deepseek-ai/DeepSeek-V3.2",
         "Pro/moonshotai/Kimi-K2.5",
         "Pro/moonshotai/Kimi-K2.6",
         "Pro/zai-org/GLM-5",
-        "Pro/zai-org/GLM-5.1",
         "Qwen/Qwen3.5-122B-A10B",
         "Qwen/Qwen3.5-27B",
         "Qwen/Qwen3.5-35B-A3B",
@@ -6413,6 +5693,15 @@
             "video"
           ]
         },
+        "doubao-seedance-2.5-flash": {
+          "input": [
+            "image",
+            "text"
+          ],
+          "output": [
+            "video"
+          ]
+        },
         "doubao-seedream-5-0-pro": {
           "input": [
             "image",
@@ -6520,7 +5809,8 @@
             "doubao-seedance-2.0",
             "doubao-seedance-2.0-fast",
             "doubao-seedance-2.0-mini",
-            "doubao-seedance-2.5"
+            "doubao-seedance-2.5",
+            "doubao-seedance-2.5-flash"
           ],
           "role": "video"
         }

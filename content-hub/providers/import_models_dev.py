@@ -18,7 +18,7 @@ Outputs (relative to the repository root):
   content-hub/providers/ProviderCatalog.json         canonical published copy
   content-hub/providers/SOURCE.json                  provenance record
 
-Inputs: the pinned models.dev api.json (or a supplied --api-json snapshot) and
+Inputs: dated retirement decisions in retired-models.json, the pinned models.dev api.json (or a supplied --api-json snapshot) and
 content-hub/providers/curated-overrides.json. The generated app catalog is
 never an input, so regenerating cannot silently erase reviewed overrides.
 
@@ -69,7 +69,7 @@ import re
 import sys
 import urllib.error
 import urllib.request
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -99,6 +99,7 @@ SOURCE_PATH = REPO_ROOT / "content-hub" / "providers" / "SOURCE.json"
 # Single declarative source for reviewed first-party facts that are not in
 # models.dev (official subscription plans and a few PAYG media rows). The
 # importer merges this file AFTER generating the pinned upstream baseline.
+RETIREMENTS_PATH = REPO_ROOT / "content-hub" / "providers" / "retired-models.json"
 OVERRIDES_PATH = REPO_ROOT / "content-hub" / "providers" / "curated-overrides.json"
 OVERRIDES_SCHEMA_VERSION = 1
 PRESET_ID_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,63}$")
@@ -910,6 +911,68 @@ def verify_overrides_represented(providers, overrides):
         )
 
 
+def _distinct_keys(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise CatalogError(f"duplicate retirement key {key!r}")
+        result[key] = value
+    return result
+
+
+def retirement_policy(path=None):
+    """Dated official decisions for default recommendations only."""
+    path = RETIREMENTS_PATH if path is None else Path(path)
+    try:
+        raw = path.read_bytes()
+        policy = json.loads(raw.decode("utf-8"), object_pairs_hook=_distinct_keys)
+        if not isinstance(policy, dict) or set(policy) != {"schemaVersion", "reviewedAt", "providers"}:
+            raise CatalogError("invalid retirement policy")
+        if type(policy["schemaVersion"]) is not int or policy["schemaVersion"] != 1:
+            raise CatalogError("invalid retirement policy version")
+        reviewed = date.fromisoformat(policy["reviewedAt"])
+        providers = policy["providers"]
+        if not isinstance(providers, dict) or not providers:
+            raise CatalogError("empty retirement policy")
+        endpoints = {p["presetID"]: p["baseURL"] for p in CURATED}
+        for preset, row in providers.items():
+            if not isinstance(row, dict) or set(row) != {"baseURL", "reference", "dates"}:
+                raise CatalogError(f"invalid retirement record for {preset}")
+            if not endpoints.get(preset) or endpoints[preset] != row["baseURL"]:
+                raise CatalogError(f"retirement endpoint mismatch for {preset}")
+            _https_url(row["reference"], f"{preset} retirement reference")
+            if not isinstance(row["dates"], dict) or not row["dates"]:
+                raise CatalogError(f"missing retirement dates for {preset}")
+            for identifier, day in row["dates"].items():
+                _model_identifier(identifier, preset)
+                if date.fromisoformat(day) > reviewed:
+                    raise CatalogError(f"future retirement for {preset}/{identifier}")
+    except (OSError, TypeError, ValueError) as error:
+        raise CatalogError(f"invalid retirement data: {error}") from error
+    return providers, {
+        "path": RETIREMENTS_PATH.relative_to(REPO_ROOT).as_posix(),
+        "sha256": hashlib.sha256(raw).hexdigest(),
+        "reviewedAt": reviewed.isoformat(),
+        "count": sum(len(row["dates"]) for row in providers.values()),
+    }
+
+
+def apply_retirements(providers, rules):
+    """Prune only public defaults after capping. Preserve offers and their metadata."""
+    for provider in providers:
+        rule = rules.get(provider["presetID"])
+        if not rule or provider.get("baseURL") != rule["baseURL"]:
+            continue
+        ids = rule["dates"]
+        provider["models"] = [mid for mid in provider["models"] if mid not in ids]
+        offered = {mid for offer in provider.get("serviceOffers", []) for mid in offer["models"]}
+        metadata = provider.get("modelMetadata", {})
+        for mid in ids.keys() - offered:
+            metadata.pop(mid, None)
+        if not metadata:
+            provider.pop("modelMetadata", None)
+
+
 def source_record_problems(source, document, overrides, overrides_raw):
     problems = []
     if not isinstance(source, dict):
@@ -945,6 +1008,13 @@ def source_record_problems(source, document, overrides, overrides_raw):
     for key, value in expected_counts.items():
         if source.get(key) != value:
             problems.append(f"SOURCE.json {key} should be {value}")
+    rules, evidence = retirement_policy()
+    if source.get("retiredModels") != evidence:
+        problems.append("SOURCE.json retirement evidence is stale")
+    cleaned = copy.deepcopy(providers)
+    apply_retirements(cleaned, rules)
+    if cleaned != providers:
+        problems.append("retired recommendations remain in the catalog")
     curated = source.get("curatedOverrides")
     if not isinstance(curated, dict):
         problems.append("SOURCE.json curatedOverrides is missing")
@@ -1193,6 +1263,7 @@ def build_document(document, raw, fetched_at, overrides=None):
         overrides, _ = load_overrides()
     providers = [build_provider(config, document) for config in CURATED]
     providers = merge_provider_overrides(providers, overrides)
+    apply_retirements(providers, retirement_policy()[0])
     return {
         "schemaVersion": 1,
         "source": {
@@ -1262,7 +1333,9 @@ def make_source_record(raw, document, fetched_at, overrides=None,
         "generatedWith": [
             "content-hub/providers/import_models_dev.py",
             OVERRIDES_PATH.relative_to(REPO_ROOT).as_posix(),
+            RETIREMENTS_PATH.relative_to(REPO_ROOT).as_posix(),
         ],
+        "retiredModels": retirement_policy()[1],
         "curatedOverrides": {
             "path": OVERRIDES_PATH.relative_to(REPO_ROOT).as_posix(),
             "sha256": hashlib.sha256(overrides_raw).hexdigest(),

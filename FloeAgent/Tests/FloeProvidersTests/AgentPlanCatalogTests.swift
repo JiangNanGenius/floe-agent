@@ -194,7 +194,7 @@ struct AgentPlanCatalogTests {
         let offer = try #require(entry.serviceOffers?.first { $0.role == .video })
         #expect(offer.models == [
             "doubao-seedance-2.0", "doubao-seedance-2.0-fast",
-            "doubao-seedance-2.0-mini", "doubao-seedance-2.5"
+            "doubao-seedance-2.0-mini", "doubao-seedance-2.5", "doubao-seedance-2.5-flash"
         ])
         let preset = ProviderPreset.volcengineAgentPlan
         let spec = ProviderFormSpecResolver.resolve(
@@ -216,7 +216,9 @@ struct AgentPlanCatalogTests {
             let route = try #require(VideoModelRegistry.routes(
                 models: [model], providers: [provider], preferredModelID: model.id).first)
             #expect(route.remoteModelID == remoteID)
-            #expect(route.contract.maximumDurationSeconds == (remoteID == "doubao-seedance-2.5" ? 30 : 15))
+            #expect(route.contract.maximumDurationSeconds == (remoteID.hasPrefix("doubao-seedance-2.5") ? 30 : 15))
+            let small = ["-mini", "-fast", "-flash"].contains { remoteID.hasSuffix($0) }
+            #expect(route.contract.resolutions == (small ? ["480p", "720p"] : ["480p", "720p", "1080p", "4k"]))
             #expect(route.contract.supportsAudio)
             #expect(route.contract.maximumReferenceAssets == 1)
             #expect(VideoReferenceImagePolicy.supportsReferenceImages(

@@ -13,9 +13,9 @@
     "note": "Official conversation, plan and PAYG media entries come from first-party Floe review, not models.dev. The models.dev documentSHA256 pin covers the upstream baseline only.",
     "patchedProviderCount": 3,
     "path": "content-hub/providers/curated-overrides.json",
-    "reviewedAt": "2026-11-09T00:00:00Z",
-    "revision": "2026-11-09.1",
-    "sha256": "907b06fa9bacf4d8dbcbe813c3f79107c9ae1c4b8308701c59f6567b714c1a47",
+    "reviewedAt": "2026-12-24T00:00:00Z",
+    "revision": "2026-12-24.1",
+    "sha256": "ee73302ef1e1c5bf4e101f8f788187db925ebcf0eab546f5f26f10c2d4491c8c",
     "upstreamDocumentSHA256": "4f5cb775b475a8f3dc0253c986223ca8dcd55a21f29ab3e036e397e560879eef"
   },
   "documentSHA256": "4f5cb775b475a8f3dc0253c986223ca8dcd55a21f29ab3e036e397e560879eef",
@@ -24,19 +24,26 @@
   "generatedBy": "content-hub/providers/import_models_dev.py",
   "generatedWith": [
     "content-hub/providers/import_models_dev.py",
-    "content-hub/providers/curated-overrides.json"
+    "content-hub/providers/curated-overrides.json",
+    "content-hub/providers/retired-models.json"
   ],
   "license": "MIT",
   "licenseURL": "https://github.com/sst/models.dev/blob/dev/LICENSE",
-  "modelEntryCount": 616,
-  "modelMetadataEntryCount": 456,
+  "modelEntryCount": 560,
+  "modelMetadataEntryCount": 401,
   "pinPolicy": "canonical pin is documentSHA256 of the served api.json; the recorded repository revision is informational and not assumed byte-identical to the served response",
   "project": "sst/models.dev",
   "providerCount": 23,
   "repositoryRevisionAtFetchTime": "883c97dce87c7557c04afdbb5833c694560615f1",
   "repositoryRevisionDate": "2026-10-15T11:26:58Z",
+  "retiredModels": {
+    "count": 56,
+    "path": "content-hub/providers/retired-models.json",
+    "reviewedAt": "2026-12-24",
+    "sha256": "15c74fbbda568be74f9def4a789708325e6239f78c03d0108fdd90a48058f7a9"
+  },
   "serviceOfferCount": 7,
-  "serviceOfferModelEntryCount": 26,
+  "serviceOfferModelEntryCount": 27,
   "unsupportedCount": 4,
   "url": "https://models.dev"
 }

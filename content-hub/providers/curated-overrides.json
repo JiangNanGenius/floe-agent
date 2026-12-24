@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
-  "revision": "2026-11-09.1",
-  "reviewedAt": "2026-11-09T00:00:00Z",
+  "revision": "2026-12-24.1",
+  "reviewedAt": "2026-12-24T00:00:00Z",
   "upstreamPin": {
     "project": "models.dev",
     "url": "https://models.dev",
@@ -36,7 +36,7 @@
       "note": "The PAYG model list, metadata and routes are unchanged from the pinned models.dev baseline; only the suffix distinguishes it from Agent Plan."
     },
     "volcengine-agent-plan": {
-      "scope": "official Agent Plan chat/image candidates and limits",
+      "scope": "official Agent Plan chat, image and video candidates and limits",
       "tableUpdated": "2026-10-31",
       "sources": [
         {
@@ -53,6 +53,14 @@
           "url": "https://ark.volcengine.com/region:cn-beijing/docs/agent-plan-personal-opencode",
           "htmlSHA256": "02f776d6c2f5ce0365c4a5fac82e4cf18404d8883c5a4eb8253154a0efd01497",
           "usedFor": "ark-code-latest selector example and documented image-input enablement"
+        },
+        {
+          "url": "https://docs.volcengine.com/docs/ark/agent-plan-personal-visual-models",
+          "usedFor": "2026-12-24 review of Plan-only Seedance IDs and first-frame input support"
+        },
+        {
+          "url": "https://docs.volcengine.com/docs/ark/agent-plan-personal-model-release",
+          "usedFor": "November 18 addition of doubao-seedance-2.5-flash for eligible Plan tiers. Availability is account-specific."
         }
       ],
       "note": "No context/output limit is assigned to ark-code-latest because the official table does not publish one."
@@ -586,7 +594,8 @@
             "doubao-seedance-2.0",
             "doubao-seedance-2.0-fast",
             "doubao-seedance-2.0-mini",
-            "doubao-seedance-2.5"
+            "doubao-seedance-2.5",
+            "doubao-seedance-2.5-flash"
           ],
           "role": "video"
         }
@@ -792,6 +801,15 @@
           ]
         },
         "doubao-seedance-2.5": {
+          "input": [
+            "image",
+            "text"
+          ],
+          "output": [
+            "video"
+          ]
+        },
+        "doubao-seedance-2.5-flash": {
           "input": [
             "image",
             "text"

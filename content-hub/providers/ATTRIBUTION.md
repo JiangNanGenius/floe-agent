@@ -72,6 +72,16 @@ when the downloaded document no longer matches that hash, and only an explicit
 `repositoryRevisionAtFetchTime` value is informational only and is not assumed
 to be byte-identical to the served response.
 
+## Reviewed recommendation retirements
+
+The release-specific `retired-models.json` records each official source,
+public API root and shutdown date. Apply it after the pinned upstream cap
+and first-party merges, preserving the order of remaining recommendations.
+Never infer retirement from absence, a future deadline or an account limit.
+Only exact provider, endpoint and model identifiers match. No user profiles,
+manual entries, live account lists, service offers or credentials are inputs.
+Update the evidence digest in SOURCE.json with the catalog.
+
 ## Upstream license
 
 MIT License
