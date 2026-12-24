@@ -23,6 +23,29 @@ struct OpenAIModelListResponse: Decodable {
         var maxOutputTokens: Int?
         var maxCompletionTokens: Int?
         var modelSpec: ModelSpec?
+        private var architecture: Architecture?
+
+        private struct Architecture: Decodable {
+            let outputModalities: [String]
+            enum CodingKeys: String, CodingKey {
+                case outputModalities = "output_modalities"
+            }
+        }
+
+        // OpenRouter /models reports outputs separately from inputs. Unknown
+        // or malformed metadata must not hide an otherwise usable chat model.
+        var declaresOnlyNonTextOutput: Bool {
+            guard let outputs = architecture?.outputModalities,
+                  !outputs.isEmpty, outputs.count <= 16 else { return false }
+            return outputs.allSatisfy { value in
+                guard value.utf8.count <= 32 else { return false }
+                switch value.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+                case "audio", "speech", "transcription", "image", "video",
+                     "embeddings", "rerank", "decisions": return true
+                default: return false
+                }
+            }
+        }
 
         struct ModelSpec: Decodable {
             var capabilities: ReasoningCapabilities?
@@ -57,6 +80,7 @@ struct OpenAIModelListResponse: Decodable {
             case maxOutputTokens = "max_output_tokens"
             case maxCompletionTokens = "max_completion_tokens"
             case modelSpec = "model_spec"
+            case architecture
         }
 
         init(from decoder: any Decoder) throws {
@@ -72,6 +96,7 @@ struct OpenAIModelListResponse: Decodable {
             // A malformed optional extension must not discard an otherwise
             // usable legacy model or the rest of the provider's listing.
             modelSpec = try? fields.decodeIfPresent(ModelSpec.self, forKey: .modelSpec)
+            architecture = try? fields.decodeIfPresent(Architecture.self, forKey: .architecture)
         }
 
         /// These are the endpoint's native tokens, not Floe enum values.
@@ -194,16 +219,22 @@ enum ModelDiscovery {
         let (data, response) = try await BoundedHTTP.data(for: request, session: session, maxBytes: 4 * 1_024 * 1_024)
         try ensureSuccess(response, data: data, secret: credentials.apiKey)
         let decoded = try JSONDecoder().decode(OpenAIModelListResponse.self, from: data)
-        return decoded.data.prefix(500).compactMap { item in
-            mapOpenAIItem(
-                providerID: provider.id,
-                id: item.id,
-                displayName: item.id,
-                contextTokens: item.metadataContextTokens,
-                maxOutputTokens: item.metadataMaxOutputTokens,
-                reasoningMetadata: item.reasoningMetadata
-            )
-        }
+        return decoded.data.prefix(500).compactMap { mapOpenAIItem(providerID: provider.id, item: $0) }
+    }
+
+    static func mapOpenAIItem(providerID: UUID, item: OpenAIModelListResponse.Item) -> ModelProfile? {
+        var model = mapOpenAIItem(
+            providerID: providerID,
+            id: item.id,
+            displayName: item.id,
+            contextTokens: item.metadataContextTokens,
+            maxOutputTokens: item.metadataMaxOutputTokens,
+            reasoningMetadata: item.reasoningMetadata
+        )
+        // Preserve the account listing. Both Apple editors check
+        // supportsChatAgentSurface before recommending a new chat row.
+        if item.declaresOnlyNonTextOutput { model?.capabilities.remove([.text, .tools]) }
+        return model
     }
 
     /// Fetches the Anthropic `/v1/models` listing using the `x-api-key` header.

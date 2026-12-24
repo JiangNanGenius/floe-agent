@@ -96,7 +96,14 @@ import VisionKit
                         ? workbenchText("相机正被其他工具使用，请稍后再试。", "The camera is in use by another tool. Try again shortly.", locale)
                         : (model.results.isEmpty ? nil : resultsSummaryNote)
                 ) { model.start() }
-                if !model.results.isEmpty { resultsCard }
+                if !model.document.pages.isEmpty { pageStrip }
+                if !model.results.isEmpty {
+                    if !model.canExportTXT {
+                        Text(workbenchText("文字过长，请分批导出。", "Too much text. Export in smaller batches.", locale))
+                    }
+                    resultsHeader
+                    resultsCard
+                }
             }
             .padding(.vertical, 24)
         }
@@ -171,21 +178,12 @@ import VisionKit
             OpticsCameraPreview(session: service.session, host: model.previewHost)
                 .accessibilityLabel(workbenchText("相机预览，对准条码或二维码", "Camera preview. Point at a barcode or QR code.", locale))
                 .accessibilityIdentifier("toolbox.scanner.preview")
-            if let notice = model.notice {
-                VStack {
-                    Label(notice, systemImage: "info.circle")
-                        .font(.callout)
-                        .padding(.horizontal, 14).padding(.vertical, 8)
-                        .background(.bar, in: .capsule)
-                        .padding(.top, 12)
-                    Spacer()
-                }
-            }
         }
     }
 
     private var resultsPane: some View {
         VStack(spacing: 0) {
+            if !model.document.pages.isEmpty { pageStrip }
             resultsHeader
             Divider()
             if model.results.isEmpty {
@@ -203,18 +201,6 @@ import VisionKit
                 .listStyle(.plain)
                 .accessibilityIdentifier("toolbox.scanner.results")
             }
-            if model.isRecognizing || model.isProcessingDocument {
-                HStack(spacing: 8) {
-                    ProgressView()
-                    Text(model.isProcessingDocument
-                         ? workbenchText("正在处理文档…", "Processing document…", locale)
-                         : workbenchText("正在识别…", "Recognizing…", locale))
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-                .frame(maxWidth: .infinity, minHeight: 32, alignment: .leading)
-                .padding(.horizontal, 16)
-            }
         }
     }
 
@@ -227,12 +213,13 @@ import VisionKit
                 .foregroundStyle(.secondary)
                 .monospacedDigit()
             Spacer(minLength: 0)
-            if !model.results.isEmpty || model.documentText != nil {
+            if model.canExportTXT {
                 Button { model.copyAll() } label: {
-                    Label(workbenchText("复制", "Copy", locale), systemImage: "doc.on.doc")
+                    Label(workbenchText("复制全部", "Copy All", locale), systemImage: "doc.on.doc")
                         .frame(minHeight: 44)
                 }
                 .buttonStyle(.bordered)
+                .accessibilityLabel(workbenchText("复制全部", "Copy All", locale))
                 .accessibilityIdentifier("toolbox.scanner.copy")
                 if let saveNote {
                     Button { model.saveToNotes(using: saveNote, locale: locale) } label: {
@@ -241,11 +228,24 @@ import VisionKit
                     }
                     .buttonStyle(.bordered)
                     .disabled(model.isSavingNote)
+                    .accessibilityLabel(workbenchText("存入手记", "Save to Notes", locale))
                     .accessibilityIdentifier("toolbox.scanner.saveNote")
                 }
             }
         }
+        .labelStyle(ScannerActionStyle(compact: sizeClass == .compact))
         .padding(.horizontal, 16).padding(.vertical, 10)
+    }
+
+    private struct ScannerActionStyle: LabelStyle {
+        let compact: Bool
+        @ViewBuilder func makeBody(configuration: Configuration) -> some View {
+            if compact {
+                configuration.icon.frame(minWidth: 32)
+            } else {
+                HStack { configuration.icon; configuration.title }
+            }
+        }
     }
 
     private var resultsSummaryNote: String {
@@ -254,16 +254,10 @@ import VisionKit
 
     private var resultsCard: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text(workbenchText("已有识别结果", "Recognized Results", locale))
-                .font(.headline)
-            ForEach(model.results.prefix(6)) { item in
+            ForEach(model.results) { item in
                 OpticsResultRow(item: item, locale: locale) { model.copyItem(item) }
             }
-            if model.results.count > 6 {
-                Text(workbenchText("共 \(model.results.count) 条，重新开始扫描可继续查看。", "\(model.results.count) results total. Start scanning to review them all.", locale))
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
+
         }
         .frame(maxWidth: 560)
         .padding(20)
@@ -273,10 +267,64 @@ import VisionKit
 
     // MARK: - Control bar
 
+    private var pageStrip: some View {
+        ScrollView(.horizontal, showsIndicators: true) {
+            HStack(spacing: 12) {
+                ForEach(Array(model.document.pages.enumerated()), id: \.element.id) { index, page in
+                    VStack(spacing: 2) {
+                        Button {
+                            model.selectPage(page.id)
+                        } label: {
+                            Image(decorative: page.image, scale: 1)
+                                .resizable().scaledToFit()
+                                .frame(width: 128, height: 72)
+                                .overlay(RoundedRectangle(cornerRadius: 6)
+                                    .stroke(model.selectedPageID == page.id ? Color.accentColor : Color.clear, lineWidth: 2))
+                                .padding(3)
+                        }
+                        .accessibilityLabel(workbenchText("第 \(index + 1) 页", "Page \(index + 1)", locale))
+                        .accessibilityAddTraits(model.selectedPageID == page.id ? .isSelected : [])
+                        Text("\(index + 1) / \(model.document.pages.count)").font(.caption).monospacedDigit()
+                        HStack(spacing: 0) {
+                            ForEach([-1, 1], id: \.self) { delta in
+                                Button { model.movePage(page.id, delta) } label: {
+                                    Image(systemName: delta < 0 ? "arrow.left" : "arrow.right")
+                                        .frame(width: 44, height: 44).contentShape(Rectangle())
+                                }
+                                .accessibilityLabel(delta < 0 ? workbenchText("前移", "Move earlier", locale)
+                                                    : workbenchText("后移", "Move later", locale))
+                                .disabled(!model.document.pages.indices.contains(index + delta))
+                            }
+                            Button(role: .destructive) { model.removePage(page.id) } label: {
+                                Image(systemName: "trash").frame(width: 44, height: 44).contentShape(Rectangle())
+                            }
+                            .accessibilityLabel(workbenchText("移除第 \(index + 1) 页", "Remove page \(index + 1)", locale))
+                        }
+                    }
+                    .buttonStyle(.borderless)
+                    .disabled(model.busy)
+                }
+            }
+            .padding(.horizontal, 12)
+        }
+        .fixedSize(horizontal: false, vertical: true)
+        .accessibilityIdentifier("toolbox.scanner.pages")
+    }
+
     private var controlBar: some View {
-        ViewThatFits(in: .horizontal) {
-            HStack(spacing: 12) { controlsRow }
-            VStack(spacing: 10) { controlsRow }
+        VStack(spacing: 6) {
+            if let notice = model.notice {
+                Label(notice, systemImage: "info.circle").font(.callout)
+            }
+            if model.busy {
+                ProgressView().controlSize(.small)
+                    .accessibilityLabel(workbenchText("正在处理", "Processing", locale))
+            }
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 12) { controlsRow }
+                HStack(spacing: 6) { controlsRow }.labelStyle(.iconOnly)
+                ScrollView(.horizontal) { HStack(spacing: 6) { controlsRow } }
+            }
         }
     }
 
@@ -296,18 +344,19 @@ import VisionKit
                 ) { model.start() }
             }
             OpticsBarButton(
-                title: workbenchText("识别图片", "Recognize Image", locale),
+                title: model.document.pages.isEmpty ? workbenchText("识别图片", "Recognize Image", locale)
+                    : workbenchText("添加图片", "Add Image", locale),
                 systemImage: "photo",
                 identifier: "toolbox.scanner.import"
             ) { importAndRecognize() }
-            .disabled(model.isRecognizing)
+            .disabled(model.busy)
             if VNDocumentCameraViewController.isSupported {
                 OpticsBarButton(
                     title: workbenchText("扫描文档", "Scan Document", locale),
                     systemImage: "doc.text.viewfinder",
                     identifier: "toolbox.scanner.document"
                 ) { beginDocumentScan() }
-                .disabled(model.isProcessingDocument)
+                .disabled(model.busy)
             }
             Menu {
                 if model.canExportPDF {
@@ -335,6 +384,7 @@ import VisionKit
                     .padding(.horizontal, 14)
             }
             .buttonStyle(.bordered)
+            .disabled(model.busy)
             .accessibilityIdentifier("toolbox.scanner.export")
         }
     }
@@ -387,10 +437,31 @@ import VisionKit
         case idle, starting, denied, busy, interrupted, running
     }
 
-    @Published private(set) var results: [OpticsScanItem] = []
-    @Published private(set) var documentPages: [UIImage] = []
-    @Published private(set) var documentText: String?
-    @Published private(set) var importedImage: UIImage?
+    @Published private(set) var document = OpticsDocument()
+    @Published private var liveItems: [OpticsScanItem] = []
+    @Published private(set) var selectedPageID: UUID?
+    @Published private var rendering = false
+    private var exportJob: Task<Data, Error>?
+    var busy: Bool { isRecognizing || isProcessingDocument || rendering }
+    var results: [OpticsScanItem] {
+        // Keep the selected page separate from other pages. Live scanning
+        // has its own source and does not overwrite document recognition.
+        let items = document.pages.first { $0.id == selectedPageID }?.items ?? []
+        return ownsCapture ? liveItems + items : items + liveItems
+    }
+
+    func selectPage(_ id: UUID) {
+        guard !busy, document.pages.contains(where: { $0.id == id }) else { return }
+        selectedPageID = id
+    }
+    func movePage(_ id: UUID, _ delta: Int) {
+        guard !busy else { return }
+        document.move(id, by: delta)
+    }
+    func removePage(_ id: UUID) {
+        guard !busy, document.remove(id) else { return }
+        if selectedPageID == id { selectedPageID = document.pages.last?.id }
+    }
     @Published private(set) var notice: String?
     @Published private(set) var isRecognizing = false
     @Published private(set) var isProcessingDocument = false
@@ -406,9 +477,6 @@ import VisionKit
     private var documentPresented = false
     private var generation = UUID()
     private var recognitionTask: Task<Void, Never>?
-    /// The admitted import is at most OpticsImageDecoder.maximumEncodedBytes.
-    /// Keep its metadata so PNG export reuses the same bounded EXIF transform.
-    private var importedImageData: Data?
     private var seenPayloads = Set<String>()
     private var noticeTask: Task<Void, Never>?
 
@@ -460,6 +528,9 @@ import VisionKit
 
     private func cancelRecognition() {
         generation = UUID()
+        exportJob?.cancel()
+        exportJob = nil
+        rendering = false
         recognitionTask?.cancel()
         recognitionTask = nil
         isRecognizing = false
@@ -473,13 +544,13 @@ import VisionKit
             let key = code.payload
             guard !key.isEmpty, !seenPayloads.contains(key) else { continue }
             seenPayloads.insert(key)
-            guard results.count < OpticsRecognition.maximumResults else {
+            guard liveItems.count < OpticsRecognition.maximumResults else {
                 postNotice(liveTruncatedNote)
                 continue
             }
             let label = Self.symbologyLabel(code.symbology)
             let kind: OpticsScanItem.Kind = label.uppercased().contains("QR") ? .qrCode : .barcode
-            results.append(OpticsScanItem(kind: kind, payload: code.payload, detail: label))
+            liveItems.append(OpticsScanItem(kind: kind, payload: code.payload, detail: label))
         }
     }
 
@@ -501,7 +572,11 @@ import VisionKit
     /// ignored, and a stale result is fenced out by the generation token.
     func recognizeImportedImage(using importImage: @escaping @MainActor () async throws -> Data?,
                                 locale: Locale) async {
-        guard recognitionTask == nil else { return }
+        guard !busy, recognitionTask == nil, documentLease == nil else { return }
+        guard document.pages.count < OpticsScanExport.maximumPages else {
+            postNoteFailure(ToolboxError.limit("pages"))
+            return
+        }
         let token = UUID()
         generation = token
         isRecognizing = true
@@ -518,7 +593,7 @@ import VisionKit
                 try Task.checkCancellation()
                 let recognition = Task.detached(priority: .userInitiated) {
                     try Task.checkCancellation()
-                    let decoded = try OpticsImageDecoder.decode(data)
+                    let decoded = try OpticsImageDecoder.decode(data, maximumPixels: 6 * 1024 * 1024)
                     let items = try OpticsRecognition.recognizeAll(decoded: decoded)
                     try Task.checkCancellation()
                     return (items: items, decoded: decoded)
@@ -530,46 +605,27 @@ import VisionKit
                 }
                 try Task.checkCancellation()
                 guard self.generation == token else { return }
-                self.commitRecognized(output.items, locale: locale)
-                // Keep the same bounded, orientation-normalized pixels that
-                // recognition used; exporting cgImage is now orientation-safe.
-                self.importedImage = UIImage(cgImage: output.decoded.image)
-                self.importedImageData = data
+                try self.document.append(output.decoded.image, items: output.items)
+                self.selectedPageID = self.document.pages.last?.id
+                let zh = locale.language.languageCode?.identifier == "zh"
+                if output.items.isEmpty {
+                    self.postNotice(zh ? "已添加图片，未识别到文字或条码。" : "Image added. No text or codes found.")
+                } else {
+                    self.postNotice(zh ? "已识别 \(output.items.count) 条内容。" : "Recognized \(output.items.count) items.")
+                }
             } catch is CancellationError {
                 // A cancelled import leaves previous results untouched.
             } catch {
                 guard self.generation == token else { return }
-                self.postRecognizeFailure(error, locale: locale)
+                if case ToolboxError.limit("scan pages") = error {
+                    self.postNoteFailure(error)
+                } else {
+                    self.postRecognizeFailure(error, locale: locale)
+                }
             }
         }
         recognitionTask = task
         await task.value
-    }
-
-    private func commitRecognized(_ items: [OpticsScanItem], locale: Locale) {
-        guard !items.isEmpty else {
-            postNotice(locale.language.languageCode?.identifier == "zh"
-                       ? "未在图片中识别到条码、二维码或文字。"
-                       : "No barcode, QR code, or text was recognized in the image.")
-            return
-        }
-        var added = 0
-        for item in items {
-            guard results.count < OpticsRecognition.maximumResults else {
-                postNotice(liveTruncatedNote)
-                break
-            }
-            let key = "\(item.kind.rawValue)|\(item.payload)"
-            guard !seenPayloads.contains(key) else { continue }
-            seenPayloads.insert(key)
-            results.append(item)
-            added += 1
-        }
-        if added > 0 {
-            postNotice(locale.language.languageCode?.identifier == "zh"
-                       ? "已识别 \(added) 条内容。"
-                       : "Recognized \(added) items.")
-        }
     }
 
     private func postRecognizeFailure(_ error: Error, locale: Locale) {
@@ -591,7 +647,7 @@ import VisionKit
     // MARK: - Document scanning
 
     func beginDocumentCapture() async -> UUID? {
-        guard documentLease == nil else { return nil }
+        guard !busy, documentLease == nil else { return nil }
         stop()
         guard let newLease = service.acquire(.document) else {
             busyNotice = true
@@ -627,26 +683,18 @@ import VisionKit
         documentLease = nil
     }
 
-    /// Pages are capped and each page is bounded before retention; OCR runs
-    /// sequentially with cancellation between pages, and the scan is never
-    /// presented as complete while pages were dropped.
+    /// Stage the entire batch before replacing the visible document. A corrupt
+    /// page, cancellation or admission failure leaves the previous draft intact.
     func commitDocumentScan(_ scan: VNDocumentCameraScan, captureToken: UUID) {
         guard documentCaptureToken == captureToken, documentPresented,
-              service.owns(documentLease) else { return }
-        cancelRecognition()
+              service.owns(documentLease), !busy else { return }
+        let count = scan.pageCount
+        guard count > 0, count <= OpticsScanExport.maximumPages - document.pages.count else {
+            postNoteFailure(ToolboxError.limit("pages"))
+            return
+        }
         let token = UUID()
         generation = token
-        let pageCount = min(scan.pageCount, OpticsScanExport.maximumPages)
-        let dropped = scan.pageCount - pageCount
-        var pages: [UIImage] = []
-        pages.reserveCapacity(pageCount)
-        for index in 0..<pageCount {
-            pages.append(scan.imageOfPage(at: index))
-        }
-        documentPages = pages
-        importedImage = pages.first
-        importedImageData = nil
-        documentText = nil
         isProcessingDocument = true
         recognitionTask = Task { [weak self] in
             guard let self else { return }
@@ -656,53 +704,55 @@ import VisionKit
                     self.recognitionTask = nil
                 }
             }
-            var texts: [String] = []
-            for (index, page) in pages.enumerated() {
-                if Task.isCancelled { return }
-                guard let data = page.pngData() else { continue }
-                let recognition = Task.detached(priority: .userInitiated) {
+            var draft = self.document
+            do {
+                for index in 0..<count {
                     try Task.checkCancellation()
-                    return try OpticsRecognition.recognizeText(imageData: data)
-                }
-                let items: [OpticsScanItem]
-                do {
-                    items = try await withTaskCancellationHandler {
-                        try await recognition.value
-                    } onCancel: {
-                        recognition.cancel()
+                    let image = try autoreleasepool {
+                        try Self.normalized(scan.imageOfPage(at: index))
                     }
-                } catch is CancellationError {
-                    return
-                } catch {
-                    continue
+                    let pass = Task.detached(priority: .userInitiated) {
+                        try Task.checkCancellation()
+                        return try OpticsRecognition.recognizeText(imageData: OpticsScanExport.png(image))
+                    }
+                    let items = try await withTaskCancellationHandler {
+                        try await pass.value
+                    } onCancel: { pass.cancel() }
+                    try Task.checkCancellation()
+                    guard self.generation == token else { return }
+                    try draft.append(image, items: items)
                 }
-                guard self.generation == token, !Task.isCancelled else { return }
-                let pageText = items.map(\.payload).joined(separator: "\n")
-                if !pageText.isEmpty {
-                    texts.append("— \(index + 1) —\n\(pageText)")
-                }
-            }
-            guard self.generation == token, !Task.isCancelled else { return }
-            let combined = texts.joined(separator: "\n\n")
-            self.documentText = combined.isEmpty ? nil : String(combined.prefix(128 * 1024))
-            if dropped > 0 {
-                self.postNotice(self.documentTruncatedNote(dropped: dropped))
-            } else {
-                self.postNotice(self.documentCompleteNote(pages: pageCount))
+                self.document = draft
+                self.selectedPageID = draft.pages.last?.id
+                let zh = Locale.current.language.languageCode?.identifier == "zh"
+                self.postNotice(zh ? "已添加 \(count) 页。" : "Added \(count) pages.")
+            } catch is CancellationError {
+                return
+            } catch {
+                if self.generation == token { self.postNoteFailure(error) }
             }
         }
     }
 
-    private func documentCompleteNote(pages: Int) -> String {
-        Locale.current.language.languageCode?.identifier == "zh"
-            ? "文档扫描完成，共 \(pages) 页，可导出 PDF。"
-            : "Document scan complete with \(pages) pages. You can export a PDF."
-    }
-
-    private func documentTruncatedNote(dropped: Int) -> String {
-        Locale.current.language.languageCode?.identifier == "zh"
-            ? "仅保留前 \(OpticsScanExport.maximumPages) 页（省略 \(dropped) 页），导出的 PDF 不完整。"
-            : "Kept the first \(OpticsScanExport.maximumPages) pages (omitted \(dropped)); the exported PDF is incomplete."
+    private static func normalized(_ page: UIImage) throws -> CGImage {
+        let size = page.size
+        guard page.scale.isFinite, page.scale > 0,
+              size.width.isFinite, size.height.isFinite, size.width >= 1, size.height >= 1,
+              let raw = page.cgImage, raw.width <= 8192, raw.height <= 8192,
+              raw.width * raw.height <= OpticsImageDecoder.maximumPixels else {
+            throw ToolboxError.limit("image")
+        }
+        let ratio = min(page.scale, 2048 / max(size.width, size.height))
+        let target = CGSize(width: max(1, (size.width * ratio).rounded()),
+                            height: max(1, (size.height * ratio).rounded()))
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        format.preferredRange = .standard
+        let result = UIGraphicsImageRenderer(size: target, format: format).image { _ in
+            page.draw(in: CGRect(origin: .zero, size: target))
+        }
+        guard let image = result.cgImage else { throw ToolboxError.invalid("image") }
+        return image
     }
 
     func noteDocumentError(_ error: Error, captureToken: UUID) {
@@ -713,38 +763,43 @@ import VisionKit
 
     // MARK: - Export & sharing
 
-    var canExportPDF: Bool { !documentPages.isEmpty }
-    var canExportPNG: Bool { importedImage != nil }
+    var canExportPDF: Bool { !document.pages.isEmpty }
+    var canExportPNG: Bool { selectedPageID != nil }
     var canExportTXT: Bool { aggregatedText != nil }
 
     func makePDF() async -> Data? {
-        let images = documentPages.compactMap { $0.cgImage }
-        guard !images.isEmpty else { return nil }
-        do {
-            let data = try OpticsScanExport.pdf(pages: images)
-            postNotice(Locale.current.language.languageCode?.identifier == "zh"
-                       ? "已导出 PDF。" : "PDF exported.")
-            return data
-        } catch {
-            postNoteFailure(error)
-            return nil
-        }
+        guard canExportPDF else { return nil }
+        let draft = document
+        return await render { try draft.pdf() }
     }
 
     func makePNG() async -> Data? {
-        guard let image = importedImage?.cgImage else { return nil }
+        guard let image = document.pages.first(where: { $0.id == selectedPageID })?.image else { return nil }
+        return await render { try OpticsScanExport.png(image) }
+    }
+
+    private func render(_ operation: @escaping @Sendable () throws -> Data) async -> Data? {
+        guard !busy else { return nil }
+        let token = generation, revision = document.revision
+        rendering = true
+        defer {
+            if generation == token { rendering = false; exportJob = nil }
+        }
+        let job = Task.detached(priority: .userInitiated) {
+            try Task.checkCancellation()
+            let data = try operation()
+            try Task.checkCancellation()
+            return data
+        }
+        exportJob = job
         do {
-            let data: Data
-            if let importedImageData {
-                data = try OpticsScanExport.png(imageData: importedImageData)
-            } else {
-                data = try OpticsScanExport.png(image)
-            }
-            postNotice(Locale.current.language.languageCode?.identifier == "zh"
-                       ? "已导出图片。" : "Image exported.")
+            let data = try await withTaskCancellationHandler {
+                try await job.value
+            } onCancel: { job.cancel() }
+            guard !Task.isCancelled, token == generation, revision == document.revision else { return nil }
             return data
         } catch {
-            postNoteFailure(error)
+            if token == generation, !(error is CancellationError) { postNoteFailure(error) }
             return nil
         }
     }
@@ -761,17 +816,19 @@ import VisionKit
 
     private var aggregatedText: String? {
         var parts: [String] = []
-        if !results.isEmpty {
-            let lines = results.enumerated().map { index, item in
+        if !liveItems.isEmpty {
+            let lines = liveItems.enumerated().map { index, item in
                 "\(index + 1). [\(item.detail)] \(item.payload)"
             }
             parts.append(lines.joined(separator: "\n"))
         }
-        if let documentText {
-            parts.append(documentText)
+        if let text = document.text {
+            parts.append(text)
+        } else if document.pages.contains(where: { !$0.items.isEmpty }) {
+            return nil
         }
         let combined = parts.joined(separator: "\n\n")
-        guard !combined.isEmpty else { return nil }
+        guard !combined.isEmpty, combined.utf8.count <= OpticsScanExport.maximumTextBytes else { return nil }
         return combined
     }
 
@@ -807,7 +864,11 @@ import VisionKit
     private func postNoteFailure(_ error: Error) {
         let zh = Locale.current.language.languageCode?.identifier == "zh"
         if let toolboxError = error as? ToolboxError, case .limit(let field) = toolboxError {
-            postNotice(zh ? "内容超出限制（\(field)）。" : "Content exceeded the limit (\(field)).")
+            if field == "pages" || field == "scan pages" {
+                postNotice(zh ? "页数或图片大小超限，已有页面已保留。请分批导出。" : "Page or image limit reached. Existing pages kept. Export in batches.")
+            } else {
+                postNotice(zh ? "内容超出限制，请分批处理。" : "Content limit reached. Try smaller batches.")
+            }
         } else {
             postNotice(zh ? "操作失败，请重试。" : "The operation failed. Try again.")
         }

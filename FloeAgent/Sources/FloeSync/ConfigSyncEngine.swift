@@ -869,6 +869,11 @@ public actor ConfigSyncEngine {
         return try await configurationStore.applicationSettings()
     }
 
+    public func applicationSettingRows() async throws -> ModelConfigurationStore.SettingRows {
+        guard let configurationStore else { throw FloeError.invalidConfiguration("Configuration store unavailable") }
+        return try await configurationStore.settingRows()
+    }
+
     public func reportApplicationSettingsFailure() {
         guard synchronizationEnabled else { return }
         // Do not overwrite an actionable account/network failure or cancel
@@ -892,18 +897,20 @@ public actor ConfigSyncEngine {
         timestamps: [String: Date]) async throws -> Bool {
         guard let configurationStore,
               let key = ApplicationSettingRecord.key(recordID: record.recordID.recordName) else { return false }
-        let before = try await configurationStore.applicationSettingSnapshot(key: key)
+        let before: ApplicationSettingDatabaseSnapshot
+        do { before = try await configurationStore.applicationSettingSnapshot(key: key) }
+        catch ModelConfigurationStore.SettingRowError.unreadable { return false }
         let oldTimestamps = before.metadata?.fieldTimestamps ?? [:]
         let local = try before.record.map { try ApplicationSettingRecord.encodeValue($0) }
-        let merged = try Self.mergeJSON(local: local, remote: payload,
-            localTimestamps: oldTimestamps, remoteTimestamps: timestamps)
         let value: ApplicationSettingRecord
         do {
+            let merged = try Self.mergeJSON(local: local, remote: payload,
+                localTimestamps: oldTimestamps, remoteTimestamps: timestamps)
             value = try JSONDecoder().decode(ApplicationSettingRecord.self, from: merged)
                 .validated(recordID: record.recordID.recordName)
         } catch {
             rejectedRemoteRecordIDs.insert(record.recordID.recordName)
-            status = .error(Self.rejectedRemoteMessage)
+            status = .error(rejectionMessage)
             FloeLogger(category: .sync).warning("applicationSettingsRejected code=invalid_payload")
             return false
         }
@@ -926,14 +933,21 @@ public actor ConfigSyncEngine {
 
     private func applyRemoteApplicationSettingDeletion(_ id: CKRecord.ID) async throws -> Bool {
         guard let configurationStore, let key = ApplicationSettingRecord.key(recordID: id.recordName) else { return false }
-        let before = try await configurationStore.applicationSettingSnapshot(key: key)
+        let before: ApplicationSettingDatabaseSnapshot
+        do { before = try await configurationStore.applicationSettingSnapshot(key: key) }
+        catch ModelConfigurationStore.SettingRowError.unreadable { return false }
         // A user edit committed while the delete was in flight remains queued.
-        if before.metadata?.pendingAction == .save { stageApplicationSettingSave(id.recordName); return false }
+        if before.metadata?.pendingAction == .save {
+            rejectedRemoteRecordIDs.remove(id.recordName)
+            stageApplicationSettingSave(id.recordName)
+            return false
+        }
         let now = Date(), value = ApplicationSettingRecord(key: key, value: nil)
         let metadata = ConfigSyncMetadata(recordType: ConfigSyncRecordType.applicationSetting.rawValue,
             recordID: id.recordName, fieldTimestamps: ["value": now, "updatedAt": now],
             deletedAt: now, updatedAt: now)
         try await configurationStore.commitApplicationSetting(value, metadata: metadata, expecting: before)
+        rejectedRemoteRecordIDs.remove(id.recordName)
         let changed = before.record?.value != nil
         if changed { signalRemoteConfigurationApplied() }
         return changed
@@ -945,7 +959,9 @@ public actor ConfigSyncEngine {
         guard let configurationStore, let key = ApplicationSettingRecord.key(recordID: record.recordID.recordName),
               let data = record.encryptedValues["fieldTimestamps"] as? Data else { return }
         let sent = try JSONDecoder().decode([String: Date].self, from: data)
-        let before = try await configurationStore.applicationSettingSnapshot(key: key)
+        let before: ApplicationSettingDatabaseSnapshot
+        do { before = try await configurationStore.applicationSettingSnapshot(key: key) }
+        catch ModelConfigurationStore.SettingRowError.unreadable { return }
         guard let value = before.record, var metadata = before.metadata else { return }
         let newer = metadata.fieldTimestamps.contains { $0.value > (sent[$0.key] ?? .distantPast) }
         metadata.cloudChangeTag = record.recordChangeTag
@@ -1026,7 +1042,7 @@ public actor ConfigSyncEngine {
     /// overwrite a rejection with `.synced`.)
     func batchCompletionStatus() async -> SyncStatus {
         if !rejectedRemoteRecordIDs.isEmpty {
-            return .error(Self.rejectedRemoteMessage)
+            return .error(rejectionMessage)
         }
         return await credentialSyncStatus()
     }
@@ -1351,6 +1367,8 @@ public actor ConfigSyncEngine {
                         // server record, retain newer per-field local values,
                         // and retry as an update instead of staying wedged.
                         try await applyRemote(serverRecord)
+                        if serverRecord.recordType == ConfigSyncRecordType.applicationSetting.rawValue,
+                           rejectedRemoteRecordIDs.contains(serverRecord.recordID.recordName) { continue }
                         syncEngine.state.add(pendingRecordZoneChanges: [
                             .saveRecord(serverRecord.recordID)
                         ])
@@ -1384,7 +1402,16 @@ public actor ConfigSyncEngine {
         context: CKSyncEngine.SendChangesContext,
         syncEngine: CKSyncEngine
     ) async -> CKSyncEngine.RecordZoneChangeBatch? {
-        let pending = syncEngine.state.pendingRecordZoneChanges.filter(context.options.scope.contains)
+        // Leave rejected setting saves pending. A conflict must not continually
+        // retry a local fallback over an unrecognized remote speech profile.
+        let pending = syncEngine.state.pendingRecordZoneChanges.filter { change in
+            guard context.options.scope.contains(change) else { return false }
+            if case .saveRecord(let id) = change,
+               ApplicationSettingRecord.key(recordID: id.recordName) != nil {
+                return !rejectedRemoteRecordIDs.contains(id.recordName)
+            }
+            return true
+        }
         return await CKSyncEngine.RecordZoneChangeBatch(pendingChanges: pending) { [weak self] recordID in
             await self?.recordToSave(recordID)
         }
@@ -1504,12 +1531,16 @@ public actor ConfigSyncEngine {
               let configurationStore
         else { return false }
 
-        let remoteTimestamps = type == .applicationSetting
-            ? try JSONDecoder().decode([String: Date].self, from: timestampsData)
-            : try JSONDecoder.floe.decode([String: Date].self, from: timestampsData)
         if type == .applicationSetting {
-            return try await applyRemoteApplicationSetting(record, payload: payload, timestamps: remoteTimestamps)
+            guard ApplicationSettingRecord.key(recordID: record.recordID.recordName) != nil else { return false }
+            guard let dates = try? JSONDecoder().decode([String: Date].self, from: timestampsData) else {
+                rejectedRemoteRecordIDs.insert(record.recordID.recordName)
+                status = .error(rejectionMessage)
+                return false
+            }
+            return try await applyRemoteApplicationSetting(record, payload: payload, timestamps: dates)
         }
+        let remoteTimestamps = try JSONDecoder.floe.decode([String: Date].self, from: timestampsData)
         let existing = try await metadataStore.metadata(recordType: type.rawValue, recordID: record.recordID.recordName)
         let localTimestamps = existing?.fieldTimestamps ?? [:]
         let localPayload = try? await self.payload(type: type, id: record.recordID.recordName)
@@ -1538,7 +1569,7 @@ public actor ConfigSyncEngine {
                     reason: error.localizedDescription
                 )
                 rejectedRemoteRecordIDs.insert(record.recordID.recordName)
-                status = .error(Self.rejectedRemoteMessage)
+                status = .error(rejectionMessage)
                 return false
             }
             guard provider.kind != .local else { return false }
@@ -1561,7 +1592,7 @@ public actor ConfigSyncEngine {
                     "rejected remote model profile \(record.recordID.recordName): \(error.localizedDescription)"
                 )
                 rejectedRemoteRecordIDs.insert(record.recordID.recordName)
-                status = .error(Self.rejectedRemoteMessage)
+                status = .error(rejectionMessage)
                 return false
             }
             guard model.providerID != ProviderProfile.onDeviceProviderID else { return false }
@@ -1917,6 +1948,16 @@ public actor ConfigSyncEngine {
     /// rejected remote configuration had been persisted. Bilingual at the
     /// sync boundary; the App catalog may override via
     /// `providers.sync.rejected_remote` (see T1 integration patch in REPORT).
+    private var rejectionMessage: String {
+        let prefix = ApplicationSettingRecord.recordPrefix + "speech.tts."
+        guard rejectedRemoteRecordIDs.allSatisfy({ $0.hasPrefix(prefix) }) else {
+            return Self.rejectedRemoteMessage
+        }
+        return FloeL10n.isChinese
+            ? "无法读取部分云端语音输出设置。已保留本机设置，其他项目可继续同步。请检查另一台设备上的语音输出设置或更新 App。"
+            : "Some speech output settings from iCloud couldn’t be read. Local settings were kept. Other items can still sync. Check speech output on the other device or update the app."
+    }
+
     private static var rejectedRemoteMessage: String {
         FloeL10n.isChinese
             ? "部分云端配置未通过校验：已保留本机原有配置，并跳过该条云端更新；被拒绝的记录不会写入本机，也不会被确认"

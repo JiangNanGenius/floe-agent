@@ -150,6 +150,44 @@ struct StudioDeliveryVersionTests {
         #expect(source.first?.draft == true && source.first?.review.revision == "prior")
     }
 
+    @Test func pcbHistoryFiltersUseBoardIdentityAcrossNamesAndVariants() throws {
+        let project = UUID(), first = UUID(), second = UUID(), retired = UUID()
+        func row(_ board: UUID?, _ variant: String, _ owner: UUID? = nil) -> StudioDeliveryBatch {
+            let request = StudioDeliveryRequest(projectID: owner ?? project, area: .pcb, boardID: board, variant: variant)
+            return StudioDeliveryBatch(id: UUID(), date: Date(), review: .init(request: request, revision: "r1", findings: []),
+                draft: true, members: [.init(kind: .file, name: "board.svg", bytes: 8, sha256: String(repeating: "a", count: 64))],
+                operationKey: nil, inputRevision: nil)
+        }
+        let a = row(first, "V1"), b = row(second, "V1"), c = row(first, "V2")
+        let removed = row(retired, "V2"), unknown = row(nil, "V2"), foreign = row(first, "V1", UUID())
+        let rows = [c, b, removed, a, unknown]
+        let history = try StudioPCBHistory(.init(projectID: project, batches: rows + [foreign],
+                                                available: [first: "驱动板", second: "驱动板"], generation: UUID()))
+        #expect(history.boards.count == 3)
+        #expect(Set(history.boards.compactMap(\.ordinal)) == [1, 2])
+        #expect(history.board(for: foreign) == nil)
+        #expect(history.board(for: unknown)?.id == nil)
+        #expect(history.board(for: unknown)?.variant == "V2")
+        var filter = StudioDeliveryHistoryFilter()
+        #expect(filter.matching(rows + [foreign], history: history) == rows)
+        filter.query = "board.svg"
+        #expect(filter.matching(rows + [foreign], history: history) == rows)
+        filter.query = "驱动板"
+        #expect(filter.matching(rows, history: history) == [c, b, a])
+        filter.boardID = first
+        #expect(filter.matching(rows, history: history) == [c, a])
+        filter.variant = "V1"
+        #expect(filter.matching(rows, history: history) == [a])
+        filter.boardID = second
+        #expect(filter.matching(rows, history: history) == [b])
+        filter.query = ""
+        filter.boardID = retired
+        filter.variant = "V2"
+        #expect(filter.matching(rows, history: history) == [removed])
+        filter = .init()
+        #expect(filter.matching(rows, history: history) == rows)
+    }
+
     @Test(.timeLimit(.minutes(2))) func formalPersistsDraftCachesAndLegacyReceiptsRemainReadable() async throws {
         try await withCADWork(title: "存储与旧包 " + UUID().uuidString.prefix(6)) { record, directory in
         let formal = try await deliver(record, directory: directory, draft: false)
@@ -373,6 +411,19 @@ struct StudioDeliveryVersionTests {
         let scope = try #require(StudioHistoryBoard.resolve(batch, available: [:]))
         #expect(scope.id == project.boards[0].id)
         #expect(scope.name == project.boards[0].name)
+        let originalID = project.boards[0].id
+        let renamed = "New board " + String(originalID.uuidString.prefix(6))
+        let history = try StudioPCBHistory(.init(projectID: record.id, batches: [batch],
+                                                available: [originalID: renamed], generation: UUID()))
+        #expect(history.board(for: batch)?.name == project.boards[0].name)
+        var byBoard = StudioDeliveryHistoryFilter()
+        byBoard.boardID = originalID
+        byBoard.query = renamed
+        #expect(byBoard.matching([batch], history: history) == [batch])
+        byBoard.query = project.boards[0].name
+        #expect(byBoard.matching([batch], history: history) == [batch])
+        byBoard.boardID = UUID()
+        #expect(byBoard.matching([batch], history: history).isEmpty)
         #expect(scope.variant == (project.variants.contains("Default") ? "Default" : project.variants.first ?? "Default"))
         let snapshot = try #require(batch.snapshot)
         #expect(snapshot.format == "floeeda" && snapshot.kind == .electronics)

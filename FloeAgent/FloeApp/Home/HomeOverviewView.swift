@@ -17,6 +17,10 @@ import FloePersistence
 
 /// The iPad Home content column: task overview for the launchpad.
 struct HomeOverviewView: View {
+    @Environment(\.floeHolidayTheme) private var theme
+    @Environment(\.colorScheme) private var scheme
+    private var navigationAccent: Color { theme?.accent(scheme) ?? FloeTheme.primary }
+
     @ObservedObject private var center: ConversationCenter
     @StateObject private var viewModel: HomeLaunchpadViewModel
     /// The explicit foreground work session (Task Center control). The
@@ -78,8 +82,13 @@ struct HomeOverviewView: View {
             Section {
                 workSessionRow
                 Button { showingDeliveries = true } label: {
-                    Label(scheduleText(zh: "任务成果与工程", en: "Results and projects"), systemImage: "shippingbox")
+                    Label {
+                        Text(scheduleText(zh: "任务成果与工程", en: "Results and projects"))
+                    } icon: {
+                        Image(systemName: "shippingbox").foregroundStyle(navigationAccent)
+                    }
                 }
+                .tint(theme?.accent(scheme))
                 .accessibilityIdentifier("taskCenter.results")
                 if viewModel.environment.persistenceReady, let host = viewModel.environment.deviceHistorySync {
                     RemoteTaskCenterButton(center: host.center, journal: host.remoteJournal, folder: host.remoteResults)
@@ -949,13 +958,17 @@ struct HomeOverviewView: View {
                 }
                 Spacer(minLength: 8)
                 if showsContinue && !selection.isActive {
-                    Label(scheduleText(zh: "继续", en: "Continue"), systemImage: "arrow.right.circle.fill")
-                        .font(FloeTheme.Typography.metadata)
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 4)
-                        .background(FloeTheme.primary.opacity(0.14), in: Capsule())
-                        .foregroundStyle(FloeTheme.primary)
-                        .fixedSize(horizontal: true, vertical: false)
+                    HStack(spacing: 4) {
+                        Image(systemName: "arrow.right.circle.fill")
+                        Text(scheduleText(zh: "继续", en: "Continue"))
+                    }
+                    .font(FloeTheme.Typography.metadata)
+                    .lineLimit(1)
+                    .fixedSize()
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 4)
+                    .background(navigationAccent.opacity(0.14), in: Capsule())
+                    .foregroundStyle(navigationAccent)
                 } else if showsState, let state = viewModel.latestRunStates[conversation.id] {
                     Text(RunStateLocalizer.title(for: state))
                         .font(FloeTheme.Typography.metadata)

@@ -20,20 +20,29 @@ nonisolated struct StudioDeliveryHistoryFilter: Equatable {
     enum Kind: Hashable { case all, kept, formal, drafts }
     var kind: Kind = .all
     var query = ""
+    var boardID: UUID?
+    var variant: String?
     private var term: String { query.trimmingCharacters(in: .whitespacesAndNewlines) }
-    var active: Bool { kind != .all || !term.isEmpty }
+    var active: Bool { kind != .all || boardID != nil || variant != nil || !term.isEmpty }
 
-    func matching(_ batches: [StudioDeliveryBatch]) -> [StudioDeliveryBatch] {
-        guard active else { return batches }
+    func matching(_ batches: [StudioDeliveryBatch], history: StudioPCBHistory? = nil) -> [StudioDeliveryBatch] {
+        guard active || history != nil else { return batches }
         let search = term
         return batches.filter { batch in
+            if let history, !history.contains(batch) { return false }
             switch kind {
             case .kept: guard batch.pinned else { return false }
             case .formal: guard !batch.draft else { return false }
             case .drafts: guard batch.draft else { return false }
             case .all: break
             }
-            return search.isEmpty || batch.note?.localizedStandardContains(search) == true ||
+            let board = history?.board(for: batch)
+            if let boardID, board?.id != boardID { return false }
+            if let variant, board?.variant != variant { return false }
+            return search.isEmpty || board?.name?.localizedStandardContains(search) == true ||
+                history?.choice(for: board)?.name.localizedStandardContains(search) == true ||
+                board?.variant?.localizedStandardContains(search) == true ||
+                batch.note?.localizedStandardContains(search) == true ||
                 batch.members.contains { $0.name.localizedStandardContains(search) }
         }
     }
@@ -69,25 +78,100 @@ nonisolated struct StudioHistoryBoard: Equatable, Sendable {
     }
 }
 
+/// Built from this project's validated history, never from the active export selection.
+/// A historical board keeps its UUID even if it is renamed or removed from the design.
+nonisolated struct StudioPCBHistory: Sendable {
+    struct Source: Equatable, Sendable {
+        let projectID: UUID
+        let batches: [StudioDeliveryBatch]
+        let available: [UUID: String]
+        let generation: UUID
+    }
+
+    struct Choice: Identifiable, Sendable {
+        let id: UUID
+        let name: String
+        let historical: Bool
+        let ordinal: Int?
+    }
+
+    let source: Source
+    let boards: [Choice]
+    let variants: [String]
+    private let receiptIDs: Set<UUID>
+    private let entries: [UUID: StudioHistoryBoard]
+    private let choices: [UUID: Choice]
+
+    init(_ source: Source) throws {
+        self.source = source
+        var receiptIDs = Set<UUID>()
+        var entries = [UUID: StudioHistoryBoard]()
+        var names = [UUID: (date: Date, name: String)]()
+        var variants = Set<String>()
+        for batch in source.batches {
+            try Task.checkCancellation()
+            guard batch.review.request.area == .pcb,
+                  (try? batch.validateReceipt(project: source.projectID, id: batch.id)) != nil else { continue }
+            receiptIDs.insert(batch.id)
+            guard let board = StudioHistoryBoard.resolve(batch, available: source.available) else { continue }
+            entries[batch.id] = board
+            if let variant = board.variant, !variant.isEmpty { variants.insert(variant) }
+            guard let id = board.id else { continue }
+            let name = (source.available[id] ?? board.name ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            if let prior = names[id], !prior.name.isEmpty && (name.isEmpty || prior.date >= batch.date) { continue }
+            names[id] = (batch.date, name)
+        }
+        self.receiptIDs = receiptIDs
+        self.entries = entries
+        self.variants = variants.sorted { $0.localizedStandardCompare($1) == .orderedAscending }
+        // Stable numbers disambiguate identical menu labels. Only the UUID is used to filter.
+        let groups = Dictionary(grouping: names.keys) { names[$0]?.name ?? "" }
+        var list = [Choice]()
+        for name in groups.keys.sorted(by: { $0.localizedStandardCompare($1) == .orderedAscending }) {
+            let ids = (groups[name] ?? []).sorted { $0.uuidString < $1.uuidString }
+            for (offset, id) in ids.enumerated() {
+                list.append(Choice(id: id, name: name, historical: source.available[id] == nil,
+                                   ordinal: ids.count > 1 ? offset + 1 : nil))
+            }
+        }
+        boards = list
+        choices = Dictionary(uniqueKeysWithValues: list.map { ($0.id, $0) })
+    }
+
+    func contains(_ batch: StudioDeliveryBatch) -> Bool {
+        batch.review.request.projectID == source.projectID && batch.review.request.area == .pcb && receiptIDs.contains(batch.id)
+    }
+
+    func board(for batch: StudioDeliveryBatch) -> StudioHistoryBoard? {
+        contains(batch) ? entries[batch.id] : nil
+    }
+
+    func choice(for board: StudioHistoryBoard?) -> Choice? { board?.id.flatMap { choices[$0] } }
+}
+
+private extension StudioPCBHistory.Choice {
+    var title: String {
+        let label = name.isEmpty ? IDELanguageRunText.t("未命名电路板", "Unnamed board") : name
+        return label + (ordinal.map { " · \($0)" } ?? "")
+            + (historical ? IDELanguageRunText.t("（仅历史）", " (History only)") : "")
+    }
+}
+
 private struct StudioHistoryBoardLabel: View {
-    let batch: StudioDeliveryBatch
-    let names: [UUID: String]
-    @State private var saved: StudioHistoryBoard?
+    let saved: StudioHistoryBoard?
+    let choice: StudioPCBHistory.Choice?
 
     var body: some View {
         let name = saved?.name?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let variant = saved?.variant?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        let board = name.isEmpty ? IDELanguageRunText.t("电路板未确认", "Board unconfirmed")
-            : IDELanguageRunText.t("电路板：", "Board: ") + name
+        let board = choice.map { IDELanguageRunText.t("电路板：", "Board: ") + $0.title }
+            ?? IDELanguageRunText.t("电路板未确认", "Board unconfirmed")
+        let prior = !name.isEmpty && name != choice?.name
+            ? IDELanguageRunText.t(" · 出图时：", " · At export: ") + name : ""
         let suffix = variant.isEmpty ? "" : IDELanguageRunText.t(" · 装配版本：", " · Variant: ") + variant
-        Text(verbatim: board + suffix)
+        Text(verbatim: board + prior + suffix)
             .font(.footnote).fixedSize(horizontal: false, vertical: true)
             .accessibilityIdentifier("studio.delivery.boardScope")
-            .task(id: names) { [batch, names] in
-                let value = try? await personalPreviewOffMain { StudioHistoryBoard.resolve(batch, available: names) }
-                guard !Task.isCancelled else { return }
-                saved = value
-            }
     }
 }
 
@@ -113,6 +197,8 @@ struct StudioDeliveryPanel: View {
     @State private var review: StudioDeliveryReview?
     @State private var historyFilter = StudioDeliveryHistoryFilter()
     @State private var filterExpanded = false
+    @State private var pcbHistory: StudioPCBHistory?
+    @State private var historyGeneration = UUID()
     @State private var batches: [StudioDeliveryBatch] = []
     @State private var busy = false
     @State private var message: String?
@@ -155,6 +241,8 @@ struct StudioDeliveryPanel: View {
     private func t(_ zh: String, _ en: String) -> String { IDELanguageRunText.t(zh, en) }
 
     var body: some View {
+        let source = area == .pcb && !batches.isEmpty
+            ? StudioPCBHistory.Source(projectID: record.id, batches: batches, available: boardNames, generation: historyGeneration) : nil
         NavigationStack {
             List {
                 let areas = StudioDeliveryArea.choices(record.kind)
@@ -252,7 +340,13 @@ struct StudioDeliveryPanel: View {
                     }
                 }
                 if let review, !review.findings.isEmpty { issues(review) }
-                deliveryHistory
+                deliveryHistory(pcbHistory?.source == source ? pcbHistory : nil)
+            }
+            .task(id: source) {
+                guard let source else { pcbHistory = nil; return }
+                let index = try? await personalPreviewOffMain { try StudioPCBHistory(source) }
+                guard !Task.isCancelled else { return }
+                pcbHistory = index
             }
             .disabled(busy)
             .navigationTitle(t("检查与交付", "Review & deliver"))
@@ -368,9 +462,31 @@ struct StudioDeliveryPanel: View {
         Button(t("重新检查", "Check again"), systemImage: "arrow.clockwise") { run(.review) }
     }
 
-    @ViewBuilder private var deliveryHistory: some View {
+    @ViewBuilder private func boardFilters(_ history: StudioPCBHistory) -> some View {
+        if !history.boards.isEmpty || historyFilter.boardID != nil {
+            Picker(t("电路板", "Board"), selection: $historyFilter.boardID) {
+                Text(t("全部电路板", "All boards")).tag(nil as UUID?)
+                if let id = historyFilter.boardID, !history.boards.contains(where: { $0.id == id }) {
+                    Text(t("原电路板不可用", "Board unavailable")).tag(Optional(id))
+                }
+                ForEach(history.boards) { choice in Text(verbatim: choice.title).tag(Optional(choice.id)) }
+            }.pickerStyle(.menu).accessibilityIdentifier("studio.delivery.filter.board")
+        }
+        if history.variants.count > 1 || historyFilter.variant != nil {
+            Picker(t("装配版本", "Assembly variant"), selection: $historyFilter.variant) {
+                Text(t("全部装配版本", "All variants")).tag(nil as String?)
+                if let variant = historyFilter.variant, !history.variants.contains(variant) {
+                    Text(verbatim: variant).tag(Optional(variant))
+                }
+                ForEach(history.variants, id: \.self) { Text(verbatim: $0).tag(Optional($0)) }
+            }.pickerStyle(.menu).accessibilityIdentifier("studio.delivery.filter.variant")
+        }
+    }
+
+    @ViewBuilder private func deliveryHistory(_ history: StudioPCBHistory?) -> some View {
         if !batches.isEmpty {
-            let results = historyFilter.matching(batches)
+            let loading = area == .pcb && history == nil
+            let results = historyFilter.matching(batches, history: history)
             Section {
                 if batches.count > 1 || historyFilter.active {
                     DisclosureGroup(isExpanded: $filterExpanded) {
@@ -380,7 +496,9 @@ struct StudioDeliveryPanel: View {
                             Text(t("正式交付", "Formal deliveries")).tag(StudioDeliveryHistoryFilter.Kind.formal)
                             Text(t("草稿", "Drafts")).tag(StudioDeliveryHistoryFilter.Kind.drafts)
                         }.pickerStyle(.menu).accessibilityIdentifier("studio.delivery.filter.kind")
-                        TextField(t("备注或文件名", "Note or filename"), text: $historyFilter.query)
+                        if let history { boardFilters(history) }
+                        TextField(area == .pcb ? t("板名、装配版本、备注或文件名", "Board, variant, note or file")
+                                              : t("备注或文件名", "Note or filename"), text: $historyFilter.query)
                             .textInputAutocapitalization(.never).autocorrectionDisabled()
                             .accessibilityIdentifier("studio.delivery.filter.query")
                     } label: {
@@ -390,21 +508,24 @@ struct StudioDeliveryPanel: View {
                         Button(t("清除筛选", "Clear filters")) { historyFilter = .init() }
                             .accessibilityIdentifier("studio.delivery.filter.clear")
                     }
-                    if results.isEmpty {
+                    if loading {
+                        ProgressView(t("正在读取电路板历史", "Loading board history"))
+                    } else if results.isEmpty {
                         Text(t("没有匹配的历史版本", "No matching versions")).foregroundStyle(.secondary)
                     }
                 }
             } header: {
                 Text(t("历史版本与交付文件", "Versions & deliverables"))
             }
-            ForEach(results) { batch in batchSection(batch) }
+            ForEach(results) { batch in batchSection(batch, history: history) }
         }
     }
 
-    @ViewBuilder private func batchSection(_ batch: StudioDeliveryBatch) -> some View {
+    @ViewBuilder private func batchSection(_ batch: StudioDeliveryBatch, history: StudioPCBHistory?) -> some View {
         Section {
-            if batch.review.request.area == .pcb {
-                StudioHistoryBoardLabel(batch: batch, names: boardNames).id(batch.id)
+            if let history {
+                let board = history.board(for: batch)
+                StudioHistoryBoardLabel(saved: board, choice: history.choice(for: board))
             }
             if batch.review.request != review?.request || batch.review.revision != review?.revision {
                 Text(t("这是先前生成的文件，使用前请核对版本。", "Earlier files. Check the version before use."))
@@ -753,6 +874,7 @@ struct StudioDeliveryPanel: View {
                 copyLineage = StudioProjectCopyService.loadLineage(in: resolved.url)
             } else { copyLineage = nil }
             let saved = try await personalPreviewOffMain { try StudioDeliveryBatch.history(id, area: selected) }
+            if selected == .pcb { historyGeneration = UUID() }
             let pinned = saved.first(where: { $0.id == batchID })
             batches = pinned.map { [$0] + saved.filter { $0.id != batchID } } ?? saved
             if batchID != nil && pinned == nil && review == nil {

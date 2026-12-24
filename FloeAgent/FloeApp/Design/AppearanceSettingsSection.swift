@@ -25,6 +25,7 @@ struct AppearanceSettingsSection: View {
                  ? "design.appearance_settings_section.switches_automatically_with_the_system_appearance"
                  : "design.appearance_settings_section.appearance_is_currently_fixed_choose_automatic")
                 .font(.footnote).foregroundStyle(.secondary)
+            FloeThemeSettingsLink()
         } header: { Text("settings.appearance.day_night") }
     }
     private var appearancePicker: some View {

@@ -20,7 +20,7 @@ import FloeToolboxUtilities
     @State private var ringOnStart = true
     @State private var exporting = false
     @State private var rebuilding = false
-    @State private var exportDocument = ToolboxClockExport(text: "")
+    @State private var exportDocument = ToolboxCSVDocument(text: "")
     private let reminders: ToolboxTimerReminderBridge?
     public init(reminders: ToolboxTimerReminderBridge? = nil) { self.reminders = reminders }
     private func t(_ zh: String, _ en: String) -> String { workbenchText(zh, en, locale) }
@@ -53,7 +53,7 @@ import FloeToolboxUtilities
         .navigationTitle(t("秒表与倒计时", "Stopwatch and timers"))
         .toolbar {
             Button(t("导出记录", "Export"), systemImage: "square.and.arrow.up") {
-                exportDocument = ToolboxClockExport(text: csv(at: .now)); exporting = true
+                exportDocument = ToolboxCSVDocument(text: service.state.csv(at: .now)); exporting = true
             }.disabled(!service.loaded).accessibilityIdentifier("toolbox.timer.export")
         }
         .task { await service.load(reminders: reminders) }
@@ -456,17 +456,6 @@ import FloeToolboxUtilities
         case .reminder(let detail): detail.isEmpty ? t("未能设置响铃，请在系统设置中允许闹钟。", "Allow alarms in system settings to enable ringing.") : detail
         }
     }
-    private func csv(at now: ToolboxTimeSample) -> String {
-        var rows = ["Kind,Name,SplitSeconds,ElapsedSeconds,DurationSeconds,RemainingSeconds,State"]
-        rows.append("Stopwatch,,,\(service.state.stopwatch.elapsed(at: now)),,,\(service.state.stopwatch.running ? "running" : "paused")")
-        rows += service.state.stopwatch.laps.enumerated().map { "Lap,\($0.offset + 1),\($0.element.split),\($0.element.elapsed),,," }
-        for timer in service.state.timers {
-            var label = timer.label.replacingOccurrences(of: "\"", with: "\"\"")
-            if let first = label.first, "=+-@".contains(first) { label = "'" + label }
-            rows.append("Timer,\"\(label)\",,,\(timer.duration),\(timer.remaining(at: now)),\(timer.phase.rawValue)")
-        }
-        return rows.joined(separator: "\n")
-    }
     private var clockBackground: Color {
         #if os(iOS)
         Color(uiColor: .systemGroupedBackground)
@@ -496,14 +485,14 @@ private struct ToolboxClockTimeline: TimelineSchedule {
     }
 }
 
-private struct ToolboxClockExport: FileDocument {
-    static var readableContentTypes: [UTType] { [.commaSeparatedText] }
+public struct ToolboxCSVDocument: FileDocument {
+    public static var readableContentTypes: [UTType] { [.commaSeparatedText] }
     var text: String
-    init(text: String) { self.text = text }
-    init(configuration: ReadConfiguration) throws {
+    public init(text: String) { self.text = text }
+    public init(configuration: ReadConfiguration) throws {
         text = String(decoding: configuration.file.regularFileContents ?? Data(), as: UTF8.self)
     }
-    func fileWrapper(configuration: WriteConfiguration) throws -> FileWrapper {
+    public func fileWrapper(configuration: WriteConfiguration) throws -> FileWrapper {
         FileWrapper(regularFileWithContents: Data(text.utf8))
     }
 }

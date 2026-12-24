@@ -21,6 +21,37 @@
 import Foundation
 import FloeCore
 
+/// Applied only when suggesting *new* chat rows. Saved rows, manual entry,
+/// secrets, media routes and the raw provider catalog never pass through it.
+public struct ConversationCandidatePolicy {
+    public init() {}
+
+    public func accepts(_ remoteID: String, metadata: ProviderCatalogModelMetadata? = nil) -> Bool {
+        let id = remoteID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !id.isEmpty else { return false }
+        if let outputs = metadata?.output, !outputs.isEmpty, !outputs.contains("text") { return false }
+        guard !ProviderCatalogCapabilityResolver.isGenerationModel(metadata) else { return false }
+        // Some listings say "text" for vector, ranking and recognition jobs.
+        // Match purpose tokens on the model itself, never its vendor namespace
+        // or a substring such as "embedded" or "guardian".
+        let name = String(id.split(separator: "/").last ?? "").lowercased()
+        let words = name.split { !$0.isLetter && !$0.isNumber }
+        if words.contains(where: { Self.nonChatTokens.contains(String($0)) }) { return false }
+        return !Self.nonChatPrefixes.contains { name.hasPrefix($0) }
+    }
+
+    private static let nonChatTokens: Set<String> = [
+        "embed", "embedding", "embeddings", "rerank", "reranker", "reranking",
+        "ocr", "paddleocr", "moderation", "tts", "asr", "stt", "whisper", "transcribe",
+        "transcription", "realtime", "safeguard"
+    ]
+    private static let nonChatPrefixes = [
+        "gpt-image-", "chatgpt-image-", "grok-imagine-", "qwen-image-", "doubao-seedream-",
+        "doubao-seedance-", "veo-", "sora-", "orpheus-", "llama-prompt-guard-", "llama-guard-",
+        "omni-moderation-", "text-moderation-", "gemini-embedding-", "gemini-nano-banana-"
+    ]
+}
+
 /// Pure mapping from catalog metadata to model capability defaults.
 public enum ProviderCatalogCapabilityResolver {
 

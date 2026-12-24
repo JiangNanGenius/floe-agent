@@ -1,4 +1,5 @@
 import SwiftUI
+import UniformTypeIdentifiers
 import FloeToolboxUtilities
 
 /// Calibrated measurement on a still image: the user picks an image through
@@ -11,6 +12,9 @@ public struct ToolboxPhotoMeasureView: View {
     @Environment(\.locale) private var locale
     @Environment(\.dynamicTypeSize) private var typeSize
 
+    @State private var exportingTable = false
+    @State private var tableFailed = false
+    @State private var table = ToolboxCSVDocument(text: "")
     @State private var dragHandleID: UUID?
     @State private var isPanning = false
     @State private var lastPanTranslation: CGSize = .zero
@@ -56,6 +60,10 @@ public struct ToolboxPhotoMeasureView: View {
         }
         .background(.background)
         .navigationTitle(t("图片比例测量", "Photo Measure"))
+        .fileExporter(isPresented: $exportingTable, document: table, contentType: .commaSeparatedText,
+                      defaultFilename: "Floe-Measurements.csv") { result in
+            if case .failure = result { tableFailed = true }
+        }
         .onDisappear { model.cancelImport() }
     }
 
@@ -450,6 +458,17 @@ public struct ToolboxPhotoMeasureView: View {
             Label(t("测量结果", "Measurements"), systemImage: "ruler")
                 .font(.headline)
             summaryRows
+            let csv = model.store.measurementCSV(mode: model.mode, unit: model.unit)
+            Button(t("导出测量表", "Export measurements"), systemImage: "tablecells") {
+                guard let csv else { return }
+                table = ToolboxCSVDocument(text: csv)
+                tableFailed = false
+                exportingTable = true
+            }
+            .disabled(!model.canExport || csv == nil || exportingTable)
+            .frame(minHeight: 44)
+            .accessibilityIdentifier("toolbox.photo.exportCSV")
+            if tableFailed { Text(t("导出失败，请重试。", "Export failed. Try again.")).foregroundStyle(.red) }
             switch model.mode {
             case .length:
                 if !model.readout.segmentLengths.isEmpty {

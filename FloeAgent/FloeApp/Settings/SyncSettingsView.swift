@@ -394,6 +394,8 @@ private struct HeldSettingsNotice: View {
 
     private func label(_ key: String) -> String {
         let zh = FloeL10n.isChinese
+        if key.hasPrefix(ApplicationSettingPolicy.ttsProfilePrefix) { return zh ? "语音输出" : "Speech output" }
+        if key.hasPrefix(ApplicationSettingPolicy.asrProfilePrefix) { return zh ? "语音识别" : "Speech recognition" }
         switch key {
         case ApplicationSettingPolicy.asrSelection: return zh ? "语音识别" : "Speech recognition"
         case ApplicationSettingPolicy.ttsProfilePrefix, ApplicationSettingPolicy.ttsSelection,

@@ -104,47 +104,95 @@ nonisolated struct GISExportRecord: Codable, Identifiable, Sendable {
         }
     }
 
-    static func history(root: URL, project: UUID) throws -> (items: [Self], incomplete: Bool) {
+    /// A display/search hint only. Authorization always uses the entire receipt.
+    var exportNumber: String { String(id.uuidString.prefix(8)) }
+
+    func matches(_ query: String) -> Bool {
+        if query.isEmpty { return true }
+        return query.split(whereSeparator: { $0.isWhitespace }).allSatisfy { term in
+            let word = String(term)
+            if word.hasPrefix("#") { return ("#" + exportNumber).hasPrefix(word.uppercased()) }
+            if word.first?.lowercased() == "r", let number = UInt64(word.dropFirst()) { return revision == number }
+            return receipt.name.localizedCaseInsensitiveContains(word)
+                || exportNumber.caseInsensitiveCompare(word) == .orderedSame
+        }
+    }
+
+    nonisolated struct Cursor: Comparable, Sendable {
+        let created: Date
+        let id: UUID
+
+        static func < (lhs: Self, rhs: Self) -> Bool {
+            lhs.created == rhs.created ? lhs.id.uuidString < rhs.id.uuidString : lhs.created < rhs.created
+        }
+    }
+    var cursor: Cursor { Cursor(created: created, id: id) }
+
+    // A moving offset can repeat or omit rows when another export arrives.
+    // Reopen the receipts for every page and verify only matching payloads.
+    static func history(root: URL, project: UUID, query: String = "", after cursor: Cursor? = nil) throws
+        -> (items: [Self], next: Cursor?, incomplete: Bool) {
+        try Task.checkCancellation()
         let fd = try exports(root, create: false)
-        if fd < 0 { return ([], false) }
+        if fd < 0 { return ([], nil, false) }
         guard let stream = fdopendir(fd) else { Darwin.close(fd); throw POSIXError(.EIO) }
         defer { closedir(stream) }
         var candidates = [Self](), skipped = false, inspected = 0
-        while let entry = readdir(stream) {
+        while true {
             try Task.checkCancellation()
+            errno = 0
+            guard let entry = readdir(stream) else {
+                if errno != 0 { throw POSIXError(.EIO) }
+                break
+            }
             inspected += 1
             if inspected > 1024 { skipped = true; break }
             let name = withUnsafeBytes(of: entry.pointee.d_name) { String(decoding: $0.prefix(Int(entry.pointee.d_namlen)), as: UTF8.self) }
             guard let id = UUID(uuidString: name), id.uuidString.lowercased() == name else { continue }
-            if let item = try? read(root, project: project, id: id) { candidates.append(item) }
-            else { skipped = true }
+            guard let item = try? read(root, project: project, id: id) else { skipped = true; continue }
+            if let cursor, item.cursor >= cursor { continue }
+            if item.matches(query) { candidates.append(item) }
         }
-        var items = [Self](), budget = 256 * 1024 * 1024
-        for item in candidates.sorted(by: { $0.created > $1.created }) {
+
+        let limit = 256 * 1024 * 1024
+        var items = [Self](), budget = limit, last: Cursor?
+        for item in candidates.sorted(by: { $0.cursor > $1.cursor }) {
             try Task.checkCancellation()
-            if items.count >= 64 { skipped = true; break }
+            let bytes = item.receipt.byteCount
+            guard bytes <= limit else { skipped = true; continue }
+            // Leave the first item that didn't fit for the next read. Corrupt
+            // payloads also consume budget, so the cursor must advance past them.
+            if items.count == 64 || bytes > budget { return (items, last, skipped) }
+            last = item.cursor
             do {
                 let file = try item.file(in: root)
-                guard item.receipt.byteCount <= budget else { skipped = true; continue }
-                budget -= item.receipt.byteCount
+                budget -= bytes
                 try file.verifyHash(item.receipt.sha256)
                 items.append(item)
             } catch { skipped = true }
         }
         try Task.checkCancellation()
-        return (items, skipped)
+        return (items, nil, skipped)
+    }
+
+    func sameExport(as other: Self) -> Bool {
+        project == other.project && cursor == other.cursor && belongsTo(revision: other.revision, digest: other.originalSHA256)
+            && receipt.name == other.receipt.name && receipt.byteCount == other.receipt.byteCount
+            && receipt.fileID == other.receipt.fileID && receipt.sha256 == other.receipt.sha256
     }
 
     /// Never hand a mutable project path to a share extension.
     func copyForShare(root: URL, project: UUID, to destination: URL) throws {
-        let current = try Self.read(root, project: project, id: id)
-        guard current.belongsTo(revision: revision, digest: originalSHA256),
-              current.receipt.name == receipt.name, current.receipt.byteCount == receipt.byteCount,
-              current.receipt.sha256 == receipt.sha256 else { throw PersonalContentError.changedDocument }
-        let file = try file(in: root)
-        guard try file.copy(to: destination, checkCancellation: { try Task.checkCancellation() }) == receipt.sha256 else {
+        try Task.checkCancellation()
+        guard try sameExport(as: Self.read(root, project: project, id: id)) else {
             throw PersonalContentError.changedDocument
         }
+        let file = try file(in: root)
+        guard try file.copy(to: destination, checkCancellation: { try Task.checkCancellation() }) == receipt.sha256,
+              try sameExport(as: Self.read(root, project: project, id: id)) else {
+            throw PersonalContentError.changedDocument
+        }
+        try Task.checkCancellation()
     }
 }
 
@@ -170,21 +218,53 @@ nonisolated struct GISExportRecord: Codable, Identifiable, Sendable {
     private(set) var exportHistory = [GISExportRecord]()
     private(set) var incompleteHistory = false
 
+    private(set) var historyQuery = ""
+    private(set) var loadingHistory = false
+    private(set) var historyFailed = false
+    private var historyCursor: GISExportRecord.Cursor?
+    var hasMoreHistory: Bool { historyCursor != nil }
+    @ObservationIgnored private var historyRequest = UUID()
+
     // Do not enumerate or re-authorize old exports on model-only opens.
-    func loadExportHistory() async {
-        let root = directory, project = id, existing = Set(exportHistory.map(\.id))
-        do {
-            let history = try await personalPreviewOffMain { try GISExportRecord.history(root: root, project: project) }
-            try await requireOriginal()
-            guard !isClosed, !Task.isCancelled else { return }
-            // Preserve only exports that completed while the disk read was in flight.
-            let loaded = Set(history.items.map(\.id))
-            let concurrent = exportHistory.filter { !loaded.contains($0.id) && !existing.contains($0.id) }
-            exportHistory = concurrent + history.items
-            incompleteHistory = history.incomplete
-        } catch {
-            if !Task.isCancelled && !isClosed { incompleteHistory = true }
+    func loadExportHistory(query: String = "", more: Bool = false) async {
+        guard !isClosed, !Task.isCancelled else { return }
+        if more && (loadingHistory || query != historyQuery || !hasMoreHistory) { return }
+        let root = directory, project = id, request = UUID()
+        let cursor = more ? historyCursor : nil
+        historyRequest = request
+        loadingHistory = true
+        historyFailed = false
+        if query != historyQuery {
+            historyQuery = query
+            exportHistory = []
+            historyCursor = nil
+            incompleteHistory = false
         }
+        let existing = Set(exportHistory.map(\.id))
+        defer { if request == historyRequest { loadingHistory = false } }
+        do {
+            let history = try await personalPreviewOffMain {
+                try GISExportRecord.history(root: root, project: project, query: query, after: cursor)
+            }
+            guard request == historyRequest, !isClosed else { return }
+            try await requireOriginal()
+            guard request == historyRequest, !isClosed, !Task.isCancelled else { return }
+            // A new export may have completed while hashing this page.
+            let kept = more ? exportHistory : exportHistory.filter { !existing.contains($0.id) }
+            let loaded = Set(kept.map(\.id))
+            exportHistory = (kept + history.items.filter { !loaded.contains($0.id) }).sorted { $0.cursor > $1.cursor }
+            historyCursor = history.next
+            incompleteHistory = (more && incompleteHistory) || history.incomplete
+        } catch {
+            if request == historyRequest && !Task.isCancelled && !isClosed { historyFailed = true }
+        }
+    }
+
+    private func includeExport(_ item: GISExportRecord) {
+        guard item.project == id, item.matches(historyQuery) else { return }
+        exportHistory.removeAll { $0.id == item.id }
+        let index = exportHistory.firstIndex { $0.cursor < item.cursor } ?? exportHistory.endIndex
+        exportHistory.insert(item, at: index)
     }
 
     func isCurrent(_ item: GISExportRecord) -> Bool {
@@ -194,7 +274,7 @@ nonisolated struct GISExportRecord: Codable, Identifiable, Sendable {
 
     func share(_ item: GISExportRecord) async throws -> PersonalShareArtifact {
         let project = id, root = directory
-        guard exportHistory.contains(where: { $0.id == item.id }), item.project == project else {
+        guard !isClosed, exportHistory.contains(where: { $0.sameExport(as: item) }), item.project == project else {
             throw PersonalContentError.changedDocument
         }
         try await requireOriginal()
@@ -204,6 +284,9 @@ nonisolated struct GISExportRecord: Codable, Identifiable, Sendable {
         do {
             try await personalPreviewOffMain { try item.copyForShare(root: root, project: project, to: url) }
             try await requireOriginal()
+            guard !isClosed, exportHistory.contains(where: { $0.sameExport(as: item) }) else {
+                throw PersonalContentError.changedDocument
+            }
             return PersonalShareArtifact(url: url, directory: folder)
         } catch {
             try? FileManager.default.removeItem(at: folder)
@@ -338,8 +421,7 @@ nonisolated struct GISExportRecord: Codable, Identifiable, Sendable {
         try await requireOriginal(); try file.validate()
         guard isCurrent(item) else { throw HeavyEditorError.revisionConflict }
         exported[item.receipt.fileID] = (file.url, item.receipt)
-        exportHistory.removeAll { $0.id == item.id }
-        exportHistory.insert(item, at: 0)
+        includeExport(item)
         return item.receipt
     }
     func exportFile(_ receipt: HeavyEditorExportReceipt) throws -> URL {

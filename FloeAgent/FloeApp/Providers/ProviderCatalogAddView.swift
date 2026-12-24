@@ -184,6 +184,8 @@ struct ProviderCatalogPicker: View {
             }
         }
         if let catalog {
+            let results = Self.entries(in: catalog, role: role, query: query, filter: filter,
+                                       configuredPresetIDs: configuredPresetIDs)
             Section {
                 if results.isEmpty && matchingPresets.isEmpty {
                     emptyResults
@@ -197,7 +199,7 @@ struct ProviderCatalogPicker: View {
             } header: {
                 Text("providers.catalog.official")
             } footer: {
-                catalogFooter(catalog)
+                catalogFooter(catalog, count: results.count)
             }
         } else if matchingPresets.isEmpty {
             emptyResults
@@ -229,8 +231,13 @@ struct ProviderCatalogPicker: View {
         }
     }
 
-    private var results: [ProviderCatalogEntry] {
-        guard let catalog else { return [] }
+    static func entries(
+        in catalog: ProviderCatalogIndex,
+        role: ProviderCatalogServiceRole,
+        query: String,
+        filter: ProviderCatalogFilter,
+        configuredPresetIDs: Set<String>
+    ) -> [ProviderCatalogEntry] {
         let matches = catalog.search(
             query: query,
             filter: filter,
@@ -238,7 +245,11 @@ struct ProviderCatalogPicker: View {
         )
         switch role {
         case .conversation:
-            return matches
+            // A secondary chat offer may require a different URL and authentication.
+            // Picking the row applies its primary endpoint, never that secondary offer.
+            return matches.filter {
+                $0.kind == .local || ProviderServiceOfferResolver.supportsConversation(for: $0.kind)
+            }
         case .image, .video:
             // Only entries whose shipped adapter contract can really serve
             // this media role with verified (or account-listable) identifiers.
@@ -250,9 +261,9 @@ struct ProviderCatalogPicker: View {
 
     // MARK: - Footer
 
-    private func catalogFooter(_ catalog: ProviderCatalogIndex) -> some View {
+    private func catalogFooter(_ catalog: ProviderCatalogIndex, count: Int) -> some View {
         VStack(alignment: .leading, spacing: 2) {
-            Text(FloeL10n.l("providers.catalog.provider_count", catalog.offeredProviderCount))
+            Text(FloeL10n.l("providers.catalog.provider_count", count))
             Text(FloeL10n.l("providers.catalog.document_hash", shortDocumentSHA256(catalog)))
             Text(FloeL10n.l("providers.catalog.fetched_at", catalog.document.source.fetchedAt))
         }

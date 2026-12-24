@@ -407,6 +407,51 @@ import FloeHeavyEditorsHostAdapter
         await cleanup()
     }
 
+    @Test func exportsReopenAndSearchBeyondFirstPageWithTiedDates() throws {
+        let root = try makeRoot(), project = UUID()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let gis = root.appendingPathComponent("GIS", isDirectory: true)
+        try FileManager.default.createDirectory(at: gis, withIntermediateDirectories: false)
+        let url = gis.appendingPathComponent("Document.json")
+        try Data("map".utf8).write(to: url)
+        let pin = try PersonalPreviewFile(root: root, url: url, maximumBytes: 128)
+        let digest = try pin.sha256()
+        var records = [GISExportRecord]()
+        for i in 0..<66 {
+            let artifact = try HeavyEditorArtifact(name: "海岸.csv", mediaType: "text/csv", data: Data("x,y\n1,\(i)".utf8))
+            let (item, file) = try GISExportRecord.save(root: root, project: project, revision: 7, digest: digest,
+                                                       artifact: artifact, original: pin)
+            let tied = GISExportRecord(id: item.id, project: project, revision: 7, originalSHA256: digest,
+                                       receipt: item.receipt, created: Date(timeIntervalSince1970: 100))
+            let marker = file.url.deletingLastPathComponent().appendingPathComponent(".floe-export-v1.json")
+            try JSONEncoder().encode(tied).write(to: marker, options: .atomic)
+            records.append(tied)
+        }
+        let snapshot = try tree(root)
+        let ordered = records.sorted { $0.id.uuidString > $1.id.uuidString }
+        let first = try GISExportRecord.history(root: root, project: project)
+        #expect(first.items.count == 64 && !first.incomplete)
+        let cursor = try #require(first.next)
+        let second = try GISExportRecord.history(root: root, project: project, after: cursor)
+        #expect(second.items.count == 2 && second.next == nil && !second.incomplete)
+        #expect((first.items + second.items).map(\.id) == ordered.map(\.id))
+        let earliest = try #require(ordered.last)
+        let query = "海岸.CSV R7 #" + earliest.exportNumber
+        let match = try GISExportRecord.history(root: root, project: project, query: query)
+        #expect(match.items.contains { $0.id == earliest.id })
+        #expect(try GISExportRecord.history(root: root, project: project, query: "r70").items.isEmpty)
+        #expect(try GISExportRecord.history(root: root, project: UUID(), query: query).items.isEmpty)
+        #expect(try tree(root) == snapshot)
+
+        let new = try HeavyEditorArtifact(name: "河流.csv", mediaType: "text/csv", data: Data("x,y\n0,0".utf8))
+        _ = try GISExportRecord.save(root: root, project: project, revision: 8, digest: digest, artifact: new, original: pin)
+        let continued = try GISExportRecord.history(root: root, project: project, after: cursor)
+        #expect(continued.items.map(\.id) == second.items.map(\.id))
+        let output = root.appendingPathComponent("recovered.csv")
+        try earliest.copyForShare(root: root, project: project, to: output)
+        #expect(previewHash(try Data(contentsOf: output)) == earliest.receipt.sha256)
+    }
+
     @Test func exportHistoryRejectsForeignDamagedAndLinkedArtifacts() throws {
         let root = try makeRoot(), project = UUID()
         defer { try? FileManager.default.removeItem(at: root) }

@@ -34,6 +34,9 @@ struct SkillsView: View {
         var id: String { rawValue }
     }
     @State private var mcpSheet: MCPHubSheet?
+    private enum AddAction { case importing, creation, connect, service }
+    @State private var showingAddActions = false
+    @State private var pendingAddAction: AddAction?
     @State private var discoveryDetailID: String?
     /// Route to the service-owned hub download panel (closing it never
     /// touches the job; the hub chip reopens the SAME job).
@@ -49,13 +52,14 @@ struct SkillsView: View {
         self.mcpCenter = mcpCenter
     }
 
-    /// The hub shows user skills plus the explicitly exposed built-ins
-    /// (office/pdf/network); hidden built-ins stay readable via skill.read
-    /// but never occupy hub space.
+    /// Hidden system guides stay readable via skill.read but never occupy hub space.
     private var visibleInstalled: [PersistedSkill] {
         let exposed = Set(DomainSkillLibrary.all.filter(\.exposed).map(\.id))
+        let term = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+        let matchingOfficialIDs = term.isEmpty ? Set<String>() : Set(discoveryItems.filter { $0.matches(term) }.map(\.id))
         return center.installed.filter { skill in
-            guard searchText.isEmpty || skill.name.localizedStandardContains(searchText) else { return false }
+            guard term.isEmpty || skill.name.localizedStandardContains(term) || skill.id.localizedStandardContains(term)
+                || (matchingOfficialIDs.contains(skill.id) && center.origin(of: skill) == .official) else { return false }
             guard DomainSkillLibrary.all.contains(where: { $0.id == skill.id }) else { return true }
             return exposed.contains(skill.id)
         }
@@ -117,13 +121,63 @@ struct SkillsView: View {
                 title: entry.name.value(preferredLanguages: Locale.preferredLanguages),
                 summary: entry.description.value(preferredLanguages: Locale.preferredLanguages),
                 category: category, systemImage: "puzzlepiece.extension", action: action,
-                actionEnabled: card.showsInstallAction && !center.isWorking && !updates.isRunning && !center.isBatchRunning)
+                actionEnabled: card.showsInstallAction && !center.isWorking && !updates.isRunning && !center.isBatchRunning,
+                searchTerms: [entry.name.en, entry.name.zhHans, entry.description.en, entry.description.zhHans] + entry.tags)
         }
         let curatedIDs = Set(curated.map(\.id))
         return legacy.filter { !curatedIDs.contains($0.id) } + curated
     }
 
+    private func selectAddAction(_ action: AddAction) {
+        guard showingAddActions, pendingAddAction == nil else { return }
+        pendingAddAction = action
+        showingAddActions = false
+    }
+
+    private func finishAddActions() {
+        guard let action = pendingAddAction else { return }
+        pendingAddAction = nil
+        guard !selection.active, !center.isBatchRunning else { return }
+        switch action {
+        case .importing: Task { await authoring.open(kind: .importing) }
+        case .creation: Task { await authoring.open(kind: .creation) }
+        case .connect: mcpSheet = .connect
+        case .service: mcpSheet = .create
+        }
+    }
+
+    private var addActions: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Button("plugins.import", systemImage: "square.and.arrow.down") { selectAddAction(.importing) }
+                .accessibilityIdentifier("skills.authoring.import")
+            Button("skills.creator", systemImage: "plus") { selectAddAction(.creation) }
+                .accessibilityIdentifier("skills.authoring.create")
+            Button("skills.hub.connect_mcp", systemImage: "network") { selectAddAction(.connect) }
+            Button("skills.mcp.creation.title", systemImage: "plus.app") { selectAddAction(.service) }
+        }
+        .labelStyle(.titleAndIcon)
+        .buttonStyle(AddActionStyle())
+        .padding(6)
+        .frame(idealWidth: 260)
+        .presentationCompactAdaptation(.popover)
+        .presentationBackgroundInteraction(.disabled)
+        // Only an explicit choice can present another sheet. Dismissal has no action.
+        .onDisappear(perform: finishAddActions)
+    }
+
+    private struct AddActionStyle: ButtonStyle {
+        func makeBody(configuration: Configuration) -> some View {
+            configuration.label
+                .padding(.horizontal, 12)
+                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                .contentShape(Rectangle())
+                .background(configuration.isPressed ? Color.secondary.opacity(0.15) : Color.clear,
+                            in: RoundedRectangle(cornerRadius: 10))
+        }
+    }
+
     private func performStoreAction(_ id: String) {
+        guard !showingAddActions else { return }
         if let skill = center.installed.first(where: { $0.id == id }) {
             if center.availableVersion(for: skill) != nil { center.startUpdating(skill) }
             else if skill.status != "enabled" { Task { await center.setEnabled(true, skill: skill) } }
@@ -197,7 +251,7 @@ struct SkillsView: View {
             } else if !showingInstalled {
                 SkillHubDiscoveryView(
                     items: discoveryItems, query: searchText,
-                    onSelect: { discoveryDetailID = $0 }, onGet: performStoreAction,
+                    onSelect: { if !showingAddActions { discoveryDetailID = $0 } }, onGet: performStoreAction,
                     connections: { connectorActions }
                 )
                 .safeAreaInset(edge: .bottom, spacing: 0) {
@@ -271,6 +325,10 @@ struct SkillsView: View {
             }
         }
         .overlay { if center.isWorking && !updates.isRunning { ProgressView().controlSize(.large) } }
+        // Keep the toolbar trigger outside this boundary. Dismissing over an
+        // install control or a card must not forward that gesture to the list.
+        .allowsHitTesting(!showingAddActions)
+        .accessibilityHidden(showingAddActions)
         .navigationTitle("plugins.title")
         .searchable(text: $searchText, prompt: "plugins.search")
         .toolbar {
@@ -290,20 +348,12 @@ struct SkillsView: View {
                         .disabled(center.isBatchRunning)
                         .accessibilityIdentifier(SkillsSelectionAccessibility.done)
                 }
-                Menu {
-                    Button("plugins.import", systemImage: "square.and.arrow.down") {
-                        Task { await authoring.open(kind: .importing) }
-                    }
-                    .accessibilityIdentifier("skills.authoring.import")
-                    Button("skills.creator", systemImage: "plus") {
-                        Task { await authoring.open(kind: .creation) }
-                    }
-                    .accessibilityIdentifier("skills.authoring.create")
-                    Button("skills.hub.connect_mcp", systemImage: "network") { mcpSheet = .connect }
-                    Button("skills.mcp.creation.title", systemImage: "plus.app") { mcpSheet = .create }
-                } label: { Label("skills.hub.add", systemImage: "plus") }
+                Button { showingAddActions = true } label: {
+                    Label("skills.hub.add", systemImage: "plus")
+                }
                 .accessibilityIdentifier("skills.add")
                 .disabled(selection.active || center.isBatchRunning)
+                .popover(isPresented: $showingAddActions) { addActions }
                 Button { center.startCheckingUpdates() } label: {
                     if updates.isRunning { ProgressView() }
                     else { Label("skills.update.check", systemImage: "arrow.triangle.2.circlepath") }

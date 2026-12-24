@@ -90,6 +90,7 @@
 		06AD501C69F5086915E40412 /* NativeWorkbenchApproval.swift in Sources */ = {isa = PBXBuildFile; fileRef = 09F794FCFF0BCB7C9EF2CD3E /* NativeWorkbenchApproval.swift */; };
 		06ADBACD069C8400D33746B0 /* SkillConfigurationOAuthVault.swift in Sources */ = {isa = PBXBuildFile; fileRef = 97B6B2C8ED68E55E60955EFE /* SkillConfigurationOAuthVault.swift */; };
 		06B9B4E85673D9F60BAAA72F /* ToolboxBrowserOwner.swift in Sources */ = {isa = PBXBuildFile; fileRef = B82DF6C139DA9028085CDEA1 /* ToolboxBrowserOwner.swift */; };
+		06F7A224B114854993BCBC42 /* FloeThemeCatalog.swift in Sources */ = {isa = PBXBuildFile; fileRef = 29866963D953C576237489DB /* FloeThemeCatalog.swift */; };
 		074CAB37F77935071A30B063 /* GameProjectBuildScreen.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1413C877905921884A763BC5 /* GameProjectBuildScreen.swift */; };
 		0752AFFD93E7F29962C5648F /* FloeCADHostChrome.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4BC97385B4FE8D7E8A34BCD8 /* FloeCADHostChrome.swift */; };
 		075390C32FF78D04726E9561 /* MemoryDreamService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 16D569760F69C04D0B6C33D1 /* MemoryDreamService.swift */; };
@@ -225,6 +226,7 @@
 		132595EBE06B3EF4B0FF19B9 /* NotesConflictReviewView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7DE381238D15F160207D2422 /* NotesConflictReviewView.swift */; };
 		1326143658CFD9E45CB0DAFD /* ToolboxLANWorkbenchTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A8F9E33BFDF7706B213AAA07 /* ToolboxLANWorkbenchTests.swift */; };
 		13334C1635BF1321656A2847 /* CADAssemblyConstraintEditingTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8C457E940A0983310A8FA2C7 /* CADAssemblyConstraintEditingTests.swift */; };
+		13392469D61707A557B9EF72 /* HolidayEffectsUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 23F5588F59791CB15B9FC1DD /* HolidayEffectsUITests.swift */; };
 		134B81440020053931F35B3B /* RoutingShellTimeoutTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 316C72FC6DD716183AE9B362 /* RoutingShellTimeoutTests.swift */; };
 		1364C826AED4169E836F96E8 /* HelpResourceURL.swift in Sources */ = {isa = PBXBuildFile; fileRef = A8718BA11FB0D59225768268 /* HelpResourceURL.swift */; };
 		138B1353DF7B6B02D22AA466 /* MediaCanvasSessionTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9E6A4DF8C84D1F452CC8A3D0 /* MediaCanvasSessionTests.swift */; };
@@ -233,6 +235,7 @@
 		13BF1EECBF4B4C0BE7DE51E7 /* CloudASRSettings.swift in Sources */ = {isa = PBXBuildFile; fileRef = DB44C362A75744106B32776B /* CloudASRSettings.swift */; };
 		13C10A9C67F1481DD0E9C875 /* MediaAuthorityPayloadParityTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9AE00AE8C48A57678150940A /* MediaAuthorityPayloadParityTests.swift */; };
 		13E262512CA4DD817944CE20 /* CADM30SelectionWitness.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0ED63E012CB20303478D64A5 /* CADM30SelectionWitness.swift */; };
+		13E386F6EC508245BB610259 /* FloeThemeImport.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7A551F21B57C9E731D9E9765 /* FloeThemeImport.swift */; };
 		1403A98B9AFBD36A52D6B74C /* FloeMarkdown in Frameworks */ = {isa = PBXBuildFile; productRef = E2E8A5872F50CD653984B767 /* FloeMarkdown */; };
 		1435E19532A43E99363BB0FF /* SidebarCollapseGesture.swift in Sources */ = {isa = PBXBuildFile; fileRef = D469D627A123A3676681A3F3 /* SidebarCollapseGesture.swift */; };
 		144C0751E522D91EB3EAD196 /* ThreadDetailView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 17F136474D0FB91E6F810317 /* ThreadDetailView.swift */; };
@@ -252,6 +255,7 @@
 		157F618E5FDBB97E9B8F0C20 /* GameArchiveAndBuildContractTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA6E5B85B8E864AEF6C3250F /* GameArchiveAndBuildContractTests.swift */; };
 		158A4F0C9123183E73090756 /* CanvasAgentToolContractTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = BE65485FC8E0E948FC57BB93 /* CanvasAgentToolContractTests.swift */; };
 		158F08E0CBDEC368D1D41EBB /* ComposerFullEditorSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = D5E2D697D7443EBCC4ECDEB5 /* ComposerFullEditorSheet.swift */; };
+		15B036135BF595DD689B0260 /* FloeThemeSettings.swift in Sources */ = {isa = PBXBuildFile; fileRef = 310B052BEDEB5FE4A2423870 /* FloeThemeSettings.swift */; };
 		15B44FA2338F7B0D1F4B42B1 /* FloeLaTeXKit in Frameworks */ = {isa = PBXBuildFile; productRef = B992C715EEF6F74F9CC00B19 /* FloeLaTeXKit */; };
 		15C3CA9D67D8FE943BB66684 /* CADDrawingManufacturingTemplateTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6EA1B957D13454D07E9B1058 /* CADDrawingManufacturingTemplateTests.swift */; };
 		15CEAE20B9B55FA1F532F3FA /* SpeechOutputSource.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3D265E7DCF1B31E651EBE564 /* SpeechOutputSource.swift */; };
@@ -359,6 +363,7 @@
 		1ED6F027AF554A51CA89497F /* CADPresentationSelectionObserverTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 45AFE1A51F4017FEBBF126EA /* CADPresentationSelectionObserverTests.swift */; };
 		1EF755080016969DE5819D04 /* PersonalContentBiologyPreviewTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 04198E818FCEE57CC3312A6D /* PersonalContentBiologyPreviewTests.swift */; };
 		1F034E52F07A056DE8A23C98 /* LinuxResidentRecoveryTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 174AAE290F737E32960835FD /* LinuxResidentRecoveryTests.swift */; };
+		1F1775FDCE7B2A8650E8DB7D /* FloeThemeAtmosphere.swift in Sources */ = {isa = PBXBuildFile; fileRef = F6C239F38271F287A8713A19 /* FloeThemeAtmosphere.swift */; };
 		1F1AF9E02E2981B688870E31 /* ChatInlineContentPagingTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = EAAB6EBBDB251E2BE571547C /* ChatInlineContentPagingTests.swift */; };
 		1F32E06B561D0EF46F855469 /* CadWebEngineSessionTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0DBB17111CB3EFA4C8BF7302 /* CadWebEngineSessionTests.swift */; };
 		1F44647EAA29328BB0C0EE48 /* WorkbenchUITestHarness.swift in Sources */ = {isa = PBXBuildFile; fileRef = 95EAC5B497BECD2BCD52CF44 /* WorkbenchUITestHarness.swift */; };
@@ -418,6 +423,7 @@
 		240295D920ACB16AC985D2EF /* BackgroundVideoService.swift in Sources */ = {isa = PBXBuildFile; fileRef = FBD2CBE0215EF9478D86E581 /* BackgroundVideoService.swift */; };
 		2428176C76B207AD370E55FC /* ContinuousVoiceRunDriverTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = E70339082D673C12BAC25E38 /* ContinuousVoiceRunDriverTests.swift */; };
 		2429FDB7CF26A01F3DBB4BEA /* CADSceneLightingTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C699E55CDD3D5CE34D9B754E /* CADSceneLightingTests.swift */; };
+		24394E0D74534EB521419A8D /* FloeHolidays in Resources */ = {isa = PBXBuildFile; fileRef = 5E9A18981243623C7B92F036 /* FloeHolidays */; };
 		243F61A4BA353C207E514EE0 /* RunOutputFileViewTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0070B3BA44775D2F0AE6435C /* RunOutputFileViewTests.swift */; };
 		244A1B908233594DACE12B20 /* LocalSettingsPresenter.swift in Sources */ = {isa = PBXBuildFile; fileRef = 74E83B62C3D53FCB3D47DFB4 /* LocalSettingsPresenter.swift */; };
 		248773FB014B103A617F46C8 /* MeetingFollowupService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 85A6634B67A825D73D14C89D /* MeetingFollowupService.swift */; };
@@ -650,6 +656,7 @@
 		3B69119314484A5A1E3C2557 /* CADDatumPlaneKindsEditorTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F53B8A74EA675D26A17DD8D1 /* CADDatumPlaneKindsEditorTests.swift */; };
 		3B6CBA5296A00AAE9D79EEC8 /* AlibabaASRTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 43E8903AD8B1C59ED66F04F1 /* AlibabaASRTests.swift */; };
 		3B8E38A8F0D60AC49112D1FD /* HealthReadToolsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2D18EA0C1F34B2F00628C0B3 /* HealthReadToolsTests.swift */; };
+		3B939EB565E59B6199B7A478 /* FloeHolidayEffectsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5752DFF40F83068199AA1831 /* FloeHolidayEffectsTests.swift */; };
 		3B95CF55CCD1D8F7279E619B /* EDWorkbenchLayoutTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 698E114C4283FF697724E057 /* EDWorkbenchLayoutTests.swift */; };
 		3B9C61151DBDF65A67B112C4 /* FileInspectorView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B411EDF873B55072F23B97F0 /* FileInspectorView.swift */; };
 		3BB151BDD199C8680AE4C110 /* MeetingRecordingMaterials.swift in Sources */ = {isa = PBXBuildFile; fileRef = B9ECFC53537F58FC19CC1FEE /* MeetingRecordingMaterials.swift */; };
@@ -978,6 +985,7 @@
 		5A3E13CEE81A1E5DF478C3B6 /* MediaV2WorkbenchPanels.swift in Sources */ = {isa = PBXBuildFile; fileRef = BEC002116DFB9146038919F2 /* MediaV2WorkbenchPanels.swift */; };
 		5A481AEAA4C6FA4B409213C1 /* CADLoftSurfaceNativeEntryTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = CD7B8769E0C0A300277BA2BC /* CADLoftSurfaceNativeEntryTests.swift */; };
 		5A5A622527A054D51B09625C /* NativeExternalOAuthDraft.swift in Sources */ = {isa = PBXBuildFile; fileRef = E3DA3D87E170DC9A8A5ADC6A /* NativeExternalOAuthDraft.swift */; };
+		5A5FC3504BF45BAA2BDB9E34 /* FloeThemeRibbon.swift in Sources */ = {isa = PBXBuildFile; fileRef = F26D06FC17B6C1DDB669F097 /* FloeThemeRibbon.swift */; };
 		5A6BDECC546611A6A6FE558C /* RunOutputDeletionLifecycleTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = D2D21D729BA43C8204E7EF79 /* RunOutputDeletionLifecycleTests.swift */; };
 		5ABAD1E63BCE6301B30A2925 /* OfficeKeyboardLayoutTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1D8ECDB432AE3838660A94DD /* OfficeKeyboardLayoutTests.swift */; };
 		5B12CBB8BA87E263314BDFF4 /* ProviderFactoryTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3708770DB8126558E06EEB90 /* ProviderFactoryTests.swift */; };
@@ -1603,6 +1611,7 @@
 		970EA78F60E51D9FE05C8DD3 /* FoldableSceneLayoutTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0A40B102EE101F81F54C7BEB /* FoldableSceneLayoutTests.swift */; };
 		9715315FA1DCA1172991589B /* NoteCoverStoreTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4569AFF846A00690A85FD4F6 /* NoteCoverStoreTests.swift */; };
 		972ED099D02708B735676485 /* StudioElectronicsContract.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7EACCE216A495AB144A6EA96 /* StudioElectronicsContract.swift */; };
+		97448C33A8B1B0718A9ADD00 /* FloeHolidayEffects.swift in Sources */ = {isa = PBXBuildFile; fileRef = 89DF210BC2BF581BAC2AA950 /* FloeHolidayEffects.swift */; };
 		975210DE231CF38FA4774942 /* DesignAdapterReopenTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4B407869D6B20C61E00C30E0 /* DesignAdapterReopenTests.swift */; };
 		975D47F8A5F29CD5FFEC2B90 /* LiveOfficeAssistantQualificationTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7DE386B29B9950903B2530C0 /* LiveOfficeAssistantQualificationTests.swift */; };
 		97727225B62CFECEA4C1150D /* RuntimeV2MaintenanceAuthorityTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = DD643917D45DAB7E52D80549 /* RuntimeV2MaintenanceAuthorityTests.swift */; };
@@ -3134,6 +3143,7 @@
 		238E2B1FB1481EE07DA140FA /* BiologyHostFiles.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BiologyHostFiles.swift; sourceTree = "<group>"; };
 		23BE8D5489B04D0590EFB353 /* BiologyHostAccess.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BiologyHostAccess.swift; sourceTree = "<group>"; };
 		23CFACC8C96280476E0DD2B1 /* NativeCADImportLimitsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeCADImportLimitsTests.swift; sourceTree = "<group>"; };
+		23F5588F59791CB15B9FC1DD /* HolidayEffectsUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HolidayEffectsUITests.swift; sourceTree = "<group>"; };
 		24052B762D62EEB6DFC4E142 /* ProviderHotfixUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProviderHotfixUITests.swift; sourceTree = "<group>"; };
 		242B67EADC0B4180B59C9EAD /* WasmKitCommandRuntime.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WasmKitCommandRuntime.swift; sourceTree = "<group>"; };
 		24599D0E050039F0864F5653 /* CADDrawingBOMTableExportTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CADDrawingBOMTableExportTests.swift; sourceTree = "<group>"; };
@@ -3184,6 +3194,7 @@
 		293AE960803DF52F2523348D /* dashD.xcframework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.xcframework; name = dashD.xcframework; path = Frameworks/dashD.xcframework; sourceTree = "<group>"; };
 		293FC2A7FC334BA60C953EF1 /* CADM30SelectedTargetLiveLLMTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CADM30SelectedTargetLiveLLMTests.swift; sourceTree = "<group>"; };
 		298115DA2D9282D151045FEF /* GISAssistantVisualTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GISAssistantVisualTests.swift; sourceTree = "<group>"; };
+		29866963D953C576237489DB /* FloeThemeCatalog.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FloeThemeCatalog.swift; sourceTree = "<group>"; };
 		2987D28D9658CFE5168B770D /* MediaV2ExtendedCommands.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MediaV2ExtendedCommands.swift; sourceTree = "<group>"; };
 		29AB9728D94B4792B8D0DED2 /* StudioChangeFocus.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StudioChangeFocus.swift; sourceTree = "<group>"; };
 		29B390998CDD144091270138 /* NativeCADCapabilityDiscoveryTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeCADCapabilityDiscoveryTests.swift; sourceTree = "<group>"; };
@@ -3268,6 +3279,7 @@
 		308BF40C95AC2C16AFF8476E /* Help */ = {isa = PBXFileReference; lastKnownFileType = folder; name = Help; path = FloeApp/Resources/Help; sourceTree = SOURCE_ROOT; };
 		30DBB40E7DF5F38800FA26A6 /* GameProjectSpaceScreen.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GameProjectSpaceScreen.swift; sourceTree = "<group>"; };
 		30E546884B42CDF2BB96931B /* UserMessageBubble.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UserMessageBubble.swift; sourceTree = "<group>"; };
+		310B052BEDEB5FE4A2423870 /* FloeThemeSettings.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FloeThemeSettings.swift; sourceTree = "<group>"; };
 		310C4D16EAE12BD70D3673F8 /* InlineContentPagePolicyTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InlineContentPagePolicyTests.swift; sourceTree = "<group>"; };
 		311C00F06B9D800D0B636493 /* es */ = {isa = PBXFileReference; lastKnownFileType = net.daringfireball.markdown; name = es; path = es.lproj/FloeUserAgreement.md; sourceTree = "<group>"; };
 		3140A589CB280EA648135829 /* office-native-real-budget.xlsx */ = {isa = PBXFileReference; path = "office-native-real-budget.xlsx"; sourceTree = "<group>"; };
@@ -3630,6 +3642,7 @@
 		56FD58BBA3D4A7B8FB00AE0F /* LinuxGuestImageDownloader.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LinuxGuestImageDownloader.swift; sourceTree = "<group>"; };
 		57211ACA55D9AFFCEBA80EA5 /* BiologyHostContracts.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BiologyHostContracts.swift; sourceTree = "<group>"; };
 		573131A57256BA342043D2EC /* EDLibraryArcDrawingTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EDLibraryArcDrawingTests.swift; sourceTree = "<group>"; };
+		5752DFF40F83068199AA1831 /* FloeHolidayEffectsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FloeHolidayEffectsTests.swift; sourceTree = "<group>"; };
 		5760B26C331DFD8D3F977EEC /* KimiImageAdapterTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KimiImageAdapterTests.swift; sourceTree = "<group>"; };
 		577DF3FC3224D0985547747A /* NativeCADProposalStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NativeCADProposalStore.swift; sourceTree = "<group>"; };
 		57A0D2584033E31C62C287B7 /* T6CreativeAuthorityTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = T6CreativeAuthorityTests.swift; sourceTree = "<group>"; };
@@ -3691,6 +3704,7 @@
 		5E7060AD81E96B04931A0CBA /* SVGChatUITestFixture.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SVGChatUITestFixture.swift; sourceTree = "<group>"; };
 		5E8BB21F6B7808FED99BF9BE /* VoicePlaybackIntentTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VoicePlaybackIntentTests.swift; sourceTree = "<group>"; };
 		5E9666CF3151717995C3677E /* TaskEnvironmentUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TaskEnvironmentUITests.swift; sourceTree = "<group>"; };
+		5E9A18981243623C7B92F036 /* FloeHolidays */ = {isa = PBXFileReference; lastKnownFileType = folder; name = FloeHolidays; path = ../FloeHolidays; sourceTree = SOURCE_ROOT; };
 		5EBCC30B2A12094ABB072FE1 /* MCPServiceCreationTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MCPServiceCreationTests.swift; sourceTree = "<group>"; };
 		5EBED6DDBE48C035435240FB /* ToolStreamingLongTextTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ToolStreamingLongTextTests.swift; sourceTree = "<group>"; };
 		5EEAF75750C99418C2B3183E /* LinuxBackgroundSurfaceProbe.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LinuxBackgroundSurfaceProbe.swift; sourceTree = "<group>"; };
@@ -3948,6 +3962,7 @@
 		7A2AB939793E51B7521EB646 /* SkillAuthoringInputSnapshot.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SkillAuthoringInputSnapshot.swift; sourceTree = "<group>"; };
 		7A36C82FB9C2FF384B35A994 /* NextRoundGitCollaborationToolTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NextRoundGitCollaborationToolTests.swift; sourceTree = "<group>"; };
 		7A37B66C00481FCB3228F013 /* Studio19NetworkTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Studio19NetworkTests.swift; sourceTree = "<group>"; };
+		7A551F21B57C9E731D9E9765 /* FloeThemeImport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FloeThemeImport.swift; sourceTree = "<group>"; };
 		7A8873CA85FE4C2A85279299 /* ARM64MachineConfigurationTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ARM64MachineConfigurationTests.swift; sourceTree = "<group>"; };
 		7AA5FE75929315E529714A75 /* PDFUnlockTool.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PDFUnlockTool.swift; sourceTree = "<group>"; };
 		7AC79AC3756868385054CA97 /* MusicEditorView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MusicEditorView.swift; sourceTree = "<group>"; };
@@ -4085,6 +4100,7 @@
 		89CB7C0635AAB8430ED702F9 /* ChatInlineContentCatalogTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatInlineContentCatalogTests.swift; sourceTree = "<group>"; };
 		89D4534029B7200C6F3EED21 /* LinuxGuestImageWebsiteFallbackTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LinuxGuestImageWebsiteFallbackTests.swift; sourceTree = "<group>"; };
 		89D928E0A0F3F2DD2C74087A /* ProviderBalanceTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProviderBalanceTests.swift; sourceTree = "<group>"; };
+		89DF210BC2BF581BAC2AA950 /* FloeHolidayEffects.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FloeHolidayEffects.swift; sourceTree = "<group>"; };
 		8A58091CEF5650179A3F68C8 /* SetupGuideSections.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SetupGuideSections.swift; sourceTree = "<group>"; };
 		8A82429B0BF7E6E52C6B4A8C /* ScreenShareCenter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ScreenShareCenter.swift; sourceTree = "<group>"; };
 		8A9F301785250CD6F6A9D7AE /* ProactiveAssistantView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProactiveAssistantView.swift; sourceTree = "<group>"; };
@@ -5074,6 +5090,7 @@
 		F23CC877DDE2D9D12D3E0DBC /* SkillWorkspaceInstallToolTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SkillWorkspaceInstallToolTests.swift; sourceTree = "<group>"; };
 		F25274B57F5AD43F1127A406 /* SidebarSelectionUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SidebarSelectionUITests.swift; sourceTree = "<group>"; };
 		F26415DCB5342059FAE6E556 /* CADThumbnailIsolationTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CADThumbnailIsolationTests.swift; sourceTree = "<group>"; };
+		F26D06FC17B6C1DDB669F097 /* FloeThemeRibbon.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FloeThemeRibbon.swift; sourceTree = "<group>"; };
 		F297534FE05108B2E9F8DA26 /* MediaVectorToolSessionTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MediaVectorToolSessionTests.swift; sourceTree = "<group>"; };
 		F299846F5525792385909203 /* ToolboxAnalysisProvider.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ToolboxAnalysisProvider.swift; sourceTree = "<group>"; };
 		F29D41C5F465D3C696ECA173 /* ToolboxTransferRepository.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ToolboxTransferRepository.swift; sourceTree = "<group>"; };
@@ -5111,6 +5128,7 @@
 		F69849D5B4E6C5701169D1F8 /* SharedDocumentsFileProviderItem.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SharedDocumentsFileProviderItem.swift; sourceTree = "<group>"; };
 		F6A81EE1D1464B9E2F8B4563 /* VolcengineDraftSearchTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VolcengineDraftSearchTests.swift; sourceTree = "<group>"; };
 		F6B52905C78B9954739B6FD2 /* KeyboardUI */ = {isa = PBXFileReference; lastKnownFileType = folder; name = KeyboardUI; path = Modules/FloeMusicKit/KeyboardUI; sourceTree = SOURCE_ROOT; };
+		F6C239F38271F287A8713A19 /* FloeThemeAtmosphere.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FloeThemeAtmosphere.swift; sourceTree = "<group>"; };
 		F6C30FE60836D472C9A097BB /* DeterministicLocalApprovalRuntimeTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DeterministicLocalApprovalRuntimeTests.swift; sourceTree = "<group>"; };
 		F6C9C48B5E27AC2B5846AE59 /* ImageGenerationBatchTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ImageGenerationBatchTests.swift; sourceTree = "<group>"; };
 		F6E8BE9FDD9D1C3C4B9BCE2C /* StorageExtentAppProbeTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StorageExtentAppProbeTests.swift; sourceTree = "<group>"; };
@@ -5814,6 +5832,7 @@
 				DBD2CFD611878BC20AF443EB /* EnvironmentLanguagePackageTests.swift */,
 				465921DF6176ED9F56F80549 /* FinalUIReviewUITests.swift */,
 				316DA0723AA58D762AD5EF3E /* floe-sim-qual.pptx */,
+				23F5588F59791CB15B9FC1DD /* HolidayEffectsUITests.swift */,
 				52D9BCACE744F05C27341A43 /* HomeChatSeparationTests.swift */,
 				6E280242F651031E86A80A21 /* HomeChatVoiceUITests.swift */,
 				EEE385662E04046A5263BBC8 /* IDEGitHubActionsTests.swift */,
@@ -6301,6 +6320,7 @@
 				920E65783383DDA51F3E51AD /* FileSpeechTranscriberTests.swift */,
 				119F22070CC9CE7C3E10E849 /* FinalAnswerSpeechTests.swift */,
 				35C2737021F58BEA949CED00 /* FloeCADWorkbenchTests.swift */,
+				5752DFF40F83068199AA1831 /* FloeHolidayEffectsTests.swift */,
 				2010BF3EB764863F77BF276D /* FloeNoteIntentsIntegrationTests.swift */,
 				631D1BEF13E979F102690E45 /* FloeRunFileProductionChainTests.swift */,
 				BEA0770B10C7265A6FC7C380 /* FloeRunFinalReplyProofProductionTests.swift */,
@@ -7982,6 +8002,7 @@
 				1C7A42A1963EFC997E7591CD /* FloeScreenShare */,
 				3D988F6B648365D08083ED80 /* FloeShare */,
 				0A6ACED6DF1FFB1737C49427 /* FloeWidgets */,
+				AD8536EC7B32F7723E84159C /* IOS AI AGENT */,
 				188C4B65B1BC296E4C3684DF /* LinuxGuest */,
 				EB50B4DBD5CB01060527E383 /* Modules */,
 				D38FE95FA512115C4664ECFE /* Packages */,
@@ -8277,6 +8298,15 @@
 				130AB88B89DA3F1CE974F39C /* NotesStoreTests.swift */,
 			);
 			path = Tests;
+			sourceTree = "<group>";
+		};
+		AD8536EC7B32F7723E84159C /* IOS AI AGENT */ = {
+			isa = PBXGroup;
+			children = (
+				5E9A18981243623C7B92F036 /* FloeHolidays */,
+			);
+			name = "IOS AI AGENT";
+			path = ..;
 			sourceTree = "<group>";
 		};
 		AE610868F711A273DCBCBFA4 /* Tests */ = {
@@ -8979,7 +9009,13 @@
 				3C0E5940DD8BE562FA25E8D7 /* AppearanceSettingsSection.swift */,
 				FA35DA06CFE2EADBB045F1BA /* ComposerResponsiveRow.swift */,
 				9C41B8992C84C7B27CF73906 /* ComposerReturnField.swift */,
+				89DF210BC2BF581BAC2AA950 /* FloeHolidayEffects.swift */,
 				75EC88BFEA8FB7EA6A2E1D8D /* FloeTheme.swift */,
+				F6C239F38271F287A8713A19 /* FloeThemeAtmosphere.swift */,
+				29866963D953C576237489DB /* FloeThemeCatalog.swift */,
+				7A551F21B57C9E731D9E9765 /* FloeThemeImport.swift */,
+				F26D06FC17B6C1DDB669F097 /* FloeThemeRibbon.swift */,
+				310B052BEDEB5FE4A2423870 /* FloeThemeSettings.swift */,
 				772A8A08B35AF1991D1C5087 /* FloeWorkbenchFeatureControls.swift */,
 				7CA592446735B5E2575A56E1 /* FloeWorkbenchProjectRow.swift */,
 				E23E34163B4DC85E1B4BFF0B /* FoldableDisplaySupport.swift */,
@@ -9815,14 +9851,14 @@
 			projectRoot = "";
 			targets = (
 				3AFAF3B3CB6F0777A7C6B07F /* FloeAgent */,
-				3ED33BFEA83AA76546E45B16 /* FloeAgentUITests */,
-				458E437A8986E52E30A7C124 /* FloeAppTests */,
-				D47074F5052F2C48475767A9 /* FloeFileProvider */,
-				A9B31FD74B8E326A7A47C888 /* FloePredevelopmentTests */,
-				3C54C2908AB7488450A4ECDD /* FloePredevelopmentUITests */,
 				8F327C58DC86EB9106C0A5D0 /* FloeScreenShare */,
 				5D78E554CC4EDB47A4B55C63 /* FloeShare */,
 				B3B990708840105A68864073 /* FloeWidgets */,
+				D47074F5052F2C48475767A9 /* FloeFileProvider */,
+				3ED33BFEA83AA76546E45B16 /* FloeAgentUITests */,
+				458E437A8986E52E30A7C124 /* FloeAppTests */,
+				A9B31FD74B8E326A7A47C888 /* FloePredevelopmentTests */,
+				3C54C2908AB7488450A4ECDD /* FloePredevelopmentUITests */,
 			);
 		};
 /* End PBXProject section */
@@ -9841,6 +9877,7 @@
 				2A2BD3D420AE0BDD0039FA1F /* Capabilities in Resources */,
 				6429C2AE431431EA55322D1E /* DocumentConversion in Resources */,
 				E546FAE50818B47C07A64191 /* EngineeringViewers in Resources */,
+				24394E0D74534EB521419A8D /* FloeHolidays in Resources */,
 				68EE6E280767323E7DF96992 /* FloeScheduledTask.shortcut in Resources */,
 				9B38C45642AC30380A0C0357 /* FloeUserAgreement.md in Resources */,
 				5E204687BA0E256BD40C9E91 /* GameRuntime in Resources */,
@@ -10372,6 +10409,7 @@
 				0752AFFD93E7F29962C5648F /* FloeCADHostChrome.swift in Sources */,
 				76A5AA0A37117D40B78B085F /* FloeCarPlaySceneDelegate.swift in Sources */,
 				22CE26A0062DCB58077CA8B1 /* FloeEntryQualification.swift in Sources */,
+				97448C33A8B1B0718A9ADD00 /* FloeHolidayEffects.swift in Sources */,
 				C21DDD080C7D906D8E3EBE33 /* FloeNoteIntents.swift in Sources */,
 				9BA3B9A6FA78531B9263C768 /* FloePDFExceptionGuard.mm in Sources */,
 				700E0E333832B9669753A226 /* FloePDFiumBridge.mm in Sources */,
@@ -10390,6 +10428,11 @@
 				6199EC80E8347A58A50C39B8 /* FloeTLSConfiguration.m in Sources */,
 				4C95E2C3CC3541D0B2F1043C /* FloeTaskActivityRows.swift in Sources */,
 				A5042A844696F85C4BE4D80D /* FloeTheme.swift in Sources */,
+				1F1775FDCE7B2A8650E8DB7D /* FloeThemeAtmosphere.swift in Sources */,
+				06F7A224B114854993BCBC42 /* FloeThemeCatalog.swift in Sources */,
+				13E386F6EC508245BB610259 /* FloeThemeImport.swift in Sources */,
+				5A5FC3504BF45BAA2BDB9E34 /* FloeThemeRibbon.swift in Sources */,
+				15B036135BF595DD689B0260 /* FloeThemeSettings.swift in Sources */,
 				1030844E0230C4F4F177F365 /* FloeWorkbenchFeatureControls.swift in Sources */,
 				7AE5572C28ED0FDD584FC243 /* FloeWorkbenchProjectRow.swift in Sources */,
 				1567528103BC8DF1A0AD938A /* FoldableDisplaySupport.swift in Sources */,
@@ -11226,6 +11269,7 @@
 				FFE45621AC56327EF2B15CB0 /* EngineeringPreviewEntryUITests.swift in Sources */,
 				59E0352B76FDC9CE8E74D87C /* EngineeringPreviewSceneControlUITests.swift in Sources */,
 				DF02F1C2B60E27DA8E552698 /* FinalUIReviewUITests.swift in Sources */,
+				13392469D61707A557B9EF72 /* HolidayEffectsUITests.swift in Sources */,
 				5E947BB83381A4621C72C7F6 /* HomeChatVoiceUITests.swift in Sources */,
 				7E36FB8458889BB8619A5E36 /* IDERunWebPreviewUITests.swift in Sources */,
 				39131C8C1D80AE50E798BD31 /* LinkedScheduleUITests.swift in Sources */,
@@ -11932,6 +11976,7 @@
 				7A1B856BF62EB1612336CAC8 /* FinalAnswerSpeechTests.swift in Sources */,
 				3CB2BADE13FDA22125405890 /* FloeAppEntryRouteTests.swift in Sources */,
 				51567E46571292D54CDF325B /* FloeCADWorkbenchTests.swift in Sources */,
+				3B939EB565E59B6199B7A478 /* FloeHolidayEffectsTests.swift in Sources */,
 				9190127B8D84D3B6A98B0E17 /* FloeL10nTests.swift in Sources */,
 				FCC22FE62E4B71EAAC847E7D /* FloeNoteIntentsIntegrationTests.swift in Sources */,
 				1ED07E5FB85C77F81FB6824E /* FloeRunFileProductionChainTests.swift in Sources */,

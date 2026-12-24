@@ -52,6 +52,30 @@ private func makeEntry(
 
 @Suite("FloeProviders.ProviderCatalog")
 struct ProviderCatalogTests {
+    @Test func conversationSuggestionsRespectServiceAndPurpose() {
+        let official = ConversationCandidatePolicy()
+        for id in ["text-embedding-3-small", "mistral-embed", "vendor/bge-reranker-v2-m3", "rerank-v3",
+                   "qwen-vl-ocr", "PaddlePaddle/PaddleOCR-VL", "omni-moderation-latest",
+                   "whisper-large-v3", "tts-1", "llama-prompt-guard-2-22m", "gpt-image-2"] {
+            #expect(!official.accepts(id))
+        }
+        // No retirement inference for live provider results.
+        #expect(official.accepts("gpt-5"))
+        #expect(official.accepts("gpt-5.3-codex-spark"))
+        #expect(official.accepts("gpt-6.3-astra"))
+        #expect(official.accepts("rerank/embedded-chat"))
+        // Evaluate first. With inline .init arguments, Swift Testing can discard
+        // the returned Bool in the function-call expansion of #expect.
+        let audioChat = official.accepts("audio-chat", metadata: .init(output: ["audio", "text"]))
+        let audioOnly = official.accepts("unfamiliar", metadata: .init(output: ["audio"]))
+        let vision = official.accepts("vision", metadata: .init(input: ["image"], output: ["text"]))
+        let unspecified = official.accepts("unfamiliar", metadata: nil)
+        #expect(audioChat)
+        #expect(!audioOnly)
+        #expect(vision)
+        #expect(unspecified)
+    }
+
 
     @Test("Exact name, alias and width-insensitive matches rank first")
     func exactMatches() {
@@ -89,6 +113,31 @@ struct ProviderCatalogTests {
         #expect(index.search(query: "alpha-2", filter: .all, configuredPresetIDs: []).map(\.presetID) == ["alpha"])
         #expect(index.search(query: "beta-pro", filter: .all, configuredPresetIDs: []).map(\.presetID) == ["beta"])
         #expect(index.search(query: "unknown", filter: .all, configuredPresetIDs: []).isEmpty)
+    }
+
+    @Test("A full endpoint cannot match a sibling route, alias or hidden preset")
+    func exactEndpointSearch() {
+        let main = makeEntry("global", name: "Global", aliases: ["国际"], baseURL: "https://api.example.com/v1")
+        let plan = makeEntry("plan", name: "Plan", baseURL: "https://api.example.com/plan/v1")
+        let other = makeEntry("another", name: "Another", aliases: ["https://api.example.com/v1"],
+                              baseURL: "https://other.example.com/v1", domains: ["api.example.com"])
+        let hidden = makeEntry("azure", name: "Hidden")
+        let index = ProviderCatalogIndex(document: makeDocument([plan, other, hidden, main]))
+        func ids(_ query: String, _ filter: ProviderCatalogFilter = .all) -> [String] {
+            index.search(query: query, filter: filter, configuredPresetIDs: ["plan", "another"]).map(\.presetID)
+        }
+        #expect(ids("  HTTPS://API.EXAMPLE.COM:443/v1/  ") == ["global"])
+        #expect(ids("https://api.example.com/plan/v1", .configured) == ["plan"])
+        #expect(ids("https://api.example.com/v1", .configured).isEmpty)
+        #expect(ids("国际") == ["global"])
+        for invalid in [
+            "http://api.example.com/v1", "https://api.example.com:8443/v1", "https://api.example.com:/v1",
+            "https://user@api.example.com/v1", "https://api.example.com/v1?test", "https://api.example.com/v1#x",
+            "https://api.example.com/v1//", "https://api.example.com/plan/../v1", "https://api.example.com/V1",
+            "https://api.example.com", "https://api.example.com/v1/chat/completions", "https://api.example.com/%76%31"
+        ] {
+            #expect(ids(invalid).isEmpty)
+        }
     }
 
     @Test("Substring matches remain searchable")
@@ -222,7 +271,7 @@ struct ProviderCatalogTests {
                 == ["doubao-seedream-5-0-pro", "doubao-seedream-5.0-flash"])
         #expect(agentPlan.serviceOffers?.first { $0.role == .video }?.models
                 == ["doubao-seedance-2.0", "doubao-seedance-2.0-fast",
-                    "doubao-seedance-2.0-mini", "doubao-seedance-2.5"])
+                    "doubao-seedance-2.0-mini", "doubao-seedance-2.5", "doubao-seedance-2.5-flash"])
         #expect(agentPlan.modelMetadata?["doubao-seedream-5.0-lite"] == nil)
         #expect(agentPlan.modelMetadata?["doubao-seedream-5-0-pro"] != nil)
         #expect(agentPlan.modelMetadata?["doubao-seedream-5.0-flash"] != nil)

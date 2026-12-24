@@ -24,6 +24,13 @@ struct SkillHubDisplayItem: Identifiable {
     let systemImage: String
     let action: Action
     let actionEnabled: Bool
+    var searchTerms: [String] = []
+
+    func matches(_ query: String) -> Bool {
+        query.isEmpty || id.localizedStandardContains(query)
+            || title.localizedStandardContains(query) || summary.localizedStandardContains(query)
+            || searchTerms.contains { $0.localizedStandardContains(query) }
+    }
 }
 
 enum SkillHubCategory: String, CaseIterable, Identifiable {
@@ -71,11 +78,8 @@ struct SkillHubDiscoveryView<Connections: View>: View {
         query.trimmingCharacters(in: .whitespacesAndNewlines)
     }
     private var matching: [SkillHubDisplayItem] {
-        items.filter {
-            (category == nil || $0.category == category)
-                && (normalizedQuery.isEmpty || $0.title.localizedStandardContains(normalizedQuery)
-                    || $0.summary.localizedStandardContains(normalizedQuery))
-        }
+        let term = normalizedQuery
+        return items.filter { (category == nil || $0.category == category) && $0.matches(term) }
     }
     private var categories: [SkillHubCategory] {
         SkillHubCategory.allCases.filter { category in items.contains { $0.category == category } }

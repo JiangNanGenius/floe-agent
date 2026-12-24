@@ -237,26 +237,50 @@ public enum VideoModelRegistry {
         if let descriptor = OfficialMediaModelCatalog.models.first(where: {
             $0.kind == .video && $0.remoteModelID.caseInsensitiveCompare(model.remoteModelID) == .orderedSame
         }) {
-            return VideoParameterContract(
-                aspectRatios: descriptor.supportedAspectRatios,
-                resolutions: descriptor.supportedResolutions.isEmpty
-                    ? descriptor.supportedQualities : descriptor.supportedResolutions,
-                minimumDurationSeconds: descriptor.supportedDurations.min(),
-                maximumDurationSeconds: descriptor.supportedDurations.max(),
-                supportedDurations: descriptor.supportedDurations,
-                supportsAudio: descriptor.supportsAudio,
-                supportsWatermark: descriptor.supportsWatermark,
-                supportsSeed: descriptor.supportsSeed,
-                supportsPromptOptimization: descriptor.supportsPromptOptimization,
-                maximumReferenceAssets: descriptor.maximumReferenceAssets,
-                referenceMode: descriptor.maximumReferenceAssets > 0
-                    ? referenceMode(modelRemoteID: model.remoteModelID, providerKind: provider.kind)
-                    : nil
-            )
+            return contract(descriptor, providerKind: provider.kind)
         }
         let kind: ProviderKind = ProviderBillingEndpoint.resolve(provider.baseURL) == .volcengineAgentPlan
             ? .volcengineArk : provider.kind
         return familyContract(modelRemoteID: model.remoteModelID, providerKind: kind)
+    }
+
+    private static func contract(
+        _ descriptor: MediaModelDescriptor, providerKind: ProviderKind
+    ) -> VideoParameterContract {
+        return VideoParameterContract(
+            aspectRatios: descriptor.supportedAspectRatios,
+            resolutions: descriptor.supportedResolutions.isEmpty
+                ? descriptor.supportedQualities : descriptor.supportedResolutions,
+            minimumDurationSeconds: descriptor.supportedDurations.min(),
+            maximumDurationSeconds: descriptor.supportedDurations.max(),
+            supportedDurations: descriptor.supportedDurations,
+            supportsAudio: descriptor.supportsAudio,
+            supportsWatermark: descriptor.supportsWatermark,
+            supportsSeed: descriptor.supportsSeed,
+            supportsPromptOptimization: descriptor.supportsPromptOptimization,
+            maximumReferenceAssets: descriptor.maximumReferenceAssets,
+            referenceMode: descriptor.maximumReferenceAssets > 0
+                ? referenceMode(modelRemoteID: descriptor.remoteModelID, providerKind: providerKind)
+                : nil
+        )
+    }
+
+    /// Plan shares the reviewed limits, never the dated PAYG request ID.
+    /// The applicable plan and entitlement are resolved by Ark.
+    static func seedanceDescriptor(_ remoteID: String) -> MediaModelDescriptor? {
+        let id = remoteID.lowercased()
+        let preset: String? = switch id {
+        case "doubao-seedance-2.5": "volcengine.seedance-2-5"
+        case "doubao-seedance-2.5-flash": "volcengine.seedance-2-5-flash"
+        case "doubao-seedance-2.0": "volcengine.seedance"
+        case "doubao-seedance-2.0-fast": "volcengine.seedance-2-0-fast"
+        case "doubao-seedance-2.0-mini": "volcengine.seedance-2-0-mini"
+        default: nil
+        }
+        return OfficialMediaModelCatalog.models.first {
+            $0.kind == .video && $0.provider == .volcengineArk
+                && ($0.id == preset || $0.remoteModelID.lowercased() == id)
+        }
     }
 
     /// Documented reference-image mode for one family. Veo takes asset
@@ -317,6 +341,9 @@ public enum VideoModelRegistry {
                 supportsAudio: true, maximumReferenceAssets: 3, referenceMode: "reference_image"
             )
         case .volcengineArk:
+            if let descriptor = seedanceDescriptor(modelRemoteID) {
+                return contract(descriptor, providerKind: providerKind)
+            }
             if normalizedIdentifier(modelRemoteID).contains("seedance25") {
                 return VideoParameterContract(
                     aspectRatios: ["16:9", "4:3", "1:1", "3:4", "9:16", "21:9", "adaptive"],

@@ -11,6 +11,19 @@ import FloeCore
 import FloeModels
 import FloeTools
 
+/// Keep the existing flat quantities response and add derived totals only to tool output.
+nonisolated struct BuildingQuantityToolReport: Encodable {
+    let overview: BuildingQuantityOverview
+    private enum AreaKeys: String, CodingKey { case totalOpeningAreaM2, totalSpaceAreaM2 }
+
+    func encode(to encoder: Encoder) throws {
+        try overview.encode(to: encoder)
+        var areas = encoder.container(keyedBy: AreaKeys.self)
+        try areas.encode(overview.totalOpeningAreaM2, forKey: .totalOpeningAreaM2)
+        try areas.encode(overview.totalSpaceAreaM2, forKey: .totalSpaceAreaM2)
+    }
+}
+
 private struct BuildingStudioPage: Encodable {
     let projectID: UUID
     let kind = "building"
@@ -154,9 +167,10 @@ extension StudioCoordinator {
             bytes = try StudioToolOutput.data(FloorsPage(model: try BuildingFloorComponentService.initialSnapshot(context: original),
                 changeCount: walls.changeCount, wallRevision: walls.wallRevision, generationID: walls.generationID))
         case .quantities:
-            bytes = try StudioToolOutput.data(BuildingQuantityEngine.overview(
+            let quantities = BuildingQuantityEngine.overview(
                 model: try BuildingFloorComponentService.initialSnapshot(context: original),
-                bom: BuildingFloorComponentService.bomQuantity(snapshot)))
+                bom: BuildingFloorComponentService.bomQuantity(snapshot))
+            bytes = try StudioToolOutput.data(BuildingQuantityToolReport(overview: quantities))
         case .exportOptions:
             struct Option: Encodable { let id: UUID; let name: String; let storeyID: UUID; let discipline: String }
             struct Options: Encodable { let storeys: [CADBuildingStorey]; let elements: [Option]; let nextRow: Int? }

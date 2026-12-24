@@ -133,16 +133,19 @@ struct SettingsRootView: View {
                     Section {
                         ForEach(SettingsSection.mainCases) { section in
                             settingsRowLabel(for: section)
+                                .floeSidebarSelection(selection == section)
                                 .tag(section)
                                 .accessibilityIdentifier("settings.section.\(section.rawValue)")
                         }
                     }
                     Section {
                         settingsRowLabel(for: .updates)
+                            .floeSidebarSelection(selection == .updates)
                             .tag(SettingsSection.updates)
                             .accessibilityIdentifier("settings.section.updates")
                     }
                 }
+                .floeThemeSidebarSurface()
                 .accessibilityIdentifier("settings.sections")
                 .navigationTitle(FloeL10n.l("settings.title"))
                 .modifier(PhoneRootNavigationToolbar())
@@ -164,6 +167,7 @@ struct SettingsRootView: View {
                             nestedHelpSettingsPage(page)
                         }
                 }
+                .modifier(FloeShellRibbon())
             }
         } else {
             // The settings sheet has no outer navigation container. Own the
@@ -200,6 +204,7 @@ struct SettingsRootView: View {
                     }
                 }
             }
+            .modifier(FloeShellRibbon())
         }
         }
         #if DEBUG && targetEnvironment(simulator)

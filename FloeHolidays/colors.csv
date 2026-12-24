@@ -1,0 +1,29 @@
+0,new_year,A4400B,FFAC72,FF7835,FFD75B,drift,元旦,New Year's Day
+1,laba,91355F,F5A3BF,C54972,EFB762,sway,腊八节,Laba Festival
+2,lunar_eve,A72D30,FF9687,D83A37,FFBA43,sway,除夕,Chinese New Year's Eve
+3,spring_festival,B21E19,FF9580,EB3826,FFC942,sway,春节,Spring Festival
+4,lantern,AA3446,FFA2A6,F65864,FFB754,pulse,元宵节,Lantern Festival
+5,valentine,B01855,FF92BB,F23E80,FFA8B4,pulse,情人节,Valentine's Day
+6,womens_day,92206D,FFA1DE,D83D93,FF9063,sway,国际妇女节,International Women's Day
+7,qingming,27684D,97DABC,8DCEAE,D4E9AA,none,清明节,Qingming Festival
+8,easter,6850A2,C4ACFF,9E78E8,FFE38A,pulse,复活节,Easter Sunday
+9,labour,984012,FCB27C,DB6336,F7BD48,pulse,劳动节,Labour Day
+10,mothers_day,A92F59,FFA6C6,EE6286,FFB893,sway,母亲节,Mother's Day
+11,childrens_day,006C8E,73DDFE,15BBE8,FFBB35,sway,儿童节,Children's Day
+12,dragon_boat,006658,6EE0CA,00AD8B,FAD053,drift,端午节,Dragon Boat Festival
+13,fathers_day,24569C,94C6FF,4678D4,67D3C4,sway,父亲节,Father's Day
+14,qixi,75329F,D6A5FF,995AE3,FF87B9,drift,七夕节,Qixi Festival
+15,mid_autumn,3B479F,ABB9FF,5965D5,FFD567,drift,中秋节,Mid-Autumn Festival
+16,national_day,B51C28,FFA59A,E72839,FFCA51,pulse,中国国庆节,National Day of China
+17,double_ninth,8B5200,FFD07A,F09D22,D64F32,sway,重阳节,Double Ninth Festival
+18,halloween,AD4208,FFA760,FF7924,9963EC,pulse,万圣夜,Halloween
+19,thanksgiving,95441B,F8B785,CF612D,F2B544,sway,感恩节,Thanksgiving Day
+20,winter_solstice,33618D,9ED7FF,61A5DA,F6C586,drift,冬至,Winter Solstice
+21,christmas_eve,066448,83E2B2,138354,E5AD42,sway,平安夜,Christmas Eve
+22,christmas,AF253D,FFA4B0,D82C44,21AC79,pulse,圣诞节,Christmas Day
+23,new_year_eve,5841AE,C6B2FF,8867F1,FBCB67,sway,跨年夜,New Year's Eve
+24,teachers_day,296734,98E0A4,43A463,F2C253,drift,中国教师节,Teachers' Day in China
+25,ocean,006393,78D9FF,169FCB,66D8D2,none,潮汐,Tide
+26,pine,146443,81DEAF,28976A,B1CA79,none,松林,Pine
+27,amber,904F06,FFCA76,E0962A,F6C46C,none,琥珀,Amber
+28,iris,6742AA,C3AEFF,8866DE,C18FE6,none,鸢尾,Iris

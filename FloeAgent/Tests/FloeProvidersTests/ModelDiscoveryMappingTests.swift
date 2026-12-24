@@ -10,6 +10,33 @@ import Testing
 @Suite("FloeProviders.ModelDiscoveryMapping")
 struct ModelDiscoveryMappingTests {
 
+    @Test("Explicit non-text outputs suppress chat suggestions without dropping account models")
+    func outputModalitiesAffectOnlyDiscoveryDefaults() throws {
+        let json = #"""
+        {"data":[
+            {"id":"unfamiliar","context_length":8192,"architecture":{"input_modalities":["text"],"output_modalities":["audio"]}},
+            {"id":"mixed","architecture":{"output_modalities":["audio","text"]}},
+            {"id":"absent"},
+            {"id":"empty","architecture":{"output_modalities":[]}},
+            {"id":"malformed","architecture":{"output_modalities":"audio"}},
+            {"id":"unknown","architecture":{"output_modalities":["audio","future"]}},
+            {"id":"input-only","architecture":{"input_modalities":["audio"]}},
+            {"id":"other","architecture":{"output_modalities":["image","video"]}},
+            {"id":"bad-item","architecture":{"output_modalities":["audio",null]}},
+            {"id":"speech-only","architecture":{"output_modalities":[" Speech "]}}
+        ]}
+        """#
+        let listing = try JSONDecoder().decode(OpenAIModelListResponse.self, from: Data(json.utf8))
+        let provider = UUID()
+        let rows = listing.data.compactMap { ModelDiscovery.mapOpenAIItem(providerID: provider, item: $0) }
+        #expect(rows.map(\.remoteModelID) == listing.data.map(\.id))
+        #expect(rows.first?.limits.contextTokens == 8192)
+        #expect(rows.first?.capabilities.isEmpty == true)
+        #expect(rows.filter(\.supportsChatAgentSurface).map(\.remoteModelID) == [
+            "mixed", "absent", "empty", "malformed", "unknown", "input-only", "bad-item"
+        ])
+    }
+
     @Test("Discovery preserves reported native effort tokens and false versus unknown without guessing a dialect")
     func reasoningMetadataRetainsReportedNativeCapabilities() throws {
         let json = #"""

@@ -487,7 +487,14 @@ public struct VolcengineVideoAdapter: VideoProviderAdapter {
         return .init(providerTaskID: id, estimatedCompletionAt: Date().addingTimeInterval(180), resultRetentionExpiresAt: nil)
     }
     static func requestBody(_ request: RemoteVideoRequest) throws -> [String: Any] {
-        let latest = VideoModelRegistry.normalizedIdentifier(request.modelRemoteID).contains("seedance25")
+        let descriptor = VideoModelRegistry.seedanceDescriptor(request.modelRemoteID)
+        // Preserve the existing conservative behavior for custom 2.5 aliases.
+        let legacyAlias = descriptor == nil && VideoModelRegistry.normalizedIdentifier(request.modelRemoteID).contains("seedance25")
+        let adaptiveFrame: Bool = switch descriptor?.id {
+        case "volcengine.seedance-2-5", "volcengine.seedance-2-5-flash",
+             "volcengine.seedance-2-6", "volcengine.seedance-2-6-flash": true
+        default: legacyAlias
+        }
         guard VideoReferenceImagePolicy.supportsReferenceImages(
             providerKind: .volcengineArk, modelRemoteID: request.modelRemoteID
         ) else {
@@ -508,19 +515,25 @@ public struct VolcengineVideoAdapter: VideoProviderAdapter {
         }
         var body: [String: Any] = ["model": request.modelRemoteID, "content": content]
         if let value = request.options.durationSeconds {
-            if latest && !(4...30).contains(value) { throw RemoteVideoError.invalidRequest("Seedance 2.5 supports 4–30 seconds") }
+            if let descriptor, !descriptor.supportedDurations.contains(value) {
+                throw RemoteVideoError.invalidRequest("Unsupported duration for \(descriptor.displayName)")
+            }
+            if legacyAlias && !(4...30).contains(value) { throw RemoteVideoError.invalidRequest("Seedance 2.5 supports 4–30 seconds") }
             body["duration"] = value
         }
-        if latest && !request.referenceAssetURLs.isEmpty { body["ratio"] = "adaptive" }
+        if adaptiveFrame && !request.referenceAssetURLs.isEmpty { body["ratio"] = "adaptive" }
         else if let value = request.options.aspectRatio { body["ratio"] = value }
         if let value = request.options.resolution {
-            if latest && !["480p", "720p", "1080p"].contains(value.lowercased()) { throw RemoteVideoError.invalidRequest("Unsupported Seedance 2.5 resolution") }
+            if let descriptor, !descriptor.supportedQualities.contains(value.lowercased()) {
+                throw RemoteVideoError.invalidRequest("Unsupported resolution for \(descriptor.displayName)")
+            }
+            if legacyAlias && !["480p", "720p", "1080p"].contains(value.lowercased()) { throw RemoteVideoError.invalidRequest("Unsupported Seedance 2.5 resolution") }
             body["resolution"] = value.lowercased()
         }
         if let value = request.options.includeAudio { body["generate_audio"] = value }
         if let value = request.options.watermark { body["watermark"] = value }
         if let value = request.options.seed {
-            guard !latest else { throw RemoteVideoError.invalidRequest("Seedance 2.5 does not support a fixed seed") }
+            guard descriptor?.supportsSeed ?? !legacyAlias else { throw RemoteVideoError.invalidRequest("This Seedance model does not support a fixed seed") }
             body["seed"] = value
         }
         return body

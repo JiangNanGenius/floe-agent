@@ -526,6 +526,18 @@ struct RootView: View {
         return !arguments.contains("-ui-testing-ipad")
     }
 
+    #if DEBUG
+    private static let holidayUITestDate: Date? = {
+        let process = ProcessInfo.processInfo
+        guard process.arguments.contains("-ui-testing"),
+              let raw = process.environment["FLOE_UI_TEST_HOLIDAY_DAY"],
+              raw.utf8.count == 8, let day = Int(raw), (10000101...99991231).contains(day) else { return nil }
+        return Calendar(identifier: .gregorian).date(from: DateComponents(
+            year: day / 10000, month: day / 100 % 100, day: day % 100, hour: 12
+        ))
+    }()
+    #endif
+
     private var forceRegularForUITest: Bool {
         ProcessInfo.processInfo.arguments.contains("-ui-testing-ipad")
     }
@@ -1048,6 +1060,10 @@ struct RootView: View {
         // Root-owned sheets/covers must inherit this scene snapshot too.
         // Apply outside their presentation modifiers, not only to content.
         .environment(\.foldableDisplay, foldableSupport.snapshot)
+        .floeHolidayHost(ready: entryNavigationReady && environment.persistenceReady)
+        #if DEBUG
+        .environment(\.floeHolidayPreviewDate, Self.holidayUITestDate)
+        #endif
         .environment(\.helpSceneID, sceneID)
         .environment(\.helpSettingsOpenAction, HelpSettingsOpenAction { target in
             helpSettingsTarget = target
@@ -1676,23 +1692,29 @@ struct RootView: View {
             List(selection: $router.sidebarSelection) {
                 Section {
                     FloeWorkbenchSidebarItem(title: "workbench.new_task", systemImage: "square.and.pencil")
+                        .floeSidebarSelection(router.sidebarSelection == SidebarSelection.workbench(.newTask(workspaceID: nil)))
                         .tag(SidebarSelection.workbench(.newTask(workspaceID: nil)))
                         .accessibilityIdentifier("sidebar.workbench.new_task")
                     FloeWorkbenchSidebarItem(title: "app.floe_agent_app.task_center", systemImage: "checklist")
+                        .floeSidebarSelection(router.sidebarSelection == SidebarSelection.workbench(.overview))
                         .tag(SidebarSelection.workbench(.overview))
                         .accessibilityIdentifier("sidebar.task_center")
                     if assistantEnabled {
                         Label(IDELanguageRunText.t("助理", "Assistant"), systemImage: "sparkles")
+                            .floeSidebarSelection(router.sidebarSelection == SidebarSelection.workbench(.assistant))
                             .tag(SidebarSelection.workbench(.assistant))
                             .accessibilityIdentifier("sidebar.proactiveAssistant")
                     }
                     FloeWorkbenchSidebarItem(title: "space.title", systemImage: "square.stack.3d.up")
+                        .floeSidebarSelection(router.sidebarSelection == SidebarSelection.more(.notes))
                         .tag(SidebarSelection.more(.notes))
                         .accessibilityIdentifier("sidebar.notes")
                     FloeWorkbenchSidebarItem(title: "app.floe_agent_app.creative", systemImage: "rectangle.and.pencil.and.ellipsis")
+                        .floeSidebarSelection(router.sidebarSelection == SidebarSelection.more(.creative))
                         .tag(SidebarSelection.more(.creative))
                         .accessibilityIdentifier("sidebar.creative")
                     FloeWorkbenchSidebarItem(title: "plugins.title", systemImage: "puzzlepiece.extension")
+                        .floeSidebarSelection(router.sidebarSelection == SidebarSelection.more(.skills))
                         .tag(SidebarSelection.more(.skills))
                         .accessibilityIdentifier("sidebar.skills")
                 }
@@ -1748,6 +1770,7 @@ struct RootView: View {
                     }
                 }
             }
+            .floeThemeSidebarSurface()
             .accessibilityIdentifier("sidebar.list")
             .disabled(inlineSelection.busy)
             FloeWorkbenchSidebarFooter { router.presentedSettings = true }
@@ -1923,6 +1946,7 @@ struct RootView: View {
                 onOpen: inlineSelection.isActive ? nil : { runID in router.openConversation(conversation.id, runID: runID) })
         }
         .lineLimit(1)
+        .floeSidebarSelection(router.sidebarSelection == SidebarSelection.workbench(.conversation(conversation.id)))
         .tag(SidebarSelection.workbench(.conversation(conversation.id)))
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("sidebar.conversation.\(conversation.id.uuidString)")
@@ -2064,7 +2088,22 @@ struct RootView: View {
     /// primary/More destination.
     private var contentColumn: some View {
         let destination = router.sidebarSelection ?? .workbench(router.workbenchSelection)
-        return destinationContent(destination).floeRouteFade(destination)
+        return destinationContent(destination)
+            .floeRouteFade(destination)
+            .modifier(FloeShellRibbon())
+            .overlay {
+                if ordinaryBrowserPreviewVisible && !isPhoneSidebarOpen && presentableInspectorRoute?.content != .browser {
+                    FloeShellAtmosphere(openSurface: isOpenWelcome(destination))
+                }
+            }
+    }
+
+    private func isOpenWelcome(_ destination: SidebarSelection) -> Bool {
+        switch destination {
+        case .workbench(.newTask), .workbench(.workspace):
+            return environment.conversationCenter.temporarySession == nil
+        default: return false
+        }
     }
 
     @ViewBuilder
@@ -2600,4 +2639,105 @@ private enum LinuxStartupImagePromptUITestFixture {
 }
 #endif
 
+#endif
+
+
+#if canImport(UIKit)
+/// A split view can put its toolbar outside the detail's bounds. Reserve the
+/// strip in the detail itself so artwork never sits on the first row or tools.
+// A native sidebar already draws a full-row selection. Keep that shape
+// and hit region; apply the palette to the label without an inner capsule.
+extension View {
+    func floeSidebarSelection(_ selected: Bool) -> some View {
+        modifier(FloeSidebarSelection(selected: selected))
+    }
+}
+
+private struct FloeSidebarSelection: ViewModifier {
+    let selected: Bool
+    @Environment(\.floeHolidayTheme) private var theme
+    @Environment(\.colorScheme) private var scheme
+
+    func body(content: Content) -> some View {
+        if let theme {
+            let accent = theme.accent(scheme)
+            content.tint(accent).foregroundColor(selected ? accent : nil)
+        } else {
+            content
+        }
+    }
+}
+
+struct FloeShellRibbon: ViewModifier {
+    @Environment(\.floeHolidayTheme) private var theme
+    @Environment(\.floeHolidayStart) private var start
+    @Environment(\.verticalSizeClass) private var verticalSize
+
+    func body(content: Content) -> some View {
+        let height: CGFloat = theme == nil ? 0 : (verticalSize == .compact ? 16 : 30)
+        content.padding(.top, height)
+            .overlay(alignment: .top) {
+                if let theme {
+                    FloeThemeRibbon(style: theme, start: start, chrome: true)
+                        .frame(height: height)
+                        .clipped()
+                        .accessibilityHidden(true)
+                        .allowsHitTesting(false)
+                }
+            }
+    }
+}
+
+/// Keep the middle reading column and the composer clear. Sheets and document
+/// editors own their surfaces and never inherit this overlay.
+private struct FloeShellAtmosphere: View {
+    let openSurface: Bool
+    @Environment(\.verticalSizeClass) private var verticalSize
+    @Environment(\.floeAmbientEffect) private var effect
+    @Environment(\.floeAmbientActive) private var active
+    @Environment(\.floeHolidayTheme) private var theme
+    @Environment(\.colorScheme) private var scheme
+
+    var body: some View {
+        if active && !openSurface && theme != nil && (effect == "fireworks" || effect == "meteors") {
+            // These trajectories originate away from the margins. In split view
+            // the reading-column mask would completely hide them. Restrict them
+            // to the reserved header strip, including while the keyboard is up.
+            let strip: CGFloat = verticalSize == .compact ? 16 : 30
+            FloeThemeAtmosphere(effect: effect, density: theme?.density ?? 2, speed: theme?.speed ?? 100,
+                                wind: theme?.wind ?? 15, theme: theme, dark: scheme == .dark)
+                .frame(height: strip * 2)
+                .frame(height: strip, alignment: .top)
+                .clipped()
+                .frame(maxHeight: .infinity, alignment: .top)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+        } else if active {
+            FloeThemeAtmosphere(effect: effect, density: theme?.density ?? 2, speed: theme?.speed ?? 100,
+                                wind: theme?.wind ?? 15, theme: theme, dark: scheme == .dark,
+                                openSpace: openSurface)
+                .mask {
+                    GeometryReader { proxy in
+                        if openSurface {
+                            // The scene protects the logo. Fade out over the input controls.
+                            LinearGradient(stops: [
+                                .init(color: .black, location: 0.7),
+                                .init(color: .clear, location: 0.86)
+                            ], startPoint: .top, endPoint: .bottom)
+                        } else {
+                            let margin = max(12, (proxy.size.width - 740) * 0.5)
+                            let fade = min(0.26, margin / max(1, proxy.size.width))
+                            LinearGradient(stops: [
+                                .init(color: .black, location: 0), .init(color: .black.opacity(0.8), location: fade * 0.5),
+                                .init(color: .clear, location: fade), .init(color: .clear, location: 1 - fade),
+                                .init(color: .black.opacity(0.8), location: 1 - fade * 0.5), .init(color: .black, location: 1)
+                            ], startPoint: .leading, endPoint: .trailing)
+                        }
+                    }
+                }
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+        }
+    }
+}
 #endif

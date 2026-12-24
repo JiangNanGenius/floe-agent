@@ -32,6 +32,12 @@ targets:
     sources:
       - App
       - ../../FloeApp/Design/FloeTheme.swift
+      - ../../FloeApp/Design/FloeHolidayEffects.swift
+      - ../../FloeApp/Design/FloeThemeCatalog.swift
+      - ../../FloeApp/Design/FloeThemeImport.swift
+      - ../../FloeApp/Design/FloeThemeSettings.swift
+      - ../../FloeApp/Design/FloeThemeRibbon.swift
+      - ../../FloeApp/Design/FloeThemeAtmosphere.swift
       - ../../FloeApp/Notes/NotePageRenderer.swift
       - ../../FloeApp/Notes/NotePencilView.swift
       - ../../FloeApp/Notes/NotesExport.swift

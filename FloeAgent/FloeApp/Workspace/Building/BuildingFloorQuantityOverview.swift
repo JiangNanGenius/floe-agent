@@ -261,6 +261,10 @@ nonisolated struct BuildingQuantityOverview: Codable, Sendable, Equatable {
     let totalStructureVolumeM3: Double
     let bom: BuildingBOMQuantity
 
+    // Derive from the unrounded floor measurements, including in older saved overviews.
+    var totalOpeningAreaM2: Double { floors.reduce(0) { $0 + $1.openingAreaM2 } }
+    var totalSpaceAreaM2: Double { floors.reduce(0) { $0 + $1.spaceAreaM2 } }
+
     func csv() -> String {
         func cell(_ value: String) -> String {
             value.contains(",") || value.contains("\"") || value.contains("\n") || value.contains("\r")
@@ -287,8 +291,8 @@ nonisolated struct BuildingQuantityOverview: Codable, Sendable, Equatable {
                          number(floor.wallNetAreaM2), number(floor.openingAreaM2), number(floor.slabAreaM2),
                          number(floor.spaceAreaM2), number(floor.structureVolumeM3), text(counts)].map(cell).joined(separator: ","))
         }
-        rows.append([zh ? "合计" : "Total", "", "", number(totalWallLengthM), number(totalWallNetAreaM2), "",
-                     number(totalSlabAreaM2), "", number(totalStructureVolumeM3),
+        rows.append([zh ? "合计" : "Total", "", "", number(totalWallLengthM), number(totalWallNetAreaM2),
+                     number(totalOpeningAreaM2), number(totalSlabAreaM2), number(totalSpaceAreaM2), number(totalStructureVolumeM3),
                      text(totalsByKind.sorted { $0.key < $1.key }.map { "\($0.key):\($0.value)" }.joined(separator: "; "))].map(cell).joined(separator: ","))
         rows.append("")
         rows.append([zh ? "清单计量类型" : "BOM quantity kind", zh ? "数量" : "Quantity"].map(cell).joined(separator: ","))
