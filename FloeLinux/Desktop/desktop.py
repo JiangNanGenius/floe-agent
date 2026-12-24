@@ -2412,15 +2412,39 @@ class Window:
                         else tr(" · No key", " · 无密钥")
                     )
                 )
+
+            def choose(provider, url, identifier):
+                # Never infer a stored account from an endpoint. The original
+                # change handlers discard a pending credential on any switch.
+                if (provider, url, identifier) != (names[protocol.get_selected()], endpoint.get_text(), model.get_text()):
+                    clear_secret()
+                    protocol.set_selected(names.index(provider))
+                    endpoint.set_text(url)
+                    model.set_text(identifier)
+                    error.set_text(
+                        tr("Re-enter the key for this selection.", "请为新选择重新输入密钥。")
+                        if auth.get_active() else ""
+                    )
+                model.grab_focus()
+
+            def browse():
+                import provider_catalog
+                provider_catalog.browse(self, sys.modules[__name__], dialog, choose)
+
+            catalog = button(tr("Provider catalog", "供应商目录"), browse, "system-search")
+            form.append(catalog)
             field(tr("API type", "接口类型"), protocol)
             field(tr("Endpoint", "服务地址"), endpoint)
             field(tr("Model ID", "模型 ID"), model)
             form.append(auth)
             form.append(secret)
 
+            error = label("", wrap=True)
+
             def clear_secret(*_):
                 secret.set_text("")
                 secret.set_visible(auth.get_active())
+                error.set_text("")
 
             auth.connect("toggled", clear_secret)
             endpoint.connect("changed", clear_secret)
@@ -2437,7 +2461,6 @@ class Window:
                     True,
                 )
             )
-            error = label("", wrap=True)
             col.append(error)
             def can_leave():
                 # Unmapping this form clears temporary authentication. Do not discard a pending edit.
@@ -2447,7 +2470,7 @@ class Window:
                 return True
 
             search.can_leave = can_leave
-            search.bind(protocol=protocol, endpoint=endpoint, model=model, auth=auth)
+            search.bind(catalog=catalog, protocol=protocol, endpoint=endpoint, model=model, auth=auth)
             buttons = box(spacing=10)
             col.append(buttons)
             saving = False

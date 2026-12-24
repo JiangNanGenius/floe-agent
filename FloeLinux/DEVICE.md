@@ -58,11 +58,15 @@ device list
 
 ### 模型供应商 · Model providers
 
+点「供应商目录」可按供应商、别名或模型 ID 离线搜索。选中对话模型只会填入表单，仍可手动修改或取消。仅供检索的条目和非对话候选无法填入。目录不代表账户权限。
+
 首次使用可点「配置模型」，也可以在「设置 → 模型供应商」核对接口类型、服务地址和模型 ID。支持 OpenAI Chat Completions、OpenAI Responses 和 Anthropic Messages。使用 HTTPS，或仅对 127.0.0.1 和 ::1 使用 HTTP。地址中不要放凭据、查询参数或片段。保存只检查配置格式，下一次实际任务才连接模型。
 
 - 默认沿用设备执行配置。保存工作台模型后，桌面可直接使用它，已配对浏览器只能在已有授权项目中使用它。不会打开远程执行、远控、WebUI 或授予新项目。普通 CLI 对话和其他设备的任务仍使用原配置。选「恢复设备配置」可撤销覆盖。若设备执行角色关闭，恢复后工作台暂停执行，原记录保留。
 - 无需密钥时直接保存。有密钥时勾选「使用临时密钥」，最后输入密钥。只通过本机私有连接交给当前服务，关闭设置或桌面不停止服务。更改地址、接口或模型会清空输入框。要结束临时认证，请保存无需密钥的配置、恢复设备配置或停止该服务。重启后需要重新输入。设备命令行提供的密钥不复制给工作台覆盖配置。更改设备模型后如需密钥，请重启服务并重新提供。
 - 排队、运行、待回答、待审批或停止期间不能换模型。改变接口、地址或模型后，旧结果仍可查看，不能向新模型续发原任务或上下文。旧记录没有来源信息时，在切换后须新建任务。新的请求可能包含选中的附件和授权工具返回的数据，请先核对目标服务和项目。
+
+Search **Provider catalog** offline by provider, alias or model ID. Selecting a chat model fills the editable form. You can still cancel. Search-only entries and non-chat models cannot fill the form. The catalog does not verify account access.
 
 In **Settings → Model providers**, choose an API type, endpoint and model ID. Saving checks the format only. Use HTTPS or loopback HTTP with no embedded credentials. Leave temporary authentication off for keyless models. Enter a temporary key last. It stays in the running service until replaced, reset or stopped. Re-enter it after restart. Changing the device model also invalidates its startup key. Do not place credentials in URLs, drafts or command arguments.
 

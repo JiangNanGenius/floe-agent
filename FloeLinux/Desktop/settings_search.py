@@ -21,6 +21,7 @@ ITEMS = (
     ("sharing", 0, "Shared projects", "共享项目", "WebUI projects files 网页项目 项目授权 文件权限"),
     ("options", 0, "WebUI options", "WebUI 选项", ""),
     ("models", 1, "Model providers", "模型供应商", "模型配置 服务商 模型设置 models services"),
+    ("catalog", 1, "Provider catalog", "供应商目录", "模型列表 服务商目录 model list presets"),
     ("protocol", 1, "API type", "接口类型", "协议 protocol chat completions responses anthropic"),
     ("endpoint", 1, "Endpoint", "服务地址", "接口地址 模型地址 api base url"),
     ("model", 1, "Model ID", "模型 ID", "模型ID 模型名称 模型名 model name"),
