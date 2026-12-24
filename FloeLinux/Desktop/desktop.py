@@ -17,6 +17,7 @@ sys.path.insert(0, str(HERE))
 from host import query
 import active_return
 import task_inspector
+import settings_search
 import unsent_drafts
 import desktop_preferences as prefs
 import reading_panel
@@ -2138,7 +2139,7 @@ class Window:
         dialog.present()
         return dialog, content
 
-    def providers(self, dialog, col):
+    def providers(self, dialog, col, search):
         status = label(tr("Loading…", "正在读取…"), "small", True)
         col.append(status)
 
@@ -2216,6 +2217,15 @@ class Window:
             )
             error = label("", wrap=True)
             col.append(error)
+            def can_leave():
+                # Unmapping this form clears temporary authentication. Do not discard a pending edit.
+                if secret.get_delegate().get_buffer().get_length():
+                    error.set_text(tr("Save or clear the temporary key first.", "请先保存或清空临时密钥。"))
+                    return False
+                return True
+
+            search.can_leave = can_leave
+            search.bind(protocol=protocol, endpoint=endpoint, model=model, auth=auth)
             buttons = box(spacing=10)
             col.append(buttons)
             saving = False
@@ -2305,7 +2315,7 @@ class Window:
         categories.append(tr("Data & storage", "数据与存储"))
         icons = ["gear", "preferences-other", "computer", "drive-harddisk"]
         layout = box()
-        rail = box(True, 6, width_request=182)
+        rail = box(True, 6, width_request=196)
         rail.add_css_class("rail")
         rail.set_margin_top(0)
         layout.append(rail)
@@ -2328,8 +2338,6 @@ class Window:
             pages.add_named(scroll(page), str(i))
             panels.append(page)
             choice = button(name, lambda idx=i: selector.set_selected(idx), icons[i])
-            if i == 0:
-                choice.set_margin_top(16)
             rail.append(choice)
             choices.append(choice)
 
@@ -2347,8 +2355,9 @@ class Window:
         navigate()
 
         def resize(widget, _clock):
-            narrow = widget.get_width() < 690
+            narrow = widget.get_width() < 740
             if narrow != selector.get_visible():
+                search.resize(narrow)
                 rail.set_visible(not narrow)
                 selector.set_visible(narrow)
                 for heading in headings:
@@ -2363,7 +2372,8 @@ class Window:
             height=min(560, self.win.get_height() - 30),
         )
         col, model_page, device_page, storage_page = panels
-        self.providers(dialog, model_page)
+        search = settings_search.Search(sys.modules[__name__], dialog, rail, main, panels, selector)
+        self.providers(dialog, model_page, search)
         link_title = tr("Device Link", "设备互联") + " · Beta"
         title = label(link_title, "title")
         card = box(True, 12)
@@ -2374,7 +2384,7 @@ class Window:
         devices.append(title)
         info = label(wrap=True, selectable=True)
         devices.append(info)
-        prefs.mount(self, sys.modules[__name__], dialog, card, storage_page)
+        search.bind(**prefs.mount(self, sys.modules[__name__], dialog, card, storage_page))
         web = box(True, 10)
         web.add_css_class("card")
         col.append(web)
@@ -2524,6 +2534,7 @@ class Window:
             button(tr("Add project", "添加项目"), lambda: self.add_project(dialog, error), "folder-new")
         )
         projects.append(error)
+        search.bind(web=control, sharing=scope.expander, options=more, link=devices, projects=projects)
 
     def add_project(self, dialog=None, error=None):
         if self.busy or not self.flush():

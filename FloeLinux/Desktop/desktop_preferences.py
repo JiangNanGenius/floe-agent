@@ -310,3 +310,5 @@ def mount(window, ui, dialog, general_card, storage_page):
     storage_page.connect("map", refresh)
     if storage_page.get_mapped():
         refresh()
+    return dict(controls, archive=archived, database=sizes['database'], creative=sizes['creative'],
+                preferences=sizes['preferences'])

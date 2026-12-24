@@ -356,11 +356,11 @@ Open a preview in Space → Files or the conversation file pane and choose Move 
 
 ### 桌面偏好 · Desktop preferences
 
-从左下角齿轮进入「通用」。深色外观保存后生效，语言在下次启动生效，启动时显式传入的 `--language` 和 `--theme` 优先。新任务默认模式仅用于尚无保存记录、内容或附件的新稿。已有会话和草稿保留原模式。所选模式不可用时须自行重新选择才能发送。
+从左下角齿轮进入「通用」。在设置里按 Ctrl+F 查找，回车定位第一项，Esc 清空搜索。只匹配设置名称和常用别名，不会搜索已填内容。深色外观保存后生效，语言在下次启动生效，启动时显式传入的 `--language` 和 `--theme` 优先。新任务默认模式仅用于尚无保存记录、内容或附件的新稿。已有会话和草稿保留原模式。所选模式不可用时须自行重新选择才能发送。
 
 「数据与存储」统计本机数据库、画布和偏好文件大小，不扫描项目。点击「已归档任务」进入任务中心。临时聊天中不能通过此入口跳转。
 
-Open General from the lower-left gear. Dark appearance applies after saving. Language changes on restart. Explicit `--language` and `--theme` options take precedence at startup. The new task mode applies only to a fresh, unsaved draft without text or attachments. Conversations and saved drafts keep their mode. If a mode is unavailable, choose another before sending.
+Open General from the lower-left gear. In Settings press Ctrl+F to search, Enter to locate the first match, and Esc to clear. Only setting names and aliases are searchable. Values stay private. Dark appearance applies after saving. Language changes on restart. Explicit `--language` and `--theme` options take precedence at startup. The new task mode applies only to a fresh, unsaved draft without text or attachments. Conversations and saved drafts keep their mode. If a mode is unavailable, choose another before sending.
 
 Data & storage shows sizes for local databases, canvases and preferences without scanning projects. Archived tasks opens Task center. This shortcut is disabled during temporary chat.
 
