@@ -41,7 +41,18 @@ internal sealed partial class Workbench
         TControl? Id<TControl>(string id) where TControl:Control => workspaceBrowser?.GetLogicalDescendants()
             .OfType<TControl>().FirstOrDefault(b=>AutomationProperties.GetAutomationId(b)=="workspace."+id);
         ListBox Rows() => Id<ListBox>("entries")!;
-        string? Info() => Id<TextBlock>("status")?.Text;
+        string? Info() => Id<TextBlock>("version") is { IsVisible:true } note
+            ? note.Text : Id<TextBlock>("status")?.Text;
+        void CheckPosition()
+        {
+            var file=Id<TextBlock>("filename")!;
+            var note=Id<TextBlock>("version")!;
+            var content=Id<ContentControl>("preview")!;
+            Check(note.IsEffectivelyVisible && note.Bounds.Height>0 &&
+                file.Bounds.Bottom<=note.Bounds.Y && note.Bounds.Bottom<=content.Bounds.Y &&
+                string.IsNullOrEmpty(Id<TextBlock>("status")!.Text),
+                "version between name and preview, footer clear");
+        }
         bool TextIs(string value) => Id<ContentControl>("preview")?.GetLogicalDescendants()
             .OfType<SelectableTextBlock>().Any(x=>x.Text==value)==true;
         async Task Open(string shot)
@@ -72,11 +83,13 @@ internal sealed partial class Workbench
             await Wait("live file",()=>TextIs("later version"));
             Check(Info()?.StartsWith("Changed since")==true && Id<Button>("move")==null &&
                 Id<Button>("trash")==null && Id<Button>("attach")==null,"changed file clearly marked, read-only");
+            CheckPosition();
             capture("en-compact-changed",this);
             File.Move(path,path+".moved");
             await Press(Id<Button>("reload")!);
             await Wait("missing",()=>Info()?.Contains("moved or deleted")==true);
             Check(!TextIs("later version") && !File.Exists(path),"missing file clears stale preview");
+            CheckPosition();
             capture("en-compact-missing",this);
             await Press(Id<Button>("back")!);
             Check(workspaceBrowser==null && input.Text=="keep this" && input.SelectedText=="keep","back to original editor");
@@ -130,6 +143,7 @@ internal sealed partial class Workbench
         }
         await Wait("show matching change",()=>TextIs("approved text"));
         Check(Info()=="当前文件与记录一致。" && divider.IsVisible,"wide current version matches");
+        CheckPosition();
         capture("zh-wide-current",this);
         var next=db.New("Other",other,"agent");
         await Write(next,"other project");

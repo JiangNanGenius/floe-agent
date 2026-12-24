@@ -134,17 +134,22 @@ internal sealed partial class Workbench
         var panes = Place(grid, GridOf("2*,3*"), 0, 1);
         panes.Margin = new(0, 10);
         var list = Place(panes, new ListBox { Background = PanelColor, BorderThickness = new(0) });
-        var preview = Place(panes, new Grid { RowDefinitions = new("Auto,*,Auto"), Margin = new(16, 0, 0, 0) }, 1);
+        var preview = Place(panes, new Grid { RowDefinitions = new("Auto,Auto,*,Auto"), Margin = new(16, 0, 0, 0) }, 1);
         var label = Place(preview, Text("", 14, true));
         label.MaxLines = 2;
         label.TextTrimming = TextTrimming.CharacterEllipsis;
+        var version = Place(preview, Text("",13), 0, 1);
+        version.IsVisible = false;
+        version.Margin = new(0,6,0,0);
+        AutomationProperties.SetAutomationId(label,"workspace.filename");
+        AutomationProperties.SetAutomationId(version,"workspace.version");
         var view = Place(preview, new ContentControl { Margin = new(0, 8),
             HorizontalContentAlignment = HorizontalAlignment.Stretch,
-            VerticalContentAlignment = VerticalAlignment.Stretch }, 0, 1);
+            VerticalContentAlignment = VerticalAlignment.Stretch }, 0, 2);
         var empty=Caption(T("选择文件以预览","Select a file to preview"));
         empty.HorizontalAlignment=HorizontalAlignment.Center;
         empty.VerticalAlignment=VerticalAlignment.Center;
-        var actions = Place(preview, new WrapPanel(), 0, 2);
+        var actions = Place(preview, new WrapPanel(), 0, 3);
         var footer = Place(grid, GridOf("*,Auto"), 0, 2);
         var info = Place(footer, Text("", 12));
         info.Foreground = Muted;
@@ -185,6 +190,8 @@ internal sealed partial class Workbench
             actions.IsEnabled = true;
             actions.Children.Clear();
             label.Text = "";
+            version.Text = "";
+            version.IsVisible = false;
             view.Content = null;
             bitmap?.Dispose();
             bitmap = null;
@@ -327,9 +334,11 @@ internal sealed partial class Workbench
                 var doc = await Task.Run(() => recorded ? current.PreviewChange(store,owner!,item,token)
                     : current.Preview(item.Relative,token),token);
                 if (!Fresh(token)) return;
-                info.Text = !recorded ? $"{doc.Bytes.Length:N0} B" : item.Matches(doc)
+                var status = recorded ? version : info;
+                version.IsVisible = recorded;
+                status.Text = !recorded ? $"{doc.Bytes.Length:N0} B" : item.Matches(doc)
                     ? T("当前文件与记录一致。","Current file matches this entry.")
-                    : T("记录后有修改，正显示当前文件。","Changed since this entry. Showing the current file.");
+                    : T("已改动，正在显示当前文件。","Changed since this entry. Showing the current file.");
                 SelectableTextBlock? previewText=null;
                 if (DocumentFlow.Supports(item.Relative))
                 {
@@ -350,7 +359,7 @@ internal sealed partial class Workbench
                     if (text.Length > 32768)
                     {
                         text = text[..32768];
-                        info.Text += T(" · 仅预览开头", " · Preview truncated");
+                        status.Text += T(" · 仅预览开头", " · Preview truncated");
                     }
                     previewText=Plain(text);
                     view.Content = new ScrollViewer { Content = previewText };
@@ -475,7 +484,8 @@ internal sealed partial class Workbench
                 if (item.RecordedHash == null) { Failure(token); return; }
                 ClearPreview();
                 label.Text = item.Relative;
-                info.Text = e switch
+                version.IsVisible = true;
+                version.Text = e switch
                 {
                     FileNotFoundException or DirectoryNotFoundException =>
                         T("当前文件已移走或删除。","The file was moved or deleted."),
