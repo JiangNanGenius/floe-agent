@@ -257,6 +257,13 @@ public actor ConfigSyncEngine {
     }
 
     #if canImport(CloudKit)
+    // A failed first account/metadata check has no CKSyncEngine yet. Keep
+    // its exact preparation (including the chosen container) only for the
+    // current retry epoch. Never fall back to a different cloud account.
+    private var retryPreparation: (@Sendable (UInt64) async throws -> Void)?
+    // Foreground activation can race launch or follow a signed-out launch.
+    // Retry only a container explicitly selected for this lifecycle.
+    private var foregroundContainer: CKContainer?
     private var syncEngine: CKSyncEngine?
     private var delegate: EngineDelegate?
     private var zoneID: CKRecordZone.ID?
@@ -386,6 +393,7 @@ public actor ConfigSyncEngine {
     /// SQLite queue or the published lifecycle state — the fence the user
     /// decisions require for disabled/paused/account-changed transitions.
     private func clearTransientRetryChain() {
+        retryPreparation = nil
         transientRetryTask?.cancel()
         transientRetryTask = nil
         transientRetryCycle &+= 1
@@ -581,8 +589,10 @@ public actor ConfigSyncEngine {
         try Task.checkCancellation()
         guard synchronizationEnabled else { lastFailure = nil; status = .paused; return }
         if configurationAttempt == nil, syncEngine != nil { return }
-        try await runConfigurationAttempt { [self] generation in
-            try await prepareCloudKitConfiguration(container: container, generation: generation)
+        if configurationAttempt == nil { foregroundContainer = container }
+        try await runConfigurationAttempt { [weak self] generation in
+            guard let self else { throw CancellationError() }
+            try await self.prepareCloudKitConfiguration(container: container, generation: generation)
         }
     }
 
@@ -603,11 +613,16 @@ public actor ConfigSyncEngine {
                 let task = Task { [self] in
                     do {
                         try requireCurrentConfiguration(generation)
+                        retryPreparation = nil
                         lastFailure = nil; status = .syncing
                         try await operation(generation)
                         try requireCurrentConfiguration(generation)
                     } catch {
                         publishConfigurationFailure(error, phase: .configuration, generation: generation)
+                        if generation == configurationLifecycle, syncEngine == nil,
+                           lastFailure?.reason == .temporarilyUnavailable, transientRetryTask != nil {
+                            retryPreparation = operation
+                        }
                         throw error
                     }
                 }
@@ -634,6 +649,7 @@ public actor ConfigSyncEngine {
 
     private func invalidateConfigurationPreparation() {
         configurationLifecycle &+= 1
+        foregroundContainer = nil
         configurationAttempt?.task.cancel()
         configurationPendingHandoff = nil
         clearTransientRetryChain()
@@ -678,6 +694,9 @@ public actor ConfigSyncEngine {
         guard let metadataStore else { throw FloeError.invalidConfiguration("ConfigSyncEngine requires a metadata store") }
         let accountStatus = try await container.accountStatus()
         try requireCurrentConfiguration(generation)
+        if accountStatus == .temporarilyUnavailable || accountStatus == .couldNotDetermine {
+            throw NSError(domain: CKErrorDomain, code: CKError.Code.serviceUnavailable.rawValue)
+        }
         guard accountStatus == .available else {
             lastFailure = .init(reason: accountStatus == .noAccount ? .signInRequired : .temporarilyUnavailable, phase: .configuration)
             status = .paused
@@ -851,13 +870,20 @@ public actor ConfigSyncEngine {
     }
 
     public func reportApplicationSettingsFailure() {
-        publishConfigurationFailure(FloeError.invalidConfiguration("Application settings unavailable"),
-            phase: .configuration, generation: configurationLifecycle)
+        guard synchronizationEnabled else { return }
+        // Do not overwrite an actionable account/network failure or cancel
+        // the pending reconnect just because local projection also failed.
+        guard lastFailure == nil || lastFailure?.reason == .localSettingsUnavailable else { return }
+        lastFailure = .init(reason: .localSettingsUnavailable, phase: .configuration)
+        status = .error(ConfigSyncFailure.Reason.localSettingsUnavailable.rawValue)
     }
 
     private func stageApplicationSettingSave(_ id: String) {
         capturePendingConfigurationChange(id: id, action: .save)
-        guard synchronizationEnabled, let syncEngine, let zoneID else { status = .paused; return }
+        guard synchronizationEnabled, let syncEngine, let zoneID else {
+            if lastFailure == nil { status = .paused }
+            return
+        }
         syncEngine.state.add(pendingRecordZoneChanges: [.saveRecord(CKRecord.ID(recordName: id, zoneID: zoneID))])
         status = .syncing; scheduleSynchronization()
     }
@@ -1016,6 +1042,14 @@ public actor ConfigSyncEngine {
         return rejectedRemoteRecordIDs.isEmpty
     }
 
+    /// Best-effort activation must not turn a service that has never been
+    /// configured into a failed manual sync, or supersede an in-flight launch.
+    public func synchronizeOnForeground() async throws {
+        guard synchronizationEnabled, configurationAttempt == nil,
+              syncEngine != nil || foregroundContainer != nil || retryPreparation != nil else { return }
+        try await synchronize(container: foregroundContainer)
+    }
+
     public func synchronize(container: CKContainer? = nil) async throws {
         guard synchronizationEnabled else { lastFailure = nil; status = .paused; return }
         guard !isSynchronizing else { return }
@@ -1024,7 +1058,10 @@ public actor ConfigSyncEngine {
         scheduledSync = nil
         do {
             try requireCurrentConfiguration(generation)
-            if syncEngine == nil, let container { try await configure(container: container) }
+            if syncEngine == nil {
+                if let container { try await configure(container: container) }
+                else if let retryPreparation { try await runConfigurationAttempt(retryPreparation) }
+            }
             try requireCurrentConfiguration(generation)
             guard let syncEngine, let zoneID else { throw FloeError.invalidConfiguration("CloudKit sync is not configured") }
             lastFailure = nil; status = .syncing
@@ -1081,7 +1118,7 @@ public actor ConfigSyncEngine {
         capturePendingConfigurationChange(id: id, action: .save)
 
         guard synchronizationEnabled, let syncEngine, let zoneID else {
-            status = .paused
+            if lastFailure == nil { status = .paused }
             return
         }
         let recordID = CKRecord.ID(recordName: id, zoneID: zoneID)
@@ -1104,7 +1141,7 @@ public actor ConfigSyncEngine {
         capturePendingConfigurationChange(id: id, action: .delete)
 
         guard synchronizationEnabled, let syncEngine, let zoneID else {
-            status = .paused
+            if lastFailure == nil { status = .paused }
             return
         }
         let recordID = CKRecord.ID(recordName: id, zoneID: zoneID)

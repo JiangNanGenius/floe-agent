@@ -1194,6 +1194,12 @@ targets:
       - path: Tests/FloeAppTests/StudioFocus436Tests.swift
       - path: Tests/FloeAppTests/StudioDeliveryVersionTests.swift
       # Use the app host’s own tool and media types for exact error matching.
+      # Use the host's configuration engine and error types, without a second package framework.
+      - path: Tests/FloeAppTests/ApplicationSettingsSyncCoordinatorTests.swift
+      - path: Tests/FloeCoreTests/ApplicationSettingPolicyTests.swift
+      - path: Tests/FloeSyncTests/ApplicationSettingsSyncTests.swift
+      - path: Tests/FloeAppTests/ConfigSyncRecoveryTests.swift
+      - path: Tests/FloeSyncTests/ConfigSyncApplyRetryTests.swift
       - path: Tests/FloeAppTests/ElectronicsOutputPublicationTests.swift
       - path: Tests/FloeAppTests/MediaV2ExportFailureTests.swift
       - path: Tests/FloeToolsTests/RunOutputSnapshotStoreTests.swift
@@ -2135,9 +2141,6 @@ targets:
       - path: Modules/FloeInteriorKit/Tests/FloeBuildingEditorTests/BuildingProjectNativeImportTests.swift
       - path: Modules/FloeInteriorKit/Tests/FloeBuildingEditorTests/BuildingDraftingProjectIntegrationTests.swift
       # 345: focused cloud-settings, font and retired-tool regressions.
-      - path: Tests/FloeAppTests/ApplicationSettingsSyncCoordinatorTests.swift
-      - path: Tests/FloeCoreTests/ApplicationSettingPolicyTests.swift
-      - path: Tests/FloeSyncTests/ApplicationSettingsSyncTests.swift
       - path: Tests/FloeSyncTests/SpeechCredentialStoreTests.swift
       - path: Tests/FloeAppTests/BundledFontRegistrarTests.swift
       - path: Tests/FloeAppTests/TTSSettingsServiceTests.swift
@@ -2292,7 +2295,6 @@ targets:
       - path: Modules/FloeElectronicsKit/Tests/FloeElectronicsCoreTests/EDABackAnnotationTests.swift
       - path: Modules/FloeSimulationKit/Tests/FloeSimulationIntegrationTests/SimulationTet4Modal06Tests.swift
       - path: Modules/FloeSimulationKit/Tests/FloeSimulationIntegrationTests/SimulationThermoelastic07Tests.swift
-      - path: Tests/FloeAppTests/ConfigSyncRecoveryTests.swift
       - path: Tests/FloeAppTests/NextRoundStorageSuspensionTests.swift
       - path: Tests/FloeAppTests/NextRoundChatNoteTests.swift
       - path: Tests/FloeAppTests/NextRoundMindMapSearchTests.swift

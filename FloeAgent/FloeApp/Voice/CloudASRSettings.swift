@@ -260,6 +260,11 @@ final class CloudASRSettingsStore: ObservableObject {
                 || (profile.id == legacyAliasProfileID && reference.service == Self.legacyKeychainService
                     && reference.account == Self.legacyKeychainAccount)
         }
+        guard !entries.isEmpty else { return 0 }
+        guard let sourceData = defaults.data(forKey: Self.storageKey),
+              (try? JSONDecoder().decode(PersistedState.self, from: sourceData)) == persisted else {
+            return entries.count
+        }
         let destination = keychain, oldScoped = scopedLegacyKeychain, oldLegacy = legacyKeychain
         let legacyService = Self.legacyKeychainService
         let policy = SpeechCredentialStore(service: Self.keychainService, defaults: defaults)
@@ -278,6 +283,8 @@ final class CloudASRSettingsStore: ObservableObject {
             }
             return results
         }.value
+        // Settings may have been edited or restored during Keychain I/O.
+        guard defaults.data(forKey: Self.storageKey) == sourceData else { return entries.count }
         var changed = false, failed = 0
         for (old, reference) in outcomes {
             guard let reference else { failed += 1; continue }
@@ -419,13 +426,21 @@ final class CloudASRSettingsStore: ObservableObject {
     // MARK: - Persistence
 
     private func load() {
-        guard let data = defaults.data(forKey: Self.storageKey),
-              let decoded = try? JSONDecoder().decode(PersistedState.self, from: data) else {
+        guard let object = defaults.object(forKey: Self.storageKey) else {
             // A metadata/late-key refresh does not repeat the one-time legacy
             // Keychain probe on an otherwise empty installation.
             if persisted.migrationCompleted {
                 profiles = []; primaryProfileID = nil; legacyAliasProfileID = nil
             } else { migrateLegacyIfNeeded() }
+            return
+        }
+        // Unreadable or newer data is not an empty installation. Importing
+        // the legacy endpoint here would overwrite the only recovery copy.
+        guard let data = object as? Data,
+              let decoded = try? JSONDecoder().decode(PersistedState.self, from: data),
+              decoded.schemaVersion == 1, decoded.profiles.count <= 256,
+              Set(decoded.profiles.map(\.id)).count == decoded.profiles.count else {
+            profiles = []; primaryProfileID = nil; legacyAliasProfileID = nil
             return
         }
         persisted = decoded

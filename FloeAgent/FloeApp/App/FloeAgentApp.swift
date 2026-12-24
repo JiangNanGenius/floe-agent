@@ -757,7 +757,8 @@ struct RootView: View {
         .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.routeChangeNotification)) {
             environment.voiceInput.handleAudioRouteChange($0)
         }
-        .onReceive(NotificationCenter.default.publisher(for: UserDefaults.didChangeNotification)) { _ in
+        .onReceive(NotificationCenter.default.publisher(for: UserDefaults.didChangeNotification)
+            .receive(on: DispatchQueue.main)) { _ in
             // Observe primary changes from every settings entry point. The
             // coordinator neither re-arms nor retries for unrelated edits.
             Task { await environment.voiceRecognitionPreload.syncPrimaryRoute() }

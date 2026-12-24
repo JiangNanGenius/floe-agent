@@ -8,7 +8,13 @@ import FloePersistence
 import FloeSync
 
 @MainActor
-final class ApplicationSettingsSyncCoordinator {
+final class ApplicationSettingsSyncCoordinator: ObservableObject {
+    // Only stable allowlisted settings or group prefixes. Never store a
+    // preference value, profile identifier, endpoint or decoding error here.
+    @Published private(set) var heldSettings = Set<String>()
+    @Published private(set) var speechBindingPending = false
+    private static let pendingImportKey = "sync.application-settings.pending-import.v1"
+
     private static let baselineKey = "sync.application-settings.materialized.v1"
     private static let bootstrapCompleteKey = "sync.application-settings.bootstrap-complete.v1"
     private static let ttsSettingsKey = "voice.output.settings.v1"
@@ -56,13 +62,12 @@ final class ApplicationSettingsSyncCoordinator {
         SpeechCredentialStore.captureLocalTTSOrigins(defaults: defaults)
         let asrFailures = await asr.prepareLocalCredentialBindings()
         let ttsFailures = await prepareLegacyTTS()
-        let failures = asrFailures + ttsFailures
+        speechBindingPending = asrFailures + ttsFailures > 0
         do {
             let initial = !defaults.bool(forKey: Self.bootstrapCompleteKey)
             try await captureLocalChanges(initial: initial)
             try await materializePersistedSettings()
-            lastPassSucceeded = failures == 0
-            if failures > 0 { await sync.reportApplicationSettingsFailure() }
+            lastPassSucceeded = true
         } catch { lastPassSucceeded = false; await sync.reportApplicationSettingsFailure() }
         started = true
         if requested { requestWork() }
@@ -73,7 +78,7 @@ final class ApplicationSettingsSyncCoordinator {
         let asrFailures = await asr.prepareLocalCredentialBindings()
         let ttsFailures = await prepareLegacyTTS()
         let failures = asrFailures + ttsFailures
-        if failures > 0 { await sync.reportApplicationSettingsFailure() }
+        speechBindingPending = failures > 0
         return failures
     }
 
@@ -108,10 +113,15 @@ final class ApplicationSettingsSyncCoordinator {
     }
     private func captureLocalChanges(initial: Bool) async throws {
         let current = try await snapshot()
+        let pendingImport = Set(defaults.stringArray(forKey: Self.pendingImportKey) ?? [])
         let keys = initial ? Set(current.values.keys) : Set(current.values.keys).union(baseline.keys)
         for key in keys.sorted() where current.values[key] != baseline[key] || (initial && current.values[key] != nil) {
+            guard !current.holds(key) else { continue }
+            // Initial imports repaired after a restart must not win over
+            // cloud edits simply because decoding previously failed.
+            let importing = initial || Snapshot.holds(key, in: pendingImport)
             let value = ApplicationSettingRecord(key: key, value: current.values[key],
-                updatedAt: initial ? Date(timeIntervalSince1970: 0) : Date())
+                updatedAt: importing ? Date(timeIntervalSince1970: 0) : Date())
             try await sync.saveApplicationSetting(value)
             if baseline[key] != current.values[key] {
                 baseline[key] = current.values[key]
@@ -122,25 +132,52 @@ final class ApplicationSettingsSyncCoordinator {
         // Only the entire epoch-zero batch (including an empty install) may
         // complete bootstrap. All retries before this point keep epoch zero.
         if defaults.object(forKey: Self.baselineKey) == nil { try saveBaseline() }
+        let pending = initial ? current.held : pendingImport.intersection(current.held)
+        if pending != pendingImport { defaults.set(pending.sorted(), forKey: Self.pendingImportKey) }
         if initial { defaults.set(true, forKey: Self.bootstrapCompleteKey) }
+        if current.held != heldSettings { heldSettings = current.held }
     }
 
     private struct Snapshot {
         var values: [String: Data]
         var database: [String: String]
+        var held = Set<String>()
+        static func holds(_ key: String, in held: Set<String>) -> Bool {
+            if held.contains(key) { return true }
+            if key.hasPrefix(ApplicationSettingPolicy.asrProfilePrefix) {
+                return held.contains(ApplicationSettingPolicy.asrSelection)
+            }
+            return key.hasPrefix(ApplicationSettingPolicy.ttsProfilePrefix)
+                && held.contains(ApplicationSettingPolicy.ttsProfilePrefix)
+        }
+        func holds(_ key: String) -> Bool { Self.holds(key, in: held) }
     }
+
     private func snapshot() async throws -> Snapshot {
+        // Storage failures are not missing values. They must abort the pass.
         let database = try await settings.allValues()
-        var values: [String: Data] = [:]
+        var result = Snapshot(values: [:], database: database)
+        typealias Policy = ApplicationSettingPolicy
         func put(_ key: String, _ data: Data) throws {
-            let canonical = try ApplicationSettingPolicy.canonicalValue(data, for: key)
-            if let old = values[key], old != canonical {
+            let canonical = try Policy.canonicalValue(data, for: key)
+            if let old = result.values[key], old != canonical {
                 throw FloeError.invalidConfiguration("Ambiguous portable settings")
             }
-            values[key] = canonical
+            result.values[key] = canonical
+        }
+        func storedData(_ key: String) throws -> Data? {
+            guard let object = defaults.object(forKey: key) else { return nil }
+            guard let data = object as? Data else { throw FloeError.invalidConfiguration("Invalid settings value") }
+            return data
+        }
+        // Protect both directions for an unreadable field. A partially
+        // decoded aggregate cannot be rewritten without losing its members.
+        func read(_ key: String, _ operation: () throws -> Void) {
+            do { try operation() } catch { result.held.insert(key) }
         }
         let decoder = JSONDecoder()
-        if let data = defaults.data(forKey: CloudASRSettingsStore.storageKey) {
+        read(Policy.asrSelection) {
+            guard let data = try storedData(CloudASRSettingsStore.storageKey) else { return }
             let state = try decoder.decode(CloudASRSettingsStore.PersistedState.self, from: data)
             guard state.schemaVersion == 1, state.profiles.count <= 256,
                   Set(state.profiles.map(\.id)).count == state.profiles.count else {
@@ -148,40 +185,66 @@ final class ApplicationSettingsSyncCoordinator {
             }
             for var profile in state.profiles {
                 profile.credentialReference = nil
-                try put(ApplicationSettingPolicy.asrKey(profile.id), ApplicationSettingRecord.encodeValue(profile))
+                try put(Policy.asrKey(profile.id), ApplicationSettingRecord.encodeValue(profile))
             }
-            try put(ApplicationSettingPolicy.asrSelection, ApplicationSettingRecord.encodeValue(
+            try put(Policy.asrSelection, ApplicationSettingRecord.encodeValue(
                 SyncedASRSelection(primaryProfileID: state.primaryProfileID, legacyAliasProfileID: state.legacyAliasProfileID)))
         }
-        if let data = defaults.data(forKey: Self.ttsProfilesKey) {
+        read(Policy.ttsProfilePrefix) {
+            guard let data = try storedData(Self.ttsProfilesKey) else { return }
             let profiles = try decoder.decode([String: TTSSettingsSnapshot].self, from: data)
             guard profiles.count <= 256 else { throw FloeError.invalidConfiguration("Too many speech profiles") }
             for value in profiles.values {
-                try put(ApplicationSettingPolicy.ttsProfilePrefix + ApplicationSettingPolicy.ttsBucket(value),
-                    ApplicationSettingRecord.encodeValue(value))
+                try put(Policy.ttsProfilePrefix + Policy.ttsBucket(value), ApplicationSettingRecord.encodeValue(value))
             }
         }
-        if let data = defaults.data(forKey: Self.ttsSettingsKey) { try put(ApplicationSettingPolicy.ttsSelection, data) }
-        if let names = defaults.dictionary(forKey: Self.ttsNamesKey) as? [String: String] {
-            try put(ApplicationSettingPolicy.ttsVoiceNames, ApplicationSettingRecord.encodeValue(names))
+        read(Policy.ttsSelection) {
+            if let data = try storedData(Self.ttsSettingsKey) { try put(Policy.ttsSelection, data) }
         }
-        if let data = defaults.data(forKey: Self.assistantKey) {
+        read(Policy.ttsVoiceNames) {
+            guard let object = defaults.object(forKey: Self.ttsNamesKey) else { return }
+            guard let names = object as? [String: String] else { throw FloeError.invalidConfiguration("Invalid voice names") }
+            try put(Policy.ttsVoiceNames, ApplicationSettingRecord.encodeValue(names))
+        }
+        read(Policy.audioPriorities) {
+            guard let data = try storedData(Self.assistantKey) else { return }
             let value = try decoder.decode(AssistantAudioPreferences.self, from: data)
-            try put(ApplicationSettingPolicy.audioPriorities, ApplicationSettingRecord.encodeValue(
+            try put(Policy.audioPriorities, ApplicationSettingRecord.encodeValue(
                 SyncedAssistantAudioPriorities(transcriptionPriority: value.transcriptionPriority,
                     synthesisPriority: value.synthesisPriority)))
         }
-        for raw in ApplicationSettingPolicy.defaultsKeys {
-            guard let object = defaults.object(forKey: raw) else { continue }
-            let data = ApplicationSettingPolicy.dataDefaultsKeys.contains(raw)
-                ? (object as? Data) : try JSONSerialization.data(withJSONObject: object, options: [.fragmentsAllowed, .sortedKeys])
-            guard let data else { throw FloeError.invalidConfiguration("Invalid settings value") }
-            try put(ApplicationSettingPolicy.defaultsPrefix + raw, data)
+        for raw in Policy.defaultsKeys {
+            let key = Policy.defaultsPrefix + raw
+            read(key) {
+                guard let object = defaults.object(forKey: raw) else { return }
+                let data: Data
+                if Policy.dataDefaultsKeys.contains(raw) {
+                    guard let stored = object as? Data else { throw FloeError.invalidConfiguration("Invalid settings value") }
+                    data = stored
+                } else {
+                    // The only other portable defaults are strings and booleans.
+                    // Never pass an arbitrary legacy property list to NSJSONSerialization.
+                    guard object is String || object is NSNumber,
+                          JSONSerialization.isValidJSONObject([object]) else {
+                        throw FloeError.invalidConfiguration("Invalid settings value")
+                    }
+                    data = try JSONSerialization.data(withJSONObject: object, options: [.fragmentsAllowed])
+                }
+                try put(key, data)
+            }
         }
-        for raw in ApplicationSettingPolicy.databaseKeys {
-            if let json = database[raw] { try put(ApplicationSettingPolicy.databasePrefix + raw, Data(json.utf8)) }
+        for raw in Policy.databaseKeys {
+            guard let json = database[raw] else { continue }
+            let key = Policy.databasePrefix + raw
+            read(key) {
+                let data = Data(json.utf8)
+                // SettingsCenter encodes Optional<String>.none as JSON null
+                // for the system voice. Never interpret malformed JSON as nil.
+                if raw == "speech.voiceIdentifier", try decoder.decode(String?.self, from: data) == nil { return }
+                try put(key, data)
+            }
         }
-        return Snapshot(values: values, database: database)
+        return result
     }
 
     private func materializePersistedSettings() async throws {
@@ -194,6 +257,7 @@ final class ApplicationSettingsSyncCoordinator {
         for record in records {
             let value = try record.validated()
             let current = try await snapshot()
+            guard !current.holds(value.key) else { continue }
             guard current.values[value.key] == baseline[value.key] else {
                 requested = true; continue // a newer UI edit owns this value
             }

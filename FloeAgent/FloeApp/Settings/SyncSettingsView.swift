@@ -71,13 +71,21 @@ struct SyncSettingsView: View {
                         Text(syncStatusText)
                             .foregroundStyle(syncStatusColor)
                         if let lastSync = liveConfigSnapshot?.lastSyncAt ?? center.configSyncLastSyncAt {
-                            Text(lastSync, style: .relative)
-                                .font(FloeTheme.Typography.metadata)
-                                .foregroundStyle(.secondary)
+                            HStack(spacing: 3) {
+                                Text(FloeL10n.isChinese ? "上次同步" : "Last sync")
+                                Text(lastSync, style: .relative)
+                            }
+                            .font(FloeTheme.Typography.metadata)
+                            .foregroundStyle(.secondary)
                         }
                     }
                 }
                 .frame(minHeight: FloeTheme.minimumTarget)
+
+                if center.overallSyncEnabled && center.configurationSyncEnabled {
+                    HeldSettingsNotice(coordinator: center.environment.applicationSettingsSync,
+                                       busy: !canSynchronizeManually)
+                }
 
                 if let failure = effectiveConfigSyncFailure {
                     Text(failure.message(chinese: FloeL10n.isChinese))
@@ -343,6 +351,65 @@ private struct DeviceHistorySyncSection: View {
                 try journal.prune { !ids.contains($0.peer) }
                 storageError = false
             } catch { storageError = true }
+        }
+    }
+}
+
+/// A local decoding problem should stay visible after a successful cloud
+/// exchange. Show only names from our fixed settings list, never stored text.
+private struct HeldSettingsNotice: View {
+    @ObservedObject var coordinator: ApplicationSettingsSyncCoordinator
+    let busy: Bool
+    @State private var retrying = false
+
+    var body: some View {
+        if coordinator.speechBindingPending || !coordinator.heldSettings.isEmpty {
+            let zh = FloeL10n.isChinese
+            VStack(alignment: .leading, spacing: 6) {
+                if coordinator.speechBindingPending {
+                    Text(zh ? "部分语音密钥尚未关联，请解锁设备后重试。" : "Some speech keys couldn’t be linked. Unlock the device and retry.")
+                        .foregroundStyle(FloeTheme.pending)
+                }
+                if !coordinator.heldSettings.isEmpty {
+                    Text(zh ? "以下设置暂未同步，已保留原值" : "These settings couldn’t sync. Their values were kept.")
+                        .foregroundStyle(FloeTheme.pending)
+                    Text(Set(coordinator.heldSettings.map(label)).sorted().joined(separator: zh ? "、" : ", "))
+                        .foregroundStyle(.secondary)
+                }
+                Button(zh ? "重试读取" : "Retry reading settings") {
+                    retrying = true
+                    Task {
+                        if coordinator.speechBindingPending { await coordinator.prepareLegacyCredentials() }
+                        await coordinator.flush()
+                        retrying = false
+                    }
+                }
+                .disabled(busy || retrying)
+                .accessibilityIdentifier("settings.sync.retryLocal")
+            }
+            .font(.footnote)
+            .accessibilityIdentifier("settings.sync.held")
+        }
+    }
+
+    private func label(_ key: String) -> String {
+        let zh = FloeL10n.isChinese
+        switch key {
+        case ApplicationSettingPolicy.asrSelection: return zh ? "语音识别" : "Speech recognition"
+        case ApplicationSettingPolicy.ttsProfilePrefix, ApplicationSettingPolicy.ttsSelection,
+             ApplicationSettingPolicy.ttsVoiceNames, "database.speech.voiceIdentifier",
+             "database.speech.rate", "database.speech.pitch": return zh ? "语音输出" : "Speech output"
+        case ApplicationSettingPolicy.audioPriorities: return zh ? "语音优先顺序" : "Voice priority"
+        case "defaults.floe.settings.userQuestionDefaults.v1": return zh ? "提问等待时间" : "Question timeout"
+        case "defaults.floe.settings.language": return zh ? "语言" : "Language"
+        case "defaults.floe.settings.appearance": return zh ? "外观" : "Appearance"
+        case "defaults.documentAssistant.leavePolicy.v1": return zh ? "作品助手" : "Project assistant"
+        case "defaults.voice.input.method.v1", "defaults.org.floeagent.voice.recognitionLanguage":
+            return zh ? "语音输入" : "Voice input"
+        case "defaults.floe.settings.hardwareReturnBehavior": return zh ? "键盘回车键" : "Return key"
+        case "database.remote.ssh", "database.remote.vnc", "database.remote.idleDisconnectMinutes":
+            return zh ? "远程连接" : "Remote connections"
+        default: return key.hasPrefix("database.exec.") ? (zh ? "执行设置" : "Execution") : (zh ? "通用设置" : "General")
         }
     }
 }

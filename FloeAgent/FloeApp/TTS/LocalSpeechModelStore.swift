@@ -371,6 +371,9 @@ actor LocalSpeechModelStore {
     /// Lease-blocked legacy cleanup is retried here too.
     func restoreInstallation() {
         if migrationRecord?.stage == .cleanupPending { Task { await self.retryLegacyCleanup() } }
+        // Even removing an absent value can notify SwiftUI defaults observers
+        // on this actor's executor during launch.
+        guard defaults.object(forKey: Self.pendingKey) != nil else { return }
         guard let id = defaults.string(forKey: Self.pendingKey), let model = try? catalog().first(where: { $0.id == id }) else {
             defaults.removeObject(forKey: Self.pendingKey)
             return
