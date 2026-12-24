@@ -4,6 +4,7 @@
 import os
 import re
 import stat
+import weakref
 from pathlib import PurePosixPath
 from dataclasses import dataclass
 
@@ -37,6 +38,63 @@ def source(db, grant, path):
         with parent(grant, path) as (again, _):
             check(location == identity(again))
     return raw, (location, version, digest(raw))
+
+
+PICTURE_TYPES = {".png": "PNG", ".jpg": "JPEG", ".jpeg": "JPEG"}
+
+
+def picture_type(path):
+    return PICTURE_TYPES.get(PurePosixPath(path).suffix.lower())
+
+
+def picture_identity(db, grant, path):
+    excluded(db, grant, text(path, 1024))
+    with parent(grant, path) as (fd, leaf):
+        st = os.stat(leaf, dir_fd=fd, follow_symlinks=False)
+        check(stat.S_ISREG(st.st_mode) and st.st_nlink == 1 and st.st_uid == os.geteuid()
+              and st.st_dev == grant["dev"], "notShared")
+        return identity(fd), (st.st_dev, st.st_ino, st.st_ctime_ns, st.st_mtime_ns)
+
+
+class _PictureStamp:
+    """Keep the original inode allocated until the last preview check is gone."""
+
+    def __init__(self, grant, path, version):
+        self.version = version
+        with parent(grant, path) as (folder, leaf):
+            check(identity(folder) == version[0], "conflict")
+            flags = getattr(os, "O_PATH", os.O_RDONLY | os.O_NONBLOCK)
+            handle = os.open(leaf, flags | os.O_NOFOLLOW, dir_fd=folder)
+            weakref.finalize(self, os.close, handle)
+            check(identity(handle) == version[1][:2], "conflict")
+
+
+def check_picture(root, project, path, stamp):
+    store = Store(root)
+    with store.tx(timeout=0.025) as db:
+        check(picture_identity(db, binding(store, db, project), path) == stamp.version, "conflict")
+
+
+def read_picture(root, project, path, active):
+    """Use the canvas decoder off the UI thread. Return only bounded, orientation-corrected pixels."""
+    import creative_store
+
+    expected = picture_type(path)
+    check(expected and active())
+    store = Store(root)
+    with store.tx(timeout=0.1) as db:
+        grant = binding(store, db, project)
+        stamp = _PictureStamp(grant, path, picture_identity(db, grant, path))
+    raw, version = read_file(grant, path, 12 * creative_store.MIB, versioned=True)
+    check(stamp.version[1] == tuple(version) and active(), "conflict")
+    kind, image = creative_store.image(raw)
+    check(kind == expected and active())
+    size = image.size
+    image.thumbnail((1600, 1600))
+    pixels = image.tobytes()
+    check(active())
+    check_picture(root, project, path, stamp)
+    return stamp, size, image.size, pixels
 
 
 def read_document(root, project, path, active):

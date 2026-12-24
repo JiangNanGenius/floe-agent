@@ -68,13 +68,18 @@ def remove_all(root, project, before, displayed):
     return _update(root, project, before, [], bulk=True)
 
 
-def _update(root, project, before, files, *, bulk=False):
+def _update(root, project, before, files, *, bulk=False, preview=None):
     store = Store(root)
     with store.tx(timeout=0.025) as db:
-        if bulk:
-            check(desktop_ops.binding(store, db, project)["files"], "notShared")
+        if bulk or preview:
+            grant = desktop_ops.binding(store, db, project)
+            check(grant["files"], "notShared")
         saved = workbench.draft(store, project, None, db=db)
         check(saved["revision"] == before["revision"] and saved["files"] == before["files"], "conflict")
+        if preview:
+            path, stamp = preview
+            check(saved["legacy"] == before["legacy"], "conflict")
+            check(local_reading.source(db, grant, path)[1] == stamp, "conflict")
         updated = dict(before, files=files, operationID=uid())
         return workbench.draft(store, project, None, updated, db=db)
 
@@ -95,6 +100,68 @@ def _detach(w, status, tr, update):
     w.render()
     w.buf.select_range(w.buf.get_iter_at_offset(updated["cursor"]), w.buf.get_iter_at_offset(updated["anchor"]))
     return True
+
+
+def change_preview(root, project, before, path, snapshot, *, remove):
+    """Change only the exact version displayed. Never infer a different action on retry."""
+    meta = snapshot["attachment"]
+    folder, version, digest = snapshot["stamp"]
+    check(project == before["project"] and project and history.complete(meta))
+    check(meta["path"] == path and meta["version"] == version and meta["sha256"] == digest, "conflict")
+    if not remove:
+        index = project, path.rpartition("/")[0], folder, {path: version}
+        return selection.commit(root, project, before, index, [meta])
+
+    # Removing from a file preview requires the same identity as the draft chip.
+    # The original chip remains available to detach a missing or replaced file.
+    files = before["files"].copy()
+    check(meta in files and before["revision"], "conflict")
+    files.remove(meta)
+    return _update(root, project, before, files, preview=(path, snapshot["stamp"]))
+
+
+def file_action(browser, bar, status, project, path, snapshot, current):
+    w, ui = browser.window, browser.ui
+    tr = ui.tr
+    meta = snapshot["attachment"]
+    if not selection.allowed(w, project) or browser.owner != (project, None) or not history.complete(meta):
+        return
+    displayed = w.files.copy()
+    removing = meta in displayed
+    if not removing:
+        if any(m["path"] == path for m in displayed):
+            status.set_text(tr("Different version attached. Remove it from the draft first.",
+                               "草稿中是其他版本，请先从草稿移除。"))
+            return
+        if len(displayed) >= 4 or sum(m["size"] for m in displayed) + meta["size"] > 65536:
+            status.set_text(tr("Up to 4 attachments, 64 KiB total.", "附件最多 4 份，合计 64 KiB。"))
+            return
+        status.set_text(tr("Attachments go to the model when you send.", "发送时，附件会交给模型。"))
+
+    def apply():
+        if (not current() or not button.get_mapped() or not button.get_sensitive()
+                or browser.owner != (project, None) or not selection.allowed(w, project)
+                or not w.inspector.allowed() or browser.preedit):
+            return
+        if w.files != displayed:
+            status.set_text(tr("Attachments changed. Reload the file.", "附件已变化，请重新加载文件。"))
+            return
+        try:
+            updated = change_preview(w.root, project, w.draft_values(), path, snapshot, remove=removing)
+        except selection.ERRORS:
+            status.set_text(tr("Check the draft, file version and access.", "请核对草稿、文件版本和权限。"))
+            return
+        button.set_sensitive(False)
+        w.cancel_save()
+        w.edit, w.persisted_operation = updated, updated["operationID"]
+        w.files = updated["files"].copy()
+        # A hidden composer can lose its GTK selection when the file takes focus.
+        w.saved_selection = (updated["operationID"], updated["cursor"], updated["anchor"])
+        browser.return_to_draft()
+
+    caption = tr("Remove Attachment", "从附件移除") if removing else tr("Attach to draft", "附到草稿")
+    button = ui.button(caption, apply, "list-remove" if removing else "mail-attachment", only=True)
+    bar.append(button)
 
 
 def menu(browser):

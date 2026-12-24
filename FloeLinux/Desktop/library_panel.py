@@ -56,6 +56,21 @@ class Files:
             self.reload.grab_focus()
         return True
 
+    def return_to_draft(self):
+        w = self.window
+        w.close_inspector()
+        w.navigate("task")
+        self.focus_draft()
+
+    def focus_draft(self):
+        w = self.window
+        if (w.page == "task" and not w.inspector_open and self.owner == (w.project, w.task)
+                and w.edit and not w.temp and not w.busy and not w.composing):
+            # On compact windows the next layout tick would otherwise show the
+            # composer only after GTK has dropped focus with the old file row.
+            w.body.set_visible(True)
+            w.input.grab_focus()
+
     def up(self, generation):
         if not self.folder and not self.file:
             return False
@@ -336,6 +351,50 @@ class Files:
         if preview.get_mapped():
             enter()
 
+    def picture(self, pid, path, status, current):
+        w, ui = self.window, self.ui
+        tr = ui.tr
+
+        def show(result):
+            if not current():
+                return
+            if result is None:
+                status.set_text(tr("Cannot preview. Check access, image size and Pillow.",
+                                   "无法预览，请检查权限、图片大小和 Pillow。"))
+                return
+            stamp, (width, height), (tw, th), pixels = result
+
+            def valid():
+                if not current():
+                    return False
+                try:
+                    local_reading.check_picture(w.root, pid, path, stamp)
+                    return True
+                except attachments.ERRORS:
+                    return False
+
+            changed = tr("Image changed or unavailable. Reload to check.", "图片已变化或不可用，请重新加载。")
+            if not valid():
+                status.set_text(changed)
+                return
+            texture = ui.gdk.MemoryTexture.new(tw, th, ui.gdk.MemoryFormat.R8G8B8A8,
+                                               ui.glib.Bytes.new(pixels), 4 * tw)
+            picture = ui.gtk.Picture(paintable=texture, can_shrink=True, vexpand=True, hexpand=True)
+            picture.set_alternative_text(PurePosixPath(path).name)
+            self.page.insert_child_after(picture, status.get_prev_sibling())
+            status.set_text(f"{width} × {height} · {local_reading.picture_type(path)}")
+
+            def audit():
+                if valid():
+                    return True
+                picture.set_paintable(None)
+                status.set_text(changed)
+                return False
+
+            ui.glib.timeout_add(650, audit)
+
+        w.async_call(lambda: local_reading.read_picture(w.root, pid, path, current), show)
+
     def open(self, pid, folder="", file=None, *, saved_copy=None):
         ui, w, tr = self.ui, self.window, self.ui.tr
         if pid not in self.permitted() or (self.fixed and pid != w.project):
@@ -383,7 +442,12 @@ class Files:
                                 "view-refresh", only=True)
         row.append(self.reload)
         if self.fixed:
-            row.append(ui.button(tr("Close files", "关闭文件"), w.close_inspector, "window-close", only=True))
+            def close_files():
+                if self.can_navigate(generation):
+                    w.close_inspector()
+                    self.focus_draft()
+
+            row.append(ui.button(tr("Close files", "关闭文件"), close_files, "window-close", only=True))
         if not file:
             self.filter = ui.gtk.SearchEntry(placeholder_text=tr("Filter this folder", "筛选当前文件夹"), visible=False)
             self.page.append(self.filter)
@@ -410,6 +474,12 @@ class Files:
                 and pid in self.permitted()
                 and (not file or (w.page == "task" and w.inspector_open if self.fixed else w.page == "files"))
             )
+
+        if file and local_reading.picture_type(file):
+            listing.hide()
+            self.picture(pid, file, status, lambda: current() and opening == (
+                w.page, w.project, w.task, w.generation))
+            return
 
         scoped = self.owner == (pid, None) and attachments.allowed(w, pid)
 
@@ -497,37 +567,8 @@ class Files:
                             tr("Copy", "复制"), lambda: w.win.get_clipboard().set(value), "edit-copy", only=True
                         )
                     )
-                if (
-                    reply.get("attachment")
-                    and pid == w.project
-                    and self.owner == (w.project, w.task)
-                    and w.edit
-                    and not w.task
-                    and len(w.files) < 4
-                    and not any(m["path"] == file for m in w.files)
-                ):
-                    meta = reply["attachment"]
-
-                    def attach():
-                        if (
-                            not current()
-                            or self.owner != (w.project, w.task)
-                            or not w.edit
-                            or w.busy
-                            or len(w.files) >= 4
-                            or any(m["path"] == file for m in w.files)
-                            or sum(m["size"] for m in w.files) + meta["size"] > 65536
-                        ):
-                            status.set_text(tr("Cannot attach to this draft", "无法附到当前草稿"))
-                            return
-                        w.files.append(meta)
-                        w.changed()
-                        w.render()
-                        w.close_inspector()
-                        w.navigate("task")
-
-                    row.append(ui.button(tr("Attach to draft", "附到草稿"), attach, "mail-attachment", only=True))
-                    status.set_text(tr("Attachments go to the model when you send.", "发送时，附件会交给模型。"))
+                if scoped and reply.get("attachment") and opening == (w.page, *owner):
+                    draft_attachment.file_action(self, row, status, pid, file, reply, same_preview)
                 return
             if reply["limited"]:
                 status.set_text(tr("Showing a limited list", "仅显示部分文件"))
