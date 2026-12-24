@@ -20,12 +20,15 @@ internal sealed partial class Workbench
         Foreground = Ink,
         Content = new ScrollViewer { Content = new Border { Padding = new(24), Child = child } }
     };
-    Task<bool> Confirm(string caption, string description)
+    Task<bool> Confirm(string caption, string description) =>
+        ConfirmationWindow(caption, description).ShowDialog<bool>(this);
+
+    Window ConfirmationWindow(string caption, string description)
     {
         var panel = new StackPanel { Spacing = 18, Children = { Text(caption, 18, true), Plain(description) } };
         var w = Dialog(caption, panel);
         panel.Children.Add(Row(Do(T("取消", "Cancel"), () => w.Close(false)), Do(T("确认", "Confirm"), () => w.Close(true), true)));
-        return w.ShowDialog<bool>(this);
+        return w;
     }
     Task<string?> InputDialog(string caption, string initial)
     {
@@ -509,13 +512,13 @@ internal sealed partial class Workbench
         try
         {
             using var limit = new CancellationTokenSource(TimeSpan.FromMinutes(12));
-            string? version = await app.Updates.CheckAsync(limit.Token);
+            var offer = await app.Updates.CheckReleaseAsync(limit.Token);
             if (Exiting) return;
             if (!manual && !prefs.AutoCheckUpdates) return;
             prefs.LastCheck = Store.Now; db.Save(prefs);
-            if (version == null) { if (manual) Notice(T("已是最新版本。", "Up to date.")); return; }
+            if (offer == null) { if (manual) Notice(T("已是最新版本。", "Up to date.")); return; }
             if (app.Active != null) { Notice(T("任务结束后可以更新。", "Update after the current task finishes.")); return; }
-            if (!await Confirm(T("发现新版本", "Update available"), T($"安装 {version} 并重启？", $"Install {version} and restart?")) || app.Active != null) return;
+            if (!await ConfirmUpdate(app.Updates, offer, limit.Token, () => app.Active != null)) return;
             app.Installing = updating = true; Refresh(); Notice(T("正在下载更新…", "Downloading update…"));
             await app.Updates.InstallAsync(limit.Token);
             Exit();

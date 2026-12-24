@@ -44,18 +44,23 @@ public sealed class Updater
     /// or schema problem - a bad feed is never silently ignored.
     /// </summary>
     public async Task<string?> CheckAsync(CancellationToken token)
-    {
-        var installed = _layout.ResolveInstalled();
-        _pendingRelease = null;
-        var release = await CheckForUpgradeAsync(installed, token);
-        if (release is null)
-        {
-            return null;
-        }
+        => (await CheckReleaseAsync(token))?.Version;
 
-        _pendingRelease = release;
-        return release.Version;
+    /// <summary>Return the exact verified selection, including its signed release notes.</summary>
+    public async Task<FeedRelease?> CheckReleaseAsync(CancellationToken token)
+    {
+        _pendingRelease = null;
+        var installed = _layout.ResolveInstalled();
+        var release = await CheckForUpgradeAsync(installed, token);
+        token.ThrowIfCancellationRequested();
+        return _pendingRelease = release;
     }
+
+    // Even an identical version or build from another check is not this offer.
+    public bool IsPending(FeedRelease offer) => offer != null && ReferenceEquals(offer, _pendingRelease);
+
+    public bool IsApplicable(FeedRelease offer) =>
+        IsPending(offer) && VersionComparer.IsUpgrade(offer, _layout.ResolveInstalled());
 
     /// <summary>
     /// Downloads, verifies and stages the pending (or freshly checked)
