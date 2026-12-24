@@ -132,22 +132,36 @@ class Files:
         task, generation = w.task, w.generation
         value = snapshot["content"]
 
+        office = snapshot["view"]["kind"] != "text"
+        run = w.snapshot.get("run") if task and w.snapshot else None
+
         def allowed():
-            return (
-                current() and not w.temp and not w.busy and w.edit and task
-                and generation == w.generation and self.owner == (pid, task) == (w.project, w.task)
-                and w.input.get_editable() and w.snapshot and not w.snapshot.get("archived")
-                and not w.snapshot.get("goal")
-            )
+            if not (current() and not w.temp and not w.busy and w.edit and generation == w.generation
+                    and self.owner == (pid, task) == (w.project, w.task) and w.input.get_editable()):
+                return False
+            if not task:
+                return office and attachments.allowed(w, pid)
+            t = w.snapshot
+            return (t and t.get("id") == task and t.get("run") == run and not t.get("archived")
+                    and not t.get("goal") and (not office or (t.get("queueFront") and not t.get("nextTask")
+                    and not t.get("modelChanged") and not t.get("recoveringAnswer"))))
 
         if not allowed() or snapshot["view"]["truncated"] or not value.strip():
             return
+        if office:
+            try:
+                local_reading.office_quote(path, snapshot["view"])
+            except (Reject, ValueError):
+                status.set_text(tr("No text available to quote safely.", "没有可安全引用的正文。"))
+                return
         bar = ui.box(spacing=4, homogeneous=True)
         self.page.insert_child_after(bar, status.get_prev_sibling())
 
         def append(selected):
-            if not allowed() or not bar.get_sensitive() or not w.flush():
+            if (not allowed() or not w.inspector.allowed() or not bar.get_sensitive()
+                    or not bar.get_mapped() or not w.flush(timeout=0.025)):
                 return
+            quote = office and not selected
             if selected:
                 found, start, end = preview.get_selection_bounds()
                 if not found or not value[start:end].strip():
@@ -156,8 +170,13 @@ class Files:
             else:
                 start, end = 0, len(value)
             saved = w.edit.copy()
-            if len(local_reading.appended(saved["content"], value[start:end]).encode()) > 16384:
-                status.set_text(tr("Draft too long. Select less text.", "草稿过长，请缩短选文。"))
+            try:
+                if quote:
+                    local_reading.quote_change(path, snapshot["view"], saved)
+                elif len(local_reading.appended(saved["content"], value[start:end]).encode()) > 16384:
+                    raise ValueError()
+            except (Reject, ValueError):
+                status.set_text(tr("Draft too long to insert.", "插入后草稿过长。"))
                 return
             bar.set_sensitive(False)
             status.set_text(tr("Checking…", "正在核对…"))
@@ -167,15 +186,21 @@ class Files:
                     return
                 bar.set_sensitive(True)
                 try:
-                    if not matches or not allowed() or not w.flush() or saved != w.edit:
+                    if (not matches or not allowed() or not bar.get_mapped() or not w.inspector.allowed()
+                            or saved != w.edit or saved != w.draft_values()):
                         raise ValueError()
-                    row = local_reading.append_preview(w.root, pid, task, path, snapshot, (start, end), saved)
+                    if quote:
+                        row = local_reading.append_office(w.root, pid, task, run, path, snapshot, saved)
+                    else:
+                        row = local_reading.append_preview(w.root, pid, task, path, snapshot, (start, end), saved)
                 except (OSError, ValueError, sqlite3.Error, Reject):
                     status.set_text(tr("Not inserted. Check the file, draft and access.", "未插入，请核对文件、草稿和权限。"))
                     return
                 w.edit = w.saved_selection = None
-                w.buf.set_text(row["content"])
-                w.buf.place_cursor(w.buf.get_end_iter())
+                # Append in place. Replacing the buffer would release the X11 PRIMARY
+                # selection and can collapse the restored range on a later callback.
+                w.buf.insert(w.buf.get_end_iter(), row["content"][len(saved["content"]):])
+                w.buf.select_range(w.buf.get_iter_at_offset(row["cursor"]), w.buf.get_iter_at_offset(row["anchor"]))
                 w.edit, w.persisted_operation = row, row["operationID"]
                 w.close_inspector()
                 w.navigate("task")
@@ -183,12 +208,13 @@ class Files:
 
             w.async_call(lambda: local_reading.matches_preview(w.root, pid, path, snapshot["stamp"]), finish)
 
-        selection = ui.button(tr("Append selection", "追加选文"), lambda: append(True))
-        selection.set_focus_on_click(False)
-        bar.append(selection)
+        if task:
+            selection = ui.button(tr("Append selection", "追加选文"), lambda: append(True))
+            selection.set_focus_on_click(False)
+            bar.append(selection)
         full = (
             tr("Append full text", "追加全文") if snapshot["view"]["kind"] == "text"
-            else tr("Append preview", "追加预览正文")
+            else tr("Quote Body", "引用正文")
         )
         bar.append(ui.button(full, lambda: append(False)))
 

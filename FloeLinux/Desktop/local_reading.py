@@ -74,6 +74,69 @@ def appended(content, excerpt):
     return content + separator + excerpt
 
 
+def office_quote(path, view):
+    """Use only the fields rendered by the Office reader, without its location labels."""
+    name = PurePosixPath(path).name
+    check(view["kind"] in docs.MAIN and view["kind"] == PurePosixPath(name).suffix[1:].lower())
+    check(not view["truncated"] and name.isprintable() and visible(name))
+    parts = []
+    for field in view["fields"]:
+        value = field["text"].strip()
+        if value:
+            parts.append(value)
+    body = "\n".join(parts)
+    check(body and len(body) <= docs.MAX_VIEW and visible(body))
+    return name + "\n\n" + "\n".join("> " + line for line in body.splitlines())
+
+
+def quote_change(path, view, saved):
+    quote = office_quote(path, view)
+    content = saved["content"]
+    cursor, anchor = saved["cursor"], saved["anchor"]
+    check(0 <= cursor <= len(content) and 0 <= anchor <= len(content))
+    result = content + ("\n\n" if content else "") + quote
+    check(len(result.encode()) <= 16384, "tooLarge")
+    if cursor == anchor:
+        cursor = anchor = len(result)
+    return dict(saved, content=result, cursor=cursor, anchor=anchor, operationID=uid())
+
+
+def verify_source(db, grant, path, snapshot):
+    # Full hash checked off the GTK thread. Fence replacement or access
+    # changes in the same transaction as the draft revision check.
+    excluded(db, grant, path)
+    with parent(grant, path) as (fd, leaf):
+        st = os.stat(leaf, dir_fd=fd, follow_symlinks=False)
+        check(stat.S_ISREG(st.st_mode) and st.st_nlink == 1 and st.st_uid == os.geteuid())
+        check(identity(fd) == snapshot["stamp"][0])
+        check([st.st_dev, st.st_ino, st.st_ctime_ns, st.st_mtime_ns] == snapshot["stamp"][1])
+
+
+def append_office(root, project, task, run, path, snapshot, saved):
+    check(project and bool(task) == bool(run))
+    change = quote_change(path, snapshot["view"], saved)
+    store = Store(root)
+    with store.tx(timeout=0.025) as db:
+        grant = binding(store, db, project)
+        persisted = draft(store, project, task, db=db)
+        check(all(saved[k] == persisted[k] for k in ("revision", "content", "cursor", "anchor")), "conflict")
+        if saved["revision"] is not None:
+            check(saved["operationID"] == persisted["operationID"] and saved["taskMode"] == persisted["taskMode"],
+                  "conflict")
+        if task:
+            origin = get_task(store, db, task)
+            check(origin["grant"] == project and origin["run"] == run and "webOrigin" not in origin)
+            info = details(store, db, origin)
+            check(not info["archived"] and not info.get("goal") and not info.get("modelChanged")
+                  and not info.get("nextTask") and not info.get("recoveringAnswer")
+                  and (info["follow"] or info["canStop"]))
+        else:
+            check(saved["project"] == project == persisted["project"] and saved["legacy"] == persisted["legacy"])
+            check(persisted["files"] == saved["files"])
+        verify_source(db, grant, path, snapshot)
+        return draft(store, project, task, change, db=db)
+
+
 def append_preview(root, project, task, path, snapshot, span, saved):
     """Commit only to this conversation. The unscoped home draft is shared."""
     check(project and task and not snapshot["view"]["truncated"])
@@ -86,16 +149,9 @@ def append_preview(root, project, task, path, snapshot, span, saved):
     store = Store(root)
 
     def verify(db, origin, grant):
-        # Full hash checked off the GTK thread. Fence replacement or access
-        # changes in the same transaction as the draft revision check.
         info = details(store, db, origin)
         check(not info["archived"] and not info.get("modelChanged") and (info["follow"] or info["canStop"]))
-        excluded(db, grant, path)
-        with parent(grant, path) as (fd, leaf):
-            st = os.stat(leaf, dir_fd=fd, follow_symlinks=False)
-            check(stat.S_ISREG(st.st_mode) and st.st_nlink == 1 and st.st_uid == os.geteuid())
-            check(identity(fd) == snapshot["stamp"][0])
-            check([st.st_dev, st.st_ino, st.st_ctime_ns, st.st_mtime_ns] == snapshot["stamp"][1])
+        verify_source(db, grant, path, snapshot)
 
     change = dict(saved, content=result, anchor=len(result), cursor=len(result), operationID=uid())
     return draft(store, project, task, change, verify=verify)
