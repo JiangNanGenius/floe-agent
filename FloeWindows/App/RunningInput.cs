@@ -88,11 +88,66 @@ internal sealed partial class Store
         return message with { LocalFiles=UnsealFiles(row.Owner,row.Id,lookup.ExecuteScalar() as byte[]) };
     }
 
-    internal void MoveFirst(WaitingInput row) =>
-        Exec("""
-            UPDATE pending_inputs SET position=(SELECT MIN(position)-1 FROM pending_inputs WHERE owner=@p0)
-            WHERE owner=@p0 AND id=@p1
-            """, row.Owner, row.Id);
+    // Reuse the original position slots. Pending review items, including those
+    // between live rows, keep their position, payload and delivery state.
+    internal bool ReorderWaiting(Conversation active, List<WaitingInput> expected, WaitingInput row, int destination)
+    {
+        int index = expected.IndexOf(row);
+        if (active.Outcome != "running" || active.Id != row.Owner || active.Run == null ||
+            index < 0 || destination < 0 || destination >= expected.Count || destination == index ||
+            (destination != 0 && Math.Abs(destination - index) != 1)) return false;
+        Exec("BEGIN IMMEDIATE");
+        try
+        {
+            var positions = new List<long>();
+            bool matches = true;
+            using (var cmd = Cmd("""
+                SELECT q.id,q.preview,q.attached,q.position FROM pending_inputs q
+                JOIN threads t ON t.id=q.owner AND t.run=@p2 AND t.outcome='running'
+                    AND t.root=@p3 AND t.mode=@p4
+                WHERE q.owner=@p0 AND q.batch=@p1
+                  AND NOT EXISTS (SELECT 1 FROM device_runs d WHERE d.owner=q.owner AND d.run=q.id)
+                ORDER BY q.position
+                """, row.Owner,row.Batch,active.Run,active.Root,active.Mode))
+            using (var r = cmd.ExecuteReader())
+            {
+                while (r.Read())
+                {
+                    if (positions.Count >= expected.Count || r.GetValue(3) is not long position ||
+                        positions.Count > 0 && positions[^1] >= position ||
+                        expected[positions.Count] != new WaitingInput(row.Owner,row.Batch,r.GetString(0),r.GetString(1),r.GetBoolean(2)))
+                    {
+                        matches = false;
+                        break;
+                    }
+                    positions.Add(position);
+                }
+            }
+            if (!matches || positions.Count != expected.Count)
+            {
+                Exec("ROLLBACK");
+                return false;
+            }
+
+            var reordered = expected.ToList();
+            reordered.RemoveAt(index);
+            reordered.Insert(destination,row);
+            for (int i = Math.Min(index,destination); i <= Math.Max(index,destination); i++)
+            {
+                if (Exec("""
+                    UPDATE pending_inputs SET position=@p3 WHERE owner=@p0 AND batch=@p1 AND id=@p2
+                    AND NOT EXISTS (SELECT 1 FROM device_runs WHERE owner=@p0 AND run=@p2)
+                    """, row.Owner,row.Batch,reordered[i].Id,positions[i]) != 1)
+                {
+                    Exec("ROLLBACK");
+                    return false;
+                }
+            }
+            Exec("COMMIT");
+            return true;
+        }
+        catch { Exec("ROLLBACK"); throw; }
+    }
 
     internal bool EditWaiting(WaitingInput row, Message original, string text)
     {
@@ -209,6 +264,8 @@ internal sealed partial class Workbench
         if (selected == null) return;
         var panel = queuePanel;
         var waiting = db.Waiting(selected.Id);
+        var group = batch;
+        var live = waiting.Where(q => OwnBatch && q.Batch == group?.Id).ToList();
         foreach (var row in waiting)
         {
             bool liveRow = OwnBatch && batch?.Id == row.Batch;
@@ -254,12 +311,30 @@ internal sealed partial class Workbench
                 try { await EditPending(row, original); }
                 finally { editingQueue = null; }
             }));
-            if (liveRow && waiting.First(q => q.Batch == row.Batch) != row)
-                menu.Add(Item(T("移到队首", "Move to front"), () =>
+            if (liveRow && group != null && live.Count > 1)
+            {
+                int index = live.IndexOf(row);
+                Task Move(int to)
                 {
-                    if (Current()) { db.MoveFirst(row); queueRevision++; RefreshQueue(); }
+                    if (!Current() || OnPage || TemporaryChatActive || closing || Exiting || updating ||
+                        !OwnBatch || !ReferenceEquals(batch,group) || app.Active is not { } active ||
+                        app.Stopping || editingQueue != null || preparing || project != group.Root ||
+                        RootStamp(project) != group.Stamp || mode != group.Mode || prefs.Current() != group.Model)
+                        return Task.CompletedTask;
+                    bool moved = db.ReorderWaiting(active,live,row,to);
+                    queueRevision++;
+                    RefreshQueue();
+                    if (!moved) Notice(T("队列已变化，请重新核对。","The queue changed. Check it again."));
                     return Task.CompletedTask;
-                }));
+                }
+                if (index > 0)
+                {
+                    menu.Add(Item(T("移到队首", "Move to front"), () => Move(0)));
+                    menu.Add(Item(T("上移", "Move up"), () => Move(index-1)));
+                }
+                if (index < live.Count-1)
+                    menu.Add(Item(T("下移", "Move down"), () => Move(index+1)));
+            }
             if (menu.Count > 0)
                 Place(item, Menu(IconAction("more", T("消息操作", "Message actions"), () => Task.CompletedTask), menu.ToArray()), 2);
             Place(item, IconAction("remove", T("移除", "Remove") + " " + row.Preview, () =>
