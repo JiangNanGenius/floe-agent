@@ -1,0 +1,540 @@
+{
+  "packages": [
+    {
+      "case": "minimum",
+      "valid": true,
+      "text": "{\"format\":\"floe-theme\",\"version\":1,\"id\":\"studio.slate\",\"name\":\"青砚\",\"light\":\"#295562\",\"dark\":\"#9BD9D7\",\"primary\":\"#418589\",\"secondary\":\"#A2C3A2\"}"
+    },
+    {
+      "case": "trim",
+      "valid": true,
+      "text": "{\"format\":\"floe-theme\",\"version\":1,\"id\":\"studio.slate\",\"name\":\" 深海 \",\"light\":\"#15546a\",\"dark\":\"#9BD9D7\",\"primary\":\"#418589\",\"secondary\":\"#A2C3A2\",\"author\":\" Studio \",\"nameEn\":\" Harbor \"}"
+    },
+    {
+      "case": "limits",
+      "valid": true,
+      "text": "{\"format\":\"floe-theme\",\"version\":1,\"id\":\"a.bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"name\":\"海海海海海海海海海海海海海海海海海海海海海海海海海海海海海海海海\",\"light\":\"#295562\",\"dark\":\"#9BD9D7\",\"primary\":\"#418589\",\"secondary\":\"#A2C3A2\",\"wash\":12,\"durationMs\":2400,\"corners\":\"round\",\"interaction\":\"glow\",\"surface\":\"soft\",\"motion\":\"drift\",\"layers\":[{\"kind\":\"glow\",\"x\":480,\"y\":72,\"dx\":-80,\"dy\":36,\"size\":64,\"delay\":70,\"color\":\"#FFE595\"},{\"kind\":\"glow\",\"x\":480,\"y\":72,\"dx\":-80,\"dy\":36,\"size\":64,\"delay\":70,\"color\":\"#FFE595\"},{\"kind\":\"glow\",\"x\":480,\"y\":72,\"dx\":-80,\"dy\":36,\"size\":64,\"delay\":70,\"color\":\"#FFE595\"},{\"kind\":\"glow\",\"x\":480,\"y\":72,\"dx\":-80,\"dy\":36,\"size\":64,\"delay\":70,\"color\":\"#FFE595\"},{\"kind\":\"glow\",\"x\":480,\"y\":72,\"dx\":-80,\"dy\":36,\"size\":64,\"delay\":70,\"color\":\"#FFE595\"},{\"kind\":\"glow\",\"x\":480,\"y\":72,\"dx\":-80,\"dy\":36,\"size\":64,\"delay\":70,\"color\":\"#FFE595\"},{\"kind\":\"glow\",\"x\":480,\"y\":72,\"dx\":-80,\"dy\":36,\"size\":64,\"delay\":70,\"color\":\"#FFE595\"},{\"kind\":\"glow\",\"x\":480,\"y\":72,\"dx\":-80,\"dy\":36,\"size\":64,\"delay\":70,\"color\":\"#FFE595\"}]}"
+    },
+    {
+      "case": "motion-min",
+      "valid": true,
+      "text": "{\"format\":\"floe-theme\",\"version\":1,\"id\":\"studio.slate\",\"name\":\"青砚\",\"light\":\"#295562\",\"dark\":\"#9BD9D7\",\"primary\":\"#418589\",\"secondary\":\"#A2C3A2\",\"wash\":0,\"durationMs\":800,\"motion\":\"pulse\",\"layers\":[{\"kind\":\"glow\",\"x\":0,\"y\":0,\"dx\":80,\"dy\":-36,\"size\":2,\"delay\":0,\"color\":\"#FFE595\"}]}"
+    },
+    {
+      "case": "static",
+      "valid": true,
+      "text": "{\"format\":\"floe-theme\",\"version\":1,\"id\":\"studio.slate\",\"name\":\"青砚\",\"light\":\"#295562\",\"dark\":\"#9BD9D7\",\"primary\":\"#418589\",\"secondary\":\"#A2C3A2\",\"motion\":\"none\",\"layers\":[]}"
+    },
+    {
+      "case": "duplicate",
+      "valid": false,
+      "text": "{\"format\":\"floe-theme\",\"version\":1,\"id\":\"studio.slate\",\"name\":\"青砚\",\"light\":\"#295562\",\"dark\":\"#9BD9D7\",\"primary\":\"#418589\",\"secondary\":\"#A2C3A2\",\"name\":\"x\"}"
+    },
+    {
+      "case": "escaped-duplicate",
+      "valid": false,
+      "text": "{\"format\":\"floe-theme\",\"version\":1,\"id\":\"studio.slate\",\"name\":\"青砚\",\"light\":\"#295562\",\"dark\":\"#9BD9D7\",\"primary\":\"#418589\",\"secondary\":\"#A2C3A2\",\"na\\u006de\":\"x\"}"
+    },
+    {
+      "case": "duplicate-layer",
+      "valid": false,
+      "text": "{\"format\":\"floe-theme\",\"version\":1,\"id\":\"studio.slate\",\"name\":\"青砚\",\"light\":\"#295562\",\"dark\":\"#9BD9D7\",\"primary\":\"#418589\",\"secondary\":\"#A2C3A2\",\"motion\":\"sway\",\"layers\":[{\"kind\":\"glow\",\"x\":49,\"x\":49,\"y\":20,\"dx\":1,\"dy\":0,\"size\":26,\"delay\":0,\"color\":\"#FFE595\"}]}"
+    },
+    {
+      "case": "missing",
+      "valid": false,
+      "text": "{\"format\":\"floe-theme\",\"version\":1,\"id\":\"studio.slate\",\"name\":\"青砚\",\"dark\":\"#9BD9D7\",\"primary\":\"#418589\",\"secondary\":\"#A2C3A2\"}"
+    },
+    {
+      "case": "not-object",
+      "valid": false,
+      "text": "[]"
+    },
+    {
+      "case": "suffix",
+      "valid": false,
+      "text": "{\"format\":\"floe-theme\",\"version\":1,\"id\":\"studio.slate\",\"name\":\"青砚\",\"light\":\"#295562\",\"dark\":\"#9BD9D7\",\"primary\":\"#418589\",\"secondary\":\"#A2C3A2\"} 0"
+    },
+    {
+      "case": "bad-format-0",
+      "valid": false,
+      "text": "{\"format\":\"theme\",\"version\":1,\"id\":\"studio.slate\",\"name\":\"青砚\",\"light\":\"#295562\",\"dark\":\"#9BD9D7\",\"primary\":\"#418589\",\"secondary\":\"#A2C3A2\"}"
+    },
+    {
+      "case": "bad-version-0",
+      "valid": false,
+      "text": "{\"format\":\"floe-theme\",\"version\":true,\"id\":\"studio.slate\",\"name\":\"青砚\",\"light\":\"#295562\",\"dark\":\"#9BD9D7\",\"primary\":\"#418589\",\"secondary\":\"#A2C3A2\"}"
+    },
+    {
+      "case": "bad-version-1",
+      "valid": false,
+      "text": "{\"format\":\"floe-theme\",\"version\":1.0,\"id\":\"studio.slate\",\"name\":\"青砚\",\"light\":\"#295562\",\"dark\":\"#9BD9D7\",\"primary\":\"#418589\",\"secondary\":\"#A2C3A2\"}"
+    },
+    {
+      "case": "bad-version-2",
+      "valid": false,
+      "text": "{\"format\":\"floe-theme\",\"version\":2,\"id\":\"studio.slate\",\"name\":\"青砚\",\"light\":\"#295562\",\"dark\":\"#9BD9D7\",\"primary\":\"#418589\",\"secondary\":\"#A2C3A2\"}"
+    },
+    {
+      "case": "bad-version-3",
+      "valid": false,
+      "text": "{\"format\":\"floe-theme\",\"version\":\"1\",\"id\":\"studio.slate\",\"name\":\"青砚\",\"light\":\"#295562\",\"dark\":\"#9BD9D7\",\"primary\":\"#418589\",\"secondary\":\"#A2C3A2\"}"
+    },
+    {
+      "case": "bad-id-0",
+      "valid": false,
+      "text": "{\"format\":\"floe-theme\",\"version\":1,\"id\":\"floe.demo\",\"name\":\"青砚\",\"light\":\"#295562\",\"dark\":\"#9BD9D7\",\"primary\":\"#418589\",\"secondary\":\"#A2C3A2\"}"
+    },
+    {
+      "case": "bad-id-1",
+      "valid": false,
+      "text": "{\"format\":\"floe-theme\",\"version\":1,\"id\":\"builtin.demo\",\"name\":\"青砚\",\"light\":\"#295562\",\"dark\":\"#9BD9D7\",\"primary\":\"#418589\",\"secondary\":\"#A2C3A2\"}"
+    },
+    {
+      "case": "bad-id-2",
+      "valid": false,
+      "text": "{\"format\":\"floe-theme\",\"version\":1,\"id\":\"solo\",\"name\":\"青砚\",\"light\":\"#295562\",\"dark\":\"#9BD9D7\",\"primary\":\"#418589\",\"secondary\":\"#A2C3A2\"}"
+    },
+    {
+      "case": "bad-id-3",
+      "valid": false,
+      "text": "{\"format\":\"floe-theme\",\"version\":1,\"id\":\"X.y\",\"name\":\"青砚\",\"light\":\"#295562\",\"dark\":\"#9BD9D7\",\"primary\":\"#418589\",\"secondary\":\"#A2C3A2\"}"
+    },
+    {
+      "case": "bad-id-4",
+      "valid": false,
+      "text": "{\"format\":\"floe-theme\",\"version\":1,\"id\":\"studio..name\",\"name\":\"青砚\",\"light\":\"#295562\",\"dark\":\"#9BD9D7\",\"primary\":\"#418589\",\"secondary\":\"#A2C3A2\"}"
+    },
+    {
+      "case": "bad-id-5",
+      "valid": false,
+      "text": "{\"format\":\"floe-theme\",\"version\":1,\"id\":\"a.bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"name\":\"青砚\",\"light\":\"#295562\",\"dark\":\"#9BD9D7\",\"primary\":\"#418589\",\"secondary\":\"#A2C3A2\"}"
+    },
+    {
+      "case": "bad-id-6",
+      "valid": false,
+      "text": "{\"format\":\"floe-theme\",\"version\":1,\"id\":\"studio.1\",\"name\":\"青砚\",\"light\":\"#295562\",\"dark\":\"#9BD9D7\",\"primary\":\"#418589\",\"secondary\":\"#A2C3A2\"}"
+    },
+    {
+      "case": "bad-id-7",
+      "valid": false,
+      "text": "{\"format\":\"floe-theme\",\"version\":1,\"id\":\"user:abc.name\",\"name\":\"青砚\",\"light\":\"#295562\",\"dark\":\"#9BD9D7\",\"primary\":\"#418589\",\"secondary\":\"#A2C3A2\"}"
+    },
+    {
+      "case": "bad-author-0",
+      "valid": false,
+      "text": "{\"format\":\"floe-theme\",\"version\":1,\"id\":\"studio.slate\",\"name\":\"青砚\",\"light\":\"#295562\",\"dark\":\"#9BD9D7\",\"primary\":\"#418589\",\"secondary\":\"#A2C3A2\",\"author\":\" \"}"
+    },
+    {
+      "case": "bad-author-1",
+      "valid": false,
+      "text": "{\"format\":\"floe-theme\",\"version\":1,\"id\":\"studio.slate\",\"name\":\"青砚\",\"light\":\"#295562\",\"dark\":\"#9BD9D7\",\"primary\":\"#418589\",\"secondary\":\"#A2C3A2\",\"author\":\"x\"}"
+    },
+    {
+      "case": "bad-author-2",
+      "valid": false,
+      "text": "{\"format\":\"floe-theme\",\"version\":1,\"id\":\"studio.slate\",\"name\":\"青砚\",\"light\":\"#295562\",\"dark\":\"#9BD9D7\",\"primary\":\"#418589\",\"secondary\":\"#A2C3A2\",\"author\":\"x⁧\"}"
+    },
+    {
+      "case": "bad-author-3",
+      "valid": false,
+      "text": "{\"format\":\"floe-theme\",\"version\":1,\"id\":\"studio.slate\",\"name\":\"青砚\",\"light\":\"#295562\",\"dark\":\"#9BD9D7\",\"primary\":\"#418589\",\"secondary\":\"#A2C3A2\",\"author\":\"http://example.org\"}"
+    },
+    {
+      "case": "bad-name-0",
+      "valid": false,
+      "text": "{\"format\":\"floe-theme\",\"version\":1,\"id\":\"studio.slate\",\"name\":\"海海海海海海海海海海海海海海海海海海海海海海海海海海海海海海海海海\",\"light\":\"#295562\",\"dark\":\"#9BD9D7\",\"primary\":\"#418589\",\"secondary\":\"#A2C3A2\"}"
+    },
+    {
+      "case": "bad-name-1",
+      "valid": false,
+      "text": "{\"format\":\"floe-theme\",\"version\":1,\"id\":\"studio.slate\",\"name\":\"a\\nb\",\"light\":\"#295562\",\"dark\":\"#9BD9D7\",\"primary\":\"#418589\",\"secondary\":\"#A2C3A2\"}"
+    },
+    {
+      "case": "bad-name-2",
+      "valid": false,
+      "text": "{\"format\":\"floe-theme\",\"version\":1,\"id\":\"studio.slate\",\"name\":\"a‮b\",\"light\":\"#295562\",\"dark\":\"#9BD9D7\",\"primary\":\"#418589\",\"secondary\":\"#A2C3A2\"}"
+    },
+    {
+      "case": "bad-name-3",
+      "valid": false,
+      "text": "{\"format\":\"floe-theme\",\"version\":1,\"id\":\"studio.slate\",\"name\":\"<b>hello</b>\",\"light\":\"#295562\",\"dark\":\"#9BD9D7\",\"primary\":\"#418589\",\"secondary\":\"#A2C3A2\"}"
+    },
+    {
+      "case": "bad-nameEn-0",
+      "valid": false,
+      "text": "{\"format\":\"floe-theme\",\"version\":1,\"id\":\"studio.slate\",\"name\":\"青砚\",\"light\":\"#295562\",\"dark\":\"#9BD9D7\",\"primary\":\"#418589\",\"secondary\":\"#A2C3A2\",\"nameEn\":null}"
+    },
+    {
+      "case": "bad-nameEn-1",
+      "valid": false,
+      "text": "{\"format\":\"floe-theme\",\"version\":1,\"id\":\"studio.slate\",\"name\":\"青砚\",\"light\":\"#295562\",\"dark\":\"#9BD9D7\",\"primary\":\"#418589\",\"secondary\":\"#A2C3A2\",\"nameEn\":false}"
+    },
+    {
+      "case": "bad-nameEn-2",
+      "valid": false,
+      "text": "{\"format\":\"floe-theme\",\"version\":1,\"id\":\"studio.slate\",\"name\":\"青砚\",\"light\":\"#295562\",\"dark\":\"#9BD9D7\",\"primary\":\"#418589\",\"secondary\":\"#A2C3A2\",\"nameEn\":{\"a\":1}}"
+    },
+    {
+      "case": "bad-light-0",
+      "valid": false,
+      "text": "{\"format\":\"floe-theme\",\"version\":1,\"id\":\"studio.slate\",\"name\":\"青砚\",\"light\":\"#FFFFFF\",\"dark\":\"#9BD9D7\",\"primary\":\"#418589\",\"secondary\":\"#A2C3A2\"}"
+    },
+    {
+      "case": "bad-light-1",
+      "valid": false,
+      "text": "{\"format\":\"floe-theme\",\"version\":1,\"id\":\"studio.slate\",\"name\":\"青砚\",\"light\":\"15546A\",\"dark\":\"#9BD9D7\",\"primary\":\"#418589\",\"secondary\":\"#A2C3A2\"}"
+    },
+    {
+      "case": "bad-light-2",
+      "valid": false,
+      "text": "{\"format\":\"floe-theme\",\"version\":1,\"id\":\"studio.slate\",\"name\":\"青砚\",\"light\":\"#ABC\",\"dark\":\"#9BD9D7\",\"primary\":\"#418589\",\"secondary\":\"#A2C3A2\"}"
+    },
+    {
+      "case": "bad-light-3",
+      "valid": false,
+      "text": "{\"format\":\"floe-theme\",\"version\":1,\"id\":\"studio.slate\",\"name\":\"青砚\",\"light\":\"#000000FF\",\"dark\":\"#9BD9D7\",\"primary\":\"#418589\",\"secondary\":\"#A2C3A2\"}"
+    },
+    {
+      "case": "bad-dark-0",
+      "valid": false,
+      "text": "{\"format\":\"floe-theme\",\"version\":1,\"id\":\"studio.slate\",\"name\":\"青砚\",\"light\":\"#295562\",\"dark\":\"#14161a\",\"primary\":\"#418589\",\"secondary\":\"#A2C3A2\"}"
+    },
+    {
+      "case": "bad-primary-0",
+      "valid": false,
+      "text": "{\"format\":\"floe-theme\",\"version\":1,\"id\":\"studio.slate\",\"name\":\"青砚\",\"light\":\"#295562\",\"dark\":\"#9BD9D7\",\"primary\":\"#ABCXYZ\",\"secondary\":\"#A2C3A2\"}"
+    },
+    {
+      "case": "bad-secondary-0",
+      "valid": false,
+      "text": "{\"format\":\"floe-theme\",\"version\":1,\"id\":\"studio.slate\",\"name\":\"青砚\",\"light\":\"#295562\",\"dark\":\"#9BD9D7\",\"primary\":\"#418589\",\"secondary\":\"#008811ff\"}"
+    },
+    {
+      "case": "bad-wash-0",
+      "valid": false,
+      "text": "{\"format\":\"floe-theme\",\"version\":1,\"id\":\"studio.slate\",\"name\":\"青砚\",\"light\":\"#295562\",\"dark\":\"#9BD9D7\",\"primary\":\"#418589\",\"secondary\":\"#A2C3A2\",\"wash\":-1}"
+    },
+    {
+      "case": "bad-wash-1",
+      "valid": false,
+      "text": "{\"format\":\"floe-theme\",\"version\":1,\"id\":\"studio.slate\",\"name\":\"青砚\",\"light\":\"#295562\",\"dark\":\"#9BD9D7\",\"primary\":\"#418589\",\"secondary\":\"#A2C3A2\",\"wash\":13}"
+    },
+    {
+      "case": "bad-wash-2",
+      "valid": false,
+      "text": "{\"format\":\"floe-theme\",\"version\":1,\"id\":\"studio.slate\",\"name\":\"青砚\",\"light\":\"#295562\",\"dark\":\"#9BD9D7\",\"primary\":\"#418589\",\"secondary\":\"#A2C3A2\",\"wash\":true}"
+    },
+    {
+      "case": "bad-wash-3",
+      "valid": false,
+      "text": "{\"format\":\"floe-theme\",\"version\":1,\"id\":\"studio.slate\",\"name\":\"青砚\",\"light\":\"#295562\",\"dark\":\"#9BD9D7\",\"primary\":\"#418589\",\"secondary\":\"#A2C3A2\",\"wash\":1.5}"
+    },
+    {
+      "case": "bad-durationMs-0",
+      "valid": false,
+      "text": "{\"format\":\"floe-theme\",\"version\":1,\"id\":\"studio.slate\",\"name\":\"青砚\",\"light\":\"#295562\",\"dark\":\"#9BD9D7\",\"primary\":\"#418589\",\"secondary\":\"#A2C3A2\",\"durationMs\":799}"
+    },
+    {
+      "case": "bad-durationMs-1",
+      "valid": false,
+      "text": "{\"format\":\"floe-theme\",\"version\":1,\"id\":\"studio.slate\",\"name\":\"青砚\",\"light\":\"#295562\",\"dark\":\"#9BD9D7\",\"primary\":\"#418589\",\"secondary\":\"#A2C3A2\",\"durationMs\":2401}"
+    },
+    {
+      "case": "bad-durationMs-2",
+      "valid": false,
+      "text": "{\"format\":\"floe-theme\",\"version\":1,\"id\":\"studio.slate\",\"name\":\"青砚\",\"light\":\"#295562\",\"dark\":\"#9BD9D7\",\"primary\":\"#418589\",\"secondary\":\"#A2C3A2\",\"durationMs\":false}"
+    },
+    {
+      "case": "bad-surface-0",
+      "valid": false,
+      "text": "{\"format\":\"floe-theme\",\"version\":1,\"id\":\"studio.slate\",\"name\":\"青砚\",\"light\":\"#295562\",\"dark\":\"#9BD9D7\",\"primary\":\"#418589\",\"secondary\":\"#A2C3A2\",\"surface\":\"glassy\"}"
+    },
+    {
+      "case": "bad-corners-0",
+      "valid": false,
+      "text": "{\"format\":\"floe-theme\",\"version\":1,\"id\":\"studio.slate\",\"name\":\"青砚\",\"light\":\"#295562\",\"dark\":\"#9BD9D7\",\"primary\":\"#418589\",\"secondary\":\"#A2C3A2\",\"corners\":\"sharp\"}"
+    },
+    {
+      "case": "bad-motion-0",
+      "valid": false,
+      "text": "{\"format\":\"floe-theme\",\"version\":1,\"id\":\"studio.slate\",\"name\":\"青砚\",\"light\":\"#295562\",\"dark\":\"#9BD9D7\",\"primary\":\"#418589\",\"secondary\":\"#A2C3A2\",\"motion\":\"loop\"}"
+    },
+    {
+      "case": "bad-interaction-0",
+      "valid": false,
+      "text": "{\"format\":\"floe-theme\",\"version\":1,\"id\":\"studio.slate\",\"name\":\"青砚\",\"light\":\"#295562\",\"dark\":\"#9BD9D7\",\"primary\":\"#418589\",\"secondary\":\"#A2C3A2\",\"interaction\":\"flash\"}"
+    },
+    {
+      "case": "bad-layers-0",
+      "valid": false,
+      "text": "{\"format\":\"floe-theme\",\"version\":1,\"id\":\"studio.slate\",\"name\":\"青砚\",\"light\":\"#295562\",\"dark\":\"#9BD9D7\",\"primary\":\"#418589\",\"secondary\":\"#A2C3A2\",\"layers\":null}"
+    },
+    {
+      "case": "bad-layers-1",
+      "valid": false,
+      "text": "{\"format\":\"floe-theme\",\"version\":1,\"id\":\"studio.slate\",\"name\":\"青砚\",\"light\":\"#295562\",\"dark\":\"#9BD9D7\",\"primary\":\"#418589\",\"secondary\":\"#A2C3A2\",\"layers\":{}}"
+    },
+    {
+      "case": "bad-layers-2",
+      "valid": false,
+      "text": "{\"format\":\"floe-theme\",\"version\":1,\"id\":\"studio.slate\",\"name\":\"青砚\",\"light\":\"#295562\",\"dark\":\"#9BD9D7\",\"primary\":\"#418589\",\"secondary\":\"#A2C3A2\",\"layers\":[{\"kind\":\"glow\",\"x\":49,\"y\":20,\"dx\":1,\"dy\":0,\"size\":26,\"delay\":0,\"color\":\"#FFE595\"}]}"
+    },
+    {
+      "case": "bad-slot-0",
+      "valid": false,
+      "text": "{\"format\":\"floe-theme\",\"version\":1,\"id\":\"studio.slate\",\"name\":\"青砚\",\"light\":\"#295562\",\"dark\":\"#9BD9D7\",\"primary\":\"#418589\",\"secondary\":\"#A2C3A2\",\"slot\":3}"
+    },
+    {
+      "case": "bad-script-0",
+      "valid": false,
+      "text": "{\"format\":\"floe-theme\",\"version\":1,\"id\":\"studio.slate\",\"name\":\"青砚\",\"light\":\"#295562\",\"dark\":\"#9BD9D7\",\"primary\":\"#418589\",\"secondary\":\"#A2C3A2\",\"script\":\"alert(1)\"}"
+    },
+    {
+      "case": "bad-url-0",
+      "valid": false,
+      "text": "{\"format\":\"floe-theme\",\"version\":1,\"id\":\"studio.slate\",\"name\":\"青砚\",\"light\":\"#295562\",\"dark\":\"#9BD9D7\",\"primary\":\"#418589\",\"secondary\":\"#A2C3A2\",\"url\":\"https://example.org\"}"
+    },
+    {
+      "case": "bad-badgePNG-0",
+      "valid": false,
+      "text": "{\"format\":\"floe-theme\",\"version\":1,\"id\":\"studio.slate\",\"name\":\"青砚\",\"light\":\"#295562\",\"dark\":\"#9BD9D7\",\"primary\":\"#418589\",\"secondary\":\"#A2C3A2\",\"badgePNG\":\"@@==\"}"
+    },
+    {
+      "case": "bad-texturePNG-0",
+      "valid": false,
+      "text": "{\"format\":\"floe-theme\",\"version\":1,\"id\":\"studio.slate\",\"name\":\"青砚\",\"light\":\"#295562\",\"dark\":\"#9BD9D7\",\"primary\":\"#418589\",\"secondary\":\"#A2C3A2\",\"texturePNG\":\"\"}"
+    },
+    {
+      "case": "bad-ribbonPNG-0",
+      "valid": false,
+      "text": "{\"format\":\"floe-theme\",\"version\":1,\"id\":\"studio.slate\",\"name\":\"青砚\",\"light\":\"#295562\",\"dark\":\"#9BD9D7\",\"primary\":\"#418589\",\"secondary\":\"#A2C3A2\",\"ribbonPNG\":\"iVBORw0KGgo=\"}"
+    },
+    {
+      "case": "bad-ribbonPNG-1",
+      "valid": false,
+      "text": "{\"format\":\"floe-theme\",\"version\":1,\"id\":\"studio.slate\",\"name\":\"青砚\",\"light\":\"#295562\",\"dark\":\"#9BD9D7\",\"primary\":\"#418589\",\"secondary\":\"#A2C3A2\",\"ribbonPNG\":\"data:image/png;base64,AA==\"}"
+    },
+    {
+      "case": "bad-ribbonPNG-2",
+      "valid": false,
+      "text": "{\"format\":\"floe-theme\",\"version\":1,\"id\":\"studio.slate\",\"name\":\"青砚\",\"light\":\"#295562\",\"dark\":\"#9BD9D7\",\"primary\":\"#418589\",\"secondary\":\"#A2C3A2\",\"ribbonPNG\":\"AA==\\n\"}"
+    },
+    {
+      "case": "bad-layer-x",
+      "valid": false,
+      "text": "{\"format\":\"floe-theme\",\"version\":1,\"id\":\"studio.slate\",\"name\":\"青砚\",\"light\":\"#295562\",\"dark\":\"#9BD9D7\",\"primary\":\"#418589\",\"secondary\":\"#A2C3A2\",\"motion\":\"sway\",\"layers\":[{\"kind\":\"glow\",\"x\":481,\"y\":20,\"dx\":1,\"dy\":0,\"size\":26,\"delay\":0,\"color\":\"#FFE595\"}]}"
+    },
+    {
+      "case": "bad-layer-y",
+      "valid": false,
+      "text": "{\"format\":\"floe-theme\",\"version\":1,\"id\":\"studio.slate\",\"name\":\"青砚\",\"light\":\"#295562\",\"dark\":\"#9BD9D7\",\"primary\":\"#418589\",\"secondary\":\"#A2C3A2\",\"motion\":\"sway\",\"layers\":[{\"kind\":\"glow\",\"x\":49,\"y\":-1,\"dx\":1,\"dy\":0,\"size\":26,\"delay\":0,\"color\":\"#FFE595\"}]}"
+    },
+    {
+      "case": "bad-layer-dx",
+      "valid": false,
+      "text": "{\"format\":\"floe-theme\",\"version\":1,\"id\":\"studio.slate\",\"name\":\"青砚\",\"light\":\"#295562\",\"dark\":\"#9BD9D7\",\"primary\":\"#418589\",\"secondary\":\"#A2C3A2\",\"motion\":\"sway\",\"layers\":[{\"kind\":\"glow\",\"x\":49,\"y\":20,\"dx\":-81,\"dy\":0,\"size\":26,\"delay\":0,\"color\":\"#FFE595\"}]}"
+    },
+    {
+      "case": "bad-layer-dy",
+      "valid": false,
+      "text": "{\"format\":\"floe-theme\",\"version\":1,\"id\":\"studio.slate\",\"name\":\"青砚\",\"light\":\"#295562\",\"dark\":\"#9BD9D7\",\"primary\":\"#418589\",\"secondary\":\"#A2C3A2\",\"motion\":\"sway\",\"layers\":[{\"kind\":\"glow\",\"x\":49,\"y\":20,\"dx\":1,\"dy\":37,\"size\":26,\"delay\":0,\"color\":\"#FFE595\"}]}"
+    },
+    {
+      "case": "bad-layer-size",
+      "valid": false,
+      "text": "{\"format\":\"floe-theme\",\"version\":1,\"id\":\"studio.slate\",\"name\":\"青砚\",\"light\":\"#295562\",\"dark\":\"#9BD9D7\",\"primary\":\"#418589\",\"secondary\":\"#A2C3A2\",\"motion\":\"sway\",\"layers\":[{\"kind\":\"glow\",\"x\":49,\"y\":20,\"dx\":1,\"dy\":0,\"size\":65,\"delay\":0,\"color\":\"#FFE595\"}]}"
+    },
+    {
+      "case": "bad-layer-delay",
+      "valid": false,
+      "text": "{\"format\":\"floe-theme\",\"version\":1,\"id\":\"studio.slate\",\"name\":\"青砚\",\"light\":\"#295562\",\"dark\":\"#9BD9D7\",\"primary\":\"#418589\",\"secondary\":\"#A2C3A2\",\"motion\":\"sway\",\"layers\":[{\"kind\":\"glow\",\"x\":49,\"y\":20,\"dx\":1,\"dy\":0,\"size\":26,\"delay\":71,\"color\":\"#FFE595\"}]}"
+    },
+    {
+      "case": "bad-layer-color",
+      "valid": false,
+      "text": "{\"format\":\"floe-theme\",\"version\":1,\"id\":\"studio.slate\",\"name\":\"青砚\",\"light\":\"#295562\",\"dark\":\"#9BD9D7\",\"primary\":\"#418589\",\"secondary\":\"#A2C3A2\",\"motion\":\"sway\",\"layers\":[{\"kind\":\"glow\",\"x\":49,\"y\":20,\"dx\":1,\"dy\":0,\"size\":26,\"delay\":0,\"color\":\"#gggggg\"}]}"
+    },
+    {
+      "case": "bad-layer-kind",
+      "valid": false,
+      "text": "{\"format\":\"floe-theme\",\"version\":1,\"id\":\"studio.slate\",\"name\":\"青砚\",\"light\":\"#295562\",\"dark\":\"#9BD9D7\",\"primary\":\"#418589\",\"secondary\":\"#A2C3A2\",\"motion\":\"sway\",\"layers\":[{\"kind\":\"script\",\"x\":49,\"y\":20,\"dx\":1,\"dy\":0,\"size\":26,\"delay\":0,\"color\":\"#FFE595\"}]}"
+    },
+    {
+      "case": "bad-layer-url",
+      "valid": false,
+      "text": "{\"format\":\"floe-theme\",\"version\":1,\"id\":\"studio.slate\",\"name\":\"青砚\",\"light\":\"#295562\",\"dark\":\"#9BD9D7\",\"primary\":\"#418589\",\"secondary\":\"#A2C3A2\",\"motion\":\"sway\",\"layers\":[{\"kind\":\"glow\",\"x\":49,\"y\":20,\"dx\":1,\"dy\":0,\"size\":26,\"delay\":0,\"color\":\"#FFE595\",\"url\":\"x\"}]}"
+    },
+    {
+      "case": "missing-layer-field",
+      "valid": false,
+      "text": "{\"format\":\"floe-theme\",\"version\":1,\"id\":\"studio.slate\",\"name\":\"青砚\",\"light\":\"#295562\",\"dark\":\"#9BD9D7\",\"primary\":\"#418589\",\"secondary\":\"#A2C3A2\",\"motion\":\"drift\",\"layers\":[{\"kind\":\"glow\",\"y\":20,\"dx\":1,\"dy\":0,\"size\":26,\"delay\":0,\"color\":\"#FFE595\"}]}"
+    },
+    {
+      "case": "fractional",
+      "valid": false,
+      "text": "{\"format\":\"floe-theme\",\"version\":1,\"id\":\"studio.slate\",\"name\":\"青砚\",\"light\":\"#295562\",\"dark\":\"#9BD9D7\",\"primary\":\"#418589\",\"secondary\":\"#A2C3A2\",\"motion\":\"drift\",\"layers\":[{\"kind\":\"glow\",\"x\":49,\"y\":0.25,\"dx\":1,\"dy\":0,\"size\":26,\"delay\":0,\"color\":\"#FFE595\"}]}"
+    },
+    {
+      "case": "nine",
+      "valid": false,
+      "text": "{\"format\":\"floe-theme\",\"version\":1,\"id\":\"studio.slate\",\"name\":\"青砚\",\"light\":\"#295562\",\"dark\":\"#9BD9D7\",\"primary\":\"#418589\",\"secondary\":\"#A2C3A2\",\"motion\":\"drift\",\"layers\":[{\"kind\":\"glow\",\"x\":49,\"y\":20,\"dx\":1,\"dy\":0,\"size\":26,\"delay\":0,\"color\":\"#FFE595\"},{\"kind\":\"glow\",\"x\":49,\"y\":20,\"dx\":1,\"dy\":0,\"size\":26,\"delay\":0,\"color\":\"#FFE595\"},{\"kind\":\"glow\",\"x\":49,\"y\":20,\"dx\":1,\"dy\":0,\"size\":26,\"delay\":0,\"color\":\"#FFE595\"},{\"kind\":\"glow\",\"x\":49,\"y\":20,\"dx\":1,\"dy\":0,\"size\":26,\"delay\":0,\"color\":\"#FFE595\"},{\"kind\":\"glow\",\"x\":49,\"y\":20,\"dx\":1,\"dy\":0,\"size\":26,\"delay\":0,\"color\":\"#FFE595\"},{\"kind\":\"glow\",\"x\":49,\"y\":20,\"dx\":1,\"dy\":0,\"size\":26,\"delay\":0,\"color\":\"#FFE595\"},{\"kind\":\"glow\",\"x\":49,\"y\":20,\"dx\":1,\"dy\":0,\"size\":26,\"delay\":0,\"color\":\"#FFE595\"},{\"kind\":\"glow\",\"x\":49,\"y\":20,\"dx\":1,\"dy\":0,\"size\":26,\"delay\":0,\"color\":\"#FFE595\"},{\"kind\":\"glow\",\"x\":49,\"y\":20,\"dx\":1,\"dy\":0,\"size\":26,\"delay\":0,\"color\":\"#FFE595\"}]}"
+    },
+    {
+      "case": "invalid-png-0",
+      "valid": false,
+      "text": "{\"format\":\"floe-theme\",\"version\":1,\"id\":\"studio.slate\",\"name\":\"青砚\",\"light\":\"#295562\",\"dark\":\"#9BD9D7\",\"primary\":\"#418589\",\"secondary\":\"#A2C3A2\",\"ribbonPNG\":\"iVBORw0KGgoAAAANSUhEUgAAAd8AAABICAYAAAC3FP8XAAAAnElEQVR4nO3BAQEAAACCIP+vbkhAAQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAMCvARtGAAHoPiIeAAAAAElFTkSuQmCC\"}"
+    },
+    {
+      "case": "invalid-png-1",
+      "valid": false,
+      "text": "{\"format\":\"floe-theme\",\"version\":1,\"id\":\"studio.slate\",\"name\":\"青砚\",\"light\":\"#295562\",\"dark\":\"#9BD9D7\",\"primary\":\"#418589\",\"secondary\":\"#A2C3A2\",\"ribbonPNG\":\"iVBORw0KGgoAAAANSUhEUgAAAeAAAABICAYAAAFZ6xY0AAAAnUlEQVR4nO3BgQAAAADDoPlTX+AIVQEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAfAMcZgABq2AhUwAAAABJRU5ErkJggg==\"}"
+    },
+    {
+      "case": "invalid-png-2",
+      "valid": false,
+      "text": "{\"format\":\"floe-theme\",\"version\":1,\"id\":\"studio.slate\",\"name\":\"青砚\",\"light\":\"#295562\",\"dark\":\"#9BD9D7\",\"primary\":\"#418589\",\"secondary\":\"#A2C3A2\",\"ribbonPNG\":\"iVBORw0KGgoAAAANSUhEUgAAAeAAAABICAYAAAAu7CaiAAAACGFjVEwAAAABAAAAALQt6aAAAACdSURBVHic7cGBAAAAAMOg+VNf4AhVAQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAB8AxxmAAGrYCFTAAAAAElFTkSuQmCC\"}"
+    },
+    {
+      "case": "invalid-png-3",
+      "valid": false,
+      "text": "{\"format\":\"floe-theme\",\"version\":1,\"id\":\"studio.slate\",\"name\":\"青砚\",\"light\":\"#295562\",\"dark\":\"#9BD9D7\",\"primary\":\"#418589\",\"secondary\":\"#A2C3A2\",\"ribbonPNG\":\"iVBORw0KGgoAAAANSUhEUgAAAeAAAABICAYAAAAu7CaiAAABMklEQVR4nO3VMQEAMAyAsD31b3kuytFEAR/zAIB1UwcAwEUGDAABAwaAgAEDQMCAASBgwAAQMGAACBgwAAQMGAACBgwAAQMGgIABA0DAgAEgYMAAEDBgAAgYMAAEDBgAAgYMAAEDBoCAAQNAwIABIGDAABAwYAAIGDAABAwYAAIGDAABAwaAgAEDQMCAASBgwAAQMGAACBgwAAQMGAACBgwAAQMGgIABA0DAgAEgYMAAEDBgAAgYMAAEDBgAAgYMAAEDBoCAAQNAwIABIGDAABAwYAAIGDAABAwYAAIGDAABAwaAgAEDQMCAASBgwAAQMGAACBgwAAQMGAACBgwAAQMGgIABA0DAgAEgYMAAEDBgAAgYMAAEDBgAAgYMAAEDBoCAAQNAwIABIGDAABAwYAAIfFxJAWm2pIGUAAAAAElFTkSuQmCC\"}"
+    },
+    {
+      "case": "invalid-png-4",
+      "valid": false,
+      "text": "{\"format\":\"floe-theme\",\"version\":1,\"id\":\"studio.slate\",\"name\":\"青砚\",\"light\":\"#295562\",\"dark\":\"#9BD9D7\",\"primary\":\"#418589\",\"secondary\":\"#A2C3A2\",\"ribbonPNG\":\"iVBORw0KGgoAAAANSUhEUgAAAeAAAABICAYAAAAu7CaiAAAAnUlEQVR4nO3BgQAAAADDoPlTX+AIVQEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAfAMcZgABq2AhUwAAAABJRU5ErkI=\"}"
+    },
+    {
+      "case": "invalid-png-5",
+      "valid": false,
+      "text": "{\"format\":\"floe-theme\",\"version\":1,\"id\":\"studio.slate\",\"name\":\"青砚\",\"light\":\"#295562\",\"dark\":\"#9BD9D7\",\"primary\":\"#418589\",\"secondary\":\"#A2C3A2\",\"ribbonPNG\":\"iVBORw0KGgoAAAANSUhEUgAAAeAAAABICAYAAAAu7CaiAAAAnUlEQVR4nO3BgQAAAADDoPlTX+AIVQEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAfAMcZgABq2AhUwAAAABJRU5ErkJgIQ==\"}"
+    },
+    {
+      "case": "invalid-png-6",
+      "valid": false,
+      "text": "{\"format\":\"floe-theme\",\"version\":1,\"id\":\"studio.slate\",\"name\":\"青砚\",\"light\":\"#295562\",\"dark\":\"#9BD9D7\",\"primary\":\"#418589\",\"secondary\":\"#A2C3A2\",\"ribbonPNG\":\"iVBORw0KGgoAAAANSUhEUgAAAeAAAABICAYAAAAu7CaiAAAAnUlEQVR4nO3BgQAAAADDoPlTX+AIVQEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAfAMcZgABq2AhUwAAAABJRU5ErkJggng=\"}"
+    },
+    {
+      "case": "three-dimensions",
+      "valid": true,
+      "text": "{\"format\":\"floe-theme\",\"version\":1,\"id\":\"studio.slate\",\"name\":\"青砚\",\"light\":\"#295562\",\"dark\":\"#9BD9D7\",\"primary\":\"#418589\",\"secondary\":\"#A2C3A2\",\"badgePNG\":\"iVBORw0KGgoAAAANSUhEUgAAAIAAAACACAYAAADDPmHLAAAAVklEQVR4nO3BMQEAAADCoPVPbQwfoAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAOBvAI8AAT4ZY7sAAAAASUVORK5CYII=\",\"texturePNG\":\"iVBORw0KGgoAAAANSUhEUgAAAQAAAAEACAYAAABccqhmAAABFUlEQVR4nO3BMQEAAADCoPVP7WsIoAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAeAMBPAABPO1TCQAAAABJRU5ErkJggg==\",\"ribbonPNG\":\"iVBORw0KGgoAAAANSUhEUgAAAeAAAABICAYAAAAu7CaiAAAAnUlEQVR4nO3BgQAAAADDoPlTX+AIVQEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAfAMcZgABq2AhUwAAAABJRU5ErkJggg==\"}"
+    },
+    {
+      "case": "bad-badge",
+      "valid": false,
+      "text": "{\"format\":\"floe-theme\",\"version\":1,\"id\":\"studio.slate\",\"name\":\"青砚\",\"light\":\"#295562\",\"dark\":\"#9BD9D7\",\"primary\":\"#418589\",\"secondary\":\"#A2C3A2\",\"badgePNG\":\"iVBORw0KGgoAAAANSUhEUgAAAeAAAABICAYAAAAu7CaiAAAAnUlEQVR4nO3BgQAAAADDoPlTX+AIVQEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAfAMcZgABq2AhUwAAAABJRU5ErkJggg==\"}"
+    },
+    {
+      "case": "bad-texture",
+      "valid": false,
+      "text": "{\"format\":\"floe-theme\",\"version\":1,\"id\":\"studio.slate\",\"name\":\"青砚\",\"light\":\"#295562\",\"dark\":\"#9BD9D7\",\"primary\":\"#418589\",\"secondary\":\"#A2C3A2\",\"texturePNG\":\"iVBORw0KGgoAAAANSUhEUgAAAIAAAACACAYAAADDPmHLAAAAVklEQVR4nO3BMQEAAADCoPVPbQwfoAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAOBvAI8AAT4ZY7sAAAAASUVORK5CYII=\"}"
+    }
+  ],
+  "urls": [
+    {
+      "url": "https://github.com/a/b",
+      "raw": "https://raw.githubusercontent.com/a/b/HEAD/floe-theme.json"
+    },
+    {
+      "url": "https://github.com/a/b/",
+      "raw": "https://raw.githubusercontent.com/a/b/HEAD/floe-theme.json"
+    },
+    {
+      "url": "https://github.com/a/b/blob/v1.0/x/file.floeTheme",
+      "raw": "https://raw.githubusercontent.com/a/b/v1.0/x/file.floeTheme"
+    },
+    {
+      "url": "https://github.com/a/b/blob/main/x.json",
+      "raw": "https://raw.githubusercontent.com/a/b/main/x.json"
+    },
+    {
+      "url": "https://raw.githubusercontent.com/a/b/main/n.floeTheme",
+      "raw": "https://raw.githubusercontent.com/a/b/main/n.floeTheme"
+    },
+    {
+      "url": "https://raw.githubusercontent.com/a/b/HEAD/floe-theme.json",
+      "raw": "https://raw.githubusercontent.com/a/b/HEAD/floe-theme.json"
+    },
+    {
+      "url": "http://github.com/a/b",
+      "raw": null
+    },
+    {
+      "url": "https://github.com.evil.test/a/b",
+      "raw": null
+    },
+    {
+      "url": "https://user@github.com/a/b",
+      "raw": null
+    },
+    {
+      "url": "https://github.com:443/a/b",
+      "raw": null
+    },
+    {
+      "url": "https://github.com/a/b?x",
+      "raw": null
+    },
+    {
+      "url": "https://github.com/a/b#",
+      "raw": null
+    },
+    {
+      "url": "https://github.com/a/b//",
+      "raw": null
+    },
+    {
+      "url": "https://github.com/a/b/blob/main/../x.json",
+      "raw": null
+    },
+    {
+      "url": "https://github.com/a/b/blob/main/./x.json",
+      "raw": null
+    },
+    {
+      "url": "https://github.com/a/b/blob/main/%2e/x.json",
+      "raw": null
+    },
+    {
+      "url": "https://github.com/a/b/blob/x%2fy/t.json",
+      "raw": null
+    },
+    {
+      "url": "https://github.com/a/b/blob/main/x.png",
+      "raw": null
+    },
+    {
+      "url": "https://github.com/a/b/blob/main/file.json/",
+      "raw": null
+    },
+    {
+      "url": "https://github.com/a/b/tree/main/f.json",
+      "raw": null
+    },
+    {
+      "url": "https://github.com/a\\b/x",
+      "raw": null
+    },
+    {
+      "url": "https://raw.githubusercontent.com/a/b",
+      "raw": null
+    },
+    {
+      "url": "https://raw.githubusercontent.com/a/b/main//f.json",
+      "raw": null
+    },
+    {
+      "url": "https://raw.githubusercontent.com/a/b/main/x.json?raw=1",
+      "raw": null
+    },
+    {
+      "url": "https://raw.githubusercontent.com/a/b/main/x.json#readme",
+      "raw": null
+    },
+    {
+      "url": "https://github.com/a/b\n",
+      "raw": null
+    }
+  ]
+}

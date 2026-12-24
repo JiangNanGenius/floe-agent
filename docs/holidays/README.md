@@ -1,5 +1,7 @@
 # Floe 节日日历 · Holiday calendar
 
+[Theme pack v1](THEMES.md) · [主题包开发标准](THEMES.zh-CN.md)
+
 [中英节名与图块索引 / Names and tile IDs](names.csv) · [逐年日期 / Annual dates](annual.csv) · [全部候选 / Test vectors](vectors.csv) · [冲突 / Collisions](conflicts.csv) · [跳过的闰月日期 / Skipped leap months](leap-skips.csv)
 
 用设备当地时区的**公历年月日**查询。2025–2050 年只查 `dates.csv`，没有记录就不显示。其他年份只查 `fixed.csv`，不猜农历、节气或可移动节日。跨午夜、恢复前台或切换时区后按新日期重新查询。不要将本地午夜先换算到 UTC。图块从 0 开始按行排列，0 是元旦。
@@ -10,9 +12,11 @@ Use the device’s local Gregorian day. For 2025–2050, look up only `dates.csv
 | --- | --- | --- |
 | dates.csv | YYYYMMDD,index | 690 个日期，每日最多一个图块 / One tile at most per day |
 | fixed.csv | MMDD,index | 11 个固定公历日，仅范围外使用 / Fixed dates outside coverage |
-| ornaments.png | 25 tiles | 核准的图集 / Approved artwork |
+| ornaments.png | 25 tiles | 节日挂件 / Holiday ornaments |
+| colors.csv | 29 rows | [主题与颜色规则 / Theme rules](THEMES.md) |
+| ribbons.png | 480 × 2088 | 29 幅横向场景 / Horizontal scenes |
 
-两表用无 BOM 的 UTF-8、LF、十进制索引，日期递增，无表头、空格或空行。仅上表三件进入运行包。CSV files are sorted, headerless UTF-8 with LF, decimal indices and no spaces or BOM. Only the three runtime assets belong in the package.
+两表用无 BOM 的 UTF-8、LF、十进制索引，日期递增，无表头、空格或空行。仅上表五件进入运行包。CSV files are sorted, headerless UTF-8 with LF, decimal indices and no spaces or BOM. Only the five runtime assets belong in the package.
 
 ## 日期规则 · Rules
 
@@ -33,7 +37,7 @@ Use the device’s local Gregorian day. For 2025–2050, look up only `dates.csv
 | 20410110, 20411230 | 1, 1 | 两次腊八 / Two Laba dates |
 | 20510101, 20510215 | 0, none | 范围外仅查固定日期 / Fixed dates only |
 
-在仓库根目录用 Python 3.9+ 运行。首条命令离线验证两个 CSV、PNG 摘要和图块索引。可选的镜像校验要求双方目录均只有三件成品，逐字节比对，支持重复指定目录。Run from the repository root. Offline checks require only Python 3.9+. Repeat `--mirror` for additional packaged copies. Image checks establish byte identity with the approved source. They do not evaluate artwork.
+在仓库根目录用 Python 3.9+ 运行。首条命令离线验证三份 CSV、对比度、两幅 PNG 摘要与图块索引。可选的镜像校验要求双方目录均只有五件成品，逐字节比对，支持重复指定目录。Run from the repository root. Offline checks require only Python 3.9+. Repeat `--mirror` for additional packaged copies. Image checks establish byte identity with the approved source. They do not evaluate artwork.
 
 ```sh
 python3 docs/holidays/verify.py
@@ -67,3 +71,17 @@ for f in conflicts.csv vectors.csv leap-skips.csv; do cmp "$work/out/$f" "$d/$f"
 图集按 5 × 5 排列，单格 128 × 128 像素。索引 i 的左上角为 `(128 × (i % 5), 128 × floor(i / 5))`。编辑时保留每个 SVG 组的编号、渐变和局部变换。每格独立按 4 倍分辨率渲染至透明画布，预乘透明度后用 Lanczos 缩小，转回 RGBA，再原样拼接。每侧至少保留 6 像素透明边。不同渲染器可能产生不同字节，审核新图后同步更新索引、摘要及各端副本。
 
 The atlas is 640 × 640 RGBA. Keep the SVG definitions and each tile’s inner transform. Rasterize each tile independently at 512 × 512, downsample to 128 × 128 with premultiplied alpha and Lanczos, and assemble in row-major order. Preserve at least six transparent pixels on every side. Review the result before updating the tile metadata, SHA-256 and packaged copies. Distribute the approved PNG bytes unchanged.
+
+## 内置主题 · Built-in themes
+
+`colors.csv` 使用 UTF-8、LF、无表头，每行九列 `slot,key,light,dark,primary,secondary,motion,中文名,English name`。颜色为无 # 的六位大写 RGB。前 25 行与日期索引一致，仅限当日。后四行为日常主题。Floe 默认外观使用键 `floe`，没有图块。按稳定 key 保存选择。上沿横幅从 (0, slot × 72) 裁取 480 × 72，等比显示，不平铺。按[定位说明](art/ANCHORS.md)对齐光点和图案。
+
+The first 25 rows in `colors.csv` match calendar slots. The remaining four rows are daily themes. Persist a stable key, including `floe` for the original appearance with no artwork. Each unprefixed RGB value uses six uppercase hexadecimal digits. Crop one row at y = slot × 72. Preserve the aspect ratio, transparent center and title area.
+
+[SVG source](art/ribbons.svg) · [Row bounds](art/ribbons-bounds.json) · [Renderer](art/render_ribbons.py)
+
+仅重绘插画需要 CairoSVG 和 Pillow。使用 CairoSVG 2.8.2、Pillow 11.3.0 在独立目录重建后得到与批准 PNG 相同的 SHA-256。请为下方命令选择不存在的输出文件。Only artwork regeneration requires these packages. Render to a fresh file and compare the digest before updating the approved artwork.
+
+```sh
+python3 -B docs/holidays/art/render_ribbons.py review-ribbons.png
+```

@@ -1,0 +1,321 @@
+[
+  {
+    "slot": 0,
+    "key": "new_year",
+    "bounds": [
+      19,
+      3,
+      473,
+      68
+    ],
+    "cover": 6322
+  },
+  {
+    "slot": 1,
+    "key": "laba",
+    "bounds": [
+      10,
+      4,
+      475,
+      68
+    ],
+    "cover": 5629
+  },
+  {
+    "slot": 2,
+    "key": "lunar_eve",
+    "bounds": [
+      15,
+      4,
+      475,
+      69
+    ],
+    "cover": 6470
+  },
+  {
+    "slot": 3,
+    "key": "spring_festival",
+    "bounds": [
+      7,
+      4,
+      473,
+      69
+    ],
+    "cover": 5615
+  },
+  {
+    "slot": 4,
+    "key": "lantern",
+    "bounds": [
+      8,
+      3,
+      467,
+      69
+    ],
+    "cover": 6101
+  },
+  {
+    "slot": 5,
+    "key": "valentine",
+    "bounds": [
+      5,
+      6,
+      475,
+      66
+    ],
+    "cover": 7126
+  },
+  {
+    "slot": 6,
+    "key": "womens_day",
+    "bounds": [
+      16,
+      4,
+      475,
+      68
+    ],
+    "cover": 5749
+  },
+  {
+    "slot": 7,
+    "key": "qingming",
+    "bounds": [
+      5,
+      4,
+      473,
+      68
+    ],
+    "cover": 5926
+  },
+  {
+    "slot": 8,
+    "key": "easter",
+    "bounds": [
+      5,
+      4,
+      473,
+      68
+    ],
+    "cover": 6786
+  },
+  {
+    "slot": 9,
+    "key": "labour",
+    "bounds": [
+      7,
+      3,
+      467,
+      69
+    ],
+    "cover": 5505
+  },
+  {
+    "slot": 10,
+    "key": "mothers_day",
+    "bounds": [
+      11,
+      4,
+      475,
+      68
+    ],
+    "cover": 7216
+  },
+  {
+    "slot": 11,
+    "key": "childrens_day",
+    "bounds": [
+      7,
+      4,
+      466,
+      68
+    ],
+    "cover": 5770
+  },
+  {
+    "slot": 12,
+    "key": "dragon_boat",
+    "bounds": [
+      12,
+      4,
+      471,
+      68
+    ],
+    "cover": 8951
+  },
+  {
+    "slot": 13,
+    "key": "fathers_day",
+    "bounds": [
+      11,
+      4,
+      471,
+      69
+    ],
+    "cover": 6517
+  },
+  {
+    "slot": 14,
+    "key": "qixi",
+    "bounds": [
+      5,
+      4,
+      471,
+      69
+    ],
+    "cover": 6844
+  },
+  {
+    "slot": 15,
+    "key": "mid_autumn",
+    "bounds": [
+      5,
+      5,
+      475,
+      67
+    ],
+    "cover": 7893
+  },
+  {
+    "slot": 16,
+    "key": "national_day",
+    "bounds": [
+      11,
+      4,
+      475,
+      69
+    ],
+    "cover": 5390
+  },
+  {
+    "slot": 17,
+    "key": "double_ninth",
+    "bounds": [
+      12,
+      4,
+      473,
+      68
+    ],
+    "cover": 8678
+  },
+  {
+    "slot": 18,
+    "key": "halloween",
+    "bounds": [
+      7,
+      3,
+      470,
+      69
+    ],
+    "cover": 6425
+  },
+  {
+    "slot": 19,
+    "key": "thanksgiving",
+    "bounds": [
+      5,
+      5,
+      475,
+      67
+    ],
+    "cover": 5019
+  },
+  {
+    "slot": 20,
+    "key": "winter_solstice",
+    "bounds": [
+      5,
+      4,
+      473,
+      69
+    ],
+    "cover": 9346
+  },
+  {
+    "slot": 21,
+    "key": "christmas_eve",
+    "bounds": [
+      13,
+      4,
+      475,
+      68
+    ],
+    "cover": 7017
+  },
+  {
+    "slot": 22,
+    "key": "christmas",
+    "bounds": [
+      6,
+      4,
+      469,
+      69
+    ],
+    "cover": 8547
+  },
+  {
+    "slot": 23,
+    "key": "new_year_eve",
+    "bounds": [
+      8,
+      3,
+      473,
+      69
+    ],
+    "cover": 5942
+  },
+  {
+    "slot": 24,
+    "key": "teachers_day",
+    "bounds": [
+      6,
+      4,
+      475,
+      69
+    ],
+    "cover": 6580
+  },
+  {
+    "slot": 25,
+    "key": "ocean",
+    "bounds": [
+      6,
+      9,
+      474,
+      63
+    ],
+    "cover": 5988
+  },
+  {
+    "slot": 26,
+    "key": "pine",
+    "bounds": [
+      7,
+      6,
+      474,
+      66
+    ],
+    "cover": 7859
+  },
+  {
+    "slot": 27,
+    "key": "amber",
+    "bounds": [
+      5,
+      7,
+      475,
+      67
+    ],
+    "cover": 5943
+  },
+  {
+    "slot": 28,
+    "key": "iris",
+    "bounds": [
+      5,
+      4,
+      464,
+      69
+    ],
+    "cover": 5964
+  }
+]

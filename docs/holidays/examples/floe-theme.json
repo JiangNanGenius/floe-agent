@@ -1,0 +1,11 @@
+{
+  "format": "floe-theme",
+  "version": 1,
+  "id": "studio.slate",
+  "name": "青砚",
+  "nameEn": "Inkstone",
+  "light": "#295562",
+  "dark": "#9BD9D7",
+  "primary": "#418589",
+  "secondary": "#A2C3A2"
+}

@@ -4,6 +4,7 @@ import argparse
 import calendar
 import csv
 import json
+import re
 import xml.etree.ElementTree as ET
 from datetime import date, timedelta
 from hashlib import sha256
@@ -11,7 +12,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1] / "FloeHolidays"
-FILES = ("dates.csv", "fixed.csv", "ornaments.png")
+FILES = ("dates.csv", "fixed.csv", "ornaments.png", "colors.csv", "ribbons.png")
 FIXED = [
     ("0101", 0),
     ("0214", 5),
@@ -192,6 +193,62 @@ def check_art(source):
     print("approved atlas", len(data), meta["sha256"])
 
 
+def luminance(rgb):
+    channels = [byte / 255 for byte in bytes.fromhex(rgb)]
+    return sum(
+        weight * (value / 12.92 if value <= 0.04045 else ((value + 0.055) / 1.055) ** 2.4)
+        for value, weight in zip(channels, (0.2126, 0.7152, 0.0722))
+    )
+
+
+def check_colors(source):
+    raw = (source / "colors.csv").read_bytes()
+    require(raw.endswith(b"\n") and b"\r" not in raw and b'"' not in raw, "expected simple LF CSV")
+    rows = raw.decode("utf-8").split("\n")[:-1]
+    names = [(r["id"], r["zh_CN"], r["en"]) for r in table("names.csv")]
+    names += [
+        ("ocean", "潮汐", "Tide"),
+        ("pine", "松林", "Pine"),
+        ("amber", "琥珀", "Amber"),
+        ("iris", "鸢尾", "Iris"),
+    ]
+    require(len(rows) == len(names), "incorrect theme count")
+    scores = []
+    for i, (row, expected) in enumerate(zip(rows, names)):
+        slot, key, light, dark, primary, secondary, motion, zh, en = row.split(",")
+        require(slot == str(i) and (key, zh, en) == expected, f"incorrect theme at {i}")
+        for col in (light, dark, primary, secondary):
+            require(re.fullmatch("[0-9A-F]{6}", col), f"RGB {key} {col}")
+        require(motion in ("none", "sway", "pulse", "drift"), f"unknown motion {key}")
+        require((motion == "none") == (i == 7 or i >= 25), f"motion mismatch {key}")
+        on_light = 1.05 / (luminance(light) + 0.05)
+        on_dark = (luminance(dark) + 0.05) / (luminance("14161A") + 0.05)
+        require(min(on_light, on_dark) >= 4.5, f"low contrast {key}")
+        scores.append((on_light, on_dark))
+    print("colors", len(rows), "minimum contrast", *(round(min(v), 3) for v in zip(*scores)))
+
+
+def check_ribbons(source):
+    data = (source / "ribbons.png").read_bytes()
+    expected = (HERE / "art/ribbons.sha256").read_text().split()[0]
+    require(sha256(data).hexdigest() == expected, "ribbon digest")
+    require(
+        data[:8] == bytes.fromhex("89504e470d0a1a0a")
+        and data[12:26] == b"IHDR" + bytes.fromhex("000001e0000008280806"),
+        "expected 480x2088 RGBA PNG",
+    )
+    keys = KEYS + ["ocean", "pine", "amber", "iris"]
+    svg = ET.parse(HERE / "art/ribbons.svg").getroot()
+    rows = [g for g in svg if g.get("id", "").startswith("s")]
+    bounds = json.loads((HERE / "art/ribbons-bounds.json").read_text(encoding="utf-8"))
+    require(len(rows) == len(bounds) == len(keys), "ribbon count")
+    for i, (group, meta, key) in enumerate(zip(rows, bounds, keys)):
+        require(group.get("id") == f"s{i:02d}-{key}", i)
+        require(group.get("transform") == f"translate(0 {72 * i})", i)
+        require(meta["slot"] == i and meta["key"] == key, i)
+    print("approved ribbons", len(data), expected)
+
+
 def compare(source, target):
     for folder in [source, target]:
         require(folder.is_dir(), f"expected directory {folder}")
@@ -218,11 +275,17 @@ if __name__ == "__main__":
         type=Path,
         action="append",
         default=[],
-        help="require all three production files, with byte-for-byte equality",
+        help="require all five production files, with byte-for-byte equality",
     )
     args = cli.parse_args()
     check_dates(args.source, args.end)
-    if args.source.resolve() == ROOT.resolve() or args.mirror or (args.source / FILES[-1]).exists():
+    if (
+        args.source.resolve() == ROOT.resolve()
+        or args.mirror
+        or any((args.source / f).exists() for f in FILES[2:])
+    ):
         check_art(args.source)
+        check_colors(args.source)
+        check_ribbons(args.source)
     for target in args.mirror:
         compare(args.source, target)
