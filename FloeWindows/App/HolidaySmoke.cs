@@ -97,7 +97,12 @@ internal sealed partial class Workbench
         Height=zh ? 978:600;
         DateTime now = phase=="reopen" ? new(2026,12,25,10,0,0) : new(2026,12,23,12,0,0);
         holidayTime=()=>now;
-        holidayMotion=true;
+        holidayMotion=phase!="send";
+        if (phase=="send")
+        {
+            prefs.Models.Add(new("fixture","Studio","https://example.invalid/v1","fixture","chat"));
+            prefs.Selected="fixture";
+        }
         LayoutApp();
         await Task.Delay(420);
         HolidayMark Badge()=>welcomeMark ?? throw new InvalidDataException("missing home");
@@ -130,6 +135,63 @@ internal sealed partial class Workbench
         {
             now=holiday ? new(2026,12,25,10,0,0) : new(2026,12,23,12,0,0);
             Badge().RefreshDay();
+        }
+        if (phase=="send")
+        {
+            var imported=ThemePackage.Read(await ThemePackage.FromFile(testThemeFile!,default)).Theme;
+            var arrow=send;
+            var editor=input;
+            static IBrush? Stroke(Button b) =>
+                (b.Content as Viewbox)?.Child is Avalonia.Controls.Shapes.Path icon ? icon.Stroke : null;
+            bool Correct(Button b) => b.IsEnabled ? Stroke(b)==navLabel :
+                Stroke(b) is ISolidColorBrush disabled && disabled.Color==Color.Parse(Dark?"#FFFFFF":"#45505F");
+            input.Text="draft stays here";
+            input.Focus(); input.SelectionStart=1; input.SelectionEnd=5;
+            foreach (var key in new[]{"floe","christmas",imported.Key})
+            {
+                dailyPreview=key==imported.Key ? imported : DesktopTheme.Floe;
+                holidayPreview=key=="christmas";
+                Date(true);
+                foreach (bool enabled in new[]{false,true})
+                {
+                    updating=!enabled;
+                    Refresh();
+                    await Task.Delay(220);
+                    string item=key==imported.Key ? "snowfall" : key;
+                    string tag=stage+"-"+item+(enabled?"-enabled":"-disabled");
+                    Check(visibleTheme.Key==key && Dark==!zh && send==arrow && send.IsEffectivelyVisible &&
+                        send.IsEnabled==enabled && Correct(send) && !stopRun.IsVisible && !ViewingRun,tag+" send");
+                    Check(input==editor && input.IsFocused && input.SelectedText=="raft" &&
+                        input.Text=="draft stays here" && app.Active==null,tag+" selection and draft");
+                    var pt=send.TranslatePoint(new Point(send.Bounds.Width/2,send.Bounds.Height/2),this)!.Value;
+                    File.AppendAllText(log,$"CENTER {tag} {(int)pt.X} {(int)pt.Y}\n");
+                    capture(tag,this);
+                }
+            }
+            await PressDesktopButton(temporaryEntry);
+            await Wait("temporary",()=>temporary?.Editor!=null);
+            var session=temporary!;
+            var temp=session.Editor!;
+            var button=session.Panel!.GetLogicalDescendants().OfType<Button>().Single(b=>b.Tag as string=="up");
+            Check(button.IsEnabled && Correct(button) && temp.Text=="draft stays here","temporary send");
+            temp.Text="";
+            await Task.Delay(180);
+            Check(!button.IsEnabled && Correct(button),"temporary disabled");
+            capture(stage+"-temporary-disabled",this);
+            // Drive the live temporary button through its pending state without a provider.
+            using var pending=new CancellationTokenSource();
+            session.Request=pending;
+            session.Paint!();
+            IBrush danger=Dark ? Brushes.Salmon : Brushes.Firebrick;
+            Check(button.Tag as string=="stop" && button.IsEnabled && Stroke(button)==danger,
+                "temporary stop keeps semantic foreground");
+            session.Request=null;
+            session.Paint!();
+            Check(button.Tag as string=="up" && !button.IsEnabled && Correct(button),"stop back to disabled");
+            temp.Text="test";
+            Check(button.IsEnabled && Correct(button),"temporary re-enabled");
+            DiscardTemporaryChat();
+            return;
         }
         if (phase is "installed" or "snowfall")
         {

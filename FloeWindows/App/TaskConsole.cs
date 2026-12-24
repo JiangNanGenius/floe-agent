@@ -262,6 +262,21 @@ internal sealed partial class Workbench
         UpdateActiveReturn(recheck: true);
     }
 
+    private void StyleSendButton(Button button)
+    {
+        button.CornerRadius = new(20);
+        button.Padding = new(10);
+        // The disabled surface is neutral even when a theme uses dark ink on a bright accent.
+        IBrush disabled = Dark ? Brushes.White : Brush.Parse("#45505F");
+        button.PropertyChanged += (_, change) =>
+        {
+            if (change.Property != IsEnabledProperty && change.Property != Button.ContentProperty) return;
+            if (button.Content is Viewbox { Child: Avalonia.Controls.Shapes.Path icon } &&
+                (icon.Stroke == navLabel || icon.Stroke == disabled))
+                icon.Stroke = button.IsEnabled ? navLabel : disabled;
+        };
+    }
+
     private void UpdateRunAction()
     {
         var active = app.Active;
@@ -281,9 +296,8 @@ internal sealed partial class Workbench
                 if (active == null || mine) await Submit();
             }, true);
             Hint(action, label);
+            StyleSendButton(action);
             action.Content = Glyph(!mine ? "up" : queued ? "queue" : "steer", navLabel, 18);
-            action.CornerRadius = new(20);
-            action.Padding = new(10);
             action.Tag = target;
             send = Place(actions, action, 5);
             Button stop = null!;

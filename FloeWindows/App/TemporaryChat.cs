@@ -329,8 +329,7 @@ internal sealed partial class Workbench
             MaxWidth = 270, HorizontalAlignment = HorizontalAlignment.Left }, 0, 1);
         AutomationProperties.SetName(choose, T("模型", "Model"));
         var sendButton = Place(composer, ButtonOf("", () => Here() ? SubmitTemporary(s) : Task.CompletedTask, true), 1);
-        sendButton.CornerRadius = new(20);
-        sendButton.Padding = new(10);
+        StyleSendButton(sendButton);
         var tray = Box(composer, GroupColor, 12, 18);
         tray.BorderThickness = new(1);
         tray.BorderBrush = Edge;
