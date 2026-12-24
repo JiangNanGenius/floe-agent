@@ -224,6 +224,9 @@ targets:
           # app bundle (one manifest per bundle root).
           - Resources/PrivacyManifests
       - path: FloeWidgets/FloeSystemAlarmControlIntents.swift
+      - path: ../FloeHolidays
+        type: folder
+        buildPhase: resources
       - path: FloeApp/Resources/Help
         type: folder
         buildPhase: resources
@@ -1153,6 +1156,7 @@ targets:
       - path: Tests/FloeAppTests/Studio19NotesTests.swift
       - path: Tests/FloeAppTests/Studio19CanvasTests.swift
       - path: Tests/FloeAppTests/Studio19NativeAssistantTests.swift
+      - path: Tests/FloeAppTests/FloeHolidayEffectsTests.swift
       - path: Tests/FloeAppTests/Studio19ScienceTests.swift
       - path: Tests/FloeAppTests/Studio19PDFTests.swift
       - path: Tests/FloeAppTests/Studio19CreativeTests.swift

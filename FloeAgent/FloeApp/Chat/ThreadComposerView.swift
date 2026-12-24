@@ -180,6 +180,8 @@ enum ComposerChatModeCopy {
 /// Bottom-pinned composer: input row + context row (model / project /
 /// target / mode / attachments).
 struct ThreadComposerView: View {
+    @Environment(\.floeHolidayTheme) private var theme
+    @Environment(\.colorScheme) private var themeScheme
     @Binding var draft: String
     @Binding var selectedModelID: UUID?
 
@@ -383,7 +385,7 @@ struct ThreadComposerView: View {
                     value: inlineInputIsEditing && !isFullEditorPresented
                         && !voiceInput.state.hasSession && voiceInput.state != .requestingPermission
                         ? [inputFocusSourceID] : [])
-        .modifier(FloeThreadComposerChrome(documentAssistant: documentAssistant))
+        .modifier(FloeThreadComposerChrome(documentAssistant: documentAssistant, focused: inlineInputIsEditing))
         .sheet(isPresented: $isPickerPresented) {
             DocumentPickerView { url in
                 Task { await registerPicked(url) }
@@ -908,7 +910,7 @@ struct ThreadComposerView: View {
                     HStack(spacing: 10) {
                         Image(systemName: action.systemImage)
                             .frame(width: 24)
-                            .foregroundStyle(FloeTheme.primary)
+                            .foregroundStyle(theme?.accent(themeScheme) ?? FloeTheme.primary)
                         VStack(alignment: .leading, spacing: 2) {
                             Text("/\(action.id.hasPrefix("skill:") ? "skill" : action.id) · \(action.title)")
                                 .font(.subheadline.weight(.semibold))
@@ -1137,7 +1139,7 @@ struct ThreadComposerView: View {
                 } label: {
                     Image(systemName: "arrow.up.left.and.arrow.down.right")
                         .font(.title3)
-                        .foregroundStyle(FloeTheme.primary)
+                        .foregroundStyle(theme?.accent(themeScheme) ?? FloeTheme.primary)
                 }
                 .buttonStyle(.plain)
                 .frame(minWidth: FloeTheme.minimumTarget, minHeight: FloeTheme.minimumTarget)
@@ -1160,9 +1162,9 @@ struct ThreadComposerView: View {
             } label: {
                 Image(systemName: "mic.fill")
                     .font(.system(size: 17, weight: .semibold))
-                    .foregroundStyle(FloeTheme.primary)
+                    .foregroundStyle(theme?.accent(themeScheme) ?? FloeTheme.primary)
                     .frame(width: 34, height: 34)
-                    .background(FloeTheme.primary.opacity(0.09), in: Circle())
+                    .background((theme?.accent(themeScheme) ?? FloeTheme.primary).opacity(0.09), in: Circle())
             }
             .buttonStyle(.plain)
             .disabled(continuousVoiceActive || voiceInput.state == .requestingPermission
@@ -1300,7 +1302,7 @@ struct ThreadComposerView: View {
     private var continuousVoiceIcon: some View {
         Image(systemName: "waveform")
             .font(.system(size: 17, weight: .semibold))
-            .foregroundStyle(FloeTheme.primary)
+            .foregroundStyle(theme?.accent(themeScheme) ?? FloeTheme.primary)
             .frame(minWidth: FloeTheme.minimumTarget, minHeight: FloeTheme.minimumTarget)
     }
 

@@ -193,6 +193,8 @@ private struct FloeRouteFade<Route: Equatable & Sendable>: ViewModifier {
 
 /// The shared labels and settings control in the Floe workbench sidebar.
 struct FloeWorkbenchSidebarItem: View {
+    @Environment(\.floeHolidayTheme) private var theme
+    @Environment(\.colorScheme) private var themeScheme
     let title: LocalizedStringKey
     let systemImage: String
     var foreground: Color? = nil
@@ -205,18 +207,24 @@ struct FloeWorkbenchSidebarItem: View {
                 Image(systemName: systemImage).symbolRenderingMode(.monochrome).foregroundStyle(foreground)
             }
         } else {
-            Label(title, systemImage: systemImage)
+            if let theme {
+                Label { Text(title) } icon: { Image(systemName: systemImage).foregroundStyle(theme.accent(themeScheme)) }
+            } else {
+                Label(title, systemImage: systemImage)
+            }
         }
     }
 }
 
 struct FloeWorkbenchSidebarFooter: View {
+    @Environment(\.floeHolidayTheme) private var theme
+    @Environment(\.colorScheme) private var themeScheme
     let openSettings: () -> Void
 
     var body: some View {
         Divider()
         HStack(spacing: 8) {
-            Button(action: openSettings) { Image(systemName: "gearshape") }
+            Button(action: openSettings) { Image(systemName: "gearshape").foregroundColor(theme?.accent(themeScheme)) }
                 .buttonStyle(.plain)
                 .frame(minWidth: 44, minHeight: 44)
                 .accessibilityLabel("more.settings")
@@ -230,6 +238,7 @@ struct FloeWorkbenchSidebarFooter: View {
 /// The icon, type and rhythm of the existing Floe launchpad.
 struct FloeWorkbenchWelcomeHeader<Welcome: View>: View {
     let icon: Image
+    var showsHoliday = false
     @ViewBuilder var welcome: () -> Welcome
 
     var body: some View {
@@ -241,12 +250,15 @@ struct FloeWorkbenchWelcomeHeader<Welcome: View>: View {
                 .clipShape(RoundedRectangle(cornerRadius: FloeTheme.welcomeCorner, style: .continuous))
                 .shadow(color: FloeTheme.primary.opacity(0.18), radius: 18, y: 8)
                 .accessibilityHidden(true)
+                .overlay {
+                    if showsHoliday { FloeHolidayOverlay() }
+                }
             welcome()
                 .font(FloeTheme.Typography.title)
                 .multilineTextAlignment(.center)
                 .accessibilityAddTraits(.isHeader)
         }
-        .accessibilityElement(children: .combine)
+        .accessibilityElement(children: showsHoliday ? .contain : .combine)
     }
 }
 
@@ -280,7 +292,10 @@ struct FloeModelSetupBanner: View {
 }
 
 struct FloeThreadComposerChrome: ViewModifier {
+    @Environment(\.floeHolidayTheme) private var theme
+    @Environment(\.colorScheme) private var themeScheme
     var documentAssistant = false
+    var focused = false
 
     private var surface: some ShapeStyle {
         #if os(macOS)
@@ -291,12 +306,28 @@ struct FloeThreadComposerChrome: ViewModifier {
     }
 
     func body(content: Content) -> some View {
-        content
-            .background(surface, in: RoundedRectangle(cornerRadius: documentAssistant ? 0 : FloeTheme.composerRadius, style: .continuous))
+        let style = documentAssistant ? nil : theme
+        let radius: CGFloat = documentAssistant ? 0 : (style?.compact == true ? 12 : FloeTheme.composerRadius)
+        let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
+        let glowing = focused && style?.glow == true
+        return content
+            .background {
+                if let style, !style.outline {
+                    shape.fill(LinearGradient(colors: [style.primary.color.opacity(Double(style.wash) / 155),
+                                                      style.secondary.color.opacity(Double(style.wash) / 200), .clear],
+                                              startPoint: .leading, endPoint: .trailing))
+                }
+            }
+            .background(surface, in: shape)
             .overlay {
-                if !documentAssistant {
-                    RoundedRectangle(cornerRadius: FloeTheme.composerRadius, style: .continuous)
-                        .strokeBorder(FloeTheme.separator, lineWidth: 0.5)
+                if let style {
+                    shape.strokeBorder(FloeTheme.separator, lineWidth: 0.5)
+                    shape.strokeBorder(style.accent(themeScheme).opacity(glowing ? 0.34 : style.outline ? 0.20 : 0.10),
+                                       lineWidth: glowing ? 1.1 : 0.75)
+                        .shadow(color: style.primary.color.opacity(glowing ? 0.34 : 0), radius: 6)
+                        .allowsHitTesting(false)
+                } else if !documentAssistant {
+                    shape.strokeBorder(FloeTheme.separator, lineWidth: 0.5)
                 }
             }
             .padding(.horizontal, documentAssistant ? 0 : 12)
@@ -395,6 +426,8 @@ struct FloeComposerRunningInputMenu: View {
 }
 
 struct FloeWorkbenchControlIcon: View {
+    @Environment(\.floeHolidayTheme) private var theme
+    @Environment(\.colorScheme) private var themeScheme
     let systemImage: String
 
     var body: some View {
@@ -404,7 +437,7 @@ struct FloeWorkbenchControlIcon: View {
             #else
             .font(.title3)
             #endif
-            .foregroundStyle(FloeTheme.primary)
+            .foregroundStyle(theme?.accent(themeScheme) ?? FloeTheme.primary)
     }
 }
 
@@ -438,6 +471,8 @@ struct FloeComposerAttachmentChip: View {
 }
 
 struct FloeComposerActionGlyph: View {
+    @Environment(\.floeHolidayTheme) private var theme
+    @Environment(\.colorScheme) private var themeScheme
     let systemImage: String
     var enabled = true
     var destructive = false
@@ -445,14 +480,14 @@ struct FloeComposerActionGlyph: View {
     var body: some View {
         Image(systemName: systemImage)
             .font(.system(size: destructive ? 13 : 17, weight: .semibold))
-            .foregroundStyle(enabled ? Color.white : Color.secondary)
+            .foregroundStyle(enabled ? (theme != nil && !destructive && themeScheme == .dark ? Color(red: 0.078, green: 0.086, blue: 0.102) : Color.white) : Color.secondary)
             .frame(width: FloeTheme.sendButtonSize, height: FloeTheme.sendButtonSize)
             .background(background, in: Circle())
     }
 
     private var background: Color {
         guard enabled else { return Color.secondary.opacity(0.12) }
-        return destructive ? FloeTheme.destructive : FloeTheme.primary
+        return destructive ? FloeTheme.destructive : (theme?.accent(themeScheme) ?? FloeTheme.primary)
     }
 }
 #endif

@@ -159,6 +159,8 @@ struct ChatMessageCopyButton: View {
 
 /// One user message: right-aligned bubble + attachment chips.
 struct UserMessageBubble: View {
+    @Environment(\.floeHolidayTheme) private var theme
+    @Environment(\.colorScheme) private var themeScheme
     let text: String
     /// Real attachment parts of the message (names + file/image kind).
     var attachments: [AttachmentChipItem] = []
@@ -215,7 +217,7 @@ struct UserMessageBubble: View {
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
-        .background(FloeTheme.primary.opacity(0.14), in: RoundedRectangle(cornerRadius: 12))
+        .background((theme?.accent(themeScheme) ?? FloeTheme.primary).opacity(theme == nil ? 0.14 : 0.11), in: RoundedRectangle(cornerRadius: 12))
     }
 }
 

@@ -17,6 +17,12 @@ targets:
       - path: ../../FloeApp/Resources/Assets.xcassets
       - path: ../../FloeApp/Resources/Localizable.xcstrings
       - path: ../../FloeApp/Design/FloeTheme.swift
+      - path: ../../FloeApp/Design/FloeHolidayEffects.swift
+      - path: ../../FloeApp/Design/FloeThemeCatalog.swift
+      - path: ../../FloeApp/Design/FloeThemeImport.swift
+      - path: ../../FloeApp/Design/FloeThemeSettings.swift
+      - path: ../../FloeApp/Design/FloeThemeRibbon.swift
+      - path: ../../FloeApp/Design/FloeThemeAtmosphere.swift
       - path: ../../FloeApp/Design/AppearanceSettingsSection.swift
       - path: ../../FloeApp/Settings/EnvironmentManagerView.swift
       - path: ../../FloeApp/Settings/EnvironmentLanguagePackagesView.swift

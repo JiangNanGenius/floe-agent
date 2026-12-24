@@ -133,16 +133,19 @@ struct SettingsRootView: View {
                     Section {
                         ForEach(SettingsSection.mainCases) { section in
                             settingsRowLabel(for: section)
+                                .floeHolidaySelection(selection == section)
                                 .tag(section)
                                 .accessibilityIdentifier("settings.section.\(section.rawValue)")
                         }
                     }
                     Section {
                         settingsRowLabel(for: .updates)
+                            .floeHolidaySelection(selection == .updates)
                             .tag(SettingsSection.updates)
                             .accessibilityIdentifier("settings.section.updates")
                     }
                 }
+                .floeThemeSidebarSurface()
                 .accessibilityIdentifier("settings.sections")
                 .navigationTitle(FloeL10n.l("settings.title"))
                 .modifier(PhoneRootNavigationToolbar())
@@ -206,6 +209,7 @@ struct SettingsRootView: View {
         .frame(width: testPhoneWidth)
         .environment(\.horizontalSizeClass, testPhoneWidth == nil ? horizontalSizeClass : .compact)
         #endif
+        .floeHolidayRibbon()
         .environmentObject(environment)
         .sheet(isPresented: $showingSetupGuide) {
             OnboardingView(center: environment.conversationCenter)

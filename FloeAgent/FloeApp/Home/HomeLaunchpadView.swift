@@ -160,7 +160,13 @@ struct HomeLaunchpadView: View {
     // MARK: - Header: brand mark + welcome
 
     private var header: some View {
-        FloeWorkbenchWelcomeHeader(icon: Image(uiImage: AppIconImage.current ?? UIImage())) {
+        let image = AppIconImage.current
+        let ordinaryHome = !designStart && onTaskCreated == nil
+            && viewModel.draftStorageID == ComposerDraftStore.homeDraftID && center.temporarySession == nil
+        return FloeWorkbenchWelcomeHeader(
+            icon: Image(uiImage: image ?? UIImage()),
+            showsHoliday: ordinaryHome && image != nil
+        ) {
             HomeWelcomeText(key: launchPromptKey)
         }
     }
