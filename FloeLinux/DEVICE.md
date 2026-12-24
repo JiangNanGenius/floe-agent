@@ -366,6 +366,10 @@ Data & storage shows sizes for local databases, canvases and preferences without
 
 ### 从预览追加到草稿 / Append from a preview
 
+在本机普通会话打开「任务检查器 → 浏览器」，输入公开 HTTPS 网址。只读取静态正文，可打开列出的链接、前进、后退或重新加载。仅支持 443 端口、至多 4 次重定向、1 MiB 响应和 15 秒读取。请勿输入含凭据或私人信息的链接。页面不会执行脚本或沿用登录状态。最近 12 页只留在当前面板，关闭或切换会话后清除。可继续的任务空闲时，选择文字后点「引用选文」，将选文和去掉查询参数及片段的来源追加到原草稿。发送前请核对网页内容。
+
+In a local conversation, open Task Inspector → Browser and enter a public HTTPS address. Read static text, open listed links, go back or forward, or reload. Requests use port 443 with up to four redirects, a 1 MiB response limit and a 15-second deadline. Do not enter links containing credentials or personal information. Scripts and signed-in sessions are unavailable. Up to 12 pages stay in the current panel until you close it or switch conversations. For an idle task that supports another turn, choose Quote selection to append text and its source without the query or fragment to your draft. Review it before sending.
+
 在可编辑的项目会话中打开「任务检查器 → 文件」，或从「空间 → 文件」打开同一项目。选择文字后点「追加选文」，也可追加全文或 Office 预览正文。文字加到原草稿末尾，发送前可修改。文件、权限或草稿已变化时请重新核对。截断的预览不能追加。新建页的草稿在项目间共用，请改用项目附件。
 
 In an editable project conversation, open Task Inspector → Files or the same project in Space → Files. Select text and choose Append selection, or append the full text or Office preview. Review the result at the end of your draft before sending. Recheck any changes to the file, access or draft. Partial previews cannot be appended. For a new task, use a project attachment because the home draft is shared.

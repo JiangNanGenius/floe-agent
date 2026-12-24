@@ -181,6 +181,8 @@ def available(root, key):
 
 
 class Inspector:
+    browser = None
+
     def __init__(self, w, ui):
         self.w, self.ui = w, ui
         self.menu = self.bound = self.request = self.data = None
@@ -224,6 +226,10 @@ class Inspector:
 
     def reset(self):
         self.dismiss()
+        if self.browser:
+            self.browser.close()
+            self.stack.remove(self.browser.page)
+            self.browser = None
         if self.request:
             self.request.set()
         self.bound = self.request = self.data = self.selected = None
@@ -254,6 +260,9 @@ class Inspector:
         if self.bound:
             if self.bound != key:
                 w.close_inspector()
+            elif self.browser:
+                if self.browser.active():
+                    self.browser.enable()
             elif not self.request:
                 if self.changes:
                     self.load_changes(self.selected)
@@ -265,6 +274,8 @@ class Inspector:
         key = owner(w)
         if self.menu or not key or w.compact_detail or not self.allowed():
             return
+        import task_browser
+
         self.menu_key = key
         menu = self.menu = ui.gtk.Popover()
         menu.set_parent(self.button)
@@ -290,7 +301,10 @@ class Inspector:
                 if action == "files":
                     if not w.inspector_open or self.bound:
                         w.toggle_inspector()
-                elif not self.bound or self.changes != (action == "changes"):
+                elif action == "browser":
+                    if not self.browser and service and task_browser.session(w.root, key) == service:
+                        self.show(key, action, service)
+                elif self.browser or not self.bound or self.changes != (action == "changes"):
                     self.show(key, action)
             else:
                 w.close_inspector()
@@ -300,6 +314,9 @@ class Inspector:
             if available(w.root, key):
                 col.append(ui.button(ui.tr("Changes", "变更"), lambda: choose("changes"), "document-edit"))
             col.append(ui.button(ui.tr("Files", "文件"), lambda: choose("files"), "folder"))
+        service = task_browser.session(w.root, key)
+        if service:
+            col.append(ui.button(ui.tr("Browser", "浏览器"), lambda: choose("browser"), "web-browser"))
         col.append(ui.button(ui.tr("Progress", "进度"), lambda: choose("progress"), "view-list"))
         if w.inspector_open:
             col.append(ui.button(ui.tr("Hide Inspector", "隐藏检查器"), lambda: choose("hide"), "sidebar-show"))
@@ -307,13 +324,21 @@ class Inspector:
         menu.connect("closed", closed)
         menu.popup()
 
-    def show(self, key, action):
+    def show(self, key, action, service=None):
         w = self.w
         if not w.flush():
             return
         w.close_inspector()
         self.bound = key
         w.inspector_open = True
+        if action == "browser":
+            import task_browser
+
+            self.browser = task_browser.Browser(self, service)
+            self.stack.add_named(self.browser.page, "browser")
+            self.stack.set_visible_child_name("browser")
+            self.browser.entry.grab_focus()
+            return
         self.stack.set_visible_child_name("activity")
         self.changes = action == "changes"
         if self.changes:
