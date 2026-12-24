@@ -24,6 +24,9 @@
                       LogicalName="FloeWebUI.%(Filename)%(Extension)" />
     <EmbeddedResource Include="../../FloeHolidays/ornaments.png;../../FloeHolidays/dates.csv;../../FloeHolidays/fixed.csv;../../FloeHolidays/colors.csv;../../FloeHolidays/ribbons.png"
                       LogicalName="FloeHolidays.%(Filename)%(Extension)" />
+    <EmbeddedResource Include="../../content-hub/providers/ProviderCatalog.json" LogicalName="Floe.ProviderCatalog.json" />
+    <Content Include="../../content-hub/providers/ATTRIBUTION.md" Link="ProviderCatalog-NOTICE.md"
+             CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <AvaloniaResource Include="Floe.ico"/>
     <AvaloniaResource Include="FloeBrand.png"/>
     <PackageReference Include="Avalonia.Desktop" Version="11.3.24"/>

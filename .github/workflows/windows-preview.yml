@@ -7,6 +7,8 @@ on:
       - 'FloeWindows/**'
       - 'FloeWebUI/public/**'
       - 'FloeHolidays/**'
+      - 'content-hub/providers/ProviderCatalog.json'
+      - 'content-hub/providers/ATTRIBUTION.md'
       - 'docs/vectors/device-network-v2/**'
       - '!FloeWindows/feed/**'
     branches: [main, codex/windows-preview-1]
@@ -32,6 +34,7 @@ jobs:
             FloeWindows
             FloeWebUI/public
             FloeHolidays
+            content-hub/providers
             docs/vectors/device-network-v2
             FloeAgent/Sources
             FloeAgent/ThirdParty/swift-crypto
@@ -40,6 +43,8 @@ jobs:
       - name: Verify bundled assets
         shell: pwsh
         run: |
+          $catalog = Get-Item -LiteralPath 'content-hub/providers/ProviderCatalog.json' -ErrorAction Stop
+          if ($catalog.Length -eq 0) { throw "Empty provider catalog" }
           foreach ($name in 'index.html', 'app.css', 'app.js', 'brand.png') {
             $asset = Get-Item -LiteralPath "FloeWebUI/public/$name" -ErrorAction Stop
             if ($asset.Length -eq 0) { throw "Empty WebUI asset $name" }

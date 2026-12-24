@@ -43,9 +43,12 @@ internal sealed partial class Store
 internal sealed partial class Workbench
 {
     // Check discovery only. Some compatible services accept chat requests without listing models.
-    private async Task<string> CheckModel(HttpClient client, ModelProfile model, string key, CancellationToken token)
+    private async Task<string> CheckModel(HttpClient client, ModelProfile model, string key, CancellationToken token,
+        Action<string[]> receive)
     {
-        using var request = new HttpRequestMessage(HttpMethod.Get, new Uri(Endpoint(model.BaseUrl), "models"));
+        var endpoint = Endpoint(model.BaseUrl);
+        var route = model.Provider == "anthropic" && endpoint.AbsolutePath == "/" ? "v1/models" : "models";
+        using var request = new HttpRequestMessage(HttpMethod.Get, new Uri(endpoint, route));
         if (model.Provider == "anthropic")
         {
             request.Headers.Add("anthropic-version", "2023-06-01");
@@ -72,12 +75,20 @@ internal sealed partial class Workbench
         if (doc.RootElement.ValueKind != JsonValueKind.Object ||
             !doc.RootElement.TryGetProperty("data", out var items) || items.ValueKind != JsonValueKind.Array)
             throw new JsonException();
+        var ids = new HashSet<string>(StringComparer.Ordinal);
+        bool found = false;
         foreach (var item in items.EnumerateArray())
         {
-            if (item.ValueKind == JsonValueKind.Object && item.TryGetProperty("id", out var id) &&
-                id.ValueKind == JsonValueKind.String && id.GetString() == model.Model)
-                return T("连接成功，列表中有该模型。", "Connected. Model found in the list.");
+            token.ThrowIfCancellationRequested();
+            if (item.ValueKind != JsonValueKind.Object || !item.TryGetProperty("id", out var id) ||
+                id.ValueKind != JsonValueKind.String || id.GetString() is not { } value) continue;
+            if (value == model.Model && value.Length > 0) found = true;
+            if (ids.Count < 1024 && ModelOption(value, key)) ids.Add(value);
         }
+        receive(ids.ToArray());
+        if (found) return T("连接成功，列表中有该模型。", "Connected. Model found in the list.");
+        if (ids.Count == 0) return T("服务未返回可选模型，可手动填写 ID。", "No models returned. Enter an ID manually.");
+        if (model.Model.Length == 0) return T("请选择模型或填写 ID。", "Choose a model or enter an ID.");
         return T("已连接，返回的列表未包含该 ID。核对后仍可保存。",
             "Connected. This ID was not listed. Check the ID or save anyway.");
     }

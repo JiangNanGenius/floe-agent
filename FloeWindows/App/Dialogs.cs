@@ -77,6 +77,13 @@ internal sealed partial class Workbench
         var url = new TextBox { Watermark = initialUrl };
         var model = new TextBox { Watermark = T("模型 ID", "Model ID") };
         var protocol = new ComboBox { ItemsSource = new[] { "OpenAI Chat Completions", "OpenAI Responses", "Anthropic Messages" } };
+        var catalog = ProviderChoices.Value;
+        var preset = new ComboBox { ItemsSource = new[] { T("自定义", "Custom") }.Concat(catalog.Select(x => x.Name)).ToArray(),
+            MaxDropDownHeight = 270 };
+        var options = new ComboBox { PlaceholderText = T("选择模型", "Choose model"), MaxDropDownHeight = 270 };
+        string[] offered = [], discovered = [];
+        Control optionRow = null!;
+        bool binding = false;
         var key = new TextBox { PasswordChar = '●', IsUndoEnabled = false };
         var clear = Switch(false);
         var tools = Switch(true);
@@ -88,6 +95,8 @@ internal sealed partial class Workbench
         ModelProfile? existing = null;
         CancellationTokenSource? checkingModel = null;
         Button test = null!, remove = null!, cancel = null!, save = null!;
+        string ProbeLabel() => string.IsNullOrWhiteSpace(model.Text)
+            ? T("获取模型", "Fetch models") : T("测试连接", "Test connection");
         void ResetCheck()
         {
             var old = checkingModel;
@@ -95,20 +104,43 @@ internal sealed partial class Workbench
             old?.Cancel();
             statusLine.Text = "";
             statusLine.IsVisible = false;
-            test.Content = T("测试连接", "Test connection");
+            test.Content = ProbeLabel();
         }
         static int ApiIndex(ModelProfile? m) => m?.Provider switch { "responses" => 1, "anthropic" => 2, _ => 0 };
+        void RefreshOptions()
+        {
+            var suggestions = preset.SelectedIndex > 0 ? catalog[preset.SelectedIndex - 1].Models : [];
+            offered = discovered.Concat(suggestions).Distinct(StringComparer.Ordinal).ToArray();
+            optionRow.IsVisible = offered.Length > 0;
+            options.IsDropDownOpen = false;
+            options.SelectedIndex = -1;
+            options.ItemsSource = offered.Select((id, index) =>
+                (index < discovered.Length ? T("服务", "Service") : T("目录", "Catalog")) + " · " + id).ToArray();
+        }
+        void RefreshSource(bool match)
+        {
+            ResetCheck();
+            discovered = [];
+            if (match)
+            {
+                binding = true;
+                preset.SelectedIndex = 1 + Array.FindIndex(catalog, x =>
+                    x.Api == protocol.SelectedIndex && x.Address == url.Text?.Trim().TrimEnd('/'));
+                binding = false;
+            }
+            RefreshOptions();
+        }
         bool DefaultFor(ModelProfile? m) => prefs.Current() == null || m?.Id == prefs.Selected;
         bool Edited() => name.Text != (existing?.Name ?? "") || url.Text != (existing?.BaseUrl ?? initialUrl) ||
             model.Text != (existing?.Model ?? "") || !string.IsNullOrEmpty(key.Text) || clear.IsChecked == true ||
             tools.IsChecked != (existing?.Tools ?? true) || vision.IsChecked != (existing?.Vision ?? false) ||
             protocol.SelectedIndex != ApiIndex(existing) || useDefault.IsChecked != DefaultFor(existing);
 
-        ModelProfile? ReadModel(out string? keyChange)
+        ModelProfile? ReadModel(out string? keyChange, bool discovery = false)
         {
             keyChange = null;
             var id = model.Text?.Trim() ?? "";
-            if (id.Length == 0 || id.Any(char.IsControl))
+            if ((!discovery && id.Length == 0) || id.Any(char.IsControl))
             { Invalid(1, model, T("请输入模型 ID。", "Enter a model ID.")); return null; }
             string endpoint;
             try { endpoint = Endpoint(url.Text?.Trim() ?? "").AbsoluteUri.TrimEnd('/'); }
@@ -137,11 +169,14 @@ internal sealed partial class Workbench
             if (checkingModel != null) { ResetCheck(); return; }
             ModelProfile? next;
             string? change;
-            try { next = ReadModel(out change); }
+            try { next = ReadModel(out change, discovery: true); }
             catch { Invalid(1, key, T("无法读取密钥设置。", "Could not read the key settings.")); return; }
             if (next == null) return;
             using var source = new CancellationTokenSource(TimeSpan.FromSeconds(25));
             string result;
+            string[] received = [];
+            discovered = [];
+            RefreshOptions();
             try
             {
                 checkingModel = source;
@@ -149,8 +184,15 @@ internal sealed partial class Workbench
                 test.Content = T("取消测试", "Cancel test");
                 statusLine.Text = T("正在获取模型列表…", "Checking the model list…");
                 statusLine.IsVisible = true;
-                using var client = new HttpClient(new HttpClientHandler { AllowAutoRedirect = false, UseCookies = false });
-                result = await CheckModel(client, next, change ?? db.Key(next.Id), source.Token);
+                using var client = DiscoveryClient();
+                string credential = change ?? "";
+                if (change == null && existing != null)
+                {
+                    if (db.Load().Models.SingleOrDefault(m => m.Id == next.Id) != existing)
+                        throw new InvalidOperationException();
+                    credential = db.Key(next.Id);
+                }
+                result = await CheckModel(client, next, credential, source.Token, ids => received = ids);
             }
             catch (OperationCanceledException) { result = T("连接超时，请重试。", "Connection timed out. Try again."); }
             catch (System.Text.Json.JsonException) { result = T("列表格式不符，请检查地址和接口类型。", "Unexpected model list. Check the endpoint and API type."); }
@@ -158,7 +200,12 @@ internal sealed partial class Workbench
             catch { result = T("无法检查连接，请核对地址和密钥。", "Could not check the connection. Check the endpoint and key."); }
             if (checkingModel != source) return;
             checkingModel = null;
-            test.Content = T("测试连接", "Test connection");
+            test.Content = ProbeLabel();
+            if (received.Length != 0)
+            {
+                discovered = received;
+                RefreshOptions();
+            }
             statusLine.Text = result;
             statusLine.IsVisible = true;
             Dispatcher.UIThread.Post(() => statusLine.BringIntoView(), DispatcherPriority.Loaded);
@@ -238,10 +285,11 @@ internal sealed partial class Workbench
         }
         var removeKey = Field(T("清除已保存的密钥", "Remove saved key"), clear);
         var modelActions = new WrapPanel();
+        optionRow = InputRow(T("可选模型", "Models"), options);
         var editor = new StackPanel { Spacing = 10, IsVisible = false, Children = {
-            Group(InputRow(T("名称", "Name"), name), InputRow(T("接口类型", "API type"), protocol),
-                InputRow(T("服务地址", "Endpoint"), url), InputRow(T("模型 ID", "Model ID"), model),
-                InputRow(T("API 密钥", "API key"), key)),
+            Group(InputRow(T("名称", "Name"), name), InputRow(T("供应商", "Provider"), preset),
+                InputRow(T("接口类型", "API type"), protocol), InputRow(T("服务地址", "Endpoint"), url),
+                InputRow(T("API 密钥", "API key"), key), optionRow, InputRow(T("模型 ID", "Model ID"), model)),
             removeKey, modelActions, statusLine,
             Group(Field(T("设为默认模型", "Set as default"), useDefault),
                 Field(T("工具调用", "Tools"), tools), Field(T("图片输入", "Images"), vision))
@@ -250,6 +298,7 @@ internal sealed partial class Workbench
         void Edit(ModelProfile? item)
         {
             existing = item;
+            binding = true;
             ResetCheck();
             info.Text = "";
             name.Text = item?.Name ?? "";
@@ -266,6 +315,8 @@ internal sealed partial class Workbench
             removeKey.IsVisible = item != null && db.HasKey(item.Id);
             key.Watermark = removeKey.IsVisible ? T("留空保留原密钥", "Leave blank to keep the saved key") :
                 T("填写服务所需的密钥", "Enter a key if required");
+            binding = false;
+            RefreshSource(match: true);
             editor.IsVisible = true;
             list.IsVisible = false;
             ShowPage(1);
@@ -375,6 +426,10 @@ internal sealed partial class Workbench
             buttons.Add(b);
         }
         AutomationProperties.SetAutomationId(heading,"settings.title");
+        AutomationProperties.SetAutomationId(preset,"settings.preset");
+        AutomationProperties.SetAutomationId(protocol,"settings.protocol");
+        AutomationProperties.SetAutomationId(options,"settings.suggestions");
+        AutomationProperties.SetAutomationId(clear,"settings.clearKey");
         AutomationProperties.SetAutomationId(model,"settings.modelID");
         AutomationProperties.SetAutomationId(url,"settings.endpoint");
         AutomationProperties.SetAutomationId(key,"settings.key");
@@ -384,7 +439,7 @@ internal sealed partial class Workbench
         AutomationProperties.SetAutomationId(theme,"settings.theme");
         AutomationProperties.SetAutomationId(name,"settings.modelName");
         heading.Focusable = true;
-        bool Dropdown() => protocol.IsDropDownOpen || theme.IsDropDownOpen || language.IsDropDownOpen ||
+        bool Dropdown() => preset.IsDropDownOpen || options.IsDropDownOpen || protocol.IsDropDownOpen || theme.IsDropDownOpen || language.IsDropDownOpen ||
             duringRun.IsDropDownOpen || defaultMode.IsDropDownOpen;
         Control? ModelTarget(Control field) => editor.IsVisible ? field :
             prefs.Models.Count==0 ? addModel : heading;
@@ -401,7 +456,8 @@ internal sealed partial class Workbench
             new(0,"WebUI Web UI 本机浏览器 网页界面 打开网页 Local browser Open in browser",()=>SettingsTarget(general,"webui")),
             new(0,"检查更新 手动更新 Check for updates Manual update",()=>checkUpdate,OperatingSystem.IsWindows),
             new(0,"自动检查更新 版本 升级 OTA Automatically check for updates Auto update Version",()=>automatic),
-            new(1,"模型供应商 模型配置 服务商 名称 Model providers Provider Name",()=>ModelTarget(name)),
+            new(1,"模型供应商 模型配置 服务商 模板 预设 Model providers Provider Preset",()=>ModelTarget(preset)),
+            new(1,"名称 Model name",()=>ModelTarget(name)),
             new(1,"添加模型 Add model",()=>addModel,()=>list.IsVisible),
             new(1,"模型 ID Model ID",()=>ModelTarget(model)),
             new(1,"API 密钥 Key Credentials",()=>ModelTarget(key.IsEnabled ? key : name)),
@@ -410,7 +466,7 @@ internal sealed partial class Workbench
             new(1,"设为默认模型 Set as default model",()=>ModelTarget(useDefault.IsEnabled ? useDefault : name)),
             new(1,"工具调用 Tools",()=>ModelTarget(tools)),
             new(1,"图片输入 视觉 Images Vision",()=>ModelTarget(vision)),
-            new(1,"测试连接 Test connection",()=>ModelTarget(test)),
+            new(1,"测试连接 获取模型 模型列表 Test connection Fetch models Model list",()=>ModelTarget(test)),
             new(2,"网页搜索 搜索服务 联网搜索 Web search Search provider",()=>searchService),
             new(3,"技能与 MCP 扩展 连接器 SKILL.md Skills and MCP Extensions Connectors",()=>extensions),
             new(4,"设备互联 Beta 启用设备连接 设备同步 多机 远控 Devices Device Link Sync Remote",()=>SettingsTarget(devices,"device")),
@@ -432,13 +488,52 @@ internal sealed partial class Workbench
         }
         test = ButtonOf(T("测试连接", "Test connection"), Probe);
         test.Background = GroupColor;
-        foreach (var field in new[] { url, model, key }) field.TextChanged += (_, _) => ResetCheck();
-        protocol.SelectionChanged += (_, _) => ResetCheck();
+        AutomationProperties.SetAutomationId(test, "settings.probe");
+        preset.SelectionChanged += (_, _) =>
+        {
+            if (binding || preset.SelectedIndex < 0) return;
+            if (preset.SelectedIndex > 0)
+            {
+                var item = catalog[preset.SelectedIndex - 1];
+                binding = true;
+                protocol.SelectedIndex = item.Api;
+                url.Text = item.Address;
+                binding = false;
+            }
+            RefreshSource(match: false);
+        };
+        options.SelectionChanged += (_, _) =>
+        {
+            int index = options.SelectedIndex;
+            if (index < 0 || index >= offered.Length) return;
+            model.Text = offered[index];
+            options.SelectedIndex = -1;
+        };
+        url.PropertyChanged += (_, e) =>
+        {
+            if (e.Property != TextBox.TextProperty) return;
+            // Typed credentials belong only to the address where they were entered.
+            if (!string.IsNullOrEmpty(key.Text))
+            {
+                key.Text = "";
+                info.Text = T("地址已改变，请重新输入密钥。", "Endpoint changed. Re-enter the key.");
+            }
+            if (!binding) RefreshSource(match: true);
+        };
+        protocol.SelectionChanged += (_, _) => { if (!binding) RefreshSource(match: true); };
+        key.PropertyChanged += (_, e) =>
+        {
+            if (!binding && e.Property == TextBox.TextProperty) RefreshSource(match: false);
+        };
+        model.PropertyChanged += (_, e) =>
+        {
+            if (!binding && e.Property == TextBox.TextProperty) ResetCheck();
+        };
         clear.IsCheckedChanged += (_, _) =>
         {
             key.IsEnabled = clear.IsChecked != true;
             if (!key.IsEnabled) key.Text = "";
-            ResetCheck();
+            if (!binding) RefreshSource(match: false);
         };
         remove = ButtonOf(T("移除模型", "Remove model"), async () =>
         {
