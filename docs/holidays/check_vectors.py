@@ -31,6 +31,10 @@ for case in vectors["urls"]:
         result = None
     if result != case["raw"]:
         raise ValueError(case["url"])
+ambient = json.loads((HERE / "ambient-vectors.json").read_text(encoding="utf-8"))
+for case in ambient["packages"]:
+    check(case["case"], case["text"].encode("utf-8"), case["valid"])
+print(len(ambient["packages"]), "ambient packages OK")
 for path in (HERE / "examples").rglob("*"):
     if path.suffix in (".json", ".floeTheme"):
         check(path.name, path.read_bytes(), True)

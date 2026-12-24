@@ -15,7 +15,15 @@ from verify import luminance
 LIMIT = 256 * 1024
 REQUIRED = {"format", "version", "id", "name", "light", "dark", "primary", "secondary"}
 IMAGES = {"ribbonPNG": (480, 72), "texturePNG": (256, 256), "badgePNG": (128, 128)}
+AMBIENT = {
+    "density": (1, 3),
+    "speed": (50, 150),
+    "wind": (-100, 100),
+}
 STYLES = {
+    "ambient": (
+        "none", "snow", "petals", "leaves", "fireflies", "confetti", "fireworks", "meteors", "hearts"
+    ),
     "motion": ("none", "sway", "pulse", "drift"),
     "surface": ("soft", "outline"),
     "corners": ("round", "compact"),
@@ -30,6 +38,7 @@ LIMITS = {
     "delay": (0, 70),
 }
 OPTIONAL = {"nameEn", "author", "layers", "wash", "durationMs"} | IMAGES.keys() | STYLES.keys()
+OPTIONAL |= AMBIENT.keys()
 ID = re.compile(r"[a-z][a-z0-9_-]*(?:\.[a-z][a-z0-9_-]*)+")
 SEGMENT = re.compile(r"[A-Za-z0-9._-]+")
 
@@ -151,7 +160,7 @@ def validate(data):
         all(
             type(v) is str
             for k, v in obj.items()
-            if k not in {"version", "layers", "wash", "durationMs"}
+            if k not in AMBIENT and k not in {"version", "layers", "wash", "durationMs"}
         ),
         "string fields",
     )
@@ -195,6 +204,9 @@ def validate(data):
 
     require(integer(obj.get("wash", 6), (0, 12)), "wash")
     require(integer(obj.get("durationMs", 1600), (800, 2400)), "duration")
+    for field, limits in AMBIENT.items():
+        if field in obj:
+            require(integer(obj[field], limits), field)
     layers = obj.get("layers", [])
     require(type(layers) is list and len(layers) <= 8, "layers")
     require(not layers or obj.get("motion", "none") != "none", "layers require motion")

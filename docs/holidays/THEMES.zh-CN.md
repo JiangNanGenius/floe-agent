@@ -1,6 +1,6 @@
 # Floe 主题包 v1
 
-[English](THEMES.md) · [极夜星湾完整示例](examples/starlit/floe-theme.json) · [纯配色](examples/floe-theme.json) · [海港横幅](examples/harbor.floeTheme) · [灯塔微光与四层动效](examples/beacon.floeTheme) · [共用测试向量](theme-vectors.json)
+[English](THEMES.md) · [极夜星湾完整示例](examples/starlit/floe-theme.json) · [纯配色](examples/floe-theme.json) · [海港横幅](examples/harbor.floeTheme) · [灯塔微光与四层动效](examples/beacon.floeTheme) · [共用测试向量](theme-vectors.json) · [雪夜星湾](examples/snowfall/floe-theme.json) · [氛围测试向量](ambient-vectors.json)
 
 将纯配色样例另存为 `floe-theme.json`，换成自己的唯一 ID、名称和颜色。也可以保存为 `.floeTheme`。要分享主题，把这个文件放在公开 GitHub 仓库默认分支的根目录即可。主题是单个 UTF-8 JSON 对象，包含图片在内最多 **262144 字节**。不使用 ZIP。所有文本都按纯文本展示，不执行代码，不加载外部资源，不授予模型、文件或系统权限。
 
@@ -18,6 +18,8 @@
 | motion、durationMs | `none`、`sway`、`pulse`、`drift`，默认 none。角饰与场景共用一次播放的总时长，800–2400 毫秒整数，默认 1600 |
 | interaction | `none` 或 `glow`，默认 none。glow 仅在发送区输入获焦时添加轻微光晕 |
 | layers | 0–8 个图层对象，默认空数组。有图层时 motion 必须显式指定为非 none |
+| ambient | 持续效果，默认 `none`。另可选 `snow` 飘雪、`petals` 花瓣、`leaves` 落叶、`fireflies` 流萤、`confetti` 彩纸、`fireworks` 烟花、`meteors` 流星或 `hearts` 爱心 |
+| density, speed, wind | 密度 1–3，默认 2。速度百分比 50–150，默认 100。风力 −100–100，默认 15。三项均为整数，可分别省略 |
 
 拒绝重复键、未知字段、类型不符、内置节日索引或越界值。整数用无小数点的 JSON 整数字面量，不能用布尔值。只有 layers 允许嵌套。匿名作者直接省略 author。无图时用纯配色。每张图使用标准单行 Base64，无前缀、换行或 URL。先检查容量、PNG 头和尺寸，要求 RGBA8、非隔行、单帧，拒绝 APNG。完整解码成功后才允许预览。纹理只可低透明度用于外壳，避开正文、用户素材、画布、图纸、预览、警告和权限界面。
 
@@ -30,6 +32,18 @@
 ```
 
 kind 取 `spark` 四角星、`glow` 柔光、`snow` 雪点或 `cloud` 薄云。color 为六位十六进制颜色并带 #。其余均为整数，x 取 0–480，y 取 0–72，dx 取 −80–80，dy 取 −36–36，size 取 2–64，delay 取 0–70。delay 是总时长百分比。每层从对应时刻起淡入、缓动至 (x+dx, y+dy) 后淡出，均在总时长结束前归静。入场播放一次，允许点击预览或欢迎图标重播。禁止循环。减少动态时只保留静态底图。
+
+## 氛围特效
+
+四个字段互相独立。只添加 `"ambient":"snow"` 即可持续飘雪，即使 motion 为 none。durationMs 只限定一次性入场，layers 中的 snow 仍是单个雪点。预览按包内参数展示。应用后保留参数，离线重开时读取。效果由客户端绘制，主题不能提供脚本、循环指令或二次下载。
+
+在设置 → 主题 → 氛围特效中，本机可选「随主题」（默认）、「关闭」或任一具体效果。关闭只停氛围特效，优先于节日。其余情况下，自动节日当天使用节日效果，离开当天或关闭节日后恢复本机选择。随主题时使用当前日常主题的 ambient。清明主题及系统减少动态时全部静止。隐藏或关闭即停绘并释放资源。限制粒子数量，建议每秒最多 30 帧，避开文字、图片、输入框和权限提示，不拦截操作。
+
+内置节日按槽 0–24 顺序对应如下。Floe 及 25–28 默认 none。
+
+```text
+fireworks,snow,fireworks,fireworks,fireflies,hearts,petals,none,petals,confetti,petals,confetti,confetti,fireflies,meteors,fireflies,fireworks,leaves,fireflies,leaves,snow,snow,snow,fireworks,petals
+```
 
 ## 导入与应用
 

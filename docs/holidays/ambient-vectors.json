@@ -1,0 +1,264 @@
+{
+  "packages": [
+    {
+      "case": "ambient-none",
+      "valid": true,
+      "text": "{\"format\":\"floe-theme\",\"version\":1,\"id\":\"studio.slate\",\"name\":\"青砚\",\"nameEn\":\"Inkstone\",\"light\":\"#295562\",\"dark\":\"#9BD9D7\",\"primary\":\"#418589\",\"secondary\":\"#A2C3A2\",\"ambient\":\"none\"}"
+    },
+    {
+      "case": "ambient-snow",
+      "valid": true,
+      "text": "{\"format\":\"floe-theme\",\"version\":1,\"id\":\"studio.slate\",\"name\":\"青砚\",\"nameEn\":\"Inkstone\",\"light\":\"#295562\",\"dark\":\"#9BD9D7\",\"primary\":\"#418589\",\"secondary\":\"#A2C3A2\",\"ambient\":\"snow\"}"
+    },
+    {
+      "case": "ambient-petals",
+      "valid": true,
+      "text": "{\"format\":\"floe-theme\",\"version\":1,\"id\":\"studio.slate\",\"name\":\"青砚\",\"nameEn\":\"Inkstone\",\"light\":\"#295562\",\"dark\":\"#9BD9D7\",\"primary\":\"#418589\",\"secondary\":\"#A2C3A2\",\"ambient\":\"petals\"}"
+    },
+    {
+      "case": "ambient-leaves",
+      "valid": true,
+      "text": "{\"format\":\"floe-theme\",\"version\":1,\"id\":\"studio.slate\",\"name\":\"青砚\",\"nameEn\":\"Inkstone\",\"light\":\"#295562\",\"dark\":\"#9BD9D7\",\"primary\":\"#418589\",\"secondary\":\"#A2C3A2\",\"ambient\":\"leaves\"}"
+    },
+    {
+      "case": "ambient-fireflies",
+      "valid": true,
+      "text": "{\"format\":\"floe-theme\",\"version\":1,\"id\":\"studio.slate\",\"name\":\"青砚\",\"nameEn\":\"Inkstone\",\"light\":\"#295562\",\"dark\":\"#9BD9D7\",\"primary\":\"#418589\",\"secondary\":\"#A2C3A2\",\"ambient\":\"fireflies\"}"
+    },
+    {
+      "case": "ambient-confetti",
+      "valid": true,
+      "text": "{\"format\":\"floe-theme\",\"version\":1,\"id\":\"studio.slate\",\"name\":\"青砚\",\"nameEn\":\"Inkstone\",\"light\":\"#295562\",\"dark\":\"#9BD9D7\",\"primary\":\"#418589\",\"secondary\":\"#A2C3A2\",\"ambient\":\"confetti\"}"
+    },
+    {
+      "case": "ambient-fireworks",
+      "valid": true,
+      "text": "{\"format\":\"floe-theme\",\"version\":1,\"id\":\"studio.slate\",\"name\":\"青砚\",\"nameEn\":\"Inkstone\",\"light\":\"#295562\",\"dark\":\"#9BD9D7\",\"primary\":\"#418589\",\"secondary\":\"#A2C3A2\",\"ambient\":\"fireworks\"}"
+    },
+    {
+      "case": "ambient-meteors",
+      "valid": true,
+      "text": "{\"format\":\"floe-theme\",\"version\":1,\"id\":\"studio.slate\",\"name\":\"青砚\",\"nameEn\":\"Inkstone\",\"light\":\"#295562\",\"dark\":\"#9BD9D7\",\"primary\":\"#418589\",\"secondary\":\"#A2C3A2\",\"ambient\":\"meteors\"}"
+    },
+    {
+      "case": "ambient-hearts",
+      "valid": true,
+      "text": "{\"format\":\"floe-theme\",\"version\":1,\"id\":\"studio.slate\",\"name\":\"青砚\",\"nameEn\":\"Inkstone\",\"light\":\"#295562\",\"dark\":\"#9BD9D7\",\"primary\":\"#418589\",\"secondary\":\"#A2C3A2\",\"ambient\":\"hearts\"}"
+    },
+    {
+      "case": "density-int-1",
+      "valid": true,
+      "text": "{\"format\":\"floe-theme\",\"version\":1,\"id\":\"studio.slate\",\"name\":\"青砚\",\"nameEn\":\"Inkstone\",\"light\":\"#295562\",\"dark\":\"#9BD9D7\",\"primary\":\"#418589\",\"secondary\":\"#A2C3A2\",\"density\":1}"
+    },
+    {
+      "case": "density-int-3",
+      "valid": true,
+      "text": "{\"format\":\"floe-theme\",\"version\":1,\"id\":\"studio.slate\",\"name\":\"青砚\",\"nameEn\":\"Inkstone\",\"light\":\"#295562\",\"dark\":\"#9BD9D7\",\"primary\":\"#418589\",\"secondary\":\"#A2C3A2\",\"density\":3}"
+    },
+    {
+      "case": "density-int-0",
+      "valid": false,
+      "text": "{\"format\":\"floe-theme\",\"version\":1,\"id\":\"studio.slate\",\"name\":\"青砚\",\"nameEn\":\"Inkstone\",\"light\":\"#295562\",\"dark\":\"#9BD9D7\",\"primary\":\"#418589\",\"secondary\":\"#A2C3A2\",\"density\":0}"
+    },
+    {
+      "case": "density-int-4",
+      "valid": false,
+      "text": "{\"format\":\"floe-theme\",\"version\":1,\"id\":\"studio.slate\",\"name\":\"青砚\",\"nameEn\":\"Inkstone\",\"light\":\"#295562\",\"dark\":\"#9BD9D7\",\"primary\":\"#418589\",\"secondary\":\"#A2C3A2\",\"density\":4}"
+    },
+    {
+      "case": "density-bool-True",
+      "valid": false,
+      "text": "{\"format\":\"floe-theme\",\"version\":1,\"id\":\"studio.slate\",\"name\":\"青砚\",\"nameEn\":\"Inkstone\",\"light\":\"#295562\",\"dark\":\"#9BD9D7\",\"primary\":\"#418589\",\"secondary\":\"#A2C3A2\",\"density\":true}"
+    },
+    {
+      "case": "density-str-1",
+      "valid": false,
+      "text": "{\"format\":\"floe-theme\",\"version\":1,\"id\":\"studio.slate\",\"name\":\"青砚\",\"nameEn\":\"Inkstone\",\"light\":\"#295562\",\"dark\":\"#9BD9D7\",\"primary\":\"#418589\",\"secondary\":\"#A2C3A2\",\"density\":\"1\"}"
+    },
+    {
+      "case": "density-float-1.0",
+      "valid": false,
+      "text": "{\"format\":\"floe-theme\",\"version\":1,\"id\":\"studio.slate\",\"name\":\"青砚\",\"nameEn\":\"Inkstone\",\"light\":\"#295562\",\"dark\":\"#9BD9D7\",\"primary\":\"#418589\",\"secondary\":\"#A2C3A2\",\"density\":1.0}"
+    },
+    {
+      "case": "density-NoneType-None",
+      "valid": false,
+      "text": "{\"format\":\"floe-theme\",\"version\":1,\"id\":\"studio.slate\",\"name\":\"青砚\",\"nameEn\":\"Inkstone\",\"light\":\"#295562\",\"dark\":\"#9BD9D7\",\"primary\":\"#418589\",\"secondary\":\"#A2C3A2\",\"density\":null}"
+    },
+    {
+      "case": "density-list-[]",
+      "valid": false,
+      "text": "{\"format\":\"floe-theme\",\"version\":1,\"id\":\"studio.slate\",\"name\":\"青砚\",\"nameEn\":\"Inkstone\",\"light\":\"#295562\",\"dark\":\"#9BD9D7\",\"primary\":\"#418589\",\"secondary\":\"#A2C3A2\",\"density\":[]}"
+    },
+    {
+      "case": "speed-int-50",
+      "valid": true,
+      "text": "{\"format\":\"floe-theme\",\"version\":1,\"id\":\"studio.slate\",\"name\":\"青砚\",\"nameEn\":\"Inkstone\",\"light\":\"#295562\",\"dark\":\"#9BD9D7\",\"primary\":\"#418589\",\"secondary\":\"#A2C3A2\",\"speed\":50}"
+    },
+    {
+      "case": "speed-int-150",
+      "valid": true,
+      "text": "{\"format\":\"floe-theme\",\"version\":1,\"id\":\"studio.slate\",\"name\":\"青砚\",\"nameEn\":\"Inkstone\",\"light\":\"#295562\",\"dark\":\"#9BD9D7\",\"primary\":\"#418589\",\"secondary\":\"#A2C3A2\",\"speed\":150}"
+    },
+    {
+      "case": "speed-int-49",
+      "valid": false,
+      "text": "{\"format\":\"floe-theme\",\"version\":1,\"id\":\"studio.slate\",\"name\":\"青砚\",\"nameEn\":\"Inkstone\",\"light\":\"#295562\",\"dark\":\"#9BD9D7\",\"primary\":\"#418589\",\"secondary\":\"#A2C3A2\",\"speed\":49}"
+    },
+    {
+      "case": "speed-int-151",
+      "valid": false,
+      "text": "{\"format\":\"floe-theme\",\"version\":1,\"id\":\"studio.slate\",\"name\":\"青砚\",\"nameEn\":\"Inkstone\",\"light\":\"#295562\",\"dark\":\"#9BD9D7\",\"primary\":\"#418589\",\"secondary\":\"#A2C3A2\",\"speed\":151}"
+    },
+    {
+      "case": "speed-bool-True",
+      "valid": false,
+      "text": "{\"format\":\"floe-theme\",\"version\":1,\"id\":\"studio.slate\",\"name\":\"青砚\",\"nameEn\":\"Inkstone\",\"light\":\"#295562\",\"dark\":\"#9BD9D7\",\"primary\":\"#418589\",\"secondary\":\"#A2C3A2\",\"speed\":true}"
+    },
+    {
+      "case": "speed-str-50",
+      "valid": false,
+      "text": "{\"format\":\"floe-theme\",\"version\":1,\"id\":\"studio.slate\",\"name\":\"青砚\",\"nameEn\":\"Inkstone\",\"light\":\"#295562\",\"dark\":\"#9BD9D7\",\"primary\":\"#418589\",\"secondary\":\"#A2C3A2\",\"speed\":\"50\"}"
+    },
+    {
+      "case": "speed-float-50.0",
+      "valid": false,
+      "text": "{\"format\":\"floe-theme\",\"version\":1,\"id\":\"studio.slate\",\"name\":\"青砚\",\"nameEn\":\"Inkstone\",\"light\":\"#295562\",\"dark\":\"#9BD9D7\",\"primary\":\"#418589\",\"secondary\":\"#A2C3A2\",\"speed\":50.0}"
+    },
+    {
+      "case": "speed-NoneType-None",
+      "valid": false,
+      "text": "{\"format\":\"floe-theme\",\"version\":1,\"id\":\"studio.slate\",\"name\":\"青砚\",\"nameEn\":\"Inkstone\",\"light\":\"#295562\",\"dark\":\"#9BD9D7\",\"primary\":\"#418589\",\"secondary\":\"#A2C3A2\",\"speed\":null}"
+    },
+    {
+      "case": "speed-list-[]",
+      "valid": false,
+      "text": "{\"format\":\"floe-theme\",\"version\":1,\"id\":\"studio.slate\",\"name\":\"青砚\",\"nameEn\":\"Inkstone\",\"light\":\"#295562\",\"dark\":\"#9BD9D7\",\"primary\":\"#418589\",\"secondary\":\"#A2C3A2\",\"speed\":[]}"
+    },
+    {
+      "case": "wind-int--100",
+      "valid": true,
+      "text": "{\"format\":\"floe-theme\",\"version\":1,\"id\":\"studio.slate\",\"name\":\"青砚\",\"nameEn\":\"Inkstone\",\"light\":\"#295562\",\"dark\":\"#9BD9D7\",\"primary\":\"#418589\",\"secondary\":\"#A2C3A2\",\"wind\":-100}"
+    },
+    {
+      "case": "wind-int-100",
+      "valid": true,
+      "text": "{\"format\":\"floe-theme\",\"version\":1,\"id\":\"studio.slate\",\"name\":\"青砚\",\"nameEn\":\"Inkstone\",\"light\":\"#295562\",\"dark\":\"#9BD9D7\",\"primary\":\"#418589\",\"secondary\":\"#A2C3A2\",\"wind\":100}"
+    },
+    {
+      "case": "wind-int--101",
+      "valid": false,
+      "text": "{\"format\":\"floe-theme\",\"version\":1,\"id\":\"studio.slate\",\"name\":\"青砚\",\"nameEn\":\"Inkstone\",\"light\":\"#295562\",\"dark\":\"#9BD9D7\",\"primary\":\"#418589\",\"secondary\":\"#A2C3A2\",\"wind\":-101}"
+    },
+    {
+      "case": "wind-int-101",
+      "valid": false,
+      "text": "{\"format\":\"floe-theme\",\"version\":1,\"id\":\"studio.slate\",\"name\":\"青砚\",\"nameEn\":\"Inkstone\",\"light\":\"#295562\",\"dark\":\"#9BD9D7\",\"primary\":\"#418589\",\"secondary\":\"#A2C3A2\",\"wind\":101}"
+    },
+    {
+      "case": "wind-bool-True",
+      "valid": false,
+      "text": "{\"format\":\"floe-theme\",\"version\":1,\"id\":\"studio.slate\",\"name\":\"青砚\",\"nameEn\":\"Inkstone\",\"light\":\"#295562\",\"dark\":\"#9BD9D7\",\"primary\":\"#418589\",\"secondary\":\"#A2C3A2\",\"wind\":true}"
+    },
+    {
+      "case": "wind-str--100",
+      "valid": false,
+      "text": "{\"format\":\"floe-theme\",\"version\":1,\"id\":\"studio.slate\",\"name\":\"青砚\",\"nameEn\":\"Inkstone\",\"light\":\"#295562\",\"dark\":\"#9BD9D7\",\"primary\":\"#418589\",\"secondary\":\"#A2C3A2\",\"wind\":\"-100\"}"
+    },
+    {
+      "case": "wind-float--100.0",
+      "valid": false,
+      "text": "{\"format\":\"floe-theme\",\"version\":1,\"id\":\"studio.slate\",\"name\":\"青砚\",\"nameEn\":\"Inkstone\",\"light\":\"#295562\",\"dark\":\"#9BD9D7\",\"primary\":\"#418589\",\"secondary\":\"#A2C3A2\",\"wind\":-100.0}"
+    },
+    {
+      "case": "wind-NoneType-None",
+      "valid": false,
+      "text": "{\"format\":\"floe-theme\",\"version\":1,\"id\":\"studio.slate\",\"name\":\"青砚\",\"nameEn\":\"Inkstone\",\"light\":\"#295562\",\"dark\":\"#9BD9D7\",\"primary\":\"#418589\",\"secondary\":\"#A2C3A2\",\"wind\":null}"
+    },
+    {
+      "case": "wind-list-[]",
+      "valid": false,
+      "text": "{\"format\":\"floe-theme\",\"version\":1,\"id\":\"studio.slate\",\"name\":\"青砚\",\"nameEn\":\"Inkstone\",\"light\":\"#295562\",\"dark\":\"#9BD9D7\",\"primary\":\"#418589\",\"secondary\":\"#A2C3A2\",\"wind\":[]}"
+    },
+    {
+      "case": "snow-still-header",
+      "valid": true,
+      "text": "{\"format\":\"floe-theme\",\"version\":1,\"id\":\"studio.slate\",\"name\":\"青砚\",\"nameEn\":\"Inkstone\",\"light\":\"#295562\",\"dark\":\"#9BD9D7\",\"primary\":\"#418589\",\"secondary\":\"#A2C3A2\",\"motion\":\"none\",\"ambient\":\"snow\",\"speed\":100,\"wind\":0,\"density\":2}"
+    },
+    {
+      "case": "ambient-with-layers",
+      "valid": true,
+      "text": "{\"format\":\"floe-theme\",\"version\":1,\"id\":\"studio.slate\",\"name\":\"青砚\",\"nameEn\":\"Inkstone\",\"light\":\"#295562\",\"dark\":\"#9BD9D7\",\"primary\":\"#418589\",\"secondary\":\"#A2C3A2\",\"ambient\":\"fireflies\",\"motion\":\"pulse\",\"layers\":[{\"kind\":\"glow\",\"x\":399,\"y\":22,\"dx\":0,\"dy\":0,\"size\":35,\"delay\":0,\"color\":\"#FFDF89\"}]}"
+    },
+    {
+      "case": "bad-ambient-0",
+      "valid": false,
+      "text": "{\"format\":\"floe-theme\",\"version\":1,\"id\":\"studio.slate\",\"name\":\"青砚\",\"nameEn\":\"Inkstone\",\"light\":\"#295562\",\"dark\":\"#9BD9D7\",\"primary\":\"#418589\",\"secondary\":\"#A2C3A2\",\"ambient\":\"Snow\"}"
+    },
+    {
+      "case": "bad-ambient-1",
+      "valid": false,
+      "text": "{\"format\":\"floe-theme\",\"version\":1,\"id\":\"studio.slate\",\"name\":\"青砚\",\"nameEn\":\"Inkstone\",\"light\":\"#295562\",\"dark\":\"#9BD9D7\",\"primary\":\"#418589\",\"secondary\":\"#A2C3A2\",\"ambient\":\"rain\"}"
+    },
+    {
+      "case": "bad-ambient-2",
+      "valid": false,
+      "text": "{\"format\":\"floe-theme\",\"version\":1,\"id\":\"studio.slate\",\"name\":\"青砚\",\"nameEn\":\"Inkstone\",\"light\":\"#295562\",\"dark\":\"#9BD9D7\",\"primary\":\"#418589\",\"secondary\":\"#A2C3A2\",\"ambient\":\"\"}"
+    },
+    {
+      "case": "bad-ambient-3",
+      "valid": false,
+      "text": "{\"format\":\"floe-theme\",\"version\":1,\"id\":\"studio.slate\",\"name\":\"青砚\",\"nameEn\":\"Inkstone\",\"light\":\"#295562\",\"dark\":\"#9BD9D7\",\"primary\":\"#418589\",\"secondary\":\"#A2C3A2\",\"ambient\":\" snow\"}"
+    },
+    {
+      "case": "bad-ambient-4",
+      "valid": false,
+      "text": "{\"format\":\"floe-theme\",\"version\":1,\"id\":\"studio.slate\",\"name\":\"青砚\",\"nameEn\":\"Inkstone\",\"light\":\"#295562\",\"dark\":\"#9BD9D7\",\"primary\":\"#418589\",\"secondary\":\"#A2C3A2\",\"ambient\":\"snow\\n\"}"
+    },
+    {
+      "case": "bad-ambient-5",
+      "valid": false,
+      "text": "{\"format\":\"floe-theme\",\"version\":1,\"id\":\"studio.slate\",\"name\":\"青砚\",\"nameEn\":\"Inkstone\",\"light\":\"#295562\",\"dark\":\"#9BD9D7\",\"primary\":\"#418589\",\"secondary\":\"#A2C3A2\",\"ambient\":false}"
+    },
+    {
+      "case": "bad-ambient-6",
+      "valid": false,
+      "text": "{\"format\":\"floe-theme\",\"version\":1,\"id\":\"studio.slate\",\"name\":\"青砚\",\"nameEn\":\"Inkstone\",\"light\":\"#295562\",\"dark\":\"#9BD9D7\",\"primary\":\"#418589\",\"secondary\":\"#A2C3A2\",\"ambient\":null}"
+    },
+    {
+      "case": "bad-ambient-7",
+      "valid": false,
+      "text": "{\"format\":\"floe-theme\",\"version\":1,\"id\":\"studio.slate\",\"name\":\"青砚\",\"nameEn\":\"Inkstone\",\"light\":\"#295562\",\"dark\":\"#9BD9D7\",\"primary\":\"#418589\",\"secondary\":\"#A2C3A2\",\"ambient\":{}}"
+    },
+    {
+      "case": "bad-ambient-8",
+      "valid": false,
+      "text": "{\"format\":\"floe-theme\",\"version\":1,\"id\":\"studio.slate\",\"name\":\"青砚\",\"nameEn\":\"Inkstone\",\"light\":\"#295562\",\"dark\":\"#9BD9D7\",\"primary\":\"#418589\",\"secondary\":\"#A2C3A2\",\"ambient\":1}"
+    },
+    {
+      "case": "no-motion-for-layers",
+      "valid": false,
+      "text": "{\"format\":\"floe-theme\",\"version\":1,\"id\":\"studio.slate\",\"name\":\"青砚\",\"nameEn\":\"Inkstone\",\"light\":\"#295562\",\"dark\":\"#9BD9D7\",\"primary\":\"#418589\",\"secondary\":\"#A2C3A2\",\"ambient\":\"snow\",\"layers\":[{\"kind\":\"glow\",\"x\":399,\"y\":22,\"dx\":0,\"dy\":0,\"size\":35,\"delay\":0,\"color\":\"#FFDF89\"}]}"
+    },
+    {
+      "case": "unknown-parameter",
+      "valid": false,
+      "text": "{\"format\":\"floe-theme\",\"version\":1,\"id\":\"studio.slate\",\"name\":\"青砚\",\"nameEn\":\"Inkstone\",\"light\":\"#295562\",\"dark\":\"#9BD9D7\",\"primary\":\"#418589\",\"secondary\":\"#A2C3A2\",\"ambient\":\"snow\",\"rate\":2}"
+    },
+    {
+      "case": "duplicate-effect",
+      "valid": false,
+      "text": "{\"format\":\"floe-theme\",\"version\":1,\"id\":\"studio.slate\",\"name\":\"青砚\",\"nameEn\":\"Inkstone\",\"light\":\"#295562\",\"dark\":\"#9BD9D7\",\"primary\":\"#418589\",\"secondary\":\"#A2C3A2\",\"ambient\":\"snow\",\"ambient\":\"leaves\"}"
+    },
+    {
+      "case": "duplicate-speed",
+      "valid": false,
+      "text": "{\"format\":\"floe-theme\",\"version\":1,\"id\":\"studio.slate\",\"name\":\"青砚\",\"nameEn\":\"Inkstone\",\"light\":\"#295562\",\"dark\":\"#9BD9D7\",\"primary\":\"#418589\",\"secondary\":\"#A2C3A2\",\"speed\":80,\"speed\":100}"
+    },
+    {
+      "case": "exponent",
+      "valid": false,
+      "text": "{\"format\":\"floe-theme\",\"version\":1,\"id\":\"studio.slate\",\"name\":\"青砚\",\"nameEn\":\"Inkstone\",\"light\":\"#295562\",\"dark\":\"#9BD9D7\",\"primary\":\"#418589\",\"secondary\":\"#A2C3A2\",\"speed\":1e2}"
+    }
+  ]
+}
