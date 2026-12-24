@@ -1,8 +1,12 @@
+<p align="center"><strong>Floe Agent · 用自己的模型，在 iPad 上做一个能打开、能修改的观星网站。</strong></p>
+
+**从一条待办开始。** 在 [iOS / iPadOS 1.9.11 自签版](https://github.com/JiangNanGenius/floe-agent/releases/tag/v1.9.11) 的设置里开启「主动助理 · Beta」，让助理跟进项目里的 `Notes.md`。新增一行 `- [ ] 为观星网站制定上线计划`，在「活动」里查看草稿和验收方法。点「按计划新建任务」，核对项目和请求后再发送。
+
+App Store 与 GitHub 分开更新。用商店版也可以直接从[网站演示](#看看-floe-如何工作)开始。
+
 <p align="center">
   <a href="https://www.floe-agent.com/features?utm_source=github&amp;utm_medium=referral&amp;utm_campaign=readme_demo_zh#film"><img src="docs/images/showcase/floe-zh.jpg" width="100%" alt="Floe Agent · 你的模型，你的文件，你的电脑。iPad 上的观星网站项目"></a>
 </p>
-
-<p align="center"><strong>开源的设备端 AI 工作台。用自己的模型写代码、改文档、做设计。</strong></p>
 <p align="center"><a href="README.md">English</a> · <a href="https://www.floe-agent.com/?utm_source=github&amp;utm_medium=referral&amp;utm_campaign=readme_zh">floe-agent.com</a> · <a href="https://www.floe-agent.com/releases?utm_source=github&amp;utm_medium=referral&amp;utm_campaign=readme_zh">版本与更新</a> · <a href="docs/README.md">文档中心</a></p>
 
 <p align="center">
@@ -15,7 +19,9 @@
 
 ## 看看 Floe 如何工作
 
-在 iPad 上，试着让 Floe「做一个周末观星网站，附上出发前的装备清单」。预览网页，打开 HTML 改一行字，再刷新预览。
+Floe 是开源的设备端 AI 工作台。连接自己的模型后，在 iPad 上试着让 Floe「做一个周末观星网站，附上出发前的装备清单」。预览网页，打开 HTML 改一行字，再刷新预览。
+
+下次想接着改，打开同一份文件的助手，或到「任务中心 → 文件任务」按类型找回对话（iOS / iPadOS GitHub 1.9.11）。Android 1.0.36 可以从成果卡选择「加入当前项目」，指定目录和文件名，原文件会保留。
 
 [**打开演示 · 0:45**](https://www.floe-agent.com/features?utm_source=github&utm_medium=referral&utm_campaign=readme_demo_zh#film) · [在 Bilibili 观看](https://www.bilibili.com/video/BV1mA4x6nETP/) · [YouTube English](https://www.youtube.com/watch?v=nwesxhIiXuw) · [官网交互功能演示](https://www.floe-agent.com/features?utm_source=github&utm_medium=referral&utm_campaign=readme_zh)
 
@@ -114,7 +120,7 @@ https://raw.githubusercontent.com/JiangNanGenius/floe-agent/main/feather.json
 
 - **图纸与 3D** — 在 iOS/iPadOS 上编辑二维图纸与原生 3D 模型，通过作品助手继续修改，再展示或导出成果。 [二维图纸](docs/USER_GUIDE.zh-CN.md#14-工程图纸与图纸助手) · [3D 工作台](docs/USER_GUIDE.zh-CN.md#3d-模型统一工作台)
 - **画布与媒体** — 在画布中组织素材，通过专用编辑器处理图像、视频与音频项目。 [画布与媒体](docs/USER_GUIDE.zh-CN.md#15-画布图像音视频)
-- **语音与会议** — 口述草稿、进行语音对话，录制会议，通过所选服务转写并整理笔记。 [语音](docs/USER_GUIDE.zh-CN.md#16-语音输入与转录) · [会议流程](docs/WORKSPACES_GUIDE.zh-CN.md#2-会议录音转写与纪要)
+- **语音与会议** — 口述草稿、进行语音对话，录制会议，通过所选服务转写并整理笔记。 [语音](docs/USER_GUIDE.zh-CN.md#16-语音输入与转录) · [会议流程](docs/IOS_RECIPES.zh-CN.md#从会议原声追到提醒事项)
 - **技能与自动化** — 查找已审阅的技能，管理依赖与版本，连接已配置的 MCP 和自动化服务。 [网页版 Skill Hub](https://www.floe-agent.com/skills?utm_source=github&utm_medium=referral&utm_campaign=readme_zh) · [技能与 MCP](docs/USER_GUIDE.zh-CN.md#17-skillsmcp邮件与自动任务)
 
 [空间与专用工作台](docs/WORKSPACES_GUIDE.zh-CN.md)还提供图示、音乐、LaTeX、GIS、电子设计、加工与打印准备等流程，按所选构建开放。**各平台、各版本的功能范围不同。** Android 的手机控制、自身 ADB、项目 Linux 与外部编辑器协作有独立说明，CAD/3D 预览与 iOS 原生建模编辑器分别介绍。
