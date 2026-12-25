@@ -135,6 +135,17 @@ internal sealed partial class Workbench
         TextFlowStreamChanged();
         await Task.Delay(220);
         check(scroll.ScrollBarMaximum.Y - scroll.Offset.Y < 2, "explicit return resumes stream following");
+        await FindInConversation();
+        await wait("empty find", () => FindBox().IsFocused);
+        Press(Key.Escape);
+        check(textFlow is { Reading: false }, "closing an empty find still follows the latest turn");
+        LocateInConversation("not-in-this-transcript");
+        await wait("no match while following", () => Label("0 / 0"));
+        Press(Key.Escape);
+        ReadHistory();
+        await wait("follow after find", () => !moreRecent && scroll.ScrollBarMaximum.Y - scroll.Offset.Y < 2);
+        check(textFlow is { Reading: false } && input.Text == "Draft" && input.SelectedText == "Dra",
+            "unmatched find keeps following without changing the draft selection");
         LocateInConversation("boundary");
         Select(other, "");
         await Task.Delay(450);
@@ -142,5 +153,13 @@ internal sealed partial class Workbench
             "late search cannot mutate another conversation");
         check(db.History(task.Id).Take(original.Count).SequenceEqual(original) &&
             db.DisplayHistory(task.Id).Count == original.Count + 1, "raw model history and full export remain intact");
+        await FindInConversation();
+        await wait("second conversation find", () => FindBox().IsFocused);
+        db.Append(other.Id, new("assistant", "Subsequent reply"));
+        ReadHistory();
+        Press(Key.Escape);
+        await wait("next reply while finding", () => Label("Subsequent reply") && !moreRecent);
+        check(selected == other && mounted.Keys.Last() == bounds.Last && textFlow is { Reading: false },
+            "an empty find cannot hide the next reply in the active conversation");
     }
 }

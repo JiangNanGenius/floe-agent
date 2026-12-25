@@ -51,7 +51,7 @@ internal sealed partial class Workbench
 {
     private Func<bool> EditWorkspaceText(ContentControl view, WrapPanel actions, TextBlock info,
         WorkspaceFolder folder, WorkspaceTransfer.Target parent, string relative, WorkspaceFolder.Document doc,
-        CancellationToken token, Func<bool> current, WorkspaceTextEdit.Selection? position,
+        CancellationToken token, Func<bool> fresh, Func<bool> current, WorkspaceTextEdit.Selection? position,
         Func<WorkspaceTransfer.VerifiedFile,WorkspaceTextEdit.Selection,Task> follow)
     {
         var previous = view.Content;
@@ -67,19 +67,21 @@ internal sealed partial class Workbench
         var bar = Place(panel,new WrapPanel { Margin = new(0,8,0,0) },0,1);
         bool saving = false;
         bool Active() => !token.IsCancellationRequested && view.Content == panel;
+        // Keep dirty tracking local, but recheck the owner before restoring cached content.
+        bool Current() => Active() && fresh();
         bool Changed() => (editor.Text ?? "") != original;
         bool Dirty() => Active() && (saving || Changed() || TextFlowView.Composing(editor));
         Button save = null!, reset = null!, done = null!;
         save = ButtonOf(T("另存副本","Save a Copy"), Save,true);
         reset = Do(T("还原","Reset"), () =>
         {
-            if (!Active() || saving || TextFlowView.Composing(editor)) return;
+            if (!Current() || saving || TextFlowView.Composing(editor)) return;
             editor.Text = original;
             editor.Focus();
         });
         done = Do(T("完成","Done"), () =>
         {
-            if (!Active() || Dirty()) return;
+            if (!Current() || Dirty()) return;
             info.Text = "";
             view.Content = previous;
             actions.IsVisible = actions.IsEnabled = true;
@@ -137,6 +139,7 @@ internal sealed partial class Workbench
             bool Ready() => Active() && current() && (editor.Text ?? "") == text;
             if (!Ready())
             {
+                if (!Current()) return;
                 info.Text = T("当前无法另存，已保留编辑。","Cannot save a copy now. Your edits are still here.");
                 return;
             }
@@ -149,7 +152,7 @@ internal sealed partial class Workbench
                     token, () => !token.IsCancellationRequested && Dispatcher.UIThread.Invoke(Ready));
                 if (!Ready())
                 {
-                    if (Active()) info.Text = T("已另存 · ","Saved · ") + Path.GetFileName(copy.Relative);
+                    if (Current()) info.Text = T("已另存 · ","Saved · ") + Path.GetFileName(copy.Relative);
                     return;
                 }
                 var next = WorkspaceTextEdit.SavedSelection(doc,text,editor.SelectionStart,editor.SelectionEnd,
@@ -160,7 +163,7 @@ internal sealed partial class Workbench
             }
             catch (Exception error) when (error is not OutOfMemoryException)
             {
-                if (!Active()) return;
+                if (!Current()) return;
                 info.Text = error switch
                 {
                     DocumentFlow.Changed => T("原件已变更，已保留编辑。","Original changed. Your edits are still here."),
@@ -174,7 +177,7 @@ internal sealed partial class Workbench
             finally
             {
                 saving = transferringWorkspaceFile = false;
-                if (Active()) { RefreshEditor(); editor.Focus(); }
+                if (Active()) { RefreshEditor(); if (fresh()) editor.Focus(); }
             }
         }
     }

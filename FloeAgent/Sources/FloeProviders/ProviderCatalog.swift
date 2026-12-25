@@ -631,7 +631,9 @@ public struct ProviderCatalogIndex: Sendable {
 
     /// Pure local search, deterministic for identical inputs.
     ///
-    /// Non-empty queries rank entries (lower is better):
+    /// A pasted base URL selects only that HTTPS endpoint. Never broaden
+    /// an unknown path to a different service on the same host.
+    /// Other non-empty queries rank entries (lower is better):
     /// 1. exact case/width/diacritic-insensitive name or alias match,
     /// 2. name or alias prefix,
     /// 3. domain contains,
@@ -653,9 +655,15 @@ public struct ProviderCatalogIndex: Sendable {
         filter: ProviderCatalogFilter,
         configuredPresetIDs: Set<String>
     ) -> [ProviderCatalogEntry] {
-        let normalizedQuery = Self.normalized(query)
-        let filtered = records.filter {
-            matches($0, filter: filter, configuredPresetIDs: configuredPresetIDs)
+        let isAddress = query.contains("://")
+        let endpoint = isAddress ? Self.searchEndpoint(query) : nil
+        if isAddress && endpoint == nil { return [] }
+        let normalizedQuery = isAddress ? "" : Self.normalized(query)
+        let filtered = records.filter { record in
+            guard matches(record, filter: filter, configuredPresetIDs: configuredPresetIDs) else { return false }
+            guard let endpoint else { return true }
+            guard let url = record.entry.baseURL else { return false }
+            return Self.searchEndpoint(url.absoluteString) == endpoint
         }
         guard !normalizedQuery.isEmpty else {
             return filtered
@@ -686,6 +694,21 @@ public struct ProviderCatalogIndex: Sendable {
                 return lhs.record.entry.presetID < rhs.record.entry.presetID
             }
             .map(\.record.entry)
+    }
+
+    /// Search only. Keep paths case-sensitive and never turn pasted text
+    /// into a connection, a request, or a stored credential.
+    private static func searchEndpoint(_ raw: String) -> String? {
+        let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard text.utf8.count <= 520, text.prefix(8).lowercased() == "https://",
+              !text.contains("?"), !text.contains("#"), !text.contains("\\") else { return nil }
+        let remainder = text.dropFirst(8)
+        let authority = remainder.prefix { $0 != "/" }
+        let host = authority.hasSuffix(":443") ? authority.dropLast(4) : authority
+        guard isHostLike(String(host)) else { return nil }
+        var path = remainder.dropFirst(authority.count)
+        if path.last == "/" { path = path.dropLast() }
+        return host.lowercased() + path
     }
 
     /// Case/width/diacritic-insensitive normalization. Chinese text is kept

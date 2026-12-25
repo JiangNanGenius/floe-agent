@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 using Floe.Windows.Link;
+using Microsoft.Data.Sqlite;
 using Floe.Windows.Host;
 using System.Text.Json.Nodes;
 
@@ -39,9 +40,18 @@ internal sealed partial class Store
         g.Current() && Grants(g.Peer).Any(current => current == g);
 
     internal void StartRun(Conversation t, Message prompt, ProjectGrant? source, string? creation = null, string? webOperation = null, ComposerDraft? consumedDraft = null, PlanReview? plan = null, GoalTurn? goal = null, WebProject? webProject = null,
-        bool localEditor = false)
+        bool localEditor = false, RunEffort? effort = null, Action<bool>? goalReceipt = null)
     {
-        Exec("BEGIN IMMEDIATE");
+        if (goalReceipt != null && goal is not { Previous: null, Verify: false })
+            throw new InvalidOperationException();
+        bool committing = false;
+        try { Exec("BEGIN IMMEDIATE"); }
+        catch (SqliteException e) when (goalReceipt != null && e.SqliteErrorCode is 5 or 6)
+        {
+            // SQLITE_BUSY / SQLITE_LOCKED at BEGIN cannot have consumed the draft.
+            goalReceipt(false);
+            throw;
+        }
         try
         {
             if (goal != null && (source != null || creation != null || webOperation != null || plan != null))
@@ -61,9 +71,11 @@ internal sealed partial class Store
                 AdmitProposal(t, plan);
             }
             Exec("UPDATE plan_reviews SET state='superseded' WHERE owner=@p0 AND state IN ('pending','confirmed')", t.Id);
+            bool newChat = effort != null && t.Mode == "chat" && IsNewReviewOwner(t);
             bool adopt = source == null && webOperation == null && (t.Mode is "agent" or "plan" or "goal") && t.Root.Length != 0 &&
                 IsNewReviewOwner(t) && FileReviewChoice(null, t.Root) == true;
             Put(t);
+            BindRunEffort(t,newChat,effort);
             if (goal != null) SaveGoal(t, goal);
             if (adopt)
                 Exec("UPDATE file_reviews SET slot=@p0, owner=@p0 WHERE slot=@p1", t.Id, ReviewSlot(null, t.Root));
@@ -90,9 +102,53 @@ internal sealed partial class Store
                     throw new InvalidOperationException();
                 WriteDraft(consumedDraft);
             }
+            committing = true;
             Exec("COMMIT");
         }
-        catch { Exec("ROLLBACK"); throw; }
+        catch
+        {
+            try { Exec("ROLLBACK"); }
+            catch
+            {
+                // A lost COMMIT reply cannot be resolved from the writer's own uncommitted view.
+                if (!committing || goalReceipt == null || goal == null || !CommittedGoal(t, goal)) throw;
+                goalReceipt(true);
+                // No model request has started yet. Only the current owner may continue this first call.
+                if (PlanStamp(t.Root) != goal.Stamp || !CanControlGoal(t.Id)) throw;
+                return;
+            }
+            // Only a proven rollback of this new owner permits another explicit attempt.
+            if (goalReceipt != null && IsNewReviewOwner(t)) goalReceipt(false);
+            throw;
+        }
+        goalReceipt?.Invoke(true);
+    }
+
+    private bool CommittedGoal(Conversation task, GoalTurn turn)
+    {
+        using var read = new SqliteConnection(new SqliteConnectionStringBuilder
+        {
+            DataSource = Path.Combine(DirectoryPath, "desktop.sqlite"), Mode = SqliteOpenMode.ReadOnly,
+            Pooling = false, DefaultTimeout = 1
+        }.ToString());
+        read.Open();
+        using var cmd = read.CreateCommand();
+        cmd.CommandText = """
+            SELECT 1 FROM threads t
+            JOIN local_goals g ON g.owner=t.id AND g.root=t.root AND g.run=t.run
+            JOIN device_runs r ON r.owner=t.id AND r.run=t.run
+            JOIN messages m ON m.seq=r.first_seq AND m.owner=t.id AND m.role='user'
+            WHERE t.id=$id AND t.root=$root AND t.run=$run AND t.mode='goal'
+                AND g.stamp=$stamp AND g.revision=1 AND g.state='working'
+                AND t.outcome='running' AND g.objective=$objective AND g.criteria=$criteria
+            """;
+        cmd.Parameters.AddWithValue("$id", task.Id);
+        cmd.Parameters.AddWithValue("$root", task.Root);
+        cmd.Parameters.AddWithValue("$run", task.Run!);
+        cmd.Parameters.AddWithValue("$stamp", turn.Stamp);
+        cmd.Parameters.AddWithValue("$objective", turn.Spec.Objective);
+        cmd.Parameters.AddWithValue("$criteria", turn.Spec.Criteria);
+        return cmd.ExecuteScalar() != null;
     }
 
     // Older desktop profiles have no run boundaries. Do not return their

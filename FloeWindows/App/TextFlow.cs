@@ -89,8 +89,10 @@ internal sealed partial class Workbench
 
         private void Preview(object? sender, KeyEventArgs e)
         {
-            if (!Current || e.Handled) return;
+            if (!Current || e.Handled || host.dismissTaskSearch != null) return;
             if (e.Key is not (Key.Enter or Key.Escape or Key.F3)) return;
+            if (host.taskBrowser is { } reader && e.Source is Visual hit &&
+                (reader == hit || reader.IsVisualAncestorOf(hit))) return;
             bool inEditor = e.Source == editor || editor.IsKeyboardFocusWithin;
             // If a raw Enter reaches the control while preedit is still visible,
             // leave the composition intact. Native IME events stay with the platform.

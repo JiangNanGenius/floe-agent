@@ -232,6 +232,20 @@ def main() -> int:
             })
         targets[m] = {"files": entries}
 
+    # Standalone Foundation-only Apple utilities. Do not import Workbenches or SwiftUI.
+    for module, tree, names in [
+        ("FloeToolboxCore", "Sources", ["ToolboxError"]),
+        ("FloeToolboxUtilities", "Sources", ["ToolboxTimekeeping", "EverydayReports", "PhotoMeasurementMath", "OpticsPageOrder", "EverydayCalculator", "EverydayMeasurements", "ToolboxFileChecksum", "ChecksumComparison"]),
+        ("FloeToolboxUtilitiesTests", "Tests", ["ToolboxTimekeepingTests", "EverydayReportTests", "PhotoMeasurementTests", "OpticsPageOrderTests", "EverydayToolsTests", "FileChecksumTests"]),
+    ]:
+        files = []
+        for name in names:
+            dest = f"{tree}/{module}/{name}.swift"
+            src = f"FloeAgent/Modules/FloeToolbox/{dest}"
+            files.append({"src": src, "dest": dest,
+                          "sha256": sha256_of(os.path.join(ROOT, src)), "patches": []})
+        targets[module] = {"files": files}
+
     # Vendored tracked inputs (see FloeAndroid/shared PROVENANCE).
     grdb_files = []
     grdb_root = os.path.join(VEND, "GRDB")

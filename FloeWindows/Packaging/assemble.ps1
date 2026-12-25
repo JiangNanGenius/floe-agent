@@ -28,6 +28,7 @@ Copy-Item "$root\Link\native\floe-link-native\target\release\floe_link_native.dl
 Copy-Item "$root\..\LICENSE" "$Output\LICENSE.txt"
 Copy-Item "$root\NOTICE.md" $Output
 $licenses = New-Item -ItemType Directory "$Output\Licenses"
+Copy-Item "$root\Core\Licenses\ZXing-Cpp.txt" $licenses
 foreach ($name in 'LICENSE.txt','NOTICE.txt') {
     Copy-Item "$root\..\FloeAgent\ThirdParty\swift-crypto\$name" "$licenses\swift-crypto-$name"
 }

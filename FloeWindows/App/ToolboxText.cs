@@ -2,7 +2,6 @@
 using System.Text;
 using System.Text.Encodings.Web;
 using System.Text.Json;
-using System.Security.Cryptography;
 
 namespace Floe.Windows;
 
@@ -67,7 +66,7 @@ internal static class ToolboxText
             using var doc = JsonDocument.Parse(input, new JsonDocumentOptions { MaxDepth = 64, AllowDuplicateProperties = false });
             using var buffer = new MemoryStream();
             using var writer = new Utf8JsonWriter(buffer, new JsonWriterOptions
-                { Indented = action != TextOperation.Compact, Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping });
+                { Indented = action == TextOperation.Format, Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping });
             void Write(JsonElement value)
             {
                 token.ThrowIfCancellationRequested();
@@ -109,72 +108,5 @@ internal static class ToolboxText
         {
             throw new ToolboxError("JSON 无效，请检查重复键和字符。", "Invalid JSON. Check duplicate keys and characters.");
         }
-    }
-
-    private static bool Hex(string s) => s.Length == 64 && s.All(Uri.IsHexDigit);
-    internal static CheckResult Compare(string hash, string name, string list)
-    {
-        if (string.IsNullOrWhiteSpace(list)) return CheckResult.None;
-        if (list.Length > Limit) return CheckResult.Invalid;
-        list = list.Trim().TrimStart('\uFEFF');
-        string? found = Hex(list) ? list : null;
-        if (found == null)
-        {
-            using var lines = new StringReader(list);
-            while (lines.ReadLine() is { } row)
-            {
-                if (string.IsNullOrWhiteSpace(row)) continue;
-                string digest, path;
-                if (row.Length > 66 && row[64] == ' ' && row[65] is '*' or ' ')
-                    (digest, path) = (row[..64], row[66..]);
-                else if (row.StartsWith("SHA256 (", StringComparison.OrdinalIgnoreCase) && row.LastIndexOf(") = ", StringComparison.Ordinal) is int end && end > 8)
-                    (digest, path) = (row[(end + 4)..], row[8..end]);
-                else return CheckResult.Invalid;
-                if (!Hex(digest) || string.IsNullOrWhiteSpace(path) || path.Any(char.IsControl)) return CheckResult.Invalid;
-                // A list is text, never permission to open other entries.
-                if (!string.Equals(path.Replace('\\', '/').Split('/')[^1], name, StringComparison.OrdinalIgnoreCase)) continue;
-                if (found != null) return CheckResult.Ambiguous;
-                found = digest;
-            }
-        }
-        if (found == null) return CheckResult.Missing;
-        return string.Equals(hash, found, StringComparison.OrdinalIgnoreCase) ? CheckResult.Match : CheckResult.Different;
-    }
-
-    internal static async Task<string> Hash(string path, Action<int> report, CancellationToken token)
-    {
-        token.ThrowIfCancellationRequested();
-        if (!Path.IsPathFullyQualified(path) || path.StartsWith(@"\\") || path.StartsWith("//") ||
-            OperatingSystem.IsWindows() && new DriveInfo(Path.GetPathRoot(path)!).DriveType == DriveType.Network)
-            throw new IOException();
-        var file = new FileInfo(path);
-        if (!file.Exists ||
-            (file.Attributes & (FileAttributes.Offline | FileAttributes.ReparsePoint | FileAttributes.Device)) != 0)
-            throw new IOException();
-        long size = file.Length;
-        var time = file.LastWriteTimeUtc;
-        await using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 65536,
-            FileOptions.Asynchronous | FileOptions.SequentialScan);
-        if (!stream.CanSeek || stream.Length != size || !Runtime.WorkspaceHandleMatches(stream, file.FullName)) throw new IOException();
-        using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
-        byte[] bytes = new byte[128 * 1024];
-        long total = 0;
-        int last = -1;
-        for (;;)
-        {
-            token.ThrowIfCancellationRequested();
-            int count = await stream.ReadAsync(bytes, token).ConfigureAwait(false);
-            if (count == 0) break;
-            total += count;
-            if (total > size) throw new IOException();
-            hash.AppendData(bytes, 0, count);
-            int percent = (int)(100d * total / size);
-            if (percent != last) report(last = percent);
-        }
-        token.ThrowIfCancellationRequested();
-        file.Refresh();
-        if (total != size || !file.Exists || file.Length != size || time != file.LastWriteTimeUtc ||
-            !Runtime.WorkspaceHandleMatches(stream, file.FullName)) throw new IOException();
-        return Convert.ToHexStringLower(hash.GetHashAndReset());
     }
 }

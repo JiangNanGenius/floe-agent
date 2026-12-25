@@ -32,11 +32,34 @@ class Model(BaseHTTPRequestHandler):
             for _ in range(500):
                 if (studio / "release").exists() and label == "first":
                     return
+                if label.startswith("scratch-") and (studio / (label + "-finish")).exists():
+                    return
                 if self.server.finished.wait(.02):
                     return
 
         calls = None
         tools_offered = [x["function"]["name"] for x in request.get("tools", [])]
+        if scenario in {"scratch-stop", "scratch-fail", "scratch-retry", "scratch-save", "scratch-leave", "scratch-read"}:
+            assert request["store"] is False and self.headers["Cache-Control"] == "no-store"
+            assert set(tools_offered) == {"web_fetch"}
+            assert len(entries) == len(request["messages"]) == 1
+            assert last == scenario
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.end_headers()
+
+            def chunk(text, reason=None):
+                data = dict(id="fixture", object="chat.completion.chunk", created=1, model="fixture",
+                            choices=[dict(index=0, delta=dict(content=text), finish_reason=reason)])
+                self.wfile.write(("data: " + json.dumps(data) + "\n\n").encode())
+                self.wfile.flush()
+            chunk("".join("Reading line %d\n" % i for i in range(100)) if scenario == "scratch-read" else "Partial ")
+            pause(scenario)
+            if scenario in ("scratch-fail", "scratch-retry", "scratch-stop", "scratch-leave"):
+                return  # EOF without a provider terminator
+            chunk("settled", "stop")
+            self.wfile.write(b"data: [DONE]\n\n")
+            return
         if scenario in {"scratch-blocked", "scratch-preview", "scratch-keep"}:
             assert request["store"] is False and self.headers["Cache-Control"] == "no-store"
             assert len(entries) == len(request["messages"]) == 1
@@ -149,12 +172,16 @@ def main():
         assert server.seen == ["first", "queued", "steer-start", "change direction", "stop-start", "choices", "choices",
                                "calendar", "delegate-review", "subtask-review", "delegate-review",
                                "scratch-preview", "scratch-blocked", "scratch-keep",
+                               "scratch-read", "scratch-stop", "scratch-fail", "scratch-retry", "scratch-leave", "scratch-save",
                                "local-deny", "local-deny", "local-allow", "local-allow", "local-auto", "local-auto", "queue-interrupt"], server.seen
         with sqlite3.connect(root / "desktop.sqlite") as db:
             data = "\n".join(db.iterdump())
-            for transient in ("scratch-preview", "scratch-blocked", "temporary content"):
+            for transient in ("scratch-preview", "scratch-blocked", "temporary content",
+                              "scratch-read", "scratch-stop", "scratch-fail", "scratch-retry", "scratch-leave",
+                              "Reading line", "private next", "next while reading"):
                 assert transient not in data
             assert db.execute("SELECT COUNT(*) FROM messages WHERE content='retained content'").fetchone() == (1,)
+            assert db.execute("SELECT COUNT(*) FROM messages WHERE content IN ('scratch-save', 'Partial settled')").fetchone() == (2,)
             print("PASS SQLite contains only explicitly kept temporary messages")
             assert db.execute("SELECT preview FROM pending_inputs").fetchall() == [("after cancellation",)]
         db.close()

@@ -460,6 +460,8 @@ internal sealed partial class Workbench
             await Click(detail,boardName);
             await Wait("reloaded board",LayerOrder);
             Expect(LayerOrder() && Canvas.GetLeft(Tile()!)==45,"restart reloads canvas order, text and position");
+            Expect(AutomationProperties.GetHelpText(((Canvas)Tile()!.Parent!).Children[0])=="Cover",
+                "restart restores picture title");
             await Click(projects,"Plan A");
             for (int n=0;n<4;n++)
             {
@@ -470,6 +472,7 @@ internal sealed partial class Workbench
                 centerQuery.Text="Plan "+n;
             }
             Expect(inCenter && !conversation.IsVisible && workspaceBrowser==null,"rapid navigation releases inspectors");
+            FindTask();
             search.Text="exit while search is queued";
             centerQuery.Text="exit without yielding";
             return;
@@ -544,29 +547,69 @@ internal sealed partial class Workbench
         capture(stage+"-preview",this);
         await Click(this,"space.tools");
         await Wait("toolbox",()=>spaceTools && workspaceBrowser==null);
+        await Wait("photo handshake",()=>PhotoSession.Available && By(detail,"space.photoMeasure").IsEffectivelyVisible);
+        await Wait("scan handshake",()=>ScanSession.Available && By(detail,"space.scanner").IsEffectivelyVisible);
         capture(stage+"-tools",this);
         string[] VisibleTools(string prefix) => detail.GetLogicalDescendants().OfType<Button>()
             .Where(b=>b.IsEffectivelyVisible).Select(b=>AutomationProperties.GetAutomationId(b)??"")
             .Where(id=>id.StartsWith(prefix,StringComparison.Ordinal)).ToArray();
         Expect(VisibleTools("quick.").SequenceEqual(new[]{"quick.calc","quick.qr","quick.json","quick.checkfile"}) &&
-            VisibleTools("space.").SequenceEqual(new[]{"space.checkfile","space.json","space.codec","space.qr","space.calc"}),
+            VisibleTools("space.").SequenceEqual(new[]{"space.checkfile","space.json","space.codec","space.qr","space.calc","space.timer","space.photoMeasure","space.scanner"}),
             "quick and utility order");
         var toolSearch=detail.GetVisualDescendants().OfType<TextBox>().Single();
         Keypress(this,Key.F,KeyModifiers.Control);
         Expect(toolSearch.IsFocused,"Ctrl F focuses toolbox search");
+        async Task CheckTool(string id,string title)
+        {
+            var query=toolSearch.Text;
+            await Click(detail,id);
+            await Wait("open "+id,()=>toolboxWindow?.IsVisible==true);
+            Expect(toolboxWindow!.GetVisualDescendants().OfType<TextBlock>().Any(l=>l.FontSize==21 &&
+                l.Text==title),id+" opens requested page");
+            toolboxWindow!.Close();
+            await Wait("close "+id,()=>toolboxWindow==null);
+            Expect(Safe() && inSpace && spaceTools && toolSearch.Text==query && By(detail,id).IsEffectivelyVisible,
+                id+" returns to the same list and task");
+        }
         toolSearch.Text="JSON";
         await Wait("tool search",()=>!By(detail,"space.calc").IsEffectivelyVisible);
-        Expect(By(detail,"space.json").IsEffectivelyVisible && VisibleTools("quick.").SequenceEqual(new[]{"quick.json"}),
+        Expect(VisibleTools("space.").SequenceEqual(new[]{"space.json"}) && VisibleTools("quick.").Length==0,
             "tool search isolates JSON");
-        await Click(detail,"quick.json");
-        await Wait("filtered quick entry",()=>toolboxWindow?.IsVisible==true);
-        Expect(toolboxWindow!.GetVisualDescendants().OfType<TextBlock>().Any(l=>l.FontSize==21 &&
-            l.Text==T("JSON 格式化","JSON formatter")),"quick tool opens requested page");
-        toolboxWindow!.Close();
-        await Wait("close quick entry",()=>toolboxWindow==null);
+        await CheckTool("space.json",T("JSON 格式化","JSON formatter"));
+        toolSearch.Text="hash";
+        await Wait("checksum search",()=>VisibleTools("space.").SequenceEqual(new[]{"space.checkfile"}));
+        await CheckTool("space.checkfile",T("文件校验","Checksum"));
+        foreach (string converterQuery in new[]{"Unit converter","单位换算"})
+        {
+            toolSearch.Text=converterQuery;
+            await Wait("converter search",()=>VisibleTools("space.").SequenceEqual(new[]{"space.units"}));
+            await CheckTool("space.units",T("单位换算","Unit converter"));
+        }
+        foreach (var term in new[]{"Stopwatch","倒计时"})
+        {
+            toolSearch.Text=term;
+            await Wait("timer search",()=>VisibleTools("space.").SequenceEqual(new[]{"space.timer"}));
+            await CheckTool("space.timer",T("秒表与倒计时","Stopwatch and timers"));
+        }
+        foreach (var term in new[]{"图片比例测量","Photo measure","area","标定"})
+        {
+            toolSearch.Text=term;
+            await Wait("measure search",()=>VisibleTools("space.").SequenceEqual(new[]{"space.photoMeasure"}));
+            await CheckTool("space.photoMeasure",T("图片比例测量","Photo measure"));
+        }
+        foreach (var term in new[]{"图片转 PDF","Images to PDF","scanner","文档扫描"})
+        {
+            toolSearch.Text=term;
+            await Wait("document search",()=>VisibleTools("space.").SequenceEqual(new[]{"space.scanner"}));
+            await CheckTool("space.scanner",T("图片转 PDF","Images to PDF"));
+        }
+        toolSearch.Text=T("实用工具","Utilities");
+        await Wait("category search",()=>VisibleTools("space.").Length==6 && VisibleTools("quick.").Length==0);
         toolSearch.Focus();
         Keypress(toolSearch,Key.Escape);
-        await Wait("tool search escape",()=>inSpace && spaceTools && By(detail,"space.calc").IsEffectivelyVisible);
+        await Wait("tool search escape",()=>inSpace && spaceTools && By(detail,"space.calc").IsEffectivelyVisible &&
+            VisibleTools("quick.").Length==4);
+        await CheckTool("quick.json",T("JSON 格式化","JSON formatter"));
         await Click(this,"sidebar.creative");
         await Wait("list from toolbox",()=>Loaded(T("新建画布","New canvas")));
         await Click(this,"creative.back");
@@ -593,9 +636,61 @@ internal sealed partial class Workbench
         await Click(detail,T("新建画布","New canvas"));
         await SaveName(boardName);
         await Wait("board",()=>Loaded(T("添加文字","Add text")));
+        string undoLabel=T("撤销","Undo");
+        Expect(!By(detail,undoLabel).IsEnabled,"new canvas has no undo history");
+        var archiveOptions=CreativePane.ExportOptions(boardName,true);
+        var pictureOptions=CreativePane.ExportOptions("画布/Day.PNG",false);
+        Expect(archiveOptions.SuggestedFileName==boardName+".floeCanvas" && archiveOptions.DefaultExtension=="floeCanvas" &&
+            archiveOptions.ShowOverwritePrompt==false && pictureOptions.SuggestedFileName=="画布-Day.png" &&
+            pictureOptions.DefaultExtension=="png" && pictureOptions.ShowOverwritePrompt==false,
+            "canvas save suggestions follow the board title and type");
+        Expect(new[]{"CON","NUL.txt","../escape","a:b","a\u202Egnp",new string('画',85)}.All(name=>
+            CreativePane.ExportOptions(name,true).SuggestedFileName=="Floe.floeCanvas"),
+            "unsafe or long canvas titles use a safe export name");
+        var canvasRename=T("重命名画布","Rename Canvas");
+        var canvasTrash=T("移到最近删除","Move to Recently Deleted");
+        var initialActions=By(detail,"creative.actions");
+        var commands=((MenuFlyout)initialActions.Flyout!).Items.OfType<MenuItem>().ToArray();
+        Expect(commands.Select(i=>i.Header as string).SequenceEqual(new[]{canvasRename,T("导出画布…","Export Canvas…"),
+            T("导出图片…","Export PNG…"),canvasTrash}) && !commands[2].IsEnabled && Safe(),
+            "canvas actions retain archive export and disable empty PNG");
+        await Flyout(initialActions,canvasTrash);
+        await Wait("confirm canvas removal",()=>OwnedWindows.Count==1);
+        Keypress(OwnedWindows.Single(),Key.Escape);
+        await Wait("cancel canvas removal",()=>OwnedWindows.Count==0 && Loaded(T("添加文字","Add text")));
+        Expect(initialActions==By(detail,"creative.actions") && Safe(),"escape keeps the same canvas");
+        await Flyout(initialActions,canvasRename);
+        const string renamedBoard="Studio interim";
+        await SaveName(renamedBoard);
+        await Wait("renamed canvas",()=>Loaded(T("添加文字","Add text")) && By(detail,"creative.actions")!=initialActions);
+        commands[^1].RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+        Expect(OwnedWindows.Count==0 && Safe(),"old canvas menu ignored");
+        await Flyout(By(detail,"creative.actions"),canvasTrash);
+        await Wait("confirm renamed canvas",()=>OwnedWindows.Count==1 &&
+            OwnedWindows.Single().GetLogicalDescendants().OfType<TextBlock>().Any(b=>b.Text==renamedBoard));
+        await Click(OwnedWindows.Single(),T("确认","Confirm"));
+        await Wait("returned from canvas removal",()=>Loaded(T("新建画布","New canvas")) && !Loaded(renamedBoard));
+        await Click(detail,T("最近删除","Recently deleted"));
+        await Wait("recoverable canvas",()=>Loaded(T("恢复","Restore")));
+        await Click(detail,T("恢复","Restore"));
+        await Wait("removed from trash",()=>Loaded(T("画布列表","Canvases")) && !Loaded(T("恢复","Restore")));
+        await Click(this,"creative.back");
+        await Wait("canvas restored",()=>Loaded(renamedBoard));
+        await Click(detail,T("删除","Delete"));
+        await Wait("list removal requires confirmation",()=>OwnedWindows.Count==1);
+        await Click(OwnedWindows.Single(),T("取消","Cancel"));
+        await Wait("list cancel preserves canvas",()=>OwnedWindows.Count==0 && Loaded(renamedBoard));
+        await Click(detail,renamedBoard);
+        await Wait("open restored canvas",()=>Loaded(T("添加文字","Add text")));
+        await Flyout(By(detail,"creative.actions"),canvasRename);
+        await SaveName(boardName);
+        await Wait("restored canvas ready",()=>Loaded(T("添加文字","Add text")));
+        Expect(Safe() && !By(detail,undoLabel).IsEnabled,"restored board does not revive stale undo");
         await Click(detail,T("添加文字","Add text"));
         await SaveName(caption);
         await Wait("text",()=>Tile()!=null && Loaded(T("添加图片","Add image")));
+        Expect(((MenuFlyout)By(detail,"creative.actions").Flyout!).Items.OfType<MenuItem>().ElementAt(2).IsEnabled,
+            "nonempty canvas can still export PNG");
         var picture=Path.Combine(db.DirectoryPath,"sample.png");
         using (var brand=Avalonia.Platform.AssetLoader.Open(new Uri("avares://FloeAgent/FloeBrand.png")))
         using (var file=File.Create(picture)) brand.CopyTo(file);
@@ -614,22 +709,235 @@ internal sealed partial class Workbench
         await Wait("back in editor",LayerOrder);
         Expect(currentTile==Tile() && Safe(),"retained active layer, text and conversation");
         Expect(Tile()!.IsFocused,"restored canvas keyboard focus");
+        var priorUndo=By(detail,undoLabel);
+        Keypress(Tile()!,Key.Z,KeyModifiers.Control);
+        await Wait("undo move",()=>Loaded(undoLabel) && LayerOrder() && Canvas.GetLeft(Tile()!)==44);
+        priorUndo.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        Expect(Loaded(undoLabel) && Safe() && LayerOrder(),"an old undo cannot remove the picture");
+        await Click(detail,undoLabel);
+        await Wait("undo picture",()=>Loaded(undoLabel) && Tile()?.Parent is Canvas only && only.Children.Count==1);
+        await Click(detail,undoLabel);
+        await Wait("undo text",()=>Loaded(T("添加文字","Add text")) && Tile()==null);
+        Expect(!By(detail,undoLabel).IsEnabled && Safe() && File.Exists(picture),"undo leaves the source and task untouched");
+        await Click(detail,T("添加文字","Add text"));
+        await SaveName(caption);
+        await Wait("text again",()=>Tile()!=null && Loaded(undoLabel));
+        await Click(detail,T("添加文字","Add text"));
+        await SaveName(caption);
+        await Wait("same text twice",()=>Loaded(undoLabel) && Tile()?.Parent is Canvas pair && pair.Children.Count==2);
+        var pairCanvas=(Canvas)Tile()!.Parent!;
+        var earlierText=pairCanvas.Children[0];
+        var laterText=pairCanvas.Children[1];
+        Expect(AutomationProperties.GetName(laterText)==caption && Canvas.GetLeft(earlierText)==44 &&
+            Canvas.GetTop(earlierText)==44 && Canvas.GetLeft(laterText)>=Canvas.GetLeft(earlierText)+earlierText.Width &&
+            Canvas.GetTop(laterText)==Canvas.GetTop(earlierText) && Safe(),"new text beside original without overlap");
+        await Click(detail,undoLabel);
+        await Wait("undo second text",()=>Loaded(undoLabel) && Tile()?.Parent is Canvas single && single.Children.Count==1);
+        Expect(Canvas.GetLeft(Tile()!)==44 && Canvas.GetTop(Tile()!)==44 && Safe(),"undo keeps first text and task");
+        await creativePane!.ImportFile(false,picture,CancellationToken.None);
+        await Wait("picture again",LayerOrder);
+        var restoredTile=Tile()!;
+        restoredTile.Focus();
+        Keypress(restoredTile,Key.Right);
+        await Wait("move again",()=>Loaded(undoLabel) && LayerOrder() && Canvas.GetLeft(Tile()!)==45);
         capture(stage+"-canvas",this);
         await Click(detail,T("‹ 画布列表","‹ Canvases"));
         await Wait("saved board visible",()=>Loaded(boardName));
         capture(stage+"-creative-list",this);
         Expect(Loaded(boardName),"list populated after save");
         var filter=detail.GetVisualDescendants().OfType<TextBox>().Single();
+        var oldCanvasRow=By(detail,boardName);
         filter.Text="nonexistent";
         await Wait("no matching canvas",()=>!By(detail,boardName).IsEffectivelyVisible);
+        oldCanvasRow.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        Expect(creativePane!.View.IsEnabled && !oldCanvasRow.IsEffectivelyVisible && filter.Text=="nonexistent" && Safe(),
+            "hidden canvas row cannot reopen the editor");
         filter.Text="morning";
         await Wait("match on body",()=>By(detail,boardName).IsEffectivelyVisible);
         Expect(!boardName.Contains("morning") && Loaded(boardName),"canvas body match");
+        await Click(detail,boardName);
+        await Wait("original text and picture",LayerOrder);
+        Expect(!By(detail,undoLabel).IsEnabled,"opening from list starts a new undo session");
+        string removeLayerLabel=T("从画布移除","Remove from Canvas");
+        string editLayerLabel=T("编辑文字","Edit text");
+        string renameLayerLabel=T("重命名…","Rename…");
+        var textTile=Tile()!;
+        var imageTile=(Border)((Canvas)textTile.Parent!).Children[0];
+        Expect(textTile.ContextMenu!.Items.OfType<MenuItem>().Select(i=>i.Header as string)
+            .SequenceEqual(new[]{editLayerLabel,renameLayerLabel,removeLayerLabel}) &&
+            imageTile.ContextMenu!.Items.OfType<MenuItem>().Select(i=>i.Header as string)
+            .SequenceEqual(new[]{renameLayerLabel,removeLayerLabel}),
+            "text edit is only available on a text layer");
+        var originalPicture=File.ReadAllBytes(picture);
+        MenuItem Removal(Border tile)=>tile.ContextMenu!.Items.OfType<MenuItem>().Single(i=>i.Header as string==removeLayerLabel);
+        var oldRemove=Removal(imageTile);
+        oldRemove.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+        await Wait("remove image layer",()=>Loaded(undoLabel) && Tile()?.Parent is Canvas single && single.Children.Count==1);
+        Expect(Safe() && originalPicture.SequenceEqual(File.ReadAllBytes(picture)),"image source is not removed");
+        await Click(detail,undoLabel);
+        await Wait("restore picture layer",()=>LayerOrder() && Loaded(T("添加文字","Add text")));
+        oldRemove.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+        Expect(!By(detail,undoLabel).IsEnabled && LayerOrder() && Safe(),"removed layer's old menu stays inactive after undo");
+        Removal(Tile()!).RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+        await Wait("remove text layer",()=>Loaded(undoLabel) && Tile()==null &&
+            detail.GetVisualDescendants().OfType<Canvas>().Any(c=>c.Children.Count==1 && c.Children[0] is Border { Child: Image }));
+        await Click(detail,undoLabel);
+        await Wait("restore text layer",()=>LayerOrder() && Loaded(T("添加文字","Add text")));
+        Expect(!By(detail,undoLabel).IsEnabled && Safe() && Canvas.GetLeft(Tile()!)==45,"undo restores order, position and task");
+        var originalLayer=Tile()!;
+        var boardCanvas=(Canvas)originalLayer.Parent!;
+        Expect(boardCanvas.Children[0].Focus(NavigationMethod.Tab) && originalLayer.Focus(NavigationMethod.Tab),
+            "keyboard navigation focuses the text without moving it");
+        await Click(this,"sidebar.space");
+        await Wait("leave keyboard selection",()=>inSpace && workspaceBrowser!=null);
+        await Click(this,"sidebar.creative");
+        await Wait("keyboard selection restored",()=>LayerOrder() && originalLayer.IsFocused);
+        Expect(FocusManager?.GetFocusedElement()==originalLayer && Tile()==originalLayer && Safe(),
+            "editing after return targets the keyboard selection");
+        Keypress(originalLayer,Key.F2);
+        await Wait("edit existing text",()=>OwnedWindows.Count==1);
+        var editing=OwnedWindows.Single();
+        var textField=editing.GetLogicalDescendants().OfType<TextBox>().Single();
+        Expect(textField.Text==caption && textField.AcceptsReturn,"edit starts with the original text");
+        textField.Text="discard";
+        await Click(editing,T("取消","Cancel"));
+        await Wait("cancel text edit",()=>OwnedWindows.Count==0 && LayerOrder() && Loaded(T("添加文字","Add text")));
+        Expect(Tile()==originalLayer && Safe(),"cancel keeps the original layer and task");
+        var editItem=originalLayer.ContextMenu!.Items.OfType<MenuItem>().Single(i=>i.Header as string==editLayerLabel);
+        editItem.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+        const string revised="  Morning notes\n第二行  ";
+        await SaveName(revised);
+        Border? RevisedLayer()=>detail.GetVisualDescendants().OfType<Border>()
+            .FirstOrDefault(b=>b.Child is TextBlock { Text: revised } && b.Parent is Canvas);
+        await Wait("text updated",()=>RevisedLayer()!=null && Loaded(T("添加文字","Add text")));
+        var newLayer=RevisedLayer()!;
+        Expect(newLayer.Parent is Canvas editedCanvas && editedCanvas.Children.Count==2 &&
+            editedCanvas.Children[1]==newLayer && editedCanvas.Children[0] is Border { Child: Image } &&
+            Canvas.GetLeft(newLayer)==45 && Safe(),"editing preserves geometry, layer order, picture and draft");
+        editItem.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+        Expect(OwnedWindows.Count==0 && RevisedLayer()==newLayer,"old text menu is inert");
+        await Click(detail,undoLabel);
+        await Wait("undo existing text",()=>LayerOrder() && Loaded(T("添加文字","Add text")));
+        Expect(!By(detail,undoLabel).IsEnabled && Canvas.GetLeft(Tile()!)==45 && Safe(),
+            "undo preserves prior text position, picture order and draft");
+        Keypress(Tile()!,Key.F2);
+        await SaveName(revised);
+        await Wait("edited after undo",()=>RevisedLayer()!=null && Loaded(undoLabel));
+        await Click(detail,T("‹ 画布列表","‹ Canvases"));
+        await Wait("edited canvas listed",()=>Loaded(boardName));
+        filter=detail.GetVisualDescendants().OfType<TextBox>().Single();
+        filter.SelectionStart=5;
+        filter.SelectionEnd=1;
+        await Click(detail,boardName);
+        await Wait("reopen filtered board",()=>Loaded(T("添加文字","Add text")) && RevisedLayer()!=null);
+        Keypress(RevisedLayer()!,Key.F2);
+        await Wait("edit before concurrent change",()=>OwnedWindows.Count==1);
+        var conflictDialog=OwnedWindows.Single();
+        var unsaved=conflictDialog.GetLogicalDescendants().OfType<TextBox>().Single();
+        const string replacement="  Pending change  ";
+        unsaved.Text=replacement;
+        unsaved.SelectionStart=8;
+        unsaved.SelectionEnd=2;
+        var peerCanvasStore=new CreativeStorage(db.DirectoryPath);
+        CreativeStorage.Snapshot ReadBoard()=>peerCanvasStore.Open(peerCanvasStore.List(default).Entries
+            .Single(b=>!b.Deleted && b.Name==boardName),default);
+        var newer=await Task.Run(()=>
+        {
+            var prior=ReadBoard();
+            var layer=prior.Board.Layers.Single(l=>l.Text==revised);
+            return peerCanvasStore.Save(prior.Board.Move(layer.Id,46,layer.Y),prior.Hash,default);
+        });
+        await Click(conflictDialog,T("保存","Save"));
+        await Wait("conflict stays in editor",()=>conflictDialog.IsVisible && !unsaved.IsReadOnly &&
+            conflictDialog.GetLogicalDescendants().OfType<TextBlock>().Any(t=>t.IsEffectivelyVisible &&
+                AutomationProperties.GetAutomationId(t)=="creative.save.error"));
+        Expect(OwnedWindows.Single()==conflictDialog && unsaved.IsFocused && unsaved.Text==replacement &&
+            unsaved.SelectionStart==8 && unsaved.SelectionEnd==2 && Safe(),"failed save keeps text, selection and draft");
+        await Click(conflictDialog,T("取消","Cancel"));
+        await Wait("cancel after conflict",()=>OwnedWindows.Count==0 && Loaded(T("添加文字","Add text")));
+        Expect((await Task.Run(ReadBoard)).Hash==newer.Hash && !By(detail,undoLabel).IsEnabled && Safe(),
+            "conflict preserves newer archive and does not add an undo step");
+        await Click(this,"creative.back");
+        await Wait("return to filtered list",()=>Loaded(boardName));
+        await Click(detail,boardName);
+        await Wait("reopen newer version",()=>Loaded(T("添加文字","Add text")) && RevisedLayer() is { } movedLayer &&
+            Canvas.GetLeft(movedLayer)==46);
+        MenuItem RenameLayer(Border tile)=>tile.ContextMenu!.Items.OfType<MenuItem>().Single(i=>i.Header as string==renameLayerLabel);
+        bool HasLayerTitle(string title)=>detail.GetVisualDescendants().OfType<TextBlock>().Any(t=>
+            AutomationProperties.GetAutomationId(t)=="creative.heading" && t.Text==boardName+" · "+title);
+        var oldRename=RenameLayer(RevisedLayer()!);
+        oldRename.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+        await SaveName("  Summary  ");
+        await Wait("renamed text layer",()=>Loaded(undoLabel) && HasLayerTitle("Summary") && RevisedLayer()!=null);
+        oldRename.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+        Expect(OwnedWindows.Count==0 && Safe() && Canvas.GetLeft(RevisedLayer()!)==46,
+            "old title action cannot target the updated layer");
+        await Click(detail,undoLabel);
+        await Wait("undo layer title",()=>Loaded(T("添加文字","Add text")) && !HasLayerTitle("Summary") && RevisedLayer()!=null);
+        var photo=(Border)((Canvas)RevisedLayer()!.Parent!).Children[0];
+        RenameLayer(photo).RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+        await SaveName("Cover");
+        await Wait("renamed picture layer",()=>Loaded(undoLabel) && HasLayerTitle("Cover") && RevisedLayer()!=null);
+        var titledBoard=(await Task.Run(ReadBoard)).Board;
+        Expect(titledBoard.Layers[0].Title=="Cover" && titledBoard.Layers[0].Picture!.SequenceEqual(originalPicture) &&
+            titledBoard.Layers[1].Title==null && titledBoard.Layers[1].Text==revised && Safe(),
+            "title changes neither picture bytes nor text");
+        // Restore the original text and position through normal controls for the restart check.
+        Keypress(RevisedLayer()!,Key.Left);
+        await Wait("position before restart",()=>Loaded(undoLabel) && RevisedLayer() is { } tile && Canvas.GetLeft(tile)==45);
+        Keypress(RevisedLayer()!,Key.F2);
+        await SaveName(caption);
+        await Wait("caption before restart",()=>Loaded(undoLabel) && LayerOrder() && Canvas.GetLeft(Tile()!)==45);
+        await Click(this,"creative.back");
+        await Wait("return after renaming layers",()=>Loaded(boardName));
+        oldCanvasRow.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        Expect(Loaded(boardName) && By(detail,boardName)!=oldCanvasRow && Safe(),
+            "a previous canvas list cannot replace the newer view");
+        filter=detail.GetVisualDescendants().OfType<TextBox>().Single();
+        Expect(filter.Text=="morning" && filter.SelectionStart==5 && filter.SelectionEnd==1 && Safe(),
+            "canvas return keeps body query, reversed selection and draft");
+        const string oldCanvas="Old canvas";
+        var twins=await Task.Run(()=>Enumerable.Range(0,2).Select(i=>
+        {
+            var saved=peerCanvasStore.Save(CreativeBoard.Create(oldCanvas).Add($"Layer {i}"),null,default);
+            peerCanvasStore.MoveToTrash(saved,default);
+            return saved;
+        }).OrderBy(s=>s.Board.Id).ToArray());
+        await Click(detail,T("最近删除","Recently deleted"));
+        await Wait("trash list",()=>Loaded(T("画布列表","Canvases")));
+        var trashFilter=detail.GetVisualDescendants().OfType<TextBox>().Single();
+        Expect(string.IsNullOrEmpty(trashFilter.Text),"trash has a separate filter");
+        trashFilter.Text="Old";
+        trashFilter.SelectionStart=3;
+        trashFilter.SelectionEnd=1;
+        var restorePrefix=T("恢复","Restore")+" · "+oldCanvas+" · ";
+        Button[] TwinActions()=>detail.GetVisualDescendants().OfType<Button>().Where(b=>
+            AutomationProperties.GetName(b)?.StartsWith(restorePrefix,StringComparison.Ordinal)==true).ToArray();
+        await Wait("distinguishable deleted canvases",()=>TwinActions().Length==2);
+        var restoreSecond=TwinActions().Single(b=>AutomationProperties.GetName(b)!.StartsWith(restorePrefix+"2/2 · ",StringComparison.Ordinal));
+        var restoredName=AutomationProperties.GetName(restoreSecond)![(T("恢复","Restore")+" · ").Length..];
+        await PressDesktopButton(restoreSecond);
+        await Wait("restore one of two canvases",()=>Loaded(T("画布列表","Canvases")) && TwinActions().Length==1);
+        var afterRestore=await Task.Run(()=>peerCanvasStore.List(default).Entries.Where(e=>e.Name==oldCanvas).OrderBy(e=>e.Id).ToArray());
+        Expect(afterRestore.Length==2 && afterRestore[0].Deleted && !afterRestore[1].Deleted &&
+            afterRestore.Select(e=>e.Hash).SequenceEqual(twins.Select(t=>t.Hash)) &&
+            AutomationProperties.GetName(TwinActions().Single())!.StartsWith(restorePrefix+"1/2 · ",StringComparison.Ordinal),
+            "restore picks the indicated archive and keeps its sibling intact");
+        trashFilter=detail.GetVisualDescendants().OfType<TextBox>().Single();
+        Expect(trashFilter.Text=="Old" && trashFilter.SelectionStart==3 && trashFilter.SelectionEnd==1 && Safe(),
+            "restore keeps trash search, reverse selection and original draft");
+        await Click(this,"creative.back");
+        await Wait("trash back to canvases",()=>Loaded(boardName));
+        filter=detail.GetVisualDescendants().OfType<TextBox>().Single();
+        Expect(filter.Text=="morning" && filter.SelectionStart==5 && filter.SelectionEnd==1 && Safe(),
+            "trash return keeps canvas search and draft");
         filter.Text="studio";
         await Task.Delay(170);
         Expect(By(detail,boardName).IsEffectivelyVisible,"canvas title match");
         Keypress(filter,Key.Escape);
         Expect(inCreative && string.IsNullOrEmpty(filter.Text),"escape clears canvas search");
+        await Wait("same identifier after restore",()=>By(detail,restoredName).IsEffectivelyVisible);
+        Expect(Safe(),"restored canvas is identifiable after clearing search");
         await Click(this,"creative.back");
         await Wait("back to files",()=>inSpace && !spaceTools && workspaceBrowser!=null);
         await Click(projects,"Plan A");
@@ -643,9 +951,41 @@ internal sealed partial class Workbench
         entries=browser.GetLogicalDescendants().OfType<ListBox>().Single();
         await Wait("task files",()=>entries.ItemCount==1);
         entries.SelectedIndex=0;
+        await Wait("already attached file",()=>browser.GetLogicalDescendants().OfType<SelectableTextBlock>()
+            .Any(t=>t.Text=="Alpha only"));
+        Expect(Safe() && !browser.GetLogicalDescendants().OfType<Button>().Any(button =>
+            AutomationProperties.GetAutomationId(button) is "workspace.attach" or "workspace.attachment.remove"),
+            "picker attachment cannot be duplicated or removed by an unrelated project preview");
+        await Click(browser,"workspace.back");
+        if (workspaceBrowser!=null) await Click(browser,"workspace.back");
+        await Wait("close first inspector",()=>workspaceBrowser==null);
+        Expect(Safe() && input.SelectedText=="Draft","refusing duplicate keeps original draft and selection");
+        await Click(files,T("移除附件 ","Remove attachment ")+"brief.txt");
+        Expect(attachments.Count==0 && selected?.Id==a.Id && project==alpha && input.Text=="Draft A" &&
+            input.SelectedText=="Draft","composer explicitly removes only its attachment");
+        async Task OpenAlphaFile()
+        {
+            Keypress(this,Key.D0,KeyModifiers.Control | KeyModifiers.Alt);
+            await Wait("open original file",()=>workspaceBrowser?.IsVisible==true);
+            browser=workspaceBrowser!;
+            var rows=browser.GetLogicalDescendants().OfType<ListBox>().Single();
+            await Wait("original task files",()=>rows.ItemCount==1);
+            rows.SelectedIndex=0;
+            await Wait("original file selected",()=>browser.GetLogicalDescendants().OfType<SelectableTextBlock>()
+                .Any(t=>t.Text=="Alpha only"));
+        }
+        await OpenAlphaFile();
         await Wait("task attach available",()=>browser.GetLogicalDescendants().OfType<Button>().Any(b=>AutomationProperties.GetAutomationId(b)=="workspace.attach"));
         Expect(conversation.IsVisible==(this.stage.Bounds.Width>=760),"responsive inspector");
         capture(stage+"-inspector",this);
+        await Click(browser,"workspace.attach");
+        await Wait("attach once to original draft",()=>workspaceBrowser==null && Safe());
+        await OpenAlphaFile();
+        await Wait("project attachment verified",()=>browser.GetLogicalDescendants().OfType<Button>().Any(button =>
+            AutomationProperties.GetAutomationId(button)=="workspace.attachment.remove"));
+        Expect(Safe() && input.SelectedText=="Draft" && !browser.GetLogicalDescendants().OfType<Button>().Any(button =>
+                AutomationProperties.GetAutomationId(button)=="workspace.attach") &&
+            db.Grants(grant.Peer).SequenceEqual(new[]{grant}),"same task cannot add a duplicate or change grants");
         await Click(browser,"workspace.back");
         if (this.stage.Bounds.Width<760) Expect(workspaceBrowser==null,"one back returns to narrow task");
         if (workspaceBrowser!=null) await Click(browser,"workspace.back");
@@ -654,17 +994,22 @@ internal sealed partial class Workbench
         async Task<Grid> OpenReader()
         {
             await Flyout(more,T("浏览网页","Browse web"));
-            await Wait("browser replaces task",()=>taskBrowser!=null && !conversation.IsVisible && OwnedWindows.Count==0);
+            bool wide = this.stage.Bounds.Width >= 760;
+            await Wait("reader adapts to available width",()=>taskBrowser!=null && conversation.IsVisible==wide &&
+                divider.IsVisible==wide && OwnedWindows.Count==0);
+            Expect(Safe() && input.SelectedText=="Draft", "open reader without changing attachment or selection");
             var reader=taskBrowser!;
-            reader.GetLogicalDescendants().OfType<TextBox>().Single().Text="https://example.invalid/reference";
+            reader.GetLogicalDescendants().OfType<TextBox>().Single(t=>AutomationProperties.GetName(t)==
+                T("网址或搜索词","Address or search terms")).Text="https://example.invalid/reference";
             await Click(reader,T("前往","Go"));
             return reader;
         }
         var sheet=await OpenReader();
         await Wait("fixture page",()=>sheet.GetLogicalDescendants().OfType<TextBox>().Any(t=>t.IsReadOnly && t.Text?.Contains("Second")==true));
         capture(stage+"-reader",this);
-        await Click(sheet,T("返回","Back"));
-        Expect(taskBrowser==null && conversation.IsVisible && Safe(),"browser returns to task without affecting draft");
+        await Click(sheet,"reader.return");
+        Expect(taskBrowser==null && conversation.IsVisible && Safe() && input.SelectedText=="Draft",
+            "browser returns to task without affecting draft, attachment or selection");
         browserBlocked=new(TaskCreationOptions.RunContinuationsAsynchronously);
         browserCancelled=new(TaskCreationOptions.RunContinuationsAsynchronously);
         await OpenReader();
@@ -751,11 +1096,17 @@ internal sealed partial class Workbench
         await Wait("settings",()=>OwnedWindows.Count==1);
         var settings=OwnedWindows.Single();
         capture(stage+"-settings",settings);
-        Expect(settings.GetVisualDescendants().OfType<TextBlock>().Any(t=>t.Text=="WebUI"),"gear opens general");
+        if (settings.ClientSize.Width<740)
+        {
+            await PressDesktopButton((Button)SettingsTarget(settings,"page.0")!);
+            await Wait("general detail",()=>SettingsTarget(settings,"webui")?.IsEffectivelyVisible==true);
+        }
+        Expect(settings.GetVisualDescendants().OfType<TextBlock>().Any(t=>t.Text=="WebUI" && t.IsEffectivelyVisible),"gear opens general");
+        if (settings.ClientSize.Width<740) await PressDesktopButton((Button)SettingsTarget(settings,"back")!);
         await Click(settings,T("模型供应商","Model providers"));
         await Task.Delay(180);
         await Click(settings,T("添加模型","Add model"));
-        var fields=settings.GetLogicalDescendants().OfType<TextBox>().ToArray();
+        var fields=ModelEditorFields(settings);
         fields[0].Text="Offline example";
         fields[1].Text="bad address";
         fields[2].Text="sample";
@@ -767,6 +1118,8 @@ internal sealed partial class Workbench
         await Task.Delay(170);
         capture(stage+"-models",settings);
         Keypress(settings,Key.Escape);
+        if (settings.IsVisible && settings.ClientSize.Width<740)
+            await PressDesktopButton((Button)SettingsTarget(settings,"done")!);
         await Wait("settings closed",()=>OwnedWindows.Count==0);
         Expect(Safe() && FlushDraft(),"draft survives settings and saves");
         Expect(!temporaryEntry.IsEffectivelyVisible, "no duplicate temporary entry on saved task");

@@ -15,19 +15,22 @@ internal sealed partial class Workbench
     {
         private readonly Workbench host;
         private readonly Window owner;
+        private readonly SettingsNavigation navigation;
         private readonly TextBox address = new() { Watermark = "https://…", IsUndoEnabled = false };
         private readonly TextBox raw = new() { AcceptsReturn = true, MinHeight = 85, MaxHeight = 165,
             TextWrapping = TextWrapping.Wrap, IsUndoEnabled = false };
         private readonly Expander advanced;
         private readonly StackPanel rows = new() { Spacing = 8 };
-        private readonly TextBlock notice;
+        private readonly StackPanel servers = new() { Spacing = 8 };
+        private readonly TextBlock skillNotice, serverNotice;
         private readonly string original, originalPaused;
         private ExtensionDraft? draft;
         private int generation, revisionNumber, mount;
         private string paused;
         private bool filling;
         internal readonly TextBox Name = new();
-        internal Control Body { get; }
+        internal Control Skills { get; }
+        internal Control Connectors { get; }
         internal (int, string?, string?, string?) State => (generation, raw.Text, Name.Text, address.Text);
 
         private string T(string zh, string en) => host.T(zh, en);
@@ -37,30 +40,34 @@ internal sealed partial class Workbench
             return item;
         }
 
-        internal ExtensionEditor(Workbench host, Window owner)
+        internal ExtensionEditor(Workbench host, Window owner, SettingsNavigation navigation)
         {
             this.host = host;
             this.owner = owner;
+            this.navigation = navigation;
             original = host.prefs.Extensions;
             paused = originalPaused = host.prefs.PausedExtensions;
             Name.Watermark = T("服务器名称", "Server name");
             AutomationProperties.SetName(Name, Name.Watermark);
             AutomationProperties.SetName(address, T("MCP 地址", "MCP URL"));
             Mark(address, "mcpURL");
-            notice = Mark(host.Text("", 13), "extensionStatus");
-            notice.IsVisible = false;
+            skillNotice = Mark(host.Text("", 13), "skillStatus");
+            serverNotice = Mark(host.Text("", 13), "extensionStatus");
             var add = Mark(host.Do(T("添加服务器", "Add server"), AddServer), "addServer");
             var pick = Mark(host.ButtonOf(T("添加本地技能", "Add local skill"), Pick), "addSkill");
-            advanced = new Expander { Header = T("高级 · 已启用配置", "Advanced · Enabled configuration"),
+            advanced = new Expander { Header = T("高级 · 技能和连接器配置", "Advanced · Skills and connectors"),
                 HorizontalAlignment = HorizontalAlignment.Stretch, Content = Mark(raw, "extensionJSON") };
             var actions = new StackPanel { Spacing = 8, Children = {
-                pick, host.Text(T("MCP 服务器", "MCP server"), 14, true), Name, address, add,
+                host.Text(T("MCP 服务器", "MCP server"), 14, true), Name, address, add,
                 host.Text(T("仅检查配置。连接与调用仍需审批。", "Checks are offline. Connections and calls require approval."), 12)
             }};
-            Body = new StackPanel { Spacing = 10, Children = { rows, host.Group(actions), advanced, notice }};
-            Body.DetachedFromVisualTree += (_, _) => mount++;
+            Skills = new StackPanel { Spacing = 10, Children = { pick, rows, skillNotice }};
+            Connectors = new StackPanel { Spacing = 10, Children = { servers, host.Group(actions), advanced, serverNotice }};
+            Skills.DetachedFromVisualTree += (_, _) => mount++;
+            Connectors.DetachedFromVisualTree += (_, _) => mount++;
+            navigation.SectionHidden += () => mount++;
             try { draft = new(original, originalPaused); }
-            catch { actions.IsEnabled = false; }
+            catch { actions.IsEnabled = pick.IsEnabled = false; }
             Render();
             raw.PropertyChanged += (_, e) =>
             {
@@ -75,6 +82,7 @@ internal sealed partial class Workbench
 
         private void Report(string message)
         {
+            var notice = TopLevel.GetTopLevel(Connectors) == owner ? serverNotice : skillNotice;
             notice.Text = message;
             notice.IsVisible = message.Length != 0;
             if (notice.IsVisible) Dispatcher.UIThread.Post(() =>
@@ -111,6 +119,7 @@ internal sealed partial class Workbench
 
         private void AddServer()
         {
+            if (!Current(revisionNumber,mount,false)) return;
             try
             {
                 if (draft == null) throw new InvalidDataException();
@@ -124,12 +133,17 @@ internal sealed partial class Workbench
             catch { Report(Problem); }
         }
 
-        private bool Current(int revision, int view) => owner.IsVisible && Body.IsEffectivelyVisible &&
-            TopLevel.GetTopLevel(Body) == owner && revisionNumber == revision && view == mount && !host.Exiting;
+        private bool Current(int revision, int view, bool skill = true)
+        {
+            var section = skill ? Skills : Connectors;
+            return owner.IsVisible && section.IsEffectivelyVisible && TopLevel.GetTopLevel(section) == owner &&
+                revisionNumber == revision && view == mount && !host.Exiting;
+        }
 
         private async Task Pick()
         {
             int revision = revisionNumber, view = mount;
+            if (!Current(revision,view)) return;
             try
             {
 #if DEBUG
@@ -174,10 +188,48 @@ internal sealed partial class Workbench
             Render();
         }
 
+        // Metadata only. No SKILL.md instructions, transport or tools are run here.
+        private void Details(Button source, string name, string summary, string origin, string state,
+            ExtensionDraft.Entry? local = null)
+        {
+            if (!source.IsEffectivelyVisible || navigation.InChild || !owner.IsVisible) return;
+            var page = new StackPanel { Margin=new(20), Spacing=12, Children={
+                Mark(host.Text(name,19,true),"skillName"), host.Text(origin,13),
+                host.Group(host.Text(summary,14)), Mark(host.Text(state,14),"skillState")
+            }};
+            void Back()
+            {
+                navigation.CloseChild();
+                if (source.IsEffectivelyVisible) source.Focus();
+            }
+            if (local is { } entry)
+            {
+                int revision=revisionNumber;
+                bool CurrentDetail() => revision == revisionNumber && owner.IsVisible && !host.Exiting &&
+                    navigation.InChild && page.IsEffectivelyVisible && TopLevel.GetTopLevel(page) == owner;
+                Button remove = null!;
+                remove = Mark(host.ButtonOf(T("移除技能","Remove skill"), async () =>
+                {
+                    if (!CurrentDetail() || owner.OwnedWindows.Count != 0) return;
+                    bool confirmed = await host.ConfirmIn(owner,T($"从配置中移除“{name}”？原文件会保留。",
+                        $"Remove “{name}” from settings? The file will be kept."), focusCancel: true);
+                    if (!CurrentDetail() || draft == null) return;
+                    if (!confirmed) { remove.Focus(); return; }
+                    draft.RemoveSkill(entry);
+                    navigation.CloseChild();
+                    Changed();
+                    Report(T("保存后移除，原文件会保留。","Save to remove the skill. The file will be kept."));
+                }),"removeSkill");
+                page.Children.Add(remove);
+            }
+            navigation.Push(new ScrollViewer { Content=page },Back,()=>{});
+        }
+
         private void Render(bool fromEditor = false)
         {
             rows.Children.Clear();
-            Report("");
+            servers.Children.Clear();
+            skillNotice.IsVisible = serverNotice.IsVisible = false;
             if (!fromEditor)
             {
                 filling = true;
@@ -187,9 +239,22 @@ internal sealed partial class Workbench
             }
             if (draft == null)
             {
-                if (!fromEditor) Report(T("无法读取配置，原设置已保留。", "Could not read configuration. Original settings retained."));
+                skillNotice.Text = serverNotice.Text =
+                    T("无法读取配置，原设置已保留。", "Could not read configuration. Original settings retained.");
+                skillNotice.IsVisible = serverNotice.IsVisible = true;
                 return;
             }
+#if DEBUG
+            if (Program.Smoke && host.skillExample is { } example)
+            {
+                Button read = null!;
+                read = Mark(host.Do(T("查看","View"),()=>Details(read,example.Name,example.Description,
+                    example.Source,T("此技能暂未提供桌面版。缺少 Windows 平台声明。",
+                        "This skill is not available on desktop yet. Windows is not listed in its manifest."))),"skillPreview");
+                rows.Children.Add(host.Group(host.Text(T("发现","Discover"),14,true),
+                    host.Text(example.Name+" · "+example.Version),host.Text(example.Description,13),read));
+            }
+#endif
             int revision = revisionNumber;
             foreach (var entry in draft.Entries())
             {
@@ -220,33 +285,56 @@ internal sealed partial class Workbench
                 var check = Mark(host.ButtonOf(T("检查", "Check"), async () =>
                 {
                     int view = mount;
-                    if (!Current(revision, view)) return;
+                    if (!Current(revision, view, skill)) return;
                     try
                     {
                         var item = ExtensionDraft.Inspect(entry);
                         if (skill) await Task.Run(() => ExtensionDraft.CheckSkill(item.Skills[0].Path));
-                        if (Current(revision, view)) result.Text = skill
+                        if (Current(revision, view, skill)) result.Text = skill
                             ? T("技能文件有效。", "Valid skill file.") : T("配置有效，尚未连接。", "Valid settings. Not connected.");
                     }
-                    catch { if (Current(revision, view)) result.Text = skill ? FileProblem : Problem; }
+                    catch { if (Current(revision, view, skill)) result.Text = skill ? FileProblem : Problem; }
                 }), id + ".check");
                 var toggle = Mark(host.ButtonOf(entry.Enabled ? T("停用", "Disable") : T("启用", "Enable"), async () =>
                 {
                     int view = mount;
-                    if (!Current(revision, view)) return;
+                    if (!Current(revision, view, skill)) return;
                     try
                     {
                         if (!entry.Enabled && path != null) await Task.Run(() => ExtensionDraft.CheckSkill(path));
-                        if (!Current(revision, view)) return;
+                        if (!Current(revision, view, skill)) return;
                         draft!.Toggle(entry, original);
                         Changed();
                     }
-                    catch { if (Current(revision, view)) result.Text = skill ? FileProblem : Problem; }
+                    catch { if (Current(revision, view, skill)) result.Text = skill ? FileProblem : Problem; }
                 }), id + ".toggle");
                 var caption = host.Text(title, 14, true);
-                var row = new StackPanel { Spacing = 4, Children = { caption, result, Row(check, toggle) }};
+                var actions = Row(check,toggle);
+                if (skill && path is { } file)
+                {
+                    Button view = null!;
+                    view = Mark(host.ButtonOf(T("查看","View"), async () =>
+                    {
+                        int current=mount;
+                        if (!Current(revision,current) || !view.IsEffectivelyVisible) return;
+                        view.IsEnabled=false;
+                        try
+                        {
+                            var metadata=await Task.Run(()=>ExtensionDraft.ReadLocalSkill(file));
+                            if (!Current(revision,current) || !view.IsEffectivelyVisible) return;
+                            Details(view, SensitiveExtensionValue(metadata.Name) ? title : metadata.Name,
+                                SensitiveExtensionValue(metadata.Description) ? T("描述已隐藏","Description hidden") : metadata.Description,
+                                T("本地技能","Local skill")+" · SKILL.md",
+                                entry.Enabled ? T("已启用","Enabled") : T("已停用","Disabled"),entry);
+                        }
+                        catch { if (Current(revision,current)) result.Text=FileProblem; }
+                        finally { view.IsEnabled=true; }
+                    }),id+".view");
+                    actions.Children.Insert(0,view);
+                }
+                var row = new StackPanel { Spacing = 4, Children = { caption, result, actions }};
                 if (!entry.Enabled) caption.Text += T(" · 已停用", " · Disabled");
-                rows.Children.Add(host.Group(row));
+                (skill ? rows : servers).Children.Add(host.Group(row));
             }
         }
     }

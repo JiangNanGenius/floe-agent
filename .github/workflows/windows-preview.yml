@@ -37,6 +37,9 @@ jobs:
             content-hub/providers
             docs/vectors/device-network-v2
             FloeAgent/Sources
+            FloeAgent/Modules/FloeToolbox/Sources/FloeToolboxCore
+            FloeAgent/Modules/FloeToolbox/Sources/FloeToolboxUtilities
+            FloeAgent/Modules/FloeToolbox/Tests/FloeToolboxUtilitiesTests
             FloeAgent/ThirdParty/swift-crypto
             FloeAndroid/shared
             FloeDeviceLink

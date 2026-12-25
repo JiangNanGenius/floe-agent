@@ -1,6 +1,8 @@
 # Floe Agent for Windows
 
-Windows 11 x64 · 1.0.0 Preview 1
+Windows 11 x64 · 1.0.0 Preview 2 · Build 2
+
+[更新内容与安装说明 · Release notes and setup](PREVIEW_2.md)
 
 [下一版桌面操作指南](../docs/DESKTOP_WORKFLOW.zh-CN.md) · [Desktop guide for the next release](../docs/DESKTOP_WORKFLOW.md)
 
@@ -28,7 +30,7 @@ Removing a project or changing Files stops its active web task and removes brows
 
 [本地验证记录](Qualification/WEBUI.zh-CN.md)
 
-## 使用 Preview 1
+## 上一版安装说明 · Preview 1
 
 1. 在 [Windows 预览版](https://github.com/JiangNanGenius/floe-agent/releases/tag/floe-windows-v1.0.0-preview.1) 下载 `Floe-Agent-Setup-1.0.0-preview.1-x64.exe` 和同名的 `.sha256`。用 PowerShell 的 `Get-FileHash` 核对 SHA-256。安装包暂无 Authenticode 签名，Windows 可能提示未知发布者。请确认下载来源和摘要再安装。
 2. 在设置中添加模型，选择 OpenAI Chat Completions、OpenAI Responses 或 Anthropic Messages，填写服务地址、模型 ID 和自己的密钥。密钥由当前用户的 Windows DPAPI 保护。按模型实际能力开启图片输入、工具调用。测试连接检查模型列表接口。实际推理取决于所选服务。
@@ -38,7 +40,7 @@ Removing a project or changing Files stops its active web task and removes brows
 
 会话、工具记录和设置保存在 `%LOCALAPPDATA%\FloeAgent\Data`，卸载时保留。项目文件留在原路径。消息、附件以及工具返回的内容可能发送至配置的模型或扩展服务，请先确认分享范围。
 
-## Getting started with Preview 1
+## Previous release · Preview 1
 
 1. Download `Floe-Agent-Setup-1.0.0-preview.1-x64.exe` and its `.sha256` file from the [Windows preview release](https://github.com/JiangNanGenius/floe-agent/releases/tag/floe-windows-v1.0.0-preview.1). Check the SHA-256 with PowerShell's `Get-FileHash`. This preview has no Authenticode signature. Windows may display an unknown publisher warning. Verify the source and digest before installing.
 2. In Settings, add a provider URL, model ID and API key. Choose OpenAI Chat Completions, OpenAI Responses or Anthropic Messages. Windows DPAPI protects keys for your account. Enable images and tools according to the selected model. The connection test uses the model list endpoint. Inference depends on your provider.

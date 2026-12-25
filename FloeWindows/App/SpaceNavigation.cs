@@ -13,10 +13,15 @@ internal sealed partial class Store
     private static string LabelKey(string root) => "workspace.label/" +
         (OperatingSystem.IsWindows() ? root.ToUpperInvariant() : root);
     internal string WorkspaceName(string root) => Get(LabelKey(root)) ?? Path.GetFileName(root);
-    internal void LabelWorkspace(string root, string name) => Set(LabelKey(root), name);
+    // Compare the displayed name in the same statement that writes its local override.
+    internal bool LabelWorkspace(string root, string prior, string name) =>
+        Exec("""
+            INSERT OR REPLACE INTO preferences(k,v)
+            SELECT @p0,@p1 WHERE COALESCE((SELECT v FROM preferences WHERE k=@p0),@p2)=@p3
+            """, LabelKey(root), name, Path.GetFileName(root), prior) == 1;
     internal bool RenameHistory(Conversation item, string title) =>
-        Exec("UPDATE threads SET title=@p0 WHERE id=@p1 AND title=@p2 AND run IS @p3 AND outcome IS NOT 'running'",
-            title, item.Id, item.Title, item.Run) == 1;
+        Exec("UPDATE threads SET title=@p0 WHERE id=@p1 AND title=@p2 AND run IS @p3 AND root=@p4 AND outcome IS NOT 'running'",
+            title, item.Id, item.Title, item.Run, item.Root) == 1;
     internal bool DeleteHistory(Conversation item) =>
         Exec("DELETE FROM threads WHERE id=@p0 AND title=@p1 AND run IS @p2 AND outcome IS NOT 'running'",
             item.Id, item.Title, item.Run) == 1;
@@ -62,17 +67,20 @@ internal sealed partial class Workbench
             if (!Current()) return;
             var prior = WorkspaceLabel(root);
             var editor = pendingOfficeEditor?.Invoke();
-            var name = (await InputDialog(T("项目显示名称","Project display name"),prior))?.Trim();
+            var name = await RenameDialog(T("项目显示名称","Project display name"), prior, 100,
+                value => !closing && !Exiting && WorkspaceRoots().Contains(root, WorkspaceFolder.Paths) &&
+                    db.LabelWorkspace(root, prior, value));
             RefocusDocument(editor);
-            if (string.IsNullOrEmpty(name) || name == prior || WorkspaceLabel(root) != prior ||
-                !WorkspaceRoots().Contains(root,WorkspaceFolder.Paths) || closing || Exiting) return;
-            if (name.Length > 100 || name.Any(char.IsControl))
+            if (name == null) return;
+            // A display name can also change another project's disambiguating suffix.
+            LoadThreads();
+            refreshBrowserLabel?.Invoke();
+            if (WorkspaceFolder.Paths.Equals(project,root))
             {
-                Notice(T("请输入 100 字以内的单行名称。","Use a single line of up to 100 characters."),true);
-                return;
+                refreshComposerProject();
+                if (planPanel.IsVisible) RefreshPlanPanel();
+                Refresh();
             }
-            db.LabelWorkspace(root,name);
-            LayoutApp();
         }));
         row.ContextMenu = menu;
     }

@@ -1,7 +1,7 @@
 # Floe Windows Core
 
 Headless Floe agent core for Windows 11 x64 (public preview
-`1.0.0-preview.1`), built as a single Swift executable **`FloeCoreHost`**
+`1.0.0-preview.2`), built as a single Swift executable **`FloeCoreHost`**
 speaking a typed UTF-8 JSONL protocol on stdin/stdout. The C# host owns the
 UI, project tools, settings/vault and process stdio; this package owns the
 model transport, streaming tool loop, cancellation/steering and the isolated
@@ -17,6 +17,7 @@ engine database.
 | `Patches/` | Documented Windows patch sites (anchor → replacement, verified by `prepare.py --check`) |
 | `Generated/` | **Ignored.** Rebuilt deterministically by `prepare.py` |
 | `Sources/FloeWindowsCore/` | Windows adapters: wire protocol, run engine, host service, engine history |
+| `Sources/TemporaryProvider/` | Temporary policy compiled in FloeProviders beside the shared wire adapters |
 | `Sources/FloeCoreHost/` | The executable (`main.swift`) |
 | `Tests/FloeWindowsCoreTests/` | Offline XCTest suites (protocol codec + engine tool loop through a script adapter) |
 | `scripts/mock_endpoint_test.py` | Offline end-to-end test: loopback mock provider (all 3 protocols, SSE + tools) driving the built executable |
@@ -55,6 +56,12 @@ DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer \
 swift test                               # offline protocol + engine loop tests
 python3 scripts/mock_endpoint_test.py \
   .build/debug/FloeCoreHost              # loopback end-to-end, all 3 providers
+python3 scripts/test_temporary_pipe.py .build/debug/FloeCoreHost
+# Deterministic in-memory transport regression, with the exact projected source.
+swiftc -parse-as-library -swift-version 6 -package-name FloeWindowsCore \
+  Generated/Sources/FloeTransport/IncrementalTransport.swift scripts/test-boundary.swift \
+  -o .build/test-boundary
+.build/test-boundary
 ```
 
 ## Build
@@ -81,3 +88,29 @@ Exactly one run active per process. Full contract and C# integration notes:
   `role: "tool"` records.
 - The Windows loop calls provider adapters directly. The headless engine
   does not embed `ConversationRunService` or manage subagents.
+
+## Private turn on the same v1 pipe
+
+Start one fresh `FloeCoreHost --temporary-chat` process per turn. Use only
+anonymous pipes with UTF-8 JSON lines. Wait up to five seconds for
+`{"v":1,"op":"temporary","event":"ready"}` on stdout before sending **any**
+content. Close an old or mismatched host without sending the turn. Never
+put pipe contents in diagnostics, arguments, environment or history.
+
+Send one `{"v":1,"op":"temporary","id":"turn-1","baseUrl":"https://example.invalid/v1","provider":"chat","model":"example","key":"","messages":[{"role":"user","content":"Hello"}]}`.
+Messages alternate user and assistant and end with user. No store, thread
+ID, images or project are accepted. The Linux text-only caller omits tools,
+validates at most 63 messages (512 KiB), limits reply text to 128 KiB, and
+stops after 120 seconds overall or 45 seconds idle. Only the Windows host
+supplies the existing `tools` array, empty or limited to its own public
+`web_fetch` and configured `web_search`. It validates each `tool` and replies
+with the existing v1 `result` on the same id and callId. No local execution
+or file tools are available. No automatic retries or redirects.
+
+Consume v1 `delta` events on the same id. Only `done` with nonblank text and
+a clean exit commits an in-memory turn. The required provider terminators
+are Chat `[DONE]`, Responses `response.completed` and Anthropic `message_stop`.
+An `error` contains a code only. On cancellation, timeout, wrong id, broken
+pipe or missing terminal, terminate and reap this child, discard its
+partial reply and leave the draft available. Explicit Keep is owned by
+the app. The local retention policy makes no promise about provider storage.

@@ -84,7 +84,7 @@ internal sealed partial class Workbench
         input.Text = "first";
         Button Named(Control control, string label) => control.GetLogicalDescendants().OfType<Button>()
             .First(b => AutomationProperties.GetName(b) == label || b.Content as string == label);
-        await Pointer(Named(this, "项目文件"));
+        await ChooseInspectorAction("files");
         await Wait("workspace opened", () => workspaceBrowser != null);
         var browser = workspaceBrowser!;
         var list = browser.GetLogicalDescendants().OfType<ListBox>().Single();
@@ -150,6 +150,22 @@ internal sealed partial class Workbench
             return (window,editor);
         }
         var editing = await EditQueue();
+        var preedit = editing.Editor.GetVisualDescendants().OfType<Avalonia.Controls.Presenters.TextPresenter>().First();
+        editing.Editor.Text = "partial";
+        preedit.PreeditText = "cao";
+        try
+        {
+            foreach (var key in new[] { Key.Enter, Key.Escape })
+            {
+                editing.Editor.RaiseEvent(new KeyEventArgs { RoutedEvent = KeyDownEvent, Key = key,
+                    KeyModifiers = key == Key.Enter ? KeyModifiers.Control : KeyModifiers.None });
+                Require(editing.Window.IsVisible && editingQueue != null && editing.Editor.Text == "partial" &&
+                    db.WaitingMessage(db.Waiting(a.Id).Single())?.Content == "queued",
+                    "queue edit remains open without saving during composition");
+            }
+        }
+        finally { preedit.PreeditText = ""; }
+        editing.Editor.Text = "queued";
         editing.Editor.CaretIndex = editing.Editor.Text!.Length;
         editing.Editor.RaiseEvent(new KeyEventArgs { RoutedEvent = KeyDownEvent, Key = Key.Enter });
         Require(editing.Window.IsVisible && editing.Editor.Text.IndexOfAny(['\r','\n']) >= 0, "queue Enter inserts newline instead of saving");
@@ -217,10 +233,13 @@ internal sealed partial class Workbench
         await Task.Delay(200);
         capture("stopped-queue", this);
         input.Text = "Unsaved";
+        input.SelectionStart = 5;
+        input.SelectionEnd = 1;
         MenuFlyout FirstActions() => (MenuFlyout)transcript.GetLogicalDescendants().OfType<Button>().First(b => b.Flyout is MenuFlyout).Flyout!;
         var reuse = (MenuItem)FirstActions().Items[1]!;
         reuse.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
         Require(input.Text == "Unsaved\n\nfirst" && attachments.Count == 0, "reuse visible prompt without embedded file name or bytes");
+        Require(input.SelectionStart == 5 && input.SelectionEnd == 1, "message reuse preserves backward draft selection");
         async Task<(MenuItem Copy, MenuItem Append)> OpenMessage(SelectableTextBlock message)
         {
             message.BringIntoView();
@@ -236,16 +255,24 @@ internal sealed partial class Workbench
             item.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
             message.ContextMenu!.Close();
         }
-        var originalMessage = transcript.GetLogicalDescendants().OfType<SelectableTextBlock>().First(t => t.Text?.Contains("keep.txt") == true);
+        var firstBubble = mounted.Values.Single(row => row.GetLogicalDescendants().OfType<Button>()
+            .Any(b => AutomationProperties.GetName(b) == "预览附件 · keep.txt"));
+        var labels = firstBubble.GetLogicalDescendants().OfType<SelectableTextBlock>().ToArray();
+        var attachmentLabel = labels.Single(t => t.Text?.Contains("keep.txt") == true);
+        var originalMessage = labels.Single(t => t.Text == "first");
+        Require(attachmentLabel.ContextMenu == null && originalMessage.ContextMenu != null,
+            "message actions belong to the prompt, not its attachment control");
         var initialMenu = await OpenMessage(originalMessage);
         ClickMessage(originalMessage, initialMenu.Copy);
         Require(smokeCopiedText == "first", "copy visible prompt only without attachment name or content");
         originalMessage.SelectionStart = 1; originalMessage.SelectionEnd = 4;
+        input.SelectionStart = input.SelectionEnd = 3;
         var rangeMenu = await OpenMessage(originalMessage);
         Require(rangeMenu.Copy.Header is "复制选区" && rangeMenu.Append.IsEnabled, "selection menu offers copy and append");
         ClickMessage(originalMessage, rangeMenu.Append);
         Require(input.Text == "Unsaved\n\nfirst\n\nirs" && attachments.Count == 0 && app.Active == null &&
             db.Waiting(a.Id).Count == 1, "append only selection, no send or queue operation");
+        Require(input.SelectionStart == 3 && input.SelectionEnd == 3, "message selection preserves a middle caret");
         input.Text = "Unsaved\n\nfirst";
         db.Append(other.Id, new("user", "legacy\n\n--- doc.txt ---\ncontents"));
         db.Append(other.Id, new("user", "Local ⟨credential:00000000-0000-0000-0000-000000000000⟩"));
@@ -369,6 +396,8 @@ internal sealed partial class Workbench
         await Pointer(Named(settingsWindow, "保存"));
         Require(settingsWindow.IsVisible && prefs.Models.Count == count + 1 && db.Load().Selected == model.Id, "save only new profile and preserve default");
         Esc();
+        if (settingsWindow.IsVisible && settingsWindow.ClientSize.Width<740)
+            await Pointer((Button)SettingsTarget(settingsWindow,"done")!);
         await Wait("return to task", () => OwnedWindows.Count == 0 && input.IsFocused);
         Require(input.Text == "Unsaved\n\nfirst" && selected?.Id == a.Id, "settings return to same conversation with draft and focus");
         async Task<Grid> ReadFixture()
@@ -451,11 +480,33 @@ internal sealed partial class Workbench
         await Pointer(Named(review, "Appendix"));
         var note = review.GetLogicalDescendants().OfType<TextBox>().Last();
         note.Text = "short";
+        Require(note.Focus(), "note can receive focus");
+        note.SelectionStart = 4;
+        note.SelectionEnd = 1;
+        await FindInConversation();
+        var questionFind = this.GetLogicalDescendants().OfType<TextBox>().Single(t =>
+            AutomationProperties.GetName(t) == T("会话内查找", "Find in conversation"));
+        await Wait("find while answering", () => questionFind.IsFocused);
+        questionFind.RaiseEvent(new KeyEventArgs { RoutedEvent = KeyDownEvent, Key = Key.Escape });
+        await Wait("note after find", () => note.IsFocused);
+        Require(note.SelectionStart == 4 && note.SelectionEnd == 1 && note.Text == "short",
+            "closing find restores the note field and reverse selection");
+        await ChooseInspectorAction("progress");
+        await Wait("progress while answering", () => progressPane != null);
+        await Pointer(progressPane!.GetLogicalDescendants().OfType<Button>().Single(b => b.IsEffectivelyVisible &&
+            AutomationProperties.GetAutomationId(b) is "progress.back" or "progress.close"));
+        await Wait("note after inspector", () => progressPane == null && note.IsFocused);
+        Require(note.SelectionStart == 4 && note.SelectionEnd == 1 && displayed!.Card!.Custom == "" &&
+            displayed.Card.Selection.SetEquals(["a","c"]) && !displayed.Answer.Task.IsCompleted,
+            "returning from progress preserves the note and does not answer");
         Select(other, "");
         Select(activeQuestion, activeQuestion.Root);
         await Task.Delay(220);
         Require(displayed!.Card!.Selection.SetEquals(["a","c"]) && !displayed.Answer.Task.IsCompleted &&
             review.GetLogicalDescendants().OfType<TextBox>().Last().Text == "short", "multiple choices and note survive task switch");
+        var restoredNote = review.GetLogicalDescendants().OfType<TextBox>().Last();
+        Require(restoredNote != note && restoredNote.IsFocused && restoredNote.SelectionStart == 4 &&
+            restoredNote.SelectionEnd == 1, "remounted question restores the active note and reverse selection");
         capture("choice-multiple", this);
         await Pointer(Named(review, "回答"));
         await Wait("question completion", () => app.Active == null);
@@ -463,6 +514,7 @@ internal sealed partial class Workbench
         await Pointer(this.GetLogicalDescendants().OfType<Button>().Single(b => AutomationProperties.GetAutomationId(b) == "sidebar.settings"));
         await Wait("general preferences", () => OwnedWindows.Count == 1);
         var preferences = OwnedWindows.Single();
+        if (preferences.ClientSize.Width<740) await Pointer((Button)SettingsTarget(preferences,"page.0")!);
         preferences.GetLogicalDescendants().OfType<ComboBox>().Single(b => AutomationProperties.GetName(b) == "运行中发送").SelectedIndex = 1;
         await Pointer(Named(preferences, "保存"));
         await Wait("saved preferences", () => OwnedWindows.Count == 0);
@@ -728,10 +780,10 @@ internal sealed partial class Workbench
         input.Text = "Target";
         AttachFiles([Path.Combine(root, "keep.txt")]);
         KeyTo(input, Key.F, KeyModifiers.Control | KeyModifiers.Shift);
-        check(search.IsFocused, "Ctrl Shift F searches tasks in the sidebar");
+        check(search.IsFocused, "Ctrl Shift F opens task search");
         search.Text = "第 148 段";
         await Task.Delay(260);
-        await pointer(named(threads, source.Title));
+        await pointer(named(taskMatches, source.Title));
         var locating = System.Diagnostics.Stopwatch.StartNew();
         await Task.Delay(300);
         bool Located() => selected?.Id == source.Id && !search.IsVisible && FindBox().Text == "第 148 段" &&
@@ -871,6 +923,121 @@ internal sealed partial class Workbench
         Select(null, root);
         check(attachments.Single() == Path.Combine(root,"keep.txt") && string.IsNullOrEmpty(input.Text),
             "source attachment survives temporary chat and never joins its history");
+        baseline++;
+        async Task<TemporarySession> Begin(string sample)
+        {
+            var session = await Enter(sample);
+            KeyTo(session.Editor!, Key.Enter, KeyModifiers.Control);
+            await wait(sample, () => session.Partial.Length > 0 && session.Request != null);
+            check(session.Submitted == sample && session.Editor!.IsEffectivelyVisible && session.Editor.IsEnabled &&
+                session.Draft == "" && session.Editor.Text == "", sample + " running editor is empty and enabled");
+            return session;
+        }
+        void Release(string name) => File.WriteAllText(Path.Combine(root, name + "-finish"), "");
+        async Task Exit(TemporarySession current)
+        {
+            await pointer(named(current.Panel!, "结束"));
+            await wait("discard prompt", () => exitPrompt?.IsVisible == true);
+            await pointer(named(exitPrompt!, "放弃并退出"));
+            await wait("discarded", () => !TemporaryChatActive && exitPrompt == null);
+            check(current.Turns.Count == 0 && current.Draft == "" && current.Submitted == "" &&
+                current.Request == null && db.Threads().Count == baseline && attachments.Count == 1,
+                "discard clears only the in-memory session");
+        }
+
+        var reading = await Begin("scratch-read");
+        await wait("scrollable partial", () => reading.Reader!.ScrollBarMaximum.Y > 400);
+        var editor = reading.Editor!;
+        editor.Text = "next while reading";
+        editor.SelectionStart = 1;
+        editor.SelectionEnd = 5;
+        var original = reading.Request;
+        KeyTo(editor, Key.Enter, KeyModifiers.Control);
+        check(reading.Request == original && !original!.IsCancellationRequested &&
+            reading.Submitted == "scratch-read" && reading.Draft == "next while reading",
+            "Ctrl+Enter neither stops nor queues a follow-up");
+        reading.Reader!.Offset = new(0, 120);
+        await Task.Delay(200);
+        LayoutApp();
+        await wait("temporary reading rebuilt", () => reading.Editor != editor && reading.Editor!.IsFocused &&
+            Math.Abs(reading.Reader!.Offset.Y - 120) < 2);
+        check(reading.Editor!.SelectedText == "ext " && reading.Editor.Text == "next while reading" &&
+            reading.Panel!.GetLogicalDescendants().OfType<SelectableTextBlock>().Any(b => b.Text == "scratch-read"),
+            "rebuild preserves the reading position, original prompt and next selection");
+        capture("temporary-reading", this);
+        var stale = named(reading.Panel!, "停止");
+        Release("scratch-read");
+        await wait("reply finished while reading", () => reading.Request == null && reading.Turns.Count == 2);
+        stale.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        await Task.Delay(180);
+        check(reading.Editor.SelectedText == "ext " && reading.Draft == "next while reading" &&
+            Math.Abs(reading.Reader.Offset.Y - 120) < 2 && reading.Turns[0].Content == "scratch-read" &&
+            reading.Turns[1].Content.EndsWith("settled") && db.Threads().Count == baseline,
+            "late stop cannot send, erase, save, or jump to latest");
+        await Exit(reading);
+
+        var stopping = await Begin("scratch-stop");
+        stopping.Editor!.Text = "private next stop";
+        await pointer(named(stopping.Panel!, "保留为会话"));
+        check(stopping.Saving && stopping.Request != null, "Keep awaits only the live response");
+        await pointer(named(stopping.Panel!, "停止"));
+        Release("scratch-stop");
+        check(!stopping.Saving && !stopping.Retry && stopping.Request == null && stopping.Turns.Count == 0 &&
+            stopping.Editor.IsEnabled && stopping.Draft == "private next stop", "stop fences pending Keep and preserves unsent text");
+        await Exit(stopping);
+
+        var failed = await Begin("scratch-fail");
+        failed.Editor!.Text = "private next fail";
+        await pointer(named(failed.Panel!, "保留为会话"));
+        Release("scratch-fail");
+        await wait("incomplete reply", () => failed.Request == null && !failed.Saving && failed.Error.Length > 0);
+        check(failed.Draft == "private next fail" && !failed.Retry && failed.Turns.Count == 0 &&
+            failed.Editor.IsEnabled && db.Threads().Count == baseline, "broken stream cannot promote or relabel the next message as retry");
+        await Exit(failed);
+
+        var retry = await Begin("scratch-retry");
+        Release("scratch-retry");
+        await wait("retry original", () => retry.Request == null && retry.Error.Length > 0);
+        check(retry.Draft == "scratch-retry" && retry.Retry && retry.Editor!.Text == "scratch-retry" &&
+            retry.Turns.Count == 0 && db.Threads().Count == baseline, "failure with no follow-up restores the original prompt for an explicit retry");
+        await Exit(retry);
+
+        var leavingChat = await Begin("scratch-leave");
+        leavingChat.Editor!.Text = "private next leave";
+        var beforeLeave = leavingChat.Request!.Token;
+        await pointer(named(leavingChat.Panel!, "保留为会话"));
+        await pointer(remoteFilter);
+        await wait("exit during keep", () => exitPrompt?.IsVisible == true);
+        KeyTo(exitPrompt!, Key.Escape, KeyModifiers.None);
+        await wait("continue editing", () => exitPrompt == null && leavingChat.Editor.IsFocused);
+        check(!leavingChat.Saving && leavingChat.Draft == "private next leave" && !beforeLeave.IsCancellationRequested,
+            "cancel exit preserves unsent text and revokes pending Keep");
+        await pointer(named(leavingChat.Panel!, "保留为会话"));
+        await pointer(remoteFilter);
+        await wait("confirm exit during keep", () => exitPrompt?.IsVisible == true);
+        await pointer(named(exitPrompt!, "放弃并退出"));
+        await wait("switch away while keeping", () => inCenter && exitPrompt == null && !TemporaryChatActive);
+        Release("scratch-leave");
+        ReturnToTask();
+        check(beforeLeave.IsCancellationRequested && leavingChat.Draft == "" && db.Threads().Count == baseline,
+            "confirmed navigation cancels the in-flight turn and pending Keep");
+
+        var pendingSave = await Begin("scratch-save");
+        pendingSave.Editor!.Text = "ordinary follow-up";
+        pendingSave.Editor.SelectionStart = 2;
+        pendingSave.Editor.SelectionEnd = 6;
+        await pointer(named(pendingSave.Panel!, "保留为会话"));
+        check(pendingSave.Saving && !pendingSave.Editor.IsEnabled && db.Threads().Count == baseline,
+            "explicit Keep defers all storage until completion");
+        capture("temporary-keeping", this);
+        Release("scratch-save");
+        await wait("deferred keep", () => !TemporaryChatActive && selected?.Id == pendingSave.Id);
+        check(db.History(pendingSave.Id).Count == 2 && db.Threads().Count == baseline + 1 &&
+            input.Text == "ordinary follow-up" && input.SelectedText == "dina" && attachments.Count == 0 && app.Active == null,
+            "one explicit Keep transfers the next draft and selection without submitting it");
+        Select(null, root);
+        check(attachments.Single() == Path.Combine(root, "keep.txt") && string.IsNullOrEmpty(input.Text),
+            "deferred Keep does not absorb the project attachment");
     }
 
     private async Task CheckOfficeNavigation(Action<string, Window?> capture, Func<Button,Task> pointer,
@@ -880,7 +1047,7 @@ internal sealed partial class Workbench
         if (!Program.Smoke || !Directory.Exists(root)) throw new InvalidOperationException();
         Select(null, root);
         int baseline = db.Threads().Count;
-        await pointer(named(this, "项目文件"));
+        await ChooseInspectorAction("files");
         await wait("office browser", () => workspaceBrowser != null);
         var win = workspaceBrowser!;
         T? ById<T>(string name) where T : Control => win.GetLogicalDescendants().OfType<T>().FirstOrDefault(b =>

@@ -253,12 +253,8 @@ public actor ProviderRunEngine {
                     if !steerQueue.isEmpty { break }
                 }
             } catch is CancellationError {
-                guard !cancelRequested else {
-                    emit(.cancelled)
-                    emittedTerminal = true
-                    return
-                }
-                continue
+                if !cancelRequested && !Task.isCancelled && !steerQueue.isEmpty { continue }
+                throw CancellationError()
             } catch {
                 emit(.error(Self.describe(error)))
                 emittedTerminal = true
@@ -278,16 +274,15 @@ public actor ProviderRunEngine {
             try? await history?.appendMessage(
                 conversationID: config.conversationID, role: "assistant", text: roundText)
 
-            // Steering abandoned this request mid-stream OR arrived at its
-            // boundary: re-issue with the steered text at the loop top
-            // instead of treating the run as finished. Without a pending
-            // steer, a call-less completion is the normal end of the run.
-            if roundCalls.isEmpty, providerError == nil,
-               !sawCompleted || !steerQueue.isEmpty {
-                continue
-            }
-
+            // As in AgentRuntime, an already assembled tool batch can hand
+            // off to the host. A bare EOF never authorizes another request.
+            if cancelRequested || Task.isCancelled { throw CancellationError() }
             guard !roundCalls.isEmpty else {
+                if !steerQueue.isEmpty { continue }
+                guard sawCompleted else {
+                    emit(.error(FloeL10n.isChinese ? "回复中断，请重试。" : "The reply was interrupted. Please try again."))
+                    return
+                }
                 // endTurn (or a completed event with no calls): the run is done.
                 emit(.done(lengthLimited: lengthLimited && !roundText.isEmpty && roundReasoning.isEmpty))
                 emittedTerminal = true

@@ -13,7 +13,7 @@ internal sealed partial class Workbench
     private sealed partial class TextFlowView
     {
         private readonly Grid bar = GridOf("*,Auto,Auto,Auto,Auto", "Auto");
-        private readonly TextBox query = new() { MaxLength = 1024, VerticalAlignment = VerticalAlignment.Center };
+        private readonly TextBox query = new() { MaxLength = 1024, ClearSelectionOnLostFocus = false, VerticalAlignment = VerticalAlignment.Center };
         private readonly TextBlock counter = new() { VerticalAlignment = VerticalAlignment.Center, Margin = new(8,0) };
         private readonly DispatcherTimer debounce = new() { Interval = TimeSpan.FromMilliseconds(120) };
         private Button previous = null!, next = null!, bottom = null!;
@@ -24,6 +24,20 @@ internal sealed partial class Workbench
         private int scanVersion;
         private bool scanning, indexed;
         internal bool Reading => reading.HasValue;
+        internal int ReadingVersion { get; private set; }
+        internal bool RefocusFind() => Current && bar.IsEffectivelyVisible && query.Focus();
+
+        // Use the same visible message anchor as paging when a split reader closes.
+        internal void KeepReadingAnchor()
+        {
+            if (!Current || !Reading) return;
+            foreach (var (seq, row) in host.mounted)
+            {
+                if (row.TranslatePoint(default, viewport) is not { } p || p.Y + row.Bounds.Height <= 0) continue;
+                if (p.Y < viewport.Viewport.Height) TurnPage(seq, p.Y);
+                break;
+            }
+        }
         internal (long First, long Last)? ReadingWindow { get; set; }
         private int active = -1;
         private int? restoreMatch;
@@ -64,6 +78,7 @@ internal sealed partial class Workbench
             {
                 if (!Current) return;
                 EndFind(false);
+                ReadingVersion++;
                 reading = null;
                 if (host.moreRecent) host.ShowHistory(null);
                 Changed(false);
@@ -99,7 +114,10 @@ internal sealed partial class Workbench
             if (!Current) return;
             var gap = viewport.ScrollBarMaximum.Y - viewport.Offset.Y;
             if (!restoring && e.OffsetDelta.Y != 0 && e.ExtentDelta.Y == 0 && e.ViewportDelta.Y == 0)
+            {
+                ReadingVersion++;
                 reading = gap > 2 || host.moreRecent || bar.IsVisible ? viewport.Offset.Y : null;
+            }
             bottom.IsVisible = !bar.IsVisible && (gap > 2 || host.moreRecent);
         }
 
@@ -151,7 +169,6 @@ internal sealed partial class Workbench
             if (!Current || host.selected == null || expanded != null || Composing(editor)) return;
             revision++;
             restoring = false;
-            reading ??= viewport.Offset.Y;
             bar.IsVisible = true;
             bottom.IsVisible = false;
             if (terms != null) query.Text = terms;
@@ -202,8 +219,12 @@ internal sealed partial class Workbench
             restoreMatch = null;
             taskTerms = null;
             query.Text = searched = "";
-            reading = viewport.Offset.Y;
-            if (focus && Current) host.FocusComposer();
+            if (reading.HasValue) reading = viewport.Offset.Y;
+            if (focus && Current)
+            {
+                host.FocusComposer();
+                if (!reading.HasValue) Changed(false);
+            }
             bottom.IsVisible = host.moreRecent || viewport.ScrollBarMaximum.Y - viewport.Offset.Y > 2;
         }
 
@@ -336,6 +357,9 @@ internal sealed partial class Workbench
             if (target.MaxLines != 0 && target.Parent is StackPanel group &&
                 group.Children.Count == 2 && group.Children[1] is Button toggle)
                 toggle.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            // Opening Find alone must not pin the transcript to an older turn.
+            reading ??= viewport.Offset.Y;
+            ReadingVersion++;
             savedMark = (target.SelectionStart, target.SelectionEnd, target.SelectionBrush);
             target.SelectionBrush = Brush.Parse(host.Dark ? "#AA966C14" : "#B3FFCD43");
             marked = target;

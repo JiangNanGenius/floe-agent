@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 using Avalonia.Input;
+using Avalonia.VisualTree;
 using Avalonia.Automation;
 
 namespace Floe.Windows;
@@ -20,27 +21,75 @@ internal sealed partial class Workbench
         Content = new ScrollViewer { Content = new Border { Padding = new(24), Child = child } }
     };
     Task<bool> Confirm(string caption, string description) =>
-        ConfirmationWindow(caption, description).ShowDialog<bool>(this);
+        ConfirmationWindow(caption, description, cancelFirst: true).ShowDialog<bool>(this);
 
-    Window ConfirmationWindow(string caption, string description)
+    Window ConfirmationWindow(string caption, string description, bool cancelFirst = false)
     {
         var panel = new StackPanel { Spacing = 18, Children = { Text(caption, 18, true), Plain(description) } };
         var w = Dialog(caption, panel);
-        panel.Children.Add(Row(Do(T("取消", "Cancel"), () => w.Close(false)), Do(T("确认", "Confirm"), () => w.Close(true), true)));
+        var cancel = Do(T("取消", "Cancel"), () => w.Close(false));
+        // Creative and update prompts already handle Escape in their own windows.
+        if (cancelFirst) BindConfirmationCancel(w, cancel, focusCancel: true);
+        panel.Children.Add(Row(cancel, Do(T("确认", "Confirm"), () => w.Close(true), true)));
         return w;
     }
-    Task<string?> InputDialog(string caption, string initial)
+    Task<string?> RenameDialog(string caption, string initial, int limit, Func<string, bool> tryRename)
     {
-        var edit = new TextBox { Text = initial };
-        var panel = new StackPanel { Spacing = 16, Children = { Text(caption, 18, true), edit } };
+        var edit = new TextBox { Text = initial, ClearSelectionOnLostFocus = false };
+        var hint = Text("", 13);
+        void Hint(string? message)
+        {
+            hint.Text = message;
+            hint.IsVisible = message != null;
+        }
+        var panel = new StackPanel { Spacing = 16, Children = { Text(caption, 18, true), edit, hint } };
         var w = Dialog(caption, panel);
         if (Program.Smoke && !ShowActivated) w.ShowActivated = false;
-        void Save() { if (!string.IsNullOrWhiteSpace(edit.Text)) w.Close(edit.Text); }
+        string Name() => edit.Text?.Trim() ?? "";
+        string? Problem(string name)
+        {
+            if (name.Length == 0) return T("请输入名称。", "Enter a name.");
+            if (name.Length > limit)
+                return T($"名称最多 {limit} 位，部分符号占两位。", $"Use up to {limit} characters. Some symbols count as two.");
+            if (name.Any(char.IsControl) || name.Contains('\u2028') || name.Contains('\u2029'))
+                return T("请输入单行名称。", "Use a single line for the name.");
+            try { _ = Floe.Windows.Host.Utf8Text.Encode(name); }
+            catch (System.Text.EncoderFallbackException)
+            { return T("名称含有不完整的字符。", "The name contains an incomplete character."); }
+            return null;
+        }
+        void Save()
+        {
+            if (!w.IsVisible || TextFlowView.Composing(edit)) return;
+            var name = Name();
+            if (Problem(name) is { } problem) { Hint(problem); return; }
+            if (name == initial) { w.Close(null); return; }
+            try
+            {
+                if (!tryRename(name))
+                {
+                    Hint(T("原名称或状态已更改。请复制新名称，关闭后重新打开。",
+                        "The name or item changed. Copy your new name, then close and reopen."));
+                    return;
+                }
+            }
+            catch (Microsoft.Data.Sqlite.SqliteException)
+            {
+                Hint(T("未能保存名称，请重试。", "Could not save the name. Try again."));
+                return;
+            }
+            w.Close(name);
+        }
         panel.Children.Add(Row(Do(T("取消", "Cancel"), () => w.Close(null)), Do(T("保存", "Save"), Save, true)));
+        edit.PropertyChanged += (_, e) =>
+        {
+            if (e.Property == TextBox.TextProperty) Hint(Problem(Name()));
+        };
+        Hint(Problem(Name()));
         w.Opened += (_, _) => { edit.Focus(); edit.SelectAll(); };
         w.KeyDown += (_, e) =>
         {
-            if (e.Handled) return;
+            if (e.Handled || TextFlowView.Composing(edit)) return;
             if (e.Key == Key.Escape) { e.Handled = true; w.Close(null); }
             else if (e.Key == Key.Enter) { e.Handled = true; Save(); }
         };
@@ -59,17 +108,29 @@ internal sealed partial class Workbench
     Task SettingsDialog() => SettingsPage(false);
     async Task SettingsPage(bool openModels)
     {
+        if (settingsOpen || closing || Exiting) return;
+        settingsOpen = true;
+        try { await PresentSettings(openModels); }
+        finally { settingsOpen = false; }
+    }
+    async Task PresentSettings(bool openModels)
+    {
         atmosphere.Pause();
         var form = new StackPanel { Spacing = 10 };
         var w = Dialog(T("Floe Agent 设置", "Floe Agent Settings"), new Border(), 850, 610);
         if (Program.Smoke && !ShowActivated) w.ShowActivated=false;
         string draftKey = DraftKey;
         var draftText = input.Text;
+        var focusedQuery = inCenter && centerQuery.IsFocused ? CurrentScope : null;
+        var folderQuery = findInFolder?.Field.IsFocused == true ? findInFolder : null;
+        var folderText = folderQuery?.Field.Text;
         int start = input.SelectionStart, end = input.SelectionEnd, caret = input.CaretIndex;
         bool refreshLayout = false;
         int currentPage = 0;
         w.MinWidth = 570;
         w.MinHeight = 430;
+        if (ClientSize.Width > 0) w.Width = Math.Clamp(ClientSize.Width - 48, w.MinWidth, w.Width);
+        if (ClientSize.Height > 0) w.Height = Math.Clamp(ClientSize.Height - 48, w.MinHeight, w.Height);
         w.Background = Dark ? Surface : Brush.Parse("#F2F2F6");
         var name = new TextBox { Watermark = T("名称", "Name") };
         const string initialUrl = "https://api.openai.com/v1";
@@ -80,7 +141,9 @@ internal sealed partial class Workbench
         var preset = new ComboBox { ItemsSource = new[] { T("自定义", "Custom") }.Concat(catalog.Select(x => x.Name)).ToArray(),
             MaxDropDownHeight = 270 };
         var options = new ComboBox { PlaceholderText = T("选择模型", "Choose model"), MaxDropDownHeight = 270 };
+        var providerPicker = ProviderPicker(preset,catalog);
         string[] offered = [], discovered = [];
+        HashSet<string> nonChat = [];
         Control optionRow = null!;
         bool binding = false;
         var key = new TextBox { PasswordChar = '●', IsUndoEnabled = false };
@@ -90,6 +153,7 @@ internal sealed partial class Workbench
         var useDefault = Switch(false);
         var info = Text("", 13);
         var statusLine = Text("", 13);
+        AutomationProperties.SetAutomationId(statusLine,"settings.providerStatus");
         var list = new StackPanel { Spacing = 6 };
         ModelProfile? existing = null;
         CancellationTokenSource? checkingModel = null;
@@ -109,7 +173,7 @@ internal sealed partial class Workbench
         void RefreshOptions()
         {
             var suggestions = preset.SelectedIndex > 0 ? catalog[preset.SelectedIndex - 1].Models : [];
-            offered = discovered.Concat(suggestions).Distinct(StringComparer.Ordinal).ToArray();
+            offered = discovered.Concat(suggestions.Where(id => !nonChat.Contains(id))).Distinct(StringComparer.Ordinal).ToArray();
             optionRow.IsVisible = offered.Length > 0;
             options.IsDropDownOpen = false;
             options.SelectedIndex = -1;
@@ -119,6 +183,7 @@ internal sealed partial class Workbench
         void RefreshSource(bool match)
         {
             ResetCheck();
+            nonChat = [];
             discovered = [];
             if (match)
             {
@@ -173,7 +238,8 @@ internal sealed partial class Workbench
             if (next == null) return;
             using var source = new CancellationTokenSource(TimeSpan.FromSeconds(25));
             string result;
-            string[] received = [];
+            string[]? received = null;
+            HashSet<string> excluded = [];
             discovered = [];
             RefreshOptions();
             try
@@ -191,7 +257,7 @@ internal sealed partial class Workbench
                         throw new InvalidOperationException();
                     credential = db.Key(next.Id);
                 }
-                result = await CheckModel(client, next, credential, source.Token, ids => received = ids);
+                result = await CheckModel(client, next, credential, source.Token, (ids,hidden) => (received,excluded) = (ids,hidden));
             }
             catch (OperationCanceledException) { result = T("连接超时，请重试。", "Connection timed out. Try again."); }
             catch (System.Text.Json.JsonException) { result = T("列表格式不符，请检查地址和接口类型。", "Unexpected model list. Check the endpoint and API type."); }
@@ -200,8 +266,9 @@ internal sealed partial class Workbench
             if (checkingModel != source) return;
             checkingModel = null;
             test.Content = ProbeLabel();
-            if (received.Length != 0)
+            if (received != null)
             {
+                nonChat = excluded;
                 discovered = received;
                 RefreshOptions();
             }
@@ -230,7 +297,8 @@ internal sealed partial class Workbench
             SelectedIndex = prefs.Theme switch { "Light" => 1, "Dark" => 2, _ => 0 }
         };
         var language = new ComboBox { ItemsSource = new[] { "简体中文", "English" }, SelectedIndex = prefs.Chinese ? 0 : 1 };
-        var themes = new ThemeEdit(this,w);
+        var navigation = new SettingsNavigation(this,w);
+        var themes = new ThemeEdit(this,w,navigation);
         themes.Bind();
         var holiday = themes.Automatic;
         var tray = Switch(prefs.Tray);
@@ -251,7 +319,7 @@ internal sealed partial class Workbench
         loginWarning.IsVisible = loginEntry != null && !startup.IsEnabled;
         var searchService = new TextBox { Text = prefs.SearchEndpoint,
             Watermark = T("可选，HTTPS 搜索接口，返回 JSON", "Optional HTTPS search URL returning JSON") };
-        var pluginEditor = new ExtensionEditor(this, w);
+        var pluginEditor = new ExtensionEditor(this, w, navigation);
         var extensions = pluginEditor.Name;
         var checkUpdate = ButtonOf(T("检查更新", "Check for updates"),
             async () => { w.Close(); await CheckUpdates(true); });
@@ -268,11 +336,11 @@ internal sealed partial class Workbench
             loginWarning, WebSettings(),
             Caption(T("更新", "Updates")),
             Group(Field(T("自动检查更新", "Automatically check for updates"), automatic),
-                Field("Floe Agent   1.0.0 Preview 1", checkUpdate))
+                Field("Floe Agent   1.0.0 Preview 2", checkUpdate))
         }};
         var web = Group(new StackPanel { Spacing = 10, Children = {
             Text(T("搜索服务", "Search provider"), 15, true), searchService } });
-        var skills = pluginEditor.Body;
+        var skills = pluginEditor.Skills;
         Control InputRow(string label, Control field)
         {
             var row = GridOf("84,*");
@@ -285,7 +353,7 @@ internal sealed partial class Workbench
         var modelActions = new WrapPanel();
         optionRow = InputRow(T("可选模型", "Models"), options);
         var editor = new StackPanel { Spacing = 10, IsVisible = false, Children = {
-            Group(InputRow(T("名称", "Name"), name), InputRow(T("供应商", "Provider"), preset),
+            Group(InputRow(T("名称", "Name"), name), InputRow(T("供应商", "Provider"), providerPicker.Body),
                 InputRow(T("接口类型", "API type"), protocol), InputRow(T("服务地址", "Endpoint"), url),
                 InputRow(T("API 密钥", "API key"), key), optionRow, InputRow(T("模型 ID", "Model ID"), model)),
             removeKey, modelActions, statusLine,
@@ -293,8 +361,14 @@ internal sealed partial class Workbench
                 Field(T("工具调用", "Tools"), tools), Field(T("图片输入", "Images"), vision))
         }};
         var modelsPage = new StackPanel { Spacing = 10, Children = { list, editor }};
-        void Edit(ModelProfile? item)
+        var pageScroll = new ScrollViewer();
+        double? modelRowTop = null;
+        bool CurrentModelRow(Control row) => w.IsVisible && w.OwnedWindows.Count == 0 && currentPage == 1 &&
+            row.IsEffectivelyVisible && list.IsVisualAncestorOf(row);
+        void Edit(ModelProfile? item, Button? source = null)
         {
+            modelRowTop = source?.TranslatePoint(default, pageScroll)?.Y;
+            providerPicker.Close();
             existing = item;
             binding = true;
             ResetCheck();
@@ -321,8 +395,28 @@ internal sealed partial class Workbench
             Dispatcher.UIThread.Post(() => { if (editor.IsVisible && currentPage == 1) name.Focus(); }, DispatcherPriority.Loaded);
         }
         Button? addModel = null;
-        void ShowModels(string message = "")
+        void CancelModelEdit()
         {
+            if (currentPage == 1 && editor.IsEffectivelyVisible && w.IsVisible && w.OwnedWindows.Count == 0)
+                ShowModels(restore: true);
+        }
+        void ShowModels(string message = "", bool restore = false)
+        {
+            var previous = existing?.Id;
+            var top = modelRowTop;
+            Button? target = null;
+            Button ModelButton(string icon, string label, ModelProfile? item)
+            {
+                Button button = null!;
+                button = Nav(icon, label, () =>
+                {
+                    if (CurrentModelRow(button)) Edit(item, button);
+                    return Task.CompletedTask;
+                });
+                if (restore && item?.Id == previous) target = button;
+                return button;
+            }
+            providerPicker.Close();
             ResetCheck();
             existing = null;
             key.Text = "";
@@ -332,36 +426,50 @@ internal sealed partial class Workbench
             foreach (var item in prefs.Models)
             {
                 var row = GridOf("*,Auto");
-                Place(row, Nav("model", item.Name + "  ·  " + item.Model, () => { Edit(item); return Task.CompletedTask; }));
+                Place(row, ModelButton("model", item.Name + "  ·  " + item.Model, item));
                 if (item.Id == prefs.Selected)
                     Place(row, Text(T("默认", "Default"), 13, true), 1).Foreground = Blue;
                 else
                 {
                     var select = Do(T("设为默认", "Set default"), () =>
                     {
-                        if (Commit(item, item, true)) ShowModels(T("已切换默认模型。", "Default model changed."));
+                        if (CurrentModelRow(row) && Commit(item, item, true)) ShowModels(T("已切换默认模型。", "Default model changed."));
                     });
                     AutomationProperties.SetName(select, T($"将 {item.Name} 设为默认", $"Set {item.Name} as default"));
                     Place(row, select, 1);
                 }
                 list.Children.Add(row);
             }
-            addModel = Nav("plus", T("添加模型", "Add model"), () => { Edit(null); return Task.CompletedTask; });
+            addModel = ModelButton("plus", T("添加模型", "Add model"), null);
             AutomationProperties.SetAutomationId(addModel,"settings.addModel");
             list.Children.Add(addModel);
             ShowPage(1);
             info.Text = message;
+            if (target is not { } origin) return;
+            // The editor and list share one viewport. Restore only after the new rows have layout.
+            var focused = w.FocusManager?.GetFocusedElement();
+            Dispatcher.UIThread.Post(() =>
+            {
+                if (!CurrentModelRow(origin) || pageScroll.Offset.Y != 0 ||
+                    w.FocusManager?.GetFocusedElement() is { } now && now != focused) return;
+                if (top is double saved && origin.TranslatePoint(default, pageScroll) is { } point)
+                {
+                    var y = Math.Clamp(saved, 0, Math.Max(0, pageScroll.Viewport.Height - origin.Bounds.Height));
+                    pageScroll.Offset = new(0, Math.Clamp(point.Y - y, 0, pageScroll.ScrollBarMaximum.Y));
+                }
+                origin.Focus();
+            }, DispatcherPriority.Loaded);
         }
         bool openArchive = false;
         var storage = new Border();
         var devices = new Border();
         var pages = new (string Icon, string Name, Control Body)[] {
             ("settings", T("通用", "General"), general), ("model", T("模型供应商", "Model providers"), modelsPage),
-            ("search", T("网页搜索", "Web search"), web), ("list", T("技能与 MCP", "Skills and MCP"), skills),
+            ("search", T("网页搜索", "Web search"), web), ("list", T("技能", "Skills"), skills),
+            ("link", T("连接器", "Connectors"), pluginEditor.Connectors),
             ("devices", T("设备", "Devices"), devices),
             ("folder", T("数据与存储", "Data and storage"), storage)
         };
-        var layout = GridOf("184,*", "*,Auto");
         var buttons = new List<Button>();
         var heading = Text("", 19, true);
         var content = new StackPanel { Margin = new(22, 20), Spacing = 17, Children = { heading, form } };
@@ -377,8 +485,8 @@ internal sealed partial class Workbench
             IsVisible=false, IsHitTestVisible=false, Width=3, Height=22, Background=Accent, CornerRadius=new(2),
             HorizontalAlignment=HorizontalAlignment.Left, VerticalAlignment=VerticalAlignment.Top
         });
-        var pageScroll = new ScrollViewer { Content = detail };
-        var footer = Place(layout, GridOf("*,Auto"), 1, 1);
+        pageScroll.Content = detail;
+        var footer = GridOf("*,Auto");
         footer.Margin = new(22, 10, 22, 18);
         Place(footer, info);
         // Model edits commit separately. Do not require a second save to leave the list.
@@ -389,7 +497,10 @@ internal sealed partial class Workbench
         bool DoneWithModels() => currentPage == 1 && !editor.IsVisible && OtherSettings() == initialSettings;
         void ShowPage(int index)
         {
+            navigation.Dismiss();
             if (currentPage != index) { ResetCheck(); info.Text = ""; }
+            bool changed = form.Children.Count == 0 || form.Children[0] != pages[index].Body ||
+                cancel.IsVisible != (index == 1 && editor.IsVisible);
             currentPage = index;
             cancel.IsVisible = index == 1 && editor.IsVisible;
             save.Content = DoneWithModels() ? T("完成", "Done") : T("保存", "Save");
@@ -407,12 +518,16 @@ internal sealed partial class Workbench
                     openArchive = true;
                     w.Close();
                 });
-            form.Children.Clear();
+            if (changed)
+            {
+                form.Children.Clear();
+                form.Children.Add(pages[index].Body);
+                pageScroll.ScrollToHome();
+            }
+            navigation.Show(buttons[index],cancel.IsVisible);
             heading.Text = cancel.IsVisible ? (existing == null ? T("添加模型", "Add model") : T("编辑模型", "Edit model")) : pages[index].Name;
-            form.Children.Add(pages[index].Body);
             for (int i = 0; i < buttons.Count; i++)
                 buttons[i].Background = i == index ? navSelected : Brushes.Transparent;
-            pageScroll.ScrollToHome();
         }
         Action<int> navigate = ShowPage;
         for (int i = 0; i < pages.Length; i++)
@@ -423,6 +538,13 @@ internal sealed partial class Workbench
             b.CornerRadius = new(9);
             buttons.Add(b);
         }
+        // Keep all seven destinations visible above Done at the minimum window height.
+        void FitCategories(double height)
+        {
+            foreach (var button in buttons) button.MinHeight = height < 460 ? 40 : 44;
+        }
+        FitCategories(w.Height);
+        w.SizeChanged += (_, e) => FitCategories(e.NewSize.Height);
         AutomationProperties.SetAutomationId(heading,"settings.title");
         AutomationProperties.SetAutomationId(preset,"settings.preset");
         AutomationProperties.SetAutomationId(protocol,"settings.protocol");
@@ -437,11 +559,9 @@ internal sealed partial class Workbench
         AutomationProperties.SetAutomationId(theme,"settings.theme");
         AutomationProperties.SetAutomationId(name,"settings.modelName");
         heading.Focusable = true;
-        bool Dropdown() => preset.IsDropDownOpen || options.IsDropDownOpen || protocol.IsDropDownOpen || theme.IsDropDownOpen || language.IsDropDownOpen ||
-            duringRun.IsDropDownOpen || defaultMode.IsDropDownOpen;
         Control? ModelTarget(Control field) => editor.IsVisible ? field :
             prefs.Models.Count==0 ? addModel : heading;
-        var side = Place(layout, SettingsSidebar(w, buttons, [
+        var side = SettingsSidebar(w, buttons, [
             new(0,"主题 导入 配色 自定义 Theme Import Colors GitHub",()=>themes.Entry),
             new(0,"节日自动切换 节日彩蛋 动效 Automatic holiday themes effects animation",()=>holiday),
             new(0,"通用 外观 主题 颜色 浅色 深色 跟随系统 General Appearance Theme Light Dark System",()=>theme),
@@ -466,18 +586,17 @@ internal sealed partial class Workbench
             new(1,"图片输入 视觉 Images Vision",()=>ModelTarget(vision)),
             new(1,"测试连接 获取模型 模型列表 Test connection Fetch models Model list",()=>ModelTarget(test)),
             new(2,"网页搜索 搜索服务 联网搜索 Web search Search provider",()=>searchService),
-            new(3,"技能与 MCP 扩展 连接器 SKILL.md Skills and MCP Extensions Connectors",()=>extensions),
-            new(4,"设备互联 Beta 启用设备连接 设备同步 多机 远控 Devices Device Link Sync Remote",()=>SettingsTarget(devices,"device")),
-            new(4,"本机角色 跨网 中继 主备中心 中心 执行任务 转发密文 Roles Relay Directories Primary Backup Network",()=>SettingsTarget(devices,"roles")),
-            new(4,"配对新设备 已配对设备 Pair new device Pairing",()=>SettingsTarget(devices,"pair")),
-            new(5,"数据与存储 应用数据 会话与设置 任务与撤销记录 创意 设备与扩展 空间 Data and storage App data Chats and settings Tasks Undo history Creative Devices and extensions Disk",()=>heading),
-            new(5,"查看已归档 归档 View archive Archived",()=>SettingsTarget(storage,"archive"),()=>!TemporaryChatActive),
-            new(5,"显示位置 Show folder",()=>SettingsTarget(storage,"reveal"),OperatingSystem.IsWindows)
-        ], ShowPage, Dropdown, marker, out navigate, out var refreshSearch));
+            new(3,"技能 技能库 本地技能 添加技能 Skill Hub Skills Add local skill SKILL.md",()=>SettingsTarget(skills,"addSkill")),
+            new(4,"MCP 服务器 扩展 连接器 外部工具 MCP Server Extensions Connectors tools",()=>extensions),
+            new(5,"设备互联 Beta 启用设备连接 设备同步 多机 远控 Devices Device Link Sync Remote",()=>SettingsTarget(devices,"device")),
+            new(5,"本机角色 跨网 中继 主备中心 中心 执行任务 转发密文 Roles Relay Directories Primary Backup Network",()=>SettingsTarget(devices,"roles")),
+            new(5,"配对新设备 已配对设备 Pair new device Pairing",()=>SettingsTarget(devices,"pair")),
+            new(6,"数据与存储 应用数据 会话与设置 任务与撤销记录 创意 设备与扩展 空间 Data and storage App data Chats and settings Tasks Undo history Creative Devices and extensions Disk",()=>heading),
+            new(6,"查看已归档 归档 View archive Archived",()=>SettingsTarget(storage,"archive"),()=>!TemporaryChatActive),
+            new(6,"显示位置 Show folder",()=>SettingsTarget(storage,"reveal"),OperatingSystem.IsWindows)
+        ], ShowPage, navigation, marker, out navigate, out var refreshSearch);
         list.PropertyChanged += (_,e) => { if (e.Property == IsVisibleProperty) refreshSearch(); };
         startup.PropertyChanged += (_,e) => { if (e.Property == IsEnabledProperty) refreshSearch(); };
-        Grid.SetRowSpan(side, 2);
-        Place(layout, pageScroll, 1);
         void Invalid(int page, TextBox field, string message)
         {
             ShowPage(page);
@@ -545,7 +664,7 @@ internal sealed partial class Workbench
         });
         modelActions.Children.Add(test);
         modelActions.Children.Add(remove);
-        cancel = Do(T("取消", "Cancel"), () => ShowModels());
+        cancel = Do(T("取消", "Cancel"), CancelModelEdit);
         save = Do(T("保存", "Save"), () =>
         {
             if (DoneWithModels()) { w.Close(); return; }
@@ -563,7 +682,7 @@ internal sealed partial class Workbench
             var searchUrl = searchService.Text?.Trim() ?? "";
             if (!pluginEditor.Prepare(out var config, out var paused, out var problem))
             {
-                Invalid(3, extensions, problem);
+                Invalid(4, extensions, problem);
                 return;
             }
             if (searchUrl != prefs.SearchEndpoint && searchUrl.Length > 0)
@@ -605,14 +724,13 @@ internal sealed partial class Workbench
             catch { info.Text = T("设置未保存，请检查系统权限和可用空间。", "Settings not saved. Check permissions and free space."); }
         }, true);
         Place(footer, Row(cancel, save), 1);
-        w.KeyDown += (_, args) =>
+        navigation.SectionHidden += ResetCheck;
+        navigation.Mount(side, pageScroll, footer, providerPicker.Body, () =>
         {
-            if (args.Key != Key.Escape || args.Handled || Dropdown() ||
-                args.Source is TextBox field && TextFlowView.Composing(field)) return;
-            args.Handled = true;
-            if (editor.IsVisible && currentPage == 1) ShowModels();
-            else w.Close();
-        };
+            if (!providerPicker.Close()) return false;
+            if (preset.IsEffectivelyVisible) preset.Focus();
+            return true;
+        }, CancelModelEdit, openModels);
         w.Closed += (_, _) =>
         {
             ResetCheck();
@@ -622,7 +740,6 @@ internal sealed partial class Workbench
             ambientPreview = null;
             Dispatcher.UIThread.Post(()=>welcomeMark?.RefreshDay(),DispatcherPriority.Loaded);
         };
-        w.Content = layout;
         ShowModels();
         if (!openModels) ShowPage(0);
         else if (prefs.Models.Count == 0) Edit(null);
@@ -645,9 +762,27 @@ internal sealed partial class Workbench
             if (!refreshLayout) RefocusDocument(officeEditor);
             return;
         }
+        var searchBox = centerQuery;
+        var editorAtReturn = input;
+        var selectionAtReturn = (input.CaretIndex, input.SelectionStart, input.SelectionEnd);
         Dispatcher.UIThread.Post(() =>
         {
             if (!IsVisible || OwnedWindows.Any() || DraftKey != draftKey) return;
+            if (folderQuery is { } savedFilter && displayed == null)
+            {
+                // Resume filtering without selecting all or reclaiming a later focus.
+                var box = savedFilter.Field;
+                if (findInFolder?.Field == box && box.Text == folderText && box.IsEffectivelyVisible &&
+                    box.IsEffectivelyEnabled && FocusManager?.GetFocusedElement() == null && savedFilter.Current())
+                    box.Focus();
+                return;
+            }
+            if (focusedQuery != null && inCenter && focusedQuery == CurrentScope &&
+                searchBox == centerQuery && searchBox.IsEffectivelyVisible && !searchBox.IsFocused)
+                searchBox.Focus();
+            // A save may rebuild the editor before this post. Respect any later edit or selection.
+            if (displayed == null && (input != editorAtReturn || input.Text != draftText ||
+                selectionAtReturn != (input.CaretIndex, input.SelectionStart, input.SelectionEnd))) return;
             FocusComposer();
             if (input.Text != draftText || displayed != null) return;
             input.CaretIndex = caret;
@@ -655,11 +790,23 @@ internal sealed partial class Workbench
             input.SelectionEnd = end;
         }, DispatcherPriority.Loaded);
     }
-    Task<bool> ConfirmIn(Window owner, string message)
+    static void BindConfirmationCancel(Window w, Button cancel, bool focusCancel)
+    {
+        w.KeyDown += (_,e) =>
+        {
+            if (!e.Handled && e.Key == Key.Escape) { e.Handled=true; w.Close(false); }
+        };
+        if (focusCancel) w.Opened += (_,_) => cancel.Focus();
+    }
+
+    Task<bool> ConfirmIn(Window owner, string message, bool focusCancel = false)
     {
         var form = new StackPanel { Spacing = 18, Children = { Text(message, 16, true) } };
         var w = Dialog("Floe Agent", form);
-        form.Children.Add(Row(Do(T("取消", "Cancel"), () => w.Close(false)), Do(T("确认", "Confirm"), () => w.Close(true), true)));
+        if (Program.Smoke) w.ShowActivated = false;
+        var cancel = Do(T("取消", "Cancel"), () => w.Close(false));
+        form.Children.Add(Row(cancel, Do(T("确认", "Confirm"), () => w.Close(true), true)));
+        BindConfirmationCancel(w, cancel, focusCancel);
         return w.ShowDialog<bool>(owner);
     }
     private bool checking;
@@ -677,7 +824,8 @@ internal sealed partial class Workbench
             prefs.LastCheck = Store.Now; db.Save(prefs);
             if (offer == null) { if (manual) Notice(T("已是最新版本。", "Up to date.")); return; }
             if (app.Active != null) { Notice(T("任务结束后可以更新。", "Update after the current task finishes.")); return; }
-            if (!await ConfirmUpdate(app.Updates, offer, limit.Token, () => app.Active != null)) return;
+            if (!await ConfirmUpdate(app.Updates, offer, limit.Token, () => app.Active != null) ||
+                DocumentBlocksQuit()) return;
             app.Installing = updating = true; Refresh(); Notice(T("正在下载更新…", "Downloading update…"));
             await app.Updates.InstallAsync(limit.Token);
             Exit();

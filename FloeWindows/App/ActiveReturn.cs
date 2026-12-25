@@ -107,7 +107,6 @@ internal sealed partial class Workbench
         Select(live, live.Root);
         if (OnPage || !ViewingRun) return;
         if (scope != null) returnToResults = scope;
-        search.Text = "";
-        search.IsVisible = false;
+        CloseTaskSearch();
     }
 }

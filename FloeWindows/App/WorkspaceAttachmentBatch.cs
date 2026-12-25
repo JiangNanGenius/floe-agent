@@ -45,13 +45,8 @@ internal sealed partial class Workbench
         bool SameDraft() => current() && input == editor && project == root && DraftKey == key &&
             (input.Text ?? "") == saved.Text && mode == saved.Mode && existing.SequenceEqual(attachments) &&
             saved.Files.SequenceEqual(Snapshot().Files);
-        long remaining = WorkspaceFolder.MaxBytes;
+        if (await RemainingAttachmentBytes(existing,SameDraft) is not long remaining) return;
         var paths = new HashSet<string>(existing, WorkspaceFolder.Paths);
-        foreach (string path in existing)
-        {
-            remaining -= (await ReadAttachmentBytes(path, remaining)).Length;
-            if (!SameDraft()) return;
-        }
         var additions = await Task.Run(() =>
         {
             List<FileReference> files = [];

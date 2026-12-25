@@ -15,6 +15,7 @@ internal sealed record DraftScope(string Root, long Stamp)
 }
 
 internal sealed record UnsentItem(long Sequence, string Id, long Saved);
+internal enum UnsentAction { Cancel, Recover, CopyText, RemoveEmpty }
 internal sealed record UnsentRead(ComposerDraft Draft, byte[] Encoded);
 
 internal sealed partial class Store
@@ -78,9 +79,10 @@ internal sealed partial class Store
     }
 
     internal void ExchangeUnsent(DraftScope from, DraftScope to, ComposerDraft outgoing, ComposerDraft home,
-        UnsentItem? item, UnsentRead? incoming)
+        UnsentItem? item, UnsentRead? incoming, UnsentAction action = UnsentAction.Recover)
     {
-        if ((item == null) != (incoming == null) || item != null && from != to ||
+        if (action == UnsentAction.Cancel || (action != UnsentAction.Recover && item == null) ||
+            (item == null) != (incoming == null) || item != null && from != to ||
             outgoing.Empty && item == null || home.Slot != ComposerDraft.Home)
             throw new InvalidOperationException();
         Exec("BEGIN IMMEDIATE");
@@ -88,10 +90,22 @@ internal sealed partial class Store
         {
             if (DraftScopeFor(from.Root) != from || DraftScopeFor(to.Root) != to)
                 throw new InvalidOperationException();
-            if (item != null && Exec("""
+            if (action == UnsentAction.CopyText)
+            {
+                // Keep the complete set-aside record. Bind the copy to the same bytes as a normal exchange.
+                if (home.Text.Length == 0 || !ReadUnsent(from,item!).Encoded.SequenceEqual(incoming!.Encoded))
+                    throw new InvalidOperationException();
+            }
+            else if (item != null && Exec("""
                 DELETE FROM unsent_drafts WHERE seq=@p0 AND id=@p1 AND saved=@p2 AND scope=@p3 AND body=@p4
                 """,item.Sequence,item.Id,item.Saved,from.Key,incoming!.Encoded) != 1)
                 throw new InvalidOperationException();
+            if (action == UnsentAction.RemoveEmpty)
+            {
+                if (!incoming!.Draft.Empty) throw new InvalidOperationException();
+                Exec("COMMIT");
+                return;
+            }
             if (!outgoing.Empty)
             {
                 ValidateUnsent(outgoing,from);
@@ -127,7 +141,7 @@ internal sealed partial class Workbench
         catch (Exception e) when (e is not OutOfMemoryException) { Notice(DraftFailure,true); }
     }
 
-    // Only explicit creation can set an ordinary draft aside. A project name,
+    // Only explicit creation can set an ordinary draft aside. Changing the composer folder,
     // returning from another page or leaving a temporary chat just navigates.
     private void NewFromHome(string target)
     {
@@ -135,12 +149,16 @@ internal sealed partial class Workbench
         void Navigate()
         {
             if (closing || Exiting || preparing || updating) return;
-            ResetHistory();
-            folded.Remove(target);
+            // Select leaves the current page only after its draft has been saved.
+            bool wasFolded = folded.Remove(target);
             Select(null, target);
+            if (wasFolded && OnPage) folded.Add(target);
         }
         if (CheckTemporaryExit(Navigate)) return;
-        if (!HomeVisible || string.IsNullOrEmpty(input.Text) && attachments.Count == 0)
+        // Starting a project from a page or a full-width inspector can hide an unsent home draft.
+        bool hiddenDraft = selected == null && !TemporaryChatActive &&
+            (inSpace || target.Length > 0 && (OnPage || inspector.IsVisible));
+        if (!(HomeVisible || hiddenDraft) || string.IsNullOrEmpty(input.Text) && attachments.Count == 0)
         {
             Navigate();
             return;
@@ -218,15 +236,45 @@ internal sealed partial class Workbench
                     {
                         var before = Snapshot();
                         var incoming = db.ReadUnsent(scope,choice);
-                        if (incoming.Draft.Files.Length > 0)
+                        var action = UnsentAction.Recover;
+                        var files = incoming.Draft.Files;
+                        if (files.Length > 0)
                         {
-                            await Task.Run(() => VerifyRecoveredFiles(incoming.Draft.Files));
-                            if (!Current() || blockDocumentExit?.Invoke() == true) return;
-                            var after = Snapshot();
-                            if (before != (after with { Files = before.Files }) ||
-                                !before.Files.SequenceEqual(after.Files)) return;
+                            bool Unchanged()
+                            {
+                                if (!Current() || blockDocumentExit?.Invoke() == true) return false;
+                                var after = Snapshot();
+                                if (before != (after with { Files = before.Files }) ||
+                                    !before.Files.SequenceEqual(after.Files)) return false;
+                                if (db.DraftScopeFor(scope.Root) != scope) throw new IOException();
+                                return true;
+                            }
+
+                            var observed = await Task.Run(() => InspectUnsentFiles(files));
+                            if (!Unchanged()) return;
+                            var kept = files.Where((f,i) => observed[i].Digest != null && observed[i].Digest == f.Digest).ToArray();
+                            if (kept.Length < files.Length)
+                            {
+                                if (!db.ReadUnsent(scope,choice).Encoded.SequenceEqual(incoming.Encoded))
+                                    throw new IOException();
+                                action = await ReviewUnsentFiles(files.Length - kept.Length,kept.Length,
+                                    incoming.Draft.Text.Length > 0);
+                                if (action == UnsentAction.Cancel || !Unchanged()) return;
+                                var checkedAgain = await Task.Run(() => InspectUnsentFiles(files));
+                                if (!Unchanged()) return;
+                                if (!observed.SequenceEqual(checkedAgain)) throw new IOException();
+                                var next = incoming.Draft with { Files = action == UnsentAction.CopyText ? [] : kept };
+                                incoming = incoming with { Draft = next };
+                            }
                         }
-                        CommitHome(scope,scope,choice,incoming);
+                        CommitHome(scope,scope,choice,incoming,action);
+                        if (action == UnsentAction.RemoveEmpty)
+                        {
+                            draftMenuVersion++;
+                            choices.Remove(choice);
+                            button.IsVisible = choices.Count > 0;
+                            button.Flyout = CreateMenu();
+                        }
                     }
                     catch (Exception e) when (e is not OutOfMemoryException)
                     {
@@ -239,27 +287,77 @@ internal sealed partial class Workbench
         }
     }
 
-    private static void VerifyRecoveredFiles(FileReference[] files)
+    private Task<UnsentAction> ReviewUnsentFiles(int changed, int kept, bool hasText)
     {
-        long remaining = WorkspaceFolder.MaxBytes;
-        foreach (var f in files)
+        var message = kept > 0
+            ? T($"有 {changed} 个附件已更改或缺失。移除失效附件后，仍可恢复其余 {kept} 个附件。",
+                $"Changed or missing attachments: {changed}. Recover the draft with the remaining attachments ({kept}).")
+            : hasText
+                ? T("附件均已更改或缺失。要移除这些附件并取回文字吗？",
+                    "All attachments changed or are missing. Remove them and recover the text?")
+                : T("这份草稿只有失效附件。要移除草稿吗？不会删除文件。",
+                    "This draft contains only unavailable attachments. Remove it? Files won't be deleted.");
+        bool copy = kept > 0 && hasText;
+        if (copy) message += T(" 仅取文字副本会保留完整的原草稿。",
+            " Recovering a text copy leaves the original draft intact.");
+        var panel = new StackPanel { Spacing = 12, Children = { Text(message,16,true) } };
+        var w = Dialog(T("附件已更改或缺失","Attachments changed or missing"),panel,460,330);
+        if (Program.Smoke) w.ShowActivated = false;
+        var cancel = Do(T("取消","Cancel"), () => w.Close(UnsentAction.Cancel));
+        panel.Children.Add(cancel);
+        if (kept > 0 || hasText)
+            panel.Children.Add(Do(kept > 0 ? T("保留有效附件并恢复","Recover with valid attachments") :
+                T("仅取回文字","Recover text only"), () => w.Close(UnsentAction.Recover)));
+        else
+            panel.Children.Add(Do(T("移除此草稿","Remove this draft"), () => w.Close(UnsentAction.RemoveEmpty)));
+        if (copy) panel.Children.Add(Do(T("仅取文字副本","Recover a text copy"), () => w.Close(UnsentAction.CopyText)));
+        w.Opened += (_,_) => cancel.Focus();
+        w.KeyDown += (_,e) =>
         {
-            var folder = new WorkspaceFolder(f.Relative == null ? Path.GetDirectoryName(f.Path)! : f.Project);
-            if (f.Relative != null && folder.Version != f.Stamp) throw new IOException();
-            var bytes = folder.Read(f.Relative ?? Path.GetFileName(f.Path),remaining,CancellationToken.None);
-            if (Utf8Text.Sha256Hex(bytes) != f.Digest) throw new IOException();
-            remaining -= bytes.Length;
-        }
+            if (!e.Handled && e.Key == Key.Escape) { e.Handled = true; w.Close(UnsentAction.Cancel); }
+        };
+        return w.ShowDialog<UnsentAction>(this);
     }
 
-    private void CommitHome(DraftScope from, DraftScope to, UnsentItem? item, UnsentRead? incoming)
+    private static (long Root, string? Digest)[] InspectUnsentFiles(FileReference[] files)
+    {
+        long remaining = WorkspaceFolder.MaxBytes;
+        var observed = new (long Root, string? Digest)[files.Length];
+        for (int i = 0; i < files.Length; i++)
+        {
+            var f = files[i];
+            var folder = new WorkspaceFolder(f.Relative == null ? Path.GetDirectoryName(f.Path)! : f.Project);
+            if (f.Relative != null && folder.Version != f.Stamp) throw new IOException();
+            string relative = f.Relative ?? Path.GetFileName(f.Path);
+            string? digest = null;
+            try
+            {
+                var bytes = folder.Read(relative,remaining,CancellationToken.None);
+                digest = Utf8Text.Sha256Hex(bytes);
+                remaining -= bytes.Length;
+            }
+            // Only a missing path or a verified digest mismatch can be reviewed.
+            catch (IOException ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
+            {
+                var guard = new WorkspaceGuard(folder.Root);
+                if (!WorkspaceFolder.Paths.Equals(guard.Resolve(relative,true),f.Path)) throw;
+            }
+            if (ProjectGrant.RootStamp(folder.Root) != folder.Version) throw new IOException();
+            observed[i] = (folder.Version,digest);
+        }
+        return observed;
+    }
+
+    private void CommitHome(DraftScope from, DraftScope to, UnsentItem? item, UnsentRead? incoming,
+        UnsentAction action = UnsentAction.Recover)
     {
         var all = Snapshot();
         bool Here(FileReference f) => WorkspaceFolder.Paths.Equals(f.Project,from.Root);
         var outgoing = all with { Files = all.Files.Where(Here).ToArray() };
         var next = incoming?.Draft ?? new ComposerDraft(ComposerDraft.Home,"",prefs.DefaultMode,0,0,[]);
         var home = next with { Files = all.Files.Where(f => !Here(f)).Concat(next.Files).ToArray() };
-        db.ExchangeUnsent(from,to,outgoing,home,item,incoming);
+        db.ExchangeUnsent(from,to,outgoing,home,item,incoming,action);
+        if (action == UnsentAction.RemoveEmpty) return;
 
         // Publish only after the two slots and the selected workspace committed.
         draftClock.Stop();

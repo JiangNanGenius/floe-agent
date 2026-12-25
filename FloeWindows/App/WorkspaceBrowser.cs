@@ -30,6 +30,7 @@ internal sealed partial class Workbench
     private sealed record WorkspaceAttachment(WorkspaceFolder Folder, string Relative, string Hash);
     private readonly Dictionary<(string Draft, string Path), WorkspaceAttachment> workspaceAttachments = [];
     private Grid? workspaceBrowser;
+    private Action? refreshBrowserLabel;
     private Func<TextBox?>? pendingOfficeEditor;
 
     // A modal or a queued theme refresh may finish after a different file opens.
@@ -44,7 +45,7 @@ internal sealed partial class Workbench
         }, DispatcherPriority.Loaded);
     }
 
-    private Action? findInFolder;
+    private (TextBox Field, Action Focus, Func<bool> Current)? findInFolder;
 
     private void RememberWorkspace(string root)
     {
@@ -63,8 +64,7 @@ internal sealed partial class Workbench
         var prior = workspaceAttachments.GetValueOrDefault((draft, path));
         var restored = draftVersions.GetValueOrDefault((draft, path));
         string scope = project;
-        string failure = T("附件已更改、不可读或合计超过 8 MB，请重新选择。",
-                           "Attachment changed, unreadable or over the 8 MB total. Select it again.");
+        string failure = AttachmentFailure;
         try
         {
             byte[] bytes = await Task.Run(() =>
@@ -123,14 +123,41 @@ internal sealed partial class Workbench
             : string.Join("\n",lines) + (preview.Fields.Count>128 ? "\n…" : "")) };
     }
 
-    private async Task BrowseWorkspace(string root, bool detached=false, bool showChanges=false)
+    private void ReturnFromFilePreview()
+    {
+        if (inSpace) { ReturnToTask(); return; }
+        CloseFiles();
+        FocusComposer();
+    }
+
+    // A one-shot list anchor, never a preview, file grant or saved selection.
+    private sealed record FolderPosition(string Root, long Stamp, WorkspaceTransfer.Target Directory,
+        WorkspaceFolder.Item Item, double Offset, double Top, bool Focus);
+
+    private sealed record FolderListing(WorkspaceFolder Folder, List<WorkspaceFolder.Item> Items,
+        bool Limited, WorkspaceTransfer.Target? Identity);
+
+    private static FolderListing ReadFolderListing(WorkspaceFolder folder, string relative, CancellationToken token)
+    {
+        var before = WorkspaceTransfer.FolderIdentity(folder,relative);
+        var entries = folder.List(relative,token);
+        var identity = before != null && WorkspaceTransfer.FolderIdentity(folder,relative) == before ? before : null;
+        return new(folder, entries.Items, entries.Limited, identity);
+    }
+
+    private async Task BrowseWorkspace(string root, bool detached=false, bool showChanges=false,
+        FolderListing? initial = null, FolderPosition? resume = null)
     {
         if (closing || updating || Exiting || (!detached && OnPage) || blockDocumentExit?.Invoke() == true) return;
         CloseTaskBrowser();
-        if (!detached && workspaceBrowser!=null) { CloseFiles(); FocusComposer(); return; }
+        if (!detached && workspaceBrowser!=null) { HideInspector(); return; }
         if (root.Length==0)
         {
-            if (!detached) await ShowSpace();
+            if (!detached && selected == null)
+            {
+                if (homeScope is { } home && HomeInspectorCurrent(home)) EmptyHomeFiles(home);
+            }
+            else if (!detached) await ShowSpace();
             return;
         }
         if (!WorkspaceFolder.LocalName(root,out var normalized)) return;
@@ -141,11 +168,35 @@ internal sealed partial class Workbench
         string draft=DraftKey, store=db.DirectoryPath;
         string? owner=detached ? null : selected?.Id;
         var originalRun=selected?.Run;
+        // Space can browse independently. Only a single preview may return to
+        // the same local draft with a completed turn in this exact folder.
+        var spaceEditor = input;
+        var spaceTask = detached && MatchesProject() && selected is { Outcome: "completed", Run: not null }
+            ? selected : null;
+        DraftScope? SpaceScope()
+        {
+            if (spaceTask == null || selected?.Id != spaceTask.Id || selected.Run != originalRun ||
+                selected.Outcome != "completed" || input != spaceEditor || project != spaceTask.Root ||
+                selected.Root != project || !MatchesProject() || !WorkspaceFolder.Paths.Equals(spaceRoot,normalized))
+                return null;
+            try
+            {
+                return WorkspaceRoots().Contains(normalized,WorkspaceFolder.Paths)
+                    ? db.InspectorScope(spaceTask,requireCompleted:true) : null;
+            }
+            catch (Exception e) when (e is not OutOfMemoryException) { return null; }
+        }
+        var spaceScope = SpaceScope();
+        var newDraft = !detached && owner == null ? homeScope : null;
+        if (!detached && owner == null && (newDraft == null || !HomeInspectorCurrent(newDraft))) return;
+        if (initial != null && (showChanges || newDraft == null || initial.Folder.Version != newDraft.Stamp ||
+            !WorkspaceFolder.Paths.Equals(initial.Folder.Root, normalized))) return;
         var originalTask = owner != null && db.MaySaveDraft(owner) ? selected : null;
         var scope = originalTask == null ? null : db.InspectorScope(originalTask);
         if (originalTask != null && scope == null || showChanges && scope == null) return;
         bool Authorized()
         {
+            if (newDraft != null) return HomeInspectorCurrent(newDraft);
             if (originalTask == null) return true;
             try { return scope != null && InspectorCurrent(originalTask,scope); }
             catch (Exception e) when (e is not OutOfMemoryException) { return false; }
@@ -170,7 +221,7 @@ internal sealed partial class Workbench
         panes.Margin = new(0, 10);
         var listing = Place(panes, GridOf("*", "Auto,*"));
         var filter = Place(listing, new TextBox {
-            Watermark = T("筛选当前文件夹", "Filter This Folder"), MaxLength = 256,
+            Watermark = T("筛选当前文件夹", "Filter This Folder"), MaxLength = 256, ClearSelectionOnLostFocus = false,
             Margin = new(0, 0, 0, 8), CornerRadius = new(8), IsVisible = false
         });
         AutomationProperties.SetAutomationId(filter, "workspace.files.filter");
@@ -207,9 +258,9 @@ internal sealed partial class Workbench
         info.Foreground = Muted;
         var done = Place(footer, Do(T("关闭", "Close"), () =>
         {
-            if (blockDocumentExit?.Invoke() == true) return;
+            if (workspaceBrowser != grid || detached || blockDocumentExit?.Invoke() == true) return;
             if ((reviewing != null || stage.Bounds.Width < 760) && fileBack?.Invoke() == true) return;
-            CloseFiles(); FocusComposer();
+            HideInspector();
         }), 1);
         done.IsVisible=!detached;
         AutomationProperties.SetAutomationId(done, "workspace.done");
@@ -285,6 +336,7 @@ internal sealed partial class Workbench
         });
         WorkspaceTransfer.Target? listedFolder = null;
         Button up = null!, newFolder = null!, filesButton = null!, changesButton = null!, refresh = null!;
+        FolderPosition? beforePreview = null;
         bool showing=false, choosing=false;
         Button selectBatch = null!;
         Dictionary<WorkspaceFolder.Item,string> seen = [];
@@ -306,6 +358,10 @@ internal sealed partial class Workbench
             try { return db.MaySaveDraft(DraftTextKey); }
             catch (Microsoft.Data.Sqlite.SqliteException) { return false; }
         }
+        bool CanUsePreview() => !detached ? CanChoose() :
+            spaceScope != null && Current() && Editable() && !TemporaryChatActive && !changes &&
+            !DraftUnavailable && !app.Stopping && compose.IsVisible && input.IsEnabled && !input.IsReadOnly &&
+            SpaceScope() == spaceScope;
         void UpdateReview()
         {
             reviewButton.Flyout?.Hide();
@@ -334,7 +390,7 @@ internal sealed partial class Workbench
         if (!detached) refreshDraftReview = DraftFilesChanged;
         WorkspaceFolder.Item[] Chosen() => list.Selection.SelectedIndexes.Order()
             .Where(i => i >= 0 && i < rows.Count).Select(i => rows[i]).ToArray();
-        bool StartBatch()
+        bool StartBatch(bool allVisible = false)
         {
             if (!selectBatch.IsEffectivelyVisible || choosing || blockDocumentExit?.Invoke() == true) return false;
             if (!CanChoose())
@@ -346,7 +402,11 @@ internal sealed partial class Workbench
             showing = false;
             bulk.IsVisible = true;
             binding = true;
-            try { list.SelectionMode = SelectionMode.Multiple | SelectionMode.Toggle; }
+            try
+            {
+                list.SelectionMode = SelectionMode.Multiple | SelectionMode.Toggle;
+                if (allVisible) list.SelectAll();
+            }
             finally { binding = false; }
             Adapt();
             _ = CheckBatch();
@@ -439,6 +499,74 @@ internal sealed partial class Workbench
             catch (Exception e) when (e is not OutOfMemoryException)
             { if (Fresh(token)) info.Text = failure; }
         }
+        FolderPosition? RememberList()
+        {
+            if (!Current() || changes || reviewing != null || viewingCopy || choosing || binding ||
+                source == null || listedFolder == null || applied.Length != 0 || !string.IsNullOrEmpty(filter.Text)) return null;
+            if (!listing.IsVisible) return beforePreview;
+            if (list.Scroll is not { } scroll) return null;
+            FolderPosition? first = null;
+            foreach (var row in list.GetRealizedContainers())
+            {
+                int index = list.IndexFromContainer(row);
+                if (index < 0 || index >= rows.Count || row.TranslatePoint(default,list) is not { } point ||
+                    point.Y >= list.Bounds.Height || point.Y + row.Bounds.Height <= 0) continue;
+                var anchor = new FolderPosition(normalized,source.Version,listedFolder,rows[index],
+                    scroll.Offset.Y,point.Y,index == list.SelectedIndex);
+                if (anchor.Focus) return anchor;
+                if (first == null || first.Top > point.Y) first = anchor;
+            }
+            return first;
+        }
+        if (detached) captureSpaceList = RememberList;
+
+        void RestoreList(FolderPosition position, CancellationToken token, IInputElement? previousFocus, bool reloaded = true)
+        {
+            int index = rows.IndexOf(position.Item);
+            if (index < 0) return;
+            var expected = rows;
+            bool returnFocus = position.Focus && (detached || previousFocus == null || grid.IsKeyboardFocusWithin);
+            var initialOffset = list.Scroll?.Offset.Y ?? 0;
+            bool Valid()
+            {
+                if (!Fresh(token) || !listing.IsVisible || showing || choosing || binding || rows != expected ||
+                    listedFolder != position.Directory || source?.Version != position.Stamp ||
+                    FocusManager?.GetFocusedElement() is { } now && now != previousFocus) return false;
+                try { return SameFolder(); }
+                catch (Exception e) when (e is not OutOfMemoryException) { return false; }
+            }
+            Dispatcher.UIThread.Post(() =>
+            {
+                if (!Valid() || list.Scroll is not { } scroll || scroll.Offset.Y != initialOffset) return;
+                if (!reloaded)
+                {
+                    // The same list retains its viewport. Only refocus a still visible selection.
+                    if (returnFocus && list.SelectedIndex == index && list.ContainerFromIndex(index) is { } visible &&
+                        visible.TranslatePoint(default,list) is { } at && at.Y < list.Bounds.Height &&
+                        at.Y + visible.Bounds.Height > 0) visible.Focus();
+                    return;
+                }
+                if (position.Focus && list.SelectedIndex != index)
+                {
+                    binding = true;
+                    try { list.SelectedIndex = index; }
+                    finally { binding = false; }
+                }
+                scroll.Offset = new(0,position.Offset);
+                if (list.ContainerFromIndex(index) == null) list.ScrollIntoView(index);
+                var offset = scroll.Offset;
+                Dispatcher.UIThread.Post(() =>
+                {
+                    if (!Valid() || scroll.Offset != offset || list.ContainerFromIndex(index) is not { } row ||
+                        row.TranslatePoint(default,list) is not { } point) return;
+                    double top = Math.Clamp(position.Top,returnFocus ? 0 : Math.Min(0,1-row.Bounds.Height),
+                        Math.Max(0,list.Bounds.Height-row.Bounds.Height));
+                    scroll.Offset = new(0,Math.Max(0,offset.Y + point.Y - top));
+                    if (returnFocus && list.SelectedIndex == index) row.Focus();
+                },DispatcherPriority.Loaded);
+            },DispatcherPriority.Loaded);
+        }
+
         bool Compact() => grid.Bounds.Width<570;
         bool Back()
         {
@@ -455,11 +583,13 @@ internal sealed partial class Workbench
             }
             if (showing && Compact())
             {
+                var position = RememberList();
                 showing=false;
-                list.SelectedIndex=-1;
-                Begin();
+                if (position?.Focus != true) list.SelectedIndex=-1;
+                var token = Begin();
                 Adapt();
-                list.Focus();
+                if (position == null) list.Focus();
+                else RestoreList(position,token,FocusManager?.GetFocusedElement(),reloaded:false);
                 return true;
             }
             return false;
@@ -502,15 +632,15 @@ internal sealed partial class Workbench
         }
         async Task Up()
         {
-            if (blockDocumentExit?.Invoke() == true) return;
+            if (workspaceBrowser != grid || blockDocumentExit?.Invoke() == true) return;
             if (reviewing != null) { Back(); return; }
             if (!detached && stage.Bounds.Width < 760 && (showing || folder == "."))
             {
-                CloseFiles(); FocusComposer(); return;
+                HideInspector(); return;
             }
             if (!(choosing && folder!=".") && Back()) return;
             if (!changes && folder!=".") await Load(ParentFolder(),false);
-            else if (!detached) { CloseFiles(); FocusComposer(); }
+            else if (!detached) HideInspector();
         }
         up = Place(toolbar, ButtonOf(T("上一级","Up"),Up));
         AutomationProperties.SetAutomationId(up,"workspace.back");
@@ -554,7 +684,9 @@ internal sealed partial class Workbench
         {
             bool compact=Compact();
             if (!showing) view.Content=empty;
+            if (compact && showing && listing.IsVisible) beforePreview = RememberList();
             listing.IsVisible=!compact || !showing;
+            if (listing.IsVisible) beforePreview = null;
             preview.IsVisible=!compact || showing;
             preview.Margin=compact ? new(0) : new(16,0,0,0);
             panes.ColumnDefinitions[0].Width=compact ? new GridLength(showing?0:1,GridUnitType.Star) : new GridLength(2,GridUnitType.Star);
@@ -632,14 +764,17 @@ internal sealed partial class Workbench
         }
 
         async Task Load(string relative, bool journal, FileReference? review = null, bool keyboard = false,
-            WorkspaceTransfer.VerifiedFile? saved = null, WorkspaceTextEdit.Selection? resumeEdit = null)
+            WorkspaceTransfer.VerifiedFile? saved = null, WorkspaceTextEdit.Selection? resumeEdit = null,
+            FolderListing? first = null, FolderPosition? position = null)
         {
             if (!Current() || journal && scope == null || blockDocumentExit?.Invoke() == true) return;
-            var previousFocus = keyboard ? FocusManager?.GetFocusedElement() : null;
+            var previousFocus = keyboard || position != null ? FocusManager?.GetFocusedElement() : null;
             EndBatch();
             seen = [];
             var token = Begin();
-            findInFolder = journal ? null : FocusFilter;
+            findInFolder = journal ? null : (filter, FocusFilter, () => folder == relative && Current());
+            canKeepSidePanel = () => originalTask != null && scope != null && source != null && reviewing == null &&
+                grid.IsEffectivelyVisible && inspector.Content == grid && changes == journal && folder == relative && SameFolder();
             filter.IsVisible = false;
             string? destination = saved?.Relative ?? review?.Path;
             if (journal || relative != folder || destination != null &&
@@ -659,25 +794,30 @@ internal sealed partial class Workbench
             info.Text = T("正在读取…", "Loading…");
             try
             {
-                var current = source ?? await Task.Run(() => new WorkspaceFolder(normalized), token);
+                var current = source ?? first?.Folder ?? await Task.Run(() => new WorkspaceFolder(normalized), token);
                 if (!Fresh(token)) return;
                 source = current;
-                WorkspaceTransfer.Target? identity = null;
-                var result = await Task.Run(() =>
+                if (position != null)
                 {
-                    if (journal) return (current.Changes(store,owner!,token),false);
-                    var before = WorkspaceTransfer.FolderIdentity(current,relative);
-                    var entries = current.List(relative,token);
-                    if (before != null && WorkspaceTransfer.FolderIdentity(current,relative)==before) identity=before;
-                    return entries;
-                }, token);
+                    bool same = current.Version == position.Stamp && await Task.Run(() =>
+                        WorkspaceTransfer.FolderIdentity(current,relative) == position.Directory,token);
+                    if (!Fresh(token)) return;
+                    if (!WorkspaceRoots().Contains(normalized,WorkspaceFolder.Paths)) { Failure(token); return; }
+                    if (!same) { await Load(".",false); return; }
+                }
+                var result = first ?? await Task.Run(() => journal
+                    ? new FolderListing(current, current.Changes(store,owner!,token), false, null)
+                    : ReadFolderListing(current, relative, token), token);
                 if (!Fresh(token)) return;
-                listedFolder = identity;
-                (snapshot, limited) = result;
+                if (position != null && (!WorkspaceRoots().Contains(normalized,WorkspaceFolder.Paths) ||
+                    result.Identity != position.Directory)) { Failure(token); return; }
+                listedFolder = result.Identity;
+                (snapshot, limited) = (result.Items, result.Limited);
                 list.ItemTemplate = journal ? recordTemplate : null;
                 filter.IsVisible = !journal;
                 Adapt();
                 ShowRows(filter.Text ?? "");
+                if (position != null) RestoreList(position,token,previousFocus);
                 if (keyboard && listing.IsVisible && (FocusManager?.GetFocusedElement() is not { } focus ||
                     focus == previousFocus)) filter.Focus();
                 if (saved == null && (review == null || !CanChoose() || !ProjectAttachments(current).Contains(review))) return;
@@ -832,9 +972,29 @@ internal sealed partial class Workbench
                 {
                     if (!Fresh(token) || !actions.IsEnabled || attachmentCurrent?.Invoke() == false) return;
                     int attempt = submission;
+                    var selection = (draftMenuVersion, input.SelectionStart, input.SelectionEnd);
                     actions.IsEnabled = false;
                     try
                     {
+                        if (attachmentCurrent != null && remove == null)
+                        {
+                            bool SameDraft() => Fresh(token) && attempt == submission && attachmentCurrent() &&
+                                selection == (draftMenuVersion, input.SelectionStart, input.SelectionEnd);
+                            try
+                            {
+                                if (await RemainingAttachmentBytes(attachments.ToArray(),SameDraft) is not long left) return;
+                                if (doc.Bytes.LongLength > left)
+                                {
+                                    info.Text = AttachmentFailure;
+                                    return;
+                                }
+                            }
+                            catch (IOException) when (SameDraft())
+                            {
+                                info.Text = AttachmentFailure;
+                                return;
+                            }
+                        }
                         var bytes = await Task.Run(() => current.Read(item.Relative, WorkspaceFolder.MaxBytes, token), token);
                         if (!Fresh(token) || attachmentCurrent != null && (attempt != submission || !attachmentCurrent())) return;
                         if (!bytes.AsSpan().SequenceEqual(doc.Bytes))
@@ -844,7 +1004,8 @@ internal sealed partial class Workbench
                         }
                         if (attachmentCurrent != null)
                         {
-                            if (Store.PlanStamp(project) != current.Version) return;
+                            if (Store.PlanStamp(project) != current.Version ||
+                                selection != (draftMenuVersion, input.SelectionStart, input.SelectionEnd)) return;
                             if (remove != null)
                             {
                                 if (RemoveProjectAttachments(current,[remove],info))
@@ -857,7 +1018,7 @@ internal sealed partial class Workbench
                             draftVersions.Remove((draft, doc.Path));
                             ScheduleDraft();
                             Refresh();
-                            CloseFiles(); FocusComposer();
+                            ReturnFromFilePreview();
                         }
                         else
                         {
@@ -883,19 +1044,39 @@ internal sealed partial class Workbench
                     }
                     catch (Microsoft.Data.Sqlite.SqliteException) { return false; }
                 }
+                bool UsedByDraft() => draftReadError || unavailableDrafts.Count!=0 ||
+                    attachments.Contains(doc.Path,WorkspaceFolder.Paths) ||
+                    homeFiles.Values.Any(files=>files.Contains(doc.Path,WorkspaceFolder.Paths)) ||
+                    drafts.Values.Any(d=>d.Files.Contains(doc.Path,WorkspaceFolder.Paths));
+                List<UnsentItem>? CheckUnsentAttachments(DraftScope scope)
+                {
+                    if (UsedByDraft())
+                    {
+                        info.Text=T("请先检查草稿并移除此附件。","Check drafts and remove this attachment first.");
+                        return null;
+                    }
+                    try
+                    {
+                        var choices = db.UnsentChoices(scope);
+                        foreach (var pending in choices)
+                        {
+                            if (!db.ReadUnsent(scope,pending).Draft.Files.Any(f=>WorkspaceFolder.Paths.Equals(f.Path,doc.Path)))
+                                continue;
+                            info.Text=T("未发送的草稿仍在使用此附件。","An unsent draft still uses this attachment.");
+                            return null;
+                        }
+                        return choices;
+                    }
+                    catch (Exception ex) when (ex is not OutOfMemoryException)
+                    {
+                        if (Fresh(token)) info.Text=T("无法核对草稿或文件，请刷新。","Cannot verify drafts or file. Reload and retry.");
+                        return null;
+                    }
+                }
                 async Task RenameFile()
                 {
                     if (!CurrentFile() || !actions.IsEnabled || transferringWorkspaceFile ||
                         listedFolder is not { } parent || blockDocumentExit?.Invoke()==true) return;
-                    bool UsedByDraft() => draftReadError || unavailableDrafts.Count!=0 ||
-                        attachments.Contains(doc.Path,WorkspaceFolder.Paths) ||
-                        homeFiles.Values.Any(files=>files.Contains(doc.Path,WorkspaceFolder.Paths)) ||
-                        drafts.Values.Any(d=>d.Files.Contains(doc.Path,WorkspaceFolder.Paths));
-                    if (UsedByDraft())
-                    {
-                        info.Text=T("请先检查草稿并移除此附件。","Check drafts and remove this attachment first.");
-                        return;
-                    }
                     bool Live()
                     {
                         try
@@ -910,14 +1091,7 @@ internal sealed partial class Workbench
                     try
                     {
                         var scope = new DraftScope(current.Root,current.Version);
-                        foreach (var pending in db.UnsentChoices(scope))
-                        {
-                            if (!db.ReadUnsent(scope,pending).Draft.Files.Any(f=>WorkspaceFolder.Paths.Equals(f.Path,doc.Path)))
-                                continue;
-                            info.Text=T("未发送的草稿仍在使用此附件。","An unsent draft still uses this attachment.");
-                            return;
-                        }
-                        if (!Live()) return;
+                        if (CheckUnsentAttachments(scope) == null || !Live()) return;
                         var result=await FileNameDialog(current,parent,token,Live,doc);
                         if (!Live() || result==null) return;
                         await Load(folder,false,saved:new(result,doc.Hash,WorkspaceTransfer.ChangeKind.Rename));
@@ -973,9 +1147,20 @@ internal sealed partial class Workbench
                         info.Text=T("请先保存修改或移除草稿附件。","Save edits or remove the draft attachment first.");
                         return;
                     }
+                    var scope = new DraftScope(current.Root,current.Version);
+                    var choices = CheckUnsentAttachments(scope);
+                    if (choices == null) return;
                     actions.IsEnabled=false;
-                    bool Active() => Fresh(token) && Editable() && !HasEdits() &&
-                        !attachments.Contains(doc.Path,WorkspaceFolder.Paths);
+                    bool Active()
+                    {
+                        try
+                        {
+                            // Saved drafts are inserted or removed, never edited in place.
+                            return Fresh(token) && Editable() && !HasEdits() && !UsedByDraft() &&
+                                db.UnsentChoices(scope).SequenceEqual(choices);
+                        }
+                        catch (Microsoft.Data.Sqlite.SqliteException) { return false; }
+                    }
                     try
                     {
                         if (await TransferWorkspaceFile(current,item,doc.Hash,trash,token,Active) && Fresh(token))
@@ -991,16 +1176,16 @@ internal sealed partial class Workbench
                     return button;
                 }
                 actions.IsEnabled = true;
-                bool CanQuote() => Fresh(token) && Editable() && CanChoose() && !DraftBusy &&
+                bool CanQuote() => Fresh(token) && Editable() && CanUsePreview() && !DraftBusy &&
                     blockDocumentExit?.Invoke() != true;
-                if (office != null && !detached && Editable() && CanChoose())
+                if (office != null && Editable() && CanUsePreview())
                     ActionButton("quote",T("引用正文","Quote Body"), () =>
                         AppendPreviewText(current,item.Relative,doc,
                             () => OfficeExcerpt(Path.GetFileName(doc.Path),office,token),actions,info,CanQuote,token));
                 if (doc.External)
                     ActionButton("open",T("用默认应用打开","Open in Default App"),()=>Use());
                 ActionButton("reload",T("重新读取","Reload"),Reload);
-                if (!detached && Editable() && CanChoose() && previewText != null && !string.IsNullOrEmpty(doc.Text))
+                if (Editable() && CanUsePreview() && previewText != null && !string.IsNullOrEmpty(doc.Text))
                 {
                     Task Append(bool quote)
                     {
@@ -1032,18 +1217,19 @@ internal sealed partial class Workbench
                     ActionButton("quote",T("引用正文","Quote Body"),()=>Append(true));
                     ActionButton("insert",T("插入文本","Insert text"),()=>Append(false));
                 }
-                if (!detached && (doc.Text != null || doc.Image))
+                if ((!detached || spaceScope != null) && (doc.Text != null || doc.Image))
                 {
                     var slot = new Border();
                     actions.Children.Add(slot);
                     void BindAttachment()
                     {
                         slot.Child = null;
-                        if (!Fresh(token) || !CanChoose()) return;
+                        if (!Fresh(token) || !CanUsePreview()) return;
                         // Only a reference owned by this draft and this exact preview is
                         // removable here. Picker files stay under the composer's control.
                         var attached = ProjectAttachments(current).FirstOrDefault(f =>
                             f.Relative == item.Relative && WorkspaceFolder.Paths.Equals(f.Path,doc.Path));
+                        if (detached && attached != null) return;
                         if (attached == null && attachments.Contains(doc.Path,WorkspaceFolder.Paths)) return;
                         if (attached != null && attached.Digest != doc.Hash)
                         {
@@ -1055,7 +1241,7 @@ internal sealed partial class Workbench
                         Button button = null!;
                         bool Live() => slot.Child == button && button.IsEffectivelyVisible &&
                             displayedItem == item && applied == (filter.Text ?? "") && !choosing &&
-                            input == editor && files.Tag == identity && CanChoose() && !DraftBusy &&
+                            input == editor && files.Tag == identity && CanUsePreview() && !DraftBusy &&
                             !transferringWorkspaceFile && blockDocumentExit?.Invoke() != true;
                         button = ButtonOf(attached == null ? T("添加到本轮","Attach to Turn") :
                             T("从附件移除","Remove Attachment"), () => Use(Live,attached), attached == null);
@@ -1084,7 +1270,7 @@ internal sealed partial class Workbench
                             if (!actions.IsEnabled || !Live() || HasEdits()) return;
                             probeExternal = null;
                             textDirty = EditWorkspaceText(view,actions,info,current,parent,item.Relative,
-                                doc,token,Live,position,(copy,next) => Load(folder,false,saved:copy,resumeEdit:next));
+                                doc,token,() => Fresh(token),Live,position,(copy,next) => Load(folder,false,saved:copy,resumeEdit:next));
                         }
                         ActionButton("edit",T("编辑文本","Edit Text"), () =>
                         {
@@ -1152,6 +1338,17 @@ internal sealed partial class Workbench
             }
         }
 
+        // Only enter attachment selection from the file list. Once in it,
+        // let the multi-select ListBox handle its own keyboard shortcuts.
+        list.AddHandler(InputElement.KeyDownEvent, (_, e) =>
+        {
+            if (e.Handled || e.Key != Key.A || e.KeyModifiers != KeyModifiers.Control ||
+                !list.IsKeyboardFocusWithin || e.Source is TextBox || choosing || binding ||
+                !selectBatch.IsEffectivelyVisible || !Current()) return;
+            e.Handled = true;
+            if (!transferringWorkspaceFile && rows.Count != 0 && applied == (filter.Text ?? ""))
+                StartBatch(allVisible: true);
+        }, Avalonia.Interactivity.RoutingStrategies.Tunnel);
         list.AddHandler(InputElement.PointerPressedEvent, (_, e) =>
         {
             if (!choosing && !showing && list.SelectedIndex >= 0 && e.KeyModifiers == KeyModifiers.None &&
@@ -1244,18 +1441,30 @@ internal sealed partial class Workbench
         bool Dirty() => textDirty?.Invoke() == true || source != null && documentDrafts.TryGetValue(source, out var edits) && edits.Count > 0;
         TextBox? Editor() => view.GetVisualDescendants().OfType<TextBox>()
             .FirstOrDefault(box => AutomationProperties.GetAutomationId(box) is "document.value" or "workspace.text.editor");
-        pendingOfficeEditor = () =>
+        bool SameFolder() => Current() && (source == null || source.Version == Store.PlanStamp(normalized)) &&
+            (!detached || WorkspaceFolder.Paths.Equals(spaceRoot,normalized) &&
+                WorkspaceRoots().Contains(normalized,WorkspaceFolder.Paths));
+        pendingOfficeEditor = () => Dirty() && source != null && SameFolder() ? Editor() : null;
+        void UpdateLabel()
         {
-            if (!Dirty() || !Current() || source?.Version != Store.PlanStamp(normalized)) return null;
-            if (detached && (!WorkspaceFolder.Paths.Equals(spaceRoot,normalized) ||
-                !WorkspaceRoots().Contains(normalized,WorkspaceFolder.Paths))) return null;
-            return Editor();
-        };
-        grid.AttachedToVisualTree += (_,_) =>
-        {
-            if (!Dirty() || !Current()) return;
+            if (changes) return;
             if (folder == ".") crumb.Text = HistoryProject(normalized);
             else ShowFolderPath();
+        }
+        grid.AttachedToVisualTree += (_,_) =>
+        {
+            if (Dirty() && Current()) UpdateLabel();
+        };
+        refreshBrowserLabel = () =>
+        {
+            if (closed || workspaceBrowser != grid) return;
+            if (!SameFolder() || reviewing != null && reviewing.Stamp != Store.PlanStamp(project))
+            {
+                CloseFiles();
+                return;
+            }
+            UpdateLabel();
+            if (detached) RenderSpace(false); // Existing pane, new project menu.
         };
         blockDocumentExit = () =>
         {
@@ -1282,6 +1491,7 @@ internal sealed partial class Workbench
             reviewButton.Flyout = null;
             findInFolder = null;
             pendingOfficeEditor = null;
+            refreshBrowserLabel = null;
             blockDocumentExit = null;
             Activated-=OnActivation;
             closed=true;
@@ -1289,6 +1499,8 @@ internal sealed partial class Workbench
             loading?.Dispose();
             ClearPreview();
         };
-        await Load(".",showChanges);
+        if (detached && resume != null && WorkspaceFolder.Paths.Equals(resume.Root,normalized))
+            await Load(resume.Directory.Relative,false,position:resume);
+        else await Load(".",showChanges,first:initial);
     }
 }

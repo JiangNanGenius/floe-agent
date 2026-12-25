@@ -88,8 +88,11 @@ internal sealed partial class Runtime(Store store, Preferences settings) : IAsyn
         if (Pending != null) throw new InvalidOperationException("A request is pending.");
         Pending = new(Guid.NewGuid().ToString(), title, text, question, Store.Now, file, card, localOnly || Active?.Mode == "goal" ||
             Active is { Run: { } run } active && Db.WebConversation(active.Id, run) != null);
-        Changed?.Invoke();
-        try { return await Pending.Answer.Task.WaitAsync(token); }
+        try
+        {
+            Changed?.Invoke();
+            return await Pending.Answer.Task.WaitAsync(token);
+        }
         finally { Pending = null; Changed?.Invoke(); }
     }
     private async Task<bool> Approve(string title, string text)
@@ -117,24 +120,35 @@ internal sealed partial class Runtime(Store store, Preferences settings) : IAsyn
         }
         finally { writing.Release(); }
     }
-    public async Task Steer(string text, string? operation = null, ProjectGrant? grant = null)
+    public async Task Steer(string text, string? operation = null, ProjectGrant? grant = null, WaitingInput? queued = null)
     {
         if (Recovering || Active == null || cancel == null || core == null || Stopping) throw new InvalidOperationException("No active run.");
         var current = Active;
         string id = operation ?? Store.Uuid();
+        if (queued != null && (grant != null || operation != null || Pending != null)) throw new InvalidOperationException();
+        var held = queued == null ? null : Db.HoldForSteer(current,queued,text,id);
         Db.QueueGuidance(current, id, Clip(text, 500), grant);
         try
         {
             await Send(new { v = 1, op = "steer", id = current.Run, text }, cancel.Token, () =>
             {
                 if (Active != current || Stopping || Pending != null) throw new InvalidOperationException("Run changed");
+                if (held != null) Db.CheckQueuedSteer(current,held,text);
                 if (grant != null && (!Settings.Executor || !Db.Authorized(grant) || !Db.Owns(current, grant)))
                     throw new DeviceFailure("notShared");
             });
             // A successful pipe flush says nothing about whether the engine
             // consumed the text, or whether a provider used it in its reply.
-            Db.EndStep(current, id, "sent");
-            if (Active == current) Db.Append(current.Id, new("user", text));
+            if (held != null)
+            {
+                if (Active != current || Stopping) throw new InvalidOperationException();
+                Db.FinishQueuedSteer(current,held,text);
+            }
+            else
+            {
+                Db.EndStep(current, id, "sent");
+                if (Active == current) Db.Append(current.Id, new("user", text));
+            }
         }
         catch { Db.EndStep(current, id, "uncertain"); throw; }
         Changed?.Invoke();
@@ -161,7 +175,7 @@ internal sealed partial class Runtime(Store store, Preferences settings) : IAsyn
 
     public async Task Run(Conversation thread, Message prompt, string? reservedRun = null, ProjectGrant? source = null, string? creation = null, string? webOperation = null, ComposerDraft? consumedDraft = null,
         bool localPlan = false, PlanReview? confirmedPlan = null, GoalTurn? goal = null, WebProject? webProject = null,
-        AnswerRecovery? recovery = null)
+        AnswerRecovery? recovery = null, RunEffort? effort = null, Action<bool>? goalReceipt = null)
     {
         if (Active != null) throw new InvalidOperationException(T("已有任务在运行。", "A task is running."));
         var model = Settings.Current() ?? throw new InvalidOperationException(T("请先添加模型。", "Add a model first."));
@@ -174,8 +188,12 @@ internal sealed partial class Runtime(Store store, Preferences settings) : IAsyn
                 webOperation != null || webProject != null || consumedDraft != null || localPlan ||
                 confirmedPlan != null || goal != null || Db.RecoveryFor(thread,model) != recovery)
                 throw new InvalidOperationException();
+            effort = Db.PreviousEffort(thread);
             model = model with { Tools = false };
         }
+        if (effort != null && (source != null || webOperation != null || creation != null || goal != null ||
+            !effort.Matches(model,thread.Mode)))
+            throw new InvalidOperationException(T("模型或模式已更改，请核对思考强度。","Model or mode changed. Check reasoning effort."));
         var history = Db.History(thread.Id, true, recovery?.Through).Where(m => m.Role is "user" or "assistant").ToList();
         long? planStamp = localPlan && thread.Mode == "plan" && source == null && webOperation == null
             ? Store.PlanStamp(thread.Root) : null;
@@ -199,7 +217,7 @@ internal sealed partial class Runtime(Store store, Preferences settings) : IAsyn
             throw new UnauthorizedAccessException();
         if (recovery != null) Db.ResumeAnswer(current,recovery,profile);
         else Db.StartRun(current, prompt, source, creation, webOperation, consumedDraft, confirmedPlan, goal, webProject,
-            localEditor: consumedDraft != null && (secret.Length == 0 || !prompt.Content.Contains(secret, StringComparison.Ordinal)));
+            effort: effort, goalReceipt: goalReceipt, localEditor: consumedDraft != null && (secret.Length == 0 || !prompt.Content.Contains(secret, StringComparison.Ordinal)));
         // Closing the listener detaches the browser. An explicit project revocation
         // instead cancels the run and fences outstanding desktop approvals.
         bool ReceiptMatches() => webOperation == null || Db.WebRunMatches(current.Id, current.Run!, webOperation, webProject);
@@ -220,10 +238,12 @@ internal sealed partial class Runtime(Store store, Preferences settings) : IAsyn
         Recovering = recovery != null;
         Active = current; Answer = "";
         cancel = new(); var token = cancel.Token;
-        Changed?.Invoke();
+        if (goalReceipt == null) Changed?.Invoke();
         string outcome = "failed";
         try
         {
+            // The first goal has committed. A failing refresh must still release the active run.
+            if (goalReceipt != null) Changed?.Invoke();
             bool askFiles = webFiles || source == null && webOperation == null && executionMode == "agent" &&
                 Db.FileReviewChoice(current.Id, current.Root) == true;
             long projectStamp = askFiles ? ProjectGrant.RootStamp(current.Root) : 0;
@@ -272,7 +292,7 @@ internal sealed partial class Runtime(Store store, Preferences settings) : IAsyn
             var allowed = tools.Select(t => t!["name"]!.GetValue<string>()).ToHashSet();
             if (allowed.Count != tools.Count) throw new InvalidDataException("Tool name conflict");
             token.ThrowIfCancellationRequested();
-            string exe = Path.Combine(AppContext.BaseDirectory, "Core", OperatingSystem.IsWindows() ? "FloeCoreHost.exe" : "FloeCoreHost");
+            string exe = EffortBinding.Host;
             using var process = new Process
             {
                 StartInfo = new ProcessStartInfo(exe)
@@ -291,22 +311,17 @@ internal sealed partial class Runtime(Store store, Preferences settings) : IAsyn
             try
             {
                 var messages = history.Select(m => new { role = m.Role, content = m.Content, images = m.Images ?? [] });
-                await Send(new
+                var start = new Dictionary<string,object?>
                 {
-                    v = 1,
-                    op = "start",
-                    id = current.Run,
-                    baseUrl = model.BaseUrl,
-                    key = secret,
-                    model = model.Model,
-                    provider = model.Provider,
-                    mode = executionMode,
-                    answerRecovery = recovery == null ? null : recovery.Continue ? "resume" : "retry",
-                    messages,
-                    tools,
-                    db = Path.Combine(state, "engine.sqlite"),
-                    conversationId = thread.Id
-                }, token, CheckWebRun);
+                    ["v"] = 1, ["op"] = "start", ["id"] = current.Run,
+                    ["baseUrl"] = model.BaseUrl, ["key"] = secret, ["model"] = model.Model,
+                    ["provider"] = model.Provider, ["mode"] = executionMode,
+                    ["answerRecovery"] = recovery == null ? null : recovery.Continue ? "resume" : "retry",
+                    ["messages"] = messages, ["tools"] = tools,
+                    ["db"] = Path.Combine(state, "engine.sqlite"), ["conversationId"] = thread.Id
+                };
+                if (effort != null) start["reasoningEffort"] = effort.Level;
+                await Send(start, token, CheckWebRun);
                 var calls = new HashSet<string>();
                 for (; ; )
                 {

@@ -173,10 +173,13 @@ internal sealed partial class Workbench
             Check(editor.Text==updated && editor.IsFocused && File.ReadAllText(path)=="Another writer" &&
                 !File.Exists(Path.Combine(root,copy)) && Safe(),"conflict keeps edits and other writer");
             capture(stage+"-changed",this);
+            Check(DocumentBlocksQuit() && Safe() && Editor()==editor && editor.Text==updated &&
+                File.ReadAllText(path)=="Another writer", "failed text copy blocks exit");
         }
         finally { File.WriteAllBytes(path,fileBytes); }
         await Press("text.reset");
         Check(editor.Text!.ReplaceLineEndings("\n")=="第一行\nDraft\n" && !Btn("text.save")!.IsEnabled,"explicit reset");
+        Check(!DocumentBlocksQuit() && Safe(), "explicit reset allows exit");
         editor.Text=updated;
         editor.SelectionStart=updated.IndexOf("Final",StringComparison.Ordinal);
         editor.SelectionEnd=editor.SelectionStart+5;

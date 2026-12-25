@@ -33,17 +33,17 @@ internal sealed record CreativeBoard(Guid Id, Guid Document, string Name, Creati
         var offset = 44 + Layers.Length % 10 * 28;
         double x = offset, y = offset;
         int index = Layers.Length;
+        // Give new text the same free-space search as images. Never move existing layers.
+        var positions = from top in Layers.Select(l => l.Y + l.Height + 12).Prepend(44d)
+                        from left in Layers.Select(l => l.X + l.Width + 12).Prepend(44d)
+                        where left + w <= Width && top + h <= Height &&
+                              !Layers.Any(l => left < l.X + l.Width && left + w > l.X &&
+                                              top < l.Y + l.Height && top + h > l.Y)
+                        select (left, top);
+        if (positions.FirstOrDefault() is { left: > 0 } free) (x, y) = free;
         if (picture != null)
         {
-            // Prefer a free area. On a crowded canvas insert behind the text,
-            // without changing the relative order of the existing layers.
-            var positions = from top in Layers.Select(l => l.Y + l.Height + 12).Prepend(44d)
-                            from left in Layers.Select(l => l.X + l.Width + 12).Prepend(44d)
-                            where left + w <= Width && top + h <= Height &&
-                                  !Layers.Any(l => left < l.X + l.Width && left + w > l.X &&
-                                                  top < l.Y + l.Height && top + h > l.Y)
-                            select (left, top);
-            if (positions.FirstOrDefault() is { left: > 0 } free) (x, y) = free;
+            // Keep pictures behind text even when only the fallback position fits.
             int firstText = Array.FindIndex(Layers, l => l.Picture == null);
             if (firstText >= 0) index = firstText;
         }
@@ -143,14 +143,20 @@ internal sealed class CreativeStorage
         if (board.Id != entry.Id || Hash(bytes) != entry.Hash) throw new IOException();
         return new(board, entry.Hash);
     }
-    internal void ToggleTrash(Entry entry, CancellationToken ct)
+    internal void ToggleTrash(Entry entry, CancellationToken ct) =>
+        MoveArchive(entry.Id,entry.Hash,entry.Deleted,ct);
+
+    internal void MoveToTrash(Snapshot snapshot, CancellationToken ct) =>
+        MoveArchive(snapshot.Board.Id,snapshot.Hash,false,ct);
+
+    void MoveArchive(Guid id, string expected, bool deleted, CancellationToken ct)
     {
         lock (Gate)
         {
-            string path = FileOf(entry.Id, entry.Deleted);
-            if (Hash(Read(path, ct)) != entry.Hash) throw new IOException();
+            string path = FileOf(id,deleted);
+            if (Hash(Read(path, ct)) != expected) throw new IOException();
             ct.ThrowIfCancellationRequested();
-            File.Move(path, FileOf(entry.Id, !entry.Deleted), false);
+            File.Move(path,FileOf(id,!deleted),false);
         }
     }
     internal Snapshot Save(CreativeBoard value, string? expected, CancellationToken ct)

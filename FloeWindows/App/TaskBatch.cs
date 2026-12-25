@@ -270,10 +270,9 @@ internal sealed partial class Workbench
         if (!LiveSelection(s) || s.Chosen.Count == 0) return;
         var targets = s.Chosen.Values.ToArray();
         bool restore = s.Scope.Page == CenterPage.Archived;
-        bool leave = targets.Any(e => e.Task.Id == selected?.Id);
         if (delete)
         {
-            if (!restore || leave) return;
+            if (!restore || targets.Any(e => e.Task.Id == selected?.Id)) return;
             if (!targets.All(db.CanDeleteBatchItem))
             {
                 EndSelection();
@@ -282,7 +281,13 @@ internal sealed partial class Workbench
             }
             if (!await ConfirmDeletion(targets) || !LiveSelection(s) || !targets.SequenceEqual(s.Chosen.Values)) return;
         }
-        if (leave && !FlushDraft()) { Notice(DraftFailure,true); return; }
+        CommitTaskChanges(targets, s.Scope, restore, delete);
+    }
+
+    private void CommitTaskChanges(BatchEntry[] targets, BatchScope back, bool restore, bool delete)
+    {
+        bool leave = targets.Any(e => e.Task.Id == selected?.Id);
+        if (leave && (delete || TemporaryChatActive || DraftBusy || !FlushDraft())) return;
         var protectedRoots = delete ? db.LocalRoots().ToHashSet(WorkspaceFolder.Paths) : null;
         try
         {
@@ -297,13 +302,7 @@ internal sealed partial class Workbench
         { Notice(T("未保存，请检查本地存储。","Not saved. Check local storage."),true); return; }
         selection = null;
         if (delete) foreach (var entry in targets) ClearDeletedTask(entry.Task.Id, protectedRoots);
-        if (leave)
-        {
-            Select(null, project);
-            centerRoot = s.Scope.Root;
-            centerPage = s.Scope.Page;
-            centerQuery.Text = s.Scope.Query;
-        }
-        LoadThreads();
+        if (leave) SelectAfterDraftSaved(null, project, back);
+        else LoadThreads();
     }
 }

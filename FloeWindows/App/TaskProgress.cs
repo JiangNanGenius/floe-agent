@@ -102,7 +102,7 @@ internal sealed partial class Runtime
         _ => T("进行中", "In progress")
     };
 
-    private string Delivery(string state, bool live)
+    internal string Delivery(string state, bool live)
     {
         if (state == "sent") return T("已发往执行器，未确认采用", "Sent to engine, use unconfirmed");
         if (state == "queued" && live && !Stopping) return T("已收到，等待发送", "Received, waiting to send");

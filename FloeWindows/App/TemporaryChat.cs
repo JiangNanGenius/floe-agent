@@ -39,7 +39,9 @@ internal sealed partial class Workbench
         internal readonly string Id = Store.Uuid();
         internal readonly List<Message> Turns = [];
         internal ModelProfile? Profile = profile;
-        internal string Draft = draft, Partial = "", Error = "";
+        internal string Draft = draft, Submitted = "", Partial = "", Error = "";
+        internal (int Start, int End) SubmittedSelection;
+        internal ScrollViewer? Reader;
         internal bool Saving, Retry;
         internal CancellationTokenSource? Request;
         internal Grid? Panel;
@@ -53,12 +55,12 @@ internal sealed partial class Workbench
     private TemporarySession? leaving;
     private Window? exitPrompt;
 
-    // A submitted prompt stays in Draft until its reply arrives. During that
-    // request navigation must cancel it immediately, without an unsent warning.
+    // Only genuinely unsent text needs confirmation, even during a reply.
     private bool CheckTemporaryExit(Action proceed)
     {
-        if (temporary is not { } s || leaving == s || s.Request != null || s.Saving ||
-            string.IsNullOrWhiteSpace(s.Draft)) return false;
+        if (temporary is not { } s || leaving == s || string.IsNullOrWhiteSpace(s.Draft)) return false;
+        // An exit attempt fences a pending Keep, including while its request settles.
+        if (s.Saving) { s.Saving = false; s.Paint?.Invoke(); }
         if (exitPrompt != null) { exitPrompt.Activate(); return true; }
         var panel = new StackPanel { Spacing = 16 };
         var caption = T("放弃未发送的草稿？", "Discard unsent draft?");
@@ -131,6 +133,7 @@ internal sealed partial class Workbench
         s.Detach = s.Paint = null;
         var edit = s.Editor;
         s.Editor = null;
+        s.Reader = null;
         if (edit != null) edit.Text = "";
         if (s.Panel?.Parent is Grid parent) parent.Children.Remove(s.Panel);
         if (s.Ordinary != null) s.Ordinary.IsVisible = true;
@@ -147,7 +150,8 @@ internal sealed partial class Workbench
         var pending = s.Request;
         s.Request = null;
         s.Turns.Clear();
-        s.Draft = s.Partial = s.Error = "";
+        s.Draft = s.Submitted = s.Partial = s.Error = "";
+        s.Saving = false;
         s.Profile = null;
         UnmountTemporary(s);
         temporaryReturn = new();
@@ -157,13 +161,18 @@ internal sealed partial class Workbench
 
     private async Task KeepTemporary(TemporarySession s)
     {
-        if (s != temporary || s.Request != null || s.Saving || s.Turns.Count == 0) return;
+        if (s != temporary || s.Saving || exitPrompt != null || closing || Exiting ||
+            (s.Request == null && s.Turns.Count == 0) || s.Editor is not { } editor ||
+            TextFlowView.Composing(editor)) return;
+        // An explicit Keep can wait for this turn only. Stop, failure and
+        // navigation revoke it. No incomplete pair is eligible for storage.
         s.Saving = true;
         s.Error = "";
         s.Paint?.Invoke();
+        if (s.Request != null) return;
         // Yield before the bounded synchronous transaction. Navigation fences queued saves too.
         await Dispatcher.UIThread.InvokeAsync(() => { }, DispatcherPriority.Background);
-        if (s != temporary || Exiting || closing) return;
+        if (s != temporary || Exiting || closing || !s.Saving || exitPrompt != null) return;
         Conversation item;
         try
         {
@@ -179,25 +188,45 @@ internal sealed partial class Workbench
         }
         if (s != temporary) return;
         string draft = s.Draft;
+        int start = editor.SelectionStart, end = editor.SelectionEnd;
         ResetHistory();
-        Select(item, "");
+        leaving = s;
+        try { Select(item, ""); }
+        finally { leaving = null; }
+        if (selected?.Id != item.Id || TemporaryChatActive) return;
         input.Text = draft;
-        input.CaretIndex = draft.Length;
+        input.SelectionStart = Math.Min(start, draft.Length);
+        input.SelectionEnd = Math.Min(end, draft.Length);
         FocusComposer();
+    }
+
+    private static void RestoreFailedPrompt(TemporarySession s)
+    {
+        // Never overwrite a follow-up or an active IME composition.
+        if (s.Draft.Length != 0 || s.Editor is not { } edit || TextFlowView.Composing(edit)) return;
+        edit.Text = s.Submitted;
+        edit.SelectionStart = s.SubmittedSelection.Start;
+        edit.SelectionEnd = s.SubmittedSelection.End;
+        s.Retry = true;
+    }
+
+    private void StopTemporary(TemporarySession s, CancellationTokenSource request)
+    {
+        if (temporary != s || s.Request != request) return;
+        s.Request = null;
+        s.Partial = "";
+        s.Saving = false;
+        request.Cancel();
+        RestoreFailedPrompt(s);
+        s.Submitted = "";
+        s.Paint?.Invoke();
+        s.Editor?.Focus();
     }
 
     private async Task SubmitTemporary(TemporarySession s)
     {
-        if (s != temporary || s.Saving || Exiting || closing) return;
-        if (s.Request is { } stop)
-        {
-            s.Request = null;
-            s.Partial = "";
-            s.Retry = true;
-            stop.Cancel();
-            s.Paint?.Invoke();
-            return;
-        }
+        if (s != temporary || s.Saving || Exiting || closing || exitPrompt != null ||
+            s.Request != null || s.Editor is not { } editor || TextFlowView.Composing(editor)) return;
         string prompt = s.Draft.Trim();
         if (prompt.Length == 0) return;
         if (s.Profile is not { } profile || !prefs.Models.Contains(profile))
@@ -214,9 +243,14 @@ internal sealed partial class Workbench
         }
         using var request = new CancellationTokenSource(TimeSpan.FromMinutes(3));
         s.Request = request;
+        s.Submitted = s.Draft;
+        s.SubmittedSelection = (editor.SelectionStart, editor.SelectionEnd);
         s.Partial = s.Error = "";
         s.Retry = false;
+        editor.Text = "";
         s.Paint?.Invoke();
+        editor.Focus();
+        bool complete = false;
         bool Current() => temporary == s && s.Request == request;
         try
         {
@@ -231,13 +265,13 @@ internal sealed partial class Workbench
             if (!Current()) return;
             s.Turns.Add(new("user", prompt));
             s.Turns.Add(new("assistant", reply));
-            s.Draft = "";
-            if (s.Editor != null) s.Editor.Text = "";
+            complete = true;
         }
         catch (Exception e)
         {
             if (!Current()) return;
-            s.Retry = true;
+            s.Saving = false;
+            RestoreFailedPrompt(s);
             s.Error = e switch
             {
                 OperationCanceledException => T("等待回复超时，请重试。", "Response timed out. Try again."),
@@ -253,9 +287,11 @@ internal sealed partial class Workbench
             if (Current())
             {
                 s.Request = null;
-                s.Partial = "";
-                s.Paint?.Invoke();
-                if (IsActive && !OwnedWindows.Any()) s.Editor?.Focus();
+                s.Partial = s.Submitted = "";
+                bool keep = complete && s.Saving;
+                s.Saving = false;
+                if (keep) await KeepTemporary(s);
+                else s.Paint?.Invoke();
             }
         }
     }
@@ -263,7 +299,9 @@ internal sealed partial class Workbench
     internal void RestoreTemporaryChat()
     {
         if (temporary is not { } s) return;
-        int caret = s.Editor?.CaretIndex ?? s.Draft.Length;
+        int start = s.Editor?.SelectionStart ?? s.Draft.Length;
+        int end = s.Editor?.SelectionEnd ?? s.Draft.Length;
+        double? reading = s.Reader is { } old && old.ScrollBarMaximum.Y - old.Offset.Y >= 96 ? old.Offset.Y : null;
         UnmountTemporary(s);
         var regular = shell.Children.First(c => Grid.GetColumn(c) == 1);
         s.Ordinary = regular;
@@ -305,7 +343,7 @@ internal sealed partial class Workbench
         Place(panel, new Border { Child = header, Padding = new(20, 0), BorderBrush = Edge, BorderThickness = new(0, 0, 0, 1) });
 
         var history = new StackPanel { MaxWidth = 780, Margin = new(22, 14), Spacing = 16 };
-        var scrollView = Place(panel, new ScrollViewer { Content = history }, 0, 1);
+        var scrollView = s.Reader = Place(panel, new ScrollViewer { Content = history }, 0, 1);
         var empty = Place(panel, Text(T("离开后清除", "Cleared when you leave"), 15), 0, 1);
         empty.HorizontalAlignment = HorizontalAlignment.Center;
         empty.Foreground = Muted;
@@ -322,7 +360,9 @@ internal sealed partial class Workbench
             "TextControlBackgroundFocused", "TextControlBackgroundPointerOver" }) edit.Resources[resource] = Brushes.Transparent;
         edit.Resources["TextControlBorderThemeThicknessFocused"] = new Thickness(0);
         AutomationProperties.SetName(edit, T("临时消息", "Temporary message"));
-        edit.CaretIndex = Math.Min(caret, s.Draft.Length);
+        edit.ClearSelectionOnLostFocus = false;
+        edit.SelectionStart = Math.Min(start, s.Draft.Length);
+        edit.SelectionEnd = Math.Min(end, s.Draft.Length);
         var models = prefs.Models.ToArray();
         var choose = Place(composer, new ComboBox { ItemsSource = models.Select(m => m.Name).ToArray(),
             SelectedIndex = prefs.Models.FindIndex(m => m == s.Profile), PlaceholderText = T("选择模型", "Choose model"),
@@ -347,11 +387,14 @@ internal sealed partial class Workbench
                 }
             }));
         int rendered = -1;
+        Button? stopButton = null;
+        CancellationTokenSource? displayedRequest = null;
         void Paint()
         {
             if (!Here()) return;
             bool waiting = s.Request != null;
-            bool bottom = scrollView.ScrollBarMaximum.Y - scrollView.Offset.Y < 96;
+            double offset = scrollView.Offset.Y;
+            bool bottom = reading == null && scrollView.ScrollBarMaximum.Y - offset < 96;
             if (rendered != s.Turns.Count || waiting != (reply.Parent != null))
             {
                 history.Children.Clear();
@@ -369,7 +412,7 @@ internal sealed partial class Workbench
                 }
                 if (waiting)
                 {
-                    var bubble = Box(Plain(TranscriptText(s.Draft)), bubbleFill, 14, 16);
+                    var bubble = Box(Plain(TranscriptText(s.Submitted.Trim())), bubbleFill, 14, 16);
                     bubble.HorizontalAlignment = HorizontalAlignment.Right;
                     bubble.MaxWidth = 600;
                     history.Children.Add(bubble);
@@ -381,25 +424,46 @@ internal sealed partial class Workbench
             warning.Text = s.Error;
             warning.IsVisible = s.Error.Length > 0;
             keep.Content = s.Saving ? T("正在保留…", "Saving…") : T("保留为会话", "Keep as saved chat");
-            keep.IsEnabled = !s.Saving && !waiting && rendered > 0;
-            choose.IsEnabled = edit.IsEnabled = !waiting && !s.Saving;
-            edit.IsVisible = !waiting;
-            var glyph = waiting ? "stop" : s.Retry ? "retry" : "up";
+            keep.IsEnabled = !s.Saving && (waiting || rendered > 0);
+            choose.IsEnabled = !waiting && !s.Saving;
+            edit.IsEnabled = !s.Saving;
+            // Distinct controls prevent a pointer release across completion
+            // from sending the next draft or stopping a later turn.
+            if (displayedRequest != s.Request)
+            {
+                if (stopButton != null) composer.Children.Remove(stopButton);
+                displayedRequest = s.Request;
+                sendButton.IsVisible = !waiting;
+                if (s.Request is { } owner)
+                {
+                    stopButton = Place(composer, Do("", () => { if (Here()) StopTemporary(s, owner); }), 1);
+                    StyleSendButton(stopButton);
+                    Hint(stopButton, T("停止", "Stop"));
+                    stopButton.Background = Brushes.Transparent;
+                    stopButton.Content = Glyph("stop", Dark ? Brushes.Salmon : Brushes.Firebrick, 18);
+                }
+                else stopButton = null;
+            }
+            var glyph = s.Retry ? "retry" : "up";
             if (!Equals(sendButton.Tag, glyph))
             {
                 sendButton.Tag = glyph;
-                Hint(sendButton, waiting ? T("停止", "Stop") : s.Retry ? T("重试", "Retry") : T("发送", "Send"));
-                sendButton.Background = waiting ? Brushes.Transparent : navFill;
-                sendButton.Content = Glyph(glyph, waiting ? Dark ? Brushes.Salmon : Brushes.Firebrick : navLabel, 18);
+                Hint(sendButton, s.Retry ? T("重试", "Retry") : T("发送", "Send"));
+                sendButton.Background = navFill;
+                sendButton.Content = Glyph(glyph, navLabel, 18);
             }
-            sendButton.IsEnabled = !s.Saving && (waiting || !string.IsNullOrWhiteSpace(s.Draft) && choose.SelectedIndex >= 0);
-            if (bottom && (waiting || rendered > 0)) Dispatcher.UIThread.Post(() => { if (Here()) scrollView.ScrollToEnd(); }, DispatcherPriority.Loaded);
+            sendButton.IsEnabled = !waiting && !s.Saving && !string.IsNullOrWhiteSpace(s.Draft) && choose.SelectedIndex >= 0;
+            if (bottom && (waiting || rendered > 0)) Dispatcher.UIThread.Post(() =>
+            {
+                if (Here() && scrollView.Offset.Y >= offset) scrollView.ScrollToEnd();
+            }, DispatcherPriority.Loaded);
         }
         s.Paint = Paint;
         edit.PropertyChanged += (_, change) =>
         {
-            if (!Here() || edit != s.Editor || change.Property != TextBox.TextProperty || s.Request != null) return;
+            if (!Here() || edit != s.Editor || change.Property != TextBox.TextProperty || s.Saving) return;
             s.Draft = edit.Text ?? "";
+            if (s.Request != null) return;
             if (s.Retry || s.Error.Length > 0)
             {
                 s.Retry = false;
@@ -412,8 +476,6 @@ internal sealed partial class Workbench
         {
             if (!Here() || e.Key != Key.Enter || e.KeyModifiers != KeyModifiers.Control) return;
             e.Handled = true;
-            if (edit.GetVisualDescendants().OfType<Avalonia.Controls.Presenters.TextPresenter>()
-                .Any(p => !string.IsNullOrEmpty(p.PreeditText))) return;
             await SubmitTemporary(s);
         }, RoutingStrategies.Tunnel);
         choose.SelectionChanged += (_, _) =>
@@ -424,6 +486,12 @@ internal sealed partial class Workbench
             Paint();
         };
         Paint();
-        Dispatcher.UIThread.Post(() => { if (Here() && !OwnedWindows.Any()) edit.Focus(); }, DispatcherPriority.Loaded);
+        Dispatcher.UIThread.Post(() =>
+        {
+            if (!Here()) return;
+            if (reading is { } position) scrollView.Offset = new(0, position);
+            reading = null;
+            if (!OwnedWindows.Any() && !s.Saving) edit.Focus();
+        }, DispatcherPriority.Loaded);
     }
 }

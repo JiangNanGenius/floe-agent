@@ -28,32 +28,83 @@ internal sealed partial class Workbench
         return prefix + spec.Objective + "\n\n" + T("验收条件", "Acceptance criteria") + "\n" + spec.Criteria;
     }
 
-    private Task<GoalSpec?> GoalEditor(GoalSpec spec, bool start)
+    private Task<GoalSpec?> GoalEditor(GoalSpec spec, bool start, Func<GoalSpec, bool?>? saveEdit = null,
+        Func<GoalSpec, Func<bool>, Task<bool?>>? startGoal = null)
     {
         var objective = new TextBox { Text = spec.Objective, AcceptsReturn = true, TextWrapping = TextWrapping.Wrap,
             MaxLength = 4096, MinHeight = 60, MaxHeight = 108 };
         var criteria = new TextBox { Text = spec.Criteria, AcceptsReturn = true, TextWrapping = TextWrapping.Wrap,
             MaxLength = 4096, MinHeight = 104, MaxHeight = 165 };
+        objective.ClearSelectionOnLostFocus = criteria.ClearSelectionOnLostFocus = false;
         var panel = new StackPanel { Spacing = 10 };
         var window = Dialog(start ? T("设置目标", "Set goal") : T("编辑目标", "Edit goal"), panel, 510, 460);
         panel.Children.Add(Text(T("目标", "Goal"), 15, true));
         panel.Children.Add(objective);
         panel.Children.Add(Text(T("验收条件 · 每行一项，最多 8 项", "Acceptance criteria · Up to 8, one per line"), 14, true));
         panel.Children.Add(criteria);
-        panel.Children.Add(Text(start ? T("执行一轮，再只读查证一次。由你确认是否达标。",
+        var hint = Text(start ? T("执行一轮，再只读查证一次。由你确认是否达标。",
             "One work pass and one read-only check. You decide if the goal is met.") :
-            T("保存后保持暂停。", "Saving leaves the goal paused."), 13));
+            T("保存后保持暂停。", "Saving leaves the goal paused."), 13);
+        panel.Children.Add(hint);
+        bool finished = false, saving = false, locked = false;
+        window.Closed += (_, _) => finished = true;
         GoalSpec Read() => new(objective.Text?.Trim() ?? "", criteria.Text?.Trim() ?? "");
-        var ok = Do(start ? T("开始执行", "Start") : T("保存", "Save"), () =>
+        bool Composing() => TextFlowView.Composing(objective) || TextFlowView.Composing(criteria);
+        Button ok = null!;
+        ok = ButtonOf(start ? T("开始执行", "Start") : T("保存", "Save"), Save, true);
+        void Update() => ok.IsEnabled = !finished && !saving && !locked && Read().Valid;
+        async Task Save()
         {
-            if (Read() is { Valid: true } value) window.Close(value);
-        }, true);
-        criteria.TextChanged += (_, _) => ok.IsEnabled = Read().Valid;
-        objective.TextChanged += (_, _) => ok.IsEnabled = Read().Valid;
-        ok.IsEnabled = Read().Valid;
-        panel.Children.Add(Row(Do(T("取消", "Cancel"), () => window.Close(null)), ok));
+            if (finished || saving || locked || Composing() || Read() is not { Valid: true } value) return;
+            saving = true;
+            Update();
+            bool? saved;
+            try
+            {
+                if (start)
+                {
+                    objective.IsReadOnly = criteria.IsReadOnly = true;
+                    saved = await startGoal!(value, () => !finished && Read() == value);
+                }
+                else saved = saveEdit?.Invoke(value);
+            }
+            catch (Exception e) when (e is not OutOfMemoryException) { saved = null; }
+            finally
+            {
+                saving = false;
+                if (start && !finished) objective.IsReadOnly = criteria.IsReadOnly = false;
+            }
+            if (finished) return;
+            if (saved != true)
+            {
+                locked = saved == null;
+                if (start)
+                    hint.Text = locked
+                        ? T("请复制修改内容，关闭后核对任务列表。", "Copy your changes, then close and check the task list.")
+                        : T("未能开始。请检查内容和附件后重试。", "Could not start. Check your goal and attachments, then try again.");
+                else
+                    hint.Text = locked
+                        ? T("无法确认保存结果。请复制修改内容，关闭后核对原目标。",
+                            "Save not confirmed. Copy your changes, close this window and check the original goal.")
+                        : T("未保存。请检查内容后重试。", "Not saved. Check your changes and try again.");
+                Update();
+                return;
+            }
+            finished = true;
+            window.Close(value);
+        }
+        void Cancel()
+        {
+            if (finished || (saving && !start)) return;
+            finished = true;
+            window.Close(null);
+        }
+        criteria.TextChanged += (_, _) => Update();
+        objective.TextChanged += (_, _) => Update();
+        Update();
+        panel.Children.Add(Row(Do(T("取消", "Cancel"), Cancel), ok));
         window.Opened += (_, _) => criteria.Focus();
-        window.KeyDown += (_, e) => { if (e.Key == Key.Escape) window.Close(null); };
+        window.KeyDown += (_, e) => { if (!e.Handled && e.Key == Key.Escape && !Composing()) Cancel(); };
         return window.ShowDialog<GoalSpec?>(this);
     }
 
@@ -80,7 +131,7 @@ internal sealed partial class Workbench
         return window.ShowDialog<bool[]?>(this);
     }
 
-    private async Task RunGoal(Conversation task, Message message, GoalTurn turn, ComposerDraft? consumed = null)
+    private async Task RunGoal(Conversation task, Message message, GoalTurn turn, ComposerDraft? consumed = null, Action<bool>? goalReceipt = null)
     {
         if (runningGoal || app.Active != null || TemporaryChatActive) throw new InvalidOperationException();
         var model = prefs.Current();
@@ -88,7 +139,7 @@ internal sealed partial class Workbench
         runningGoal = true;
         try
         {
-            await app.Run(task, message, run, consumedDraft: consumed, goal: turn);
+            await app.Run(task, message, run, consumedDraft: consumed, goal: turn, goalReceipt: goalReceipt);
             if (closing || Exiting || updating || app.Active != null) return;
             var latest = db.Threads().Find(t => t.Id == task.Id && t.Run == run);
             if (latest == null || db.GoalFor(latest) is not { State: "due" } due) return;
@@ -142,9 +193,22 @@ internal sealed partial class Workbench
             var button = ButtonOf(label, async () =>
             {
                 if (!Current()) return;
-                GoalSpec? edit = null;
+                if (op == "edit")
+                {
+                    bool? SaveEdit(GoalSpec value)
+                    {
+                        if (!Current() || Store.PlanStamp(g.Root) != g.Stamp) return null;
+                        if (db.ChangeGoal(task, g, "edit", value)) return true;
+                        return Current() ? false : null;
+                    }
+                    if (await GoalEditor(g.Spec, false, SaveEdit) == null) return;
+                    // A successful edit has already advanced the revision. Refresh is not a second save.
+                    if (!closing && !Exiting && !updating && !OnPage && selected?.Id == task.Id &&
+                        selected.Run == task.Run && project == g.Root && mode == "goal")
+                    { LoadThreads(); ReadHistory(); Refresh(); }
+                    return;
+                }
                 bool[]? accepted = null;
-                if (op == "edit" && (edit = await GoalEditor(g.Spec, false)) == null) return;
                 if (op == "accept" && (accepted = await ReviewEvidence(g, db.RunAnswer(task) ?? "")) == null) return;
                 if (op == "remove" && !await Confirm(T("移除目标？", "Remove goal?"),
                     T("保留会话、草稿和项目文件。", "Keep this conversation, drafts and project files."))) return;
@@ -158,7 +222,7 @@ internal sealed partial class Workbench
                     await RunGoal(task, new("user", GoalInstruction(g.Spec, false)), new(g.Spec, g.Stamp, g));
                     return;
                 }
-                db.ChangeGoal(task, g, op, edit, accepted);
+                db.ChangeGoal(task, g, op, accepted: accepted);
                 if (g.Live) app.Stop();
                 if (op == "remove")
                 {

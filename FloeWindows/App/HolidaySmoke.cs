@@ -115,6 +115,13 @@ internal sealed partial class Workbench
             if (!zh) { w.Width=570; w.Height=430; }
             await Task.Delay(280);
             Check(!atmosphere.Running,"settings pauses background particles");
+            if (w.ClientSize.Width<740)
+            {
+                Check(SettingsTarget(w,"page.0") is Button { IsEffectivelyVisible:true },"compact starts at categories");
+                await PressDesktopButton((Button)SettingsTarget(w,"page.0")!);
+                await Wait("general mounted",()=>SettingsTarget(w,"holiday") is ToggleSwitch liveToggle &&
+                    TopLevel.GetTopLevel(liveToggle)==w && liveToggle.IsEffectivelyVisible && liveToggle.Bounds.Width>0);
+            }
             var toggle=(ToggleSwitch)SettingsTarget(w,"holiday")!;
             Check(!w.ShowActivated && toggle.IsChecked==!enable && toggle.IsEffectivelyVisible &&
                 AutomationProperties.GetName(toggle)==T("节日自动切换","Automatic holiday themes"),"general setting and accessible name");
@@ -122,7 +129,16 @@ internal sealed partial class Workbench
             await PressDesktopButton(toggle);
             await Wait("live preview",()=>toggle.IsChecked==enable && (Badge().Index!=null)==enable);
             Check(db.Load().HolidayEffects!=enable,"preview does not commit");
-            if (!save) w.RaiseEvent(new KeyEventArgs { RoutedEvent=KeyDownEvent,Key=Key.Escape });
+            if (!save)
+            {
+                bool compact=w.ClientSize.Width<740;
+                w.RaiseEvent(new KeyEventArgs { RoutedEvent=KeyDownEvent,Key=Key.Escape });
+                if (compact)
+                {
+                    await Wait("back to settings categories",()=>SettingsTarget(w,"page.0")?.IsFocused==true);
+                    await PressDesktopButton((Button)SettingsTarget(w,"done")!);
+                }
+            }
             else await PressDesktopButton(w.GetLogicalDescendants().OfType<Button>()
                 .Single(b=>b.IsEffectivelyVisible && b.Content as string == T("保存","Save")));
             await Wait("close",()=>!OwnedWindows.Any());
@@ -292,6 +308,8 @@ internal sealed partial class Workbench
         now=new(2026,12,23,23,59,59,700);
         Badge().RefreshDay();
         Check(Badge().Index==null && Badge().Replay==null,"ordinary day restored");
+        int focusLosses=0;
+        Deactivated+=(_,_)=>focusLosses++;
         now=now.AddSeconds(1);
         await Wait("midnight timer",()=>Badge() is { Index:21,Playing:true } && Math.Abs(Badge().Angle)>2);
         Check(Badge().TranslatePoint(new Point(),this)==position && Badge().Bounds.Size==new Size(52,52),
@@ -305,6 +323,7 @@ internal sealed partial class Workbench
         capture(stage+"-eve",this);
         await Task.Delay(1220);
         for(int i=1;i<=3;i++) {capture(stage+"-snow-"+i,this);await Task.Delay(410);}
+        File.AppendAllText(log,$"SAMPLE {stage} snow kind={atmosphere.Kind} running={atmosphere.Running} visible={atmosphere.IsEffectivelyVisible} deactivations={focusLosses} children={OwnedWindows.Count}\n");
         Check(atmosphere.Running && atmosphere.Kind=="snow","snow beyond three seconds");
         Badge().TestDeactivate();
         Check(!atmosphere.Running && !Badge().Playing,"background suspends animation and snowfall");

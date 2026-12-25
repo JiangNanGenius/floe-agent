@@ -195,19 +195,43 @@ internal sealed partial class Workbench
         }
     }
 
+    private string AttachmentFailure => T("附件已更改、不可读或合计超过 8 MB，请重新选择。",
+                                          "Attachment changed, unreadable or over the 8 MB total. Select it again.");
+
+    // The picker, project preview, and multi-selection all share one draft budget.
+    private async Task<long?> RemainingAttachmentBytes(string[] existing, Func<bool> current)
+    {
+        long remaining = WorkspaceFolder.MaxBytes;
+        foreach (string path in existing)
+        {
+            try { remaining -= (await ReadAttachmentBytes(path, remaining)).Length; }
+            catch (IOException) when (!current()) { return null; }
+            if (!current()) return null;
+        }
+        return remaining;
+    }
+
     private async Task AddPickedFiles(string[] paths)
     {
-        var owner = (DraftKey, project, input);
+        var existing = attachments.ToArray();
+        var seen = new HashSet<string>(existing, WorkspaceFolder.Paths);
+        var additions = paths.Where(seen.Add).ToArray();
+        if (additions.Length == 0) return;
+        var owner = (DraftKey, project, input, submission, files.Tag);
+        bool Current() => owner == (DraftKey, project, input, submission, files.Tag) &&
+            !TemporaryChatActive && !Exiting && !closing && !updating && !preparing && !OnPage &&
+            attachments.SequenceEqual(existing);
+        if (!Current() || await RemainingAttachmentBytes(existing,Current) is not long remaining) return;
         var refs = new List<FileReference>();
-        long remaining = WorkspaceFolder.MaxBytes;
-        foreach (var path in paths)
+        foreach (var path in additions)
         {
-            if (attachments.Contains(path, WorkspaceFolder.Paths)) continue;
-            var bytes = await ReadAttachmentBytes(path, remaining);
+            byte[] bytes;
+            try { bytes = await ReadAttachmentBytes(path, remaining); }
+            catch (IOException) when (!Current()) { return; }
+            if (!Current()) return;
             remaining -= bytes.Length;
             refs.Add(new(project, path, null, null, Utf8Text.Sha256Hex(bytes)));
         }
-        if (owner != (DraftKey, project, input) || TemporaryChatActive || Exiting || closing) return;
         foreach (var reference in refs) draftVersions[(DraftKey, reference.Path)] = reference;
         AttachFiles(refs.Select(r => r.Path));
     }

@@ -75,6 +75,158 @@ internal sealed partial class Workbench
         const string literal = "\n\n第二行";
         bool Safe() => input.Text == expected && input.SelectedText == prompt[1..3] && attachments.SequenceEqual([keep]) &&
             app.Active == null && app.Pending == null;
+        if (phase is "completed" or "completed-reopen")
+        {
+            const string initial = "A🚲BC";
+            const string office = "\n\nReport.docx\n\n> Report draft\n> 第二行";
+            const string note = "\n\nNotes.md\n\n> Final";
+            string added = Path.Combine(root,"Extra.txt");
+            string newFile = Path.Combine(root,"Later.txt");
+            string quoted = initial + office + literal + note;
+            string final = quoted + "\n\nFinal";
+            bool Range(int a,int b) => input.SelectionStart==a && input.SelectionEnd==b;
+            bool FilesMatch() => attachments.SequenceEqual([keep,added,newFile]);
+            void SelectRange(int a,int b) { input.Focus(); input.SelectionStart=a; input.SelectionEnd=b; }
+            async Task SpaceFile(string name)
+            {
+                await PressDesktopButton(space);
+                await Wait("same project files",()=>inSpace && Loaded(name));
+                List().SelectedIndex=List().Items.IndexOf(name);
+                await Wait("space preview",()=>Btn("reload")?.IsEffectivelyVisible==true);
+            }
+            if (phase=="completed-reopen")
+            {
+                Check(selected?.Root==root && selected.Outcome=="completed" && input.Text==final && Range(3,1) &&
+                    FilesMatch(),"reopened completed task keeps exact reversed range and all attachments");
+                capture(stage+"-completed-restored",this);
+                var bytes=File.ReadAllBytes(newFile);
+                try
+                {
+                    File.WriteAllText(newFile,"changed");
+                    bool refused=false;
+                    try { await ReadAttachmentBytes(newFile,WorkspaceFolder.MaxBytes); }
+                    catch (IOException) { refused=true; }
+                    Check(refused && FilesMatch() && input.Text==final,"changed attachment blocked on reread");
+                }
+                finally { File.WriteAllBytes(newFile,bytes); }
+                await SpaceFile("Notes.md");
+                var owner = selected!;
+                bool Unchanged() => inSpace && selected == owner && Range(3,1) && FilesMatch() && input.Text==final;
+                Check(Btn("attach") != null && Btn("insert") != null && Btn("quote") != null,
+                    "same completed turn still eligible after restart");
+                Sql($"INSERT INTO history_flags VALUES('{owner.Id}','archived')");
+                try
+                {
+                    await Press("insert");
+                    await Press("attach");
+                    Check(Unchanged(),"revoked actions leave draft and attachments unchanged");
+                }
+                finally { Sql($"DELETE FROM history_flags WHERE owner='{owner.Id}'"); }
+                Sql($"UPDATE threads SET run='{Store.Uuid()}' WHERE id='{owner.Id}'");
+                try
+                {
+                    await Press("quote");
+                    Check(Unchanged(),"later turn refuses earlier preview");
+                }
+                finally { Sql($"UPDATE threads SET run='{owner.Run}' WHERE id='{owner.Id}'"); }
+                var source=Path.Combine(root,"Notes.md");
+                var prior=File.ReadAllBytes(source);
+                try
+                {
+                    File.WriteAllText(source,"changed");
+                    await Press("insert");
+                    await Wait("new version",()=>Status()==T("原件已变化或不可用，请重新打开。","Source changed or unavailable. Reopen it."));
+                    Check(Unchanged(),"changed space file cannot be inserted");
+                }
+                finally { File.WriteAllBytes(source,prior); }
+                ReturnToTask();
+                await SpaceFile("Notes.md");
+                Btn("quote")!.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                ReturnToTask();
+                await Task.Delay(250);
+                Check(!OnPage && selected==owner && Range(3,1) && FilesMatch() && input.Text==final,
+                    "dismissed preview cannot append a late result");
+                return;
+            }
+            var active=db.New("Plan A",root,"agent") with {Run=Store.Uuid(),Outcome="running"};
+            db.StartRun(active,new("user","Fixture"),null);
+            db.Append(active.Id,new("assistant","Complete"));
+            var done=active with {Outcome="completed",Updated=Store.Now};
+            db.Put(done);
+            Select(done,root);
+            input.Text=initial;
+            await AddPickedFiles([keep]);
+            SelectRange(1,3);
+            await Preview("Extra.txt");
+            await Press("attach");
+            await Wait("attached to existing task",()=>workspaceBrowser==null);
+            Check(input.IsFocused && selected?.Run==done.Run && Range(1,3) && input.Text==initial &&
+                attachments.SequenceEqual([keep,added]),"attach retains forward range and prior attachment");
+
+            SelectRange(1,1);
+            await Open();
+            List().SelectedIndex=List().Items.IndexOf("Report.docx");
+            await Wait("office quote",()=>Btn("quote")?.IsEffectivelyVisible==true);
+            await Press("quote");
+            await Wait("office returned",()=>workspaceBrowser==null);
+            Check(input.Text==initial+office && input.IsFocused && attachments.SequenceEqual([keep,added]),
+                "Office body appended after the draft");
+            var saved=db.ReadDrafts().Single(d=>d.Slot==done.Id);
+            bool middle=Range(1,1) && saved.Start==1 && saved.End==1;
+            File.AppendAllText(Path.Combine(db.DirectoryPath,phase+".log"),
+                $"OBS middle 1 -> {input.SelectionStart}/{input.SelectionEnd}, stored {saved.Start}/{saved.End}\n");
+            capture(stage+"-completed-office",this);
+
+            SelectRange(3,1);
+            await SpaceFile("Notes.md");
+            capture(stage+"-completed-space",this);
+            File.AppendAllText(Path.Combine(db.DirectoryPath,phase+".log"),
+                $"OBS space insert={Btn("insert")!=null} quote={Btn("quote")!=null} attach={Btn("attach")!=null}\n");
+            Check(middle,"middle caret preserved after quote in editor and stored draft");
+            var plain=Find<ContentControl>("workspace.preview")!.GetLogicalDescendants().OfType<SelectableTextBlock>().Single();
+            SelectText(plain,"第二行","insert");
+            await Press("insert");
+            await Wait("insert returns",()=>!OnPage && workspaceBrowser==null);
+            Check(selected?.Run==done.Run && input.IsFocused && Range(3,1) && input.Text==initial+office+literal &&
+                attachments.SequenceEqual([keep,added]),"space appends literal without replacing reversed selection");
+            await SpaceFile("Later.txt");
+            await Press("attach");
+            await Wait("attachment returns",()=>!OnPage && workspaceBrowser==null);
+            Check(input.IsFocused && Range(3,1) && FilesMatch(),"space attachment returns to same task and range");
+            await SpaceFile("Notes.md");
+            var stale=Btn("quote")!;
+            var text=Find<ContentControl>("workspace.preview")!.GetLogicalDescendants().OfType<SelectableTextBlock>().Single();
+            SelectText(text,"Final","quote");
+            await Press("quote");
+            await Wait("quote returns",()=>!OnPage && workspaceBrowser==null);
+            Check(input.Text==quoted && Range(3,1) && input.IsFocused && FilesMatch(),"space appends only the attributed excerpt");
+            SelectRange(quoted.Length,quoted.Length);
+            var endPreview = await Preview("Notes.md");
+            SelectText(endPreview,"Final","insert");
+            await Press("insert");
+            await Wait("end caret",()=>workspaceBrowser==null);
+            Check(input.Text==final && Range(final.Length,final.Length) && FilesMatch(),"end caret follows appended text");
+            SelectRange(3,1);
+            capture(stage+"-completed-return",this);
+            string beta=Path.Combine(Path.GetTempPath(),"B","Studio");
+            var different=db.New("Plan B",beta,"agent");
+            Select(different,beta);
+            input.Text="Separate";
+            stale.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            await Task.Delay(250);
+            Check(input.Text=="Separate" && attachments.Count==0 && selected?.Id==different.Id,
+                "late button cannot write into same-name project");
+            await ShowSpace(root);
+            await Wait("other workspace",()=>Loaded("Notes.md"));
+            List().SelectedIndex=List().Items.IndexOf("Notes.md");
+            await Wait("other root preview",()=>Btn("reload")?.IsEffectivelyVisible==true);
+            Check(Btn("quote")==null && Btn("insert")==null && Btn("attach")==null,"other root has no task actions");
+            ReturnToTask();
+            Select(done,root);
+            await Wait("A restored",()=>input.Text==final);
+            Check(Range(3,1) && FilesMatch() && FlushDraft() && app.Active==null,"return to A retains exact draft and references");
+            return;
+        }
         if (phase == "reopen")
         {
             expected += full + section + literal;
@@ -102,7 +254,7 @@ internal sealed partial class Workbench
         await Wait("space", () => Loaded("Notes.md"));
         List().SelectedIndex = List().Items.IndexOf("Notes.md");
         await Wait("plain preview", () => Btn("reload")?.IsEffectivelyVisible == true);
-        Check(Btn("quote") == null && Btn("insert") == null && Safe(), "space cannot modify a task");
+        Check(Btn("quote") == null && Btn("insert") == null && Btn("attach") == null && Safe(), "space cannot modify an empty task");
         ReturnToTask();
         await Wait("return", () => workspaceBrowser == null && selected == task);
         await Open();

@@ -278,6 +278,23 @@ extension NSLock {
     }
 }
 
+// Coalesce only bytes that are already queued. A waiting reader or an
+// empty queue still gets the first fragment immediately. Never retain a
+// separate pending fragment that would need a flush at EOF or cancellation.
+private extension BoundedAsyncRelay where Element == Data {
+    func appendToBufferedTail(_ data: Data) -> Bool {
+        lock.withLock {
+            guard terminal == nil, !items.isEmpty,
+                  data.count <= maxBytes - bufferedBytes,
+                  data.count <= 16 * 1024 - items[items.count - 1].count else { return false }
+            let last = items.count - 1
+            items[last].append(data)
+            bufferedBytes += data.count
+            return true
+        }
+    }
+}
+
 // MARK: - transport sink (one per owned request)
 
 /// Per-request delegate state machine. All mutation happens under one lock;
@@ -317,7 +334,10 @@ final class TransportSink: @unchecked Sendable {
     /// it (the relay exists but is never sent through).
     let relay: BoundedAsyncRelay<Data>
 
-    init(mode: Mode) {
+    private let coalesceFragments: Bool
+
+    init(mode: Mode, coalesceFragments: Bool = false) {
+        self.coalesceFragments = coalesceFragments
         self.mode = mode
         switch mode {
         case .collect(let maxBytes):
@@ -420,6 +440,7 @@ final class TransportSink: @unchecked Sendable {
                 cancelTask()
             }
         case .stream(let maxBuffered):
+            if coalesceFragments && relay.appendToBufferedTail(data) { return }
             if relay.trySend(data) { return }
             var streamError: Error?
             let saturated: Bool = lock.withLock {
@@ -991,11 +1012,19 @@ public enum StreamingTransport {
     public static func stream(_ request: URLRequest,
                               via session: URLSession,
                               maxBufferedBytes: Int) throws -> IncrementalByteStream {
+        try stream(request, via: session, maxBufferedBytes: maxBufferedBytes, coalesceFragments: false)
+    }
+
+    /// For byte-oriented consumers whose framing is independent of HTTP
+    /// callback boundaries. Both the item and byte ceilings still apply.
+    package static func stream(_ request: URLRequest, via session: URLSession,
+                               maxBufferedBytes: Int, coalesceFragments: Bool) throws -> IncrementalByteStream {
         guard let router = RouterTable.router(for: session) else {
             throw IncrementalTransportError.sessionNotStreamable(
                 reason: "session has no incremental transport delegate")
         }
-        let sink = TransportSink(mode: .stream(maxBufferedBytes: maxBufferedBytes))
+        let sink = TransportSink(mode: .stream(maxBufferedBytes: maxBufferedBytes),
+                                 coalesceFragments: coalesceFragments)
         let task = session.dataTask(with: request)
         let stream = IncrementalByteStream(sink: sink)
         router.attach(sink, to: task)

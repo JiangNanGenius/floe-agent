@@ -100,7 +100,8 @@ internal sealed partial class Store
         catch { Exec("ROLLBACK"); throw; }
     }
 
-    internal void ChangeGoal(Conversation task, Goal g, string action, GoalSpec? edit = null, bool[]? accepted = null)
+    // Only an edit with a confirmed rollback and the same writable revision can be retried.
+    internal bool ChangeGoal(Conversation task, Goal g, string action, GoalSpec? edit = null, bool[]? accepted = null)
     {
         Exec("BEGIN IMMEDIATE");
         try
@@ -117,7 +118,7 @@ internal sealed partial class Store
                 var state = action switch
                 {
                     "pause" when g.Live || g.State == "due" => "paused",
-                    "edit" when !g.Live && edit?.Valid == true => "paused",
+                    "edit" when !g.Live && edit?.Valid == true && PlanStamp(g.Root) == g.Stamp => "paused",
                     "stop" => "stopped",
                     "accept" when g.State == "review" && accepted?.Length == g.Spec.Items.Length &&
                         accepted.All(b => b) && PlanStamp(g.Root) == g.Stamp &&
@@ -125,11 +126,20 @@ internal sealed partial class Store
                     _ => throw new InvalidOperationException()
                 };
                 var spec = action == "edit" ? edit! : g.Spec;
-                Exec("UPDATE local_goals SET state=@p0,objective=@p1,criteria=@p2,revision=revision+1 WHERE owner=@p3",
+                var changed = Exec("UPDATE local_goals SET state=@p0,objective=@p1,criteria=@p2,revision=revision+1 WHERE owner=@p3",
                     state, spec.Objective, spec.Criteria, g.Owner);
+                if (action == "edit" && changed != 1) throw new InvalidOperationException();
             }
             Exec("COMMIT");
         }
-        catch { Exec("ROLLBACK"); throw; }
+        catch (Exception e)
+        {
+            Exec("ROLLBACK");
+            if (action == "edit" && (e is Microsoft.Data.Sqlite.SqliteException or InvalidOperationException) &&
+                !g.Live && !g.Closed && edit?.Valid == true && PlanStamp(g.Root) == g.Stamp &&
+                CanControlGoal(task.Id) && GoalFor(task) == g) return false;
+            throw;
+        }
+        return true;
     }
 }

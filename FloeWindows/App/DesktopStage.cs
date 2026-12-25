@@ -60,6 +60,7 @@ internal sealed partial class Workbench
     private double inspectorWidth = 340;
     private Action? disposeBrowser;
     private Func<bool>? fileBack;
+    private ScrollViewer centerScroll = null!;
     private StackPanel centerRows = new(), centerActions = new();
     private TextBox centerQuery = new();
     private WrapPanel centerFilters = new();
@@ -94,8 +95,17 @@ internal sealed partial class Workbench
         centerView.Margin=new(12,8);
         var barCenter=Place(centerView,GridOf("Auto,*,Auto"));
         Grid.SetColumnSpan(barCenter,2);
+        // Rebuilding the shell is not a new search. Filter before mounting any results.
+        var query = inCenter ? centerQuery : null;
         centerQuery=Place(barCenter,new TextBox { Watermark=T("搜索任务或消息","Search tasks or messages"),
+            Text=query?.Text, ClearSelectionOnLostFocus=false,
             VerticalAlignment=VerticalAlignment.Center,CornerRadius=new(8),Padding=new(9,5),Margin=new(6,0) },1);
+        if (query != null)
+        {
+            centerQuery.CaretIndex=query.CaretIndex;
+            centerQuery.SelectionStart=query.SelectionStart;
+            centerQuery.SelectionEnd=query.SelectionEnd;
+        }
         AutomationProperties.SetName(centerQuery,centerQuery.Watermark);
         centerQuery.TextChanged+=(sender,_)=>{ if (sender==centerQuery && inCenter) FilterChanged(); };
         centerFilters=Place(barCenter,new WrapPanel { VerticalAlignment=VerticalAlignment.Center });
@@ -103,8 +113,8 @@ internal sealed partial class Workbench
         batchBar=Place(centerView,new WrapPanel { IsVisible=false, Margin=new(0,4,0,0) },0,1);
         Grid.SetColumnSpan(batchBar,2);
         centerRows=new StackPanel { Spacing=2 };
-        var results=Place(centerView,new ScrollViewer { Content=centerRows, Margin=new(0,8,0,0) },0,2);
-        Grid.SetColumnSpan(results,2);
+        centerScroll=Place(centerView,new ScrollViewer { Content=centerRows, Margin=new(0,8,0,0) },0,2);
+        Grid.SetColumnSpan(centerScroll,2);
         centerHeader=GridOf("Auto,*");
         AddRibbon(centerHeader,1);
         Place(centerHeader,Single(T("任务中心","Task center"),16,true)).VerticalAlignment=VerticalAlignment.Center;
@@ -124,7 +134,8 @@ internal sealed partial class Workbench
     {
         double width=stage.Bounds.Width;
         bool inspect=(workspaceBrowser!=null || taskBrowser!=null || progressPane!=null) && !OnPage;
-        bool split=inspect && taskBrowser==null && width>=760;
+        bool split=inspect && width>=760 && !readerExpanded;
+        updateReaderExpansion?.Invoke(width>=760);
         if (notifications != null)
         {
             notifications.Position = OnPage || inspect
@@ -148,8 +159,16 @@ internal sealed partial class Workbench
         columns[2].Width=split ? new GridLength(Math.Clamp(inspectorWidth,280,columns[2].MaxWidth)) :
             inspect ? GridLength.Star : new GridLength(0);
     }
+
+    // The mounted file or progress pane owns this check, including its original task scope.
+    private Func<bool>? canKeepSidePanel;
+    private Func<FolderPosition?>? captureSpaceList;
+    private FolderPosition? spaceListReturn;
     private void CloseFiles()
     {
+        canKeepSidePanel = null;
+        captureSpaceList = null;
+        spaceListReturn = null;
         CloseProgress();
         disposeBrowser?.Invoke();
         disposeBrowser=null; fileBack=null;
@@ -160,8 +179,10 @@ internal sealed partial class Workbench
     }
     private void BeginPage()
     {
+        CloseTaskSearch();
         draftMenuVersion++;
         returnToResults = null;
+        centerPosition = null;
         DiscardTemporaryChat();
         CloseTaskBrowser();
         CloseFiles();
@@ -175,7 +196,9 @@ internal sealed partial class Workbench
     }
     private void LeavePage()
     {
+        CloseTaskSearch();
         returnToResults = null;
+        centerPosition = null;
         CloseTaskBrowser();
         CloseFiles();
         inCreative=false;
@@ -225,13 +248,16 @@ internal sealed partial class Workbench
     private void SwitchSpace(bool tools, string? target = null)
     {
         if (!inSpace || blockDocumentExit?.Invoke() == true) return;
+        if (tools && spaceTools && detail.Content != null) return;
+        var position = tools ? captureSpaceList?.Invoke() : target == null ? spaceListReturn : null;
         if (target != null) spaceRoot = target;
         CloseFiles();
         spaceTools=tools;
-        RenderSpace(tools);
+        if (tools) spaceListReturn = position;
+        RenderSpace(tools, tools ? null : position);
     }
 
-    private void RenderSpace(bool tools)
+    private void RenderSpace(bool tools, FolderPosition? position = null)
     {
         var header=GridOf("Auto,*,Auto,Auto");
         pageHeader.Content=header;
@@ -268,14 +294,24 @@ internal sealed partial class Workbench
             var empty=Caption(T("无匹配结果","No matches"));
             empty.IsVisible=false;
             list.Children.Add(empty);
-            var labels=new[] { ("calc",T("计算与换算","Calculator and converter")),
-                ("units",T("单位换算","Unit converter")), ("json",T("JSON 格式化","JSON formatter")),
-                ("codec",T("文本编码","Text encoding")), ("checkfile",T("文件校验","File checksum")),
-                ("qr",T("二维码","QR code")) };
+            // ToolCatalog identifiers are searchable even when the local icon has a different name.
+            var labels=new (string Icon,string Key,string Title)[] { ("calc","calculator",T("计算与换算","Calculator and converter")),
+                ("units","units",T("单位换算","Unit converter")), ("json","json",T("JSON 格式化","JSON formatter")),
+                ("codec","encoding",T("文本编码","Text encoding")), ("checkfile","hash",T("文件校验","File checksum")),
+                ("qr","qr",T("二维码","QR code")), ("timer","timer",T("秒表与倒计时","Stopwatch and timers")),
+                ("photoMeasure","photoMeasure",T("图片比例测量","Photo measure")),
+                ("scanner","scanner",T("图片转 PDF","Images to PDF")) };
             var descriptions=new[] { T("计算表达式，换算单位","Evaluate and convert units"), "",
                 T("格式化、压缩和排序","Format, minify and sort"), T("Base64 与 URL 互转","Base64 and URL encoding"),
-                T("核对 SHA-256 摘要","Verify SHA-256 checksums"), T("生成和保存二维码","Create and save QR codes") };
-            var groups=new[] { (T("实用工具","Utilities"),new[]{4,2,3,5,0}) };
+                T("计算并比对文件或文本摘要","Verify file or text checksums"), T("生成和保存二维码","Create and save QR codes"),
+                T("分段计时和静音倒计时","Record laps and run silent countdowns"),
+                T("按已知长度测量图片","Measure from a known length"),
+                T("整理图片，导出整本 PDF 或单页 PNG","Reorder images and save a PDF or a single PNG") };
+            var groups=new[] { (T("实用工具","Utilities"),File.Exists(EffortBinding.Host) ? new[]{4,2,3,5,0,1,6} : new[]{4,2,3,5,0,1}),
+                (T("测量与定位","Measure and explore"),new[]{7}),
+                (T("文档","Documents"),new[]{8}) };
+            bool hasHash=ChecksumSession.Capability.Available;
+            bool hasMeasure=PhotoSession.Available,hasScan=ScanSession.Available,hasCalculator=ToolboxMath.Capability.Available;
             var buckets=new List<(TextBlock Label,WrapPanel Rows)>();
             foreach (var (name,indices) in groups)
             {
@@ -286,17 +322,18 @@ internal sealed partial class Workbench
                 buckets.Add((title,rows));
                 foreach (int index in indices)
                 {
-                    var (icon,label)=labels[index];
-                    var button=Nav(icon,label,()=>OpenToolbox(index));
+                    var (icon,_,label)=labels[index];
+                    var button=Nav(ToolboxIcon(icon),label,()=>OpenToolbox(index));
                     button.CornerRadius=new(8);
                     button.Tag=index;
+                    button.IsVisible=index!=1; // The converter is a calculator subpage.
                     AutomationProperties.SetAutomationId(button,"space."+icon);
                     rows.Children.Add(button);
                 }
             }
             foreach (int index in new[]{0,5,2,4})
             {
-                var (icon,label)=labels[index];
+                var (icon,_,label)=labels[index];
                 var card=ButtonOf(label,()=>OpenToolbox(index));
                 Hint(card,label);
                 var open=Single(T("打开","Open"),13,true);
@@ -329,32 +366,71 @@ internal sealed partial class Workbench
                     foreach (var button in bucket.Rows.Children)
                         button.Width=Math.Max(1,Math.Floor(width/(width>=620?2:1))-1);
             };
-            filter.TextChanged+=(_,_) =>
+            var directory=Place(group,new ScrollViewer { Content=list },0,1);
+            void FilterTools(bool reset)
             {
                 string query=filter.Text?.Trim()??"";
+                bool searching=query.Length>0;
+                bool converter=query.ToLowerInvariant() is "unit" or "units" or "unit converter" or "converter" or
+                    "单位" or "换算" or "单位换算";
+                bool Has(string text) => text.Contains(query,StringComparison.OrdinalIgnoreCase);
                 bool Matches(int index)
                 {
-                    var (icon,label)=labels[index];
-                    return label.Contains(query,StringComparison.OrdinalIgnoreCase) ||
-                        icon.Contains(query,StringComparison.OrdinalIgnoreCase) ||
-                        descriptions[index].Contains(query,StringComparison.OrdinalIgnoreCase) ||
-                        index==0 && (labels[1].Item2.Contains(query,StringComparison.OrdinalIgnoreCase) ||
-                                     "units".Contains(query,StringComparison.OrdinalIgnoreCase));
+                    var (icon,key,label)=labels[index];
+                    return Has(label) || Has(key) || Has(icon) || Has(descriptions[index]) ||
+                        key=="photoMeasure" && Has("图片比例测量 图片测量 标定 长度 面积 角度 photo measure image length area angle") ||
+                        key=="scanner" && Has("图片转 PDF 图片转PDF 文档扫描 文档图片与 PDF 扫描件 导出单页 合并图片 images to pdf image to pdf document scanner png") ||
+                        key=="hash" && Has("文件校验 文本校验 文件摘要 文本摘要 file checksum text checksum sha256 sha-256 sha512 sha-512 sha1 sha-1 md5 crc32") ||
+                        key=="timer" && Has("秒表 倒计时 计时器 stopwatch countdown timers") ||
+                        index==0 && (Has(labels[1].Title) || Has(labels[1].Key));
                 }
-                foreach (var card in cards.Children.OfType<Button>()) card.IsVisible=Matches((int)card.Tag!);
-                quick.IsVisible=cards.Children.Any(c=>c.IsVisible);
+                quick.IsVisible=!searching;
+                cards.Children[0].IsVisible=hasCalculator;
+                cards.Children[3].IsVisible=hasHash;
+                heading.Text=searching ? T("搜索结果","Results") : T("全部工具","All tools");
                 foreach (var (title,rows) in buckets)
                 {
+                    bool wholeGroup=!searching || Has(title.Text ?? "");
                     foreach (var child in rows.Children.OfType<Button>())
                     {
-                        child.IsVisible=Matches((int)child.Tag!);
+                        int index=(int)child.Tag!;
+                        child.IsVisible=(index>1 || hasCalculator) && (index!=4 || hasHash) && (index!=7 || hasMeasure) && (index!=8 || hasScan) && (converter ? index==1 : index!=1 && (wholeGroup || Matches(index)));
                     }
                     title.IsVisible=rows.IsVisible=rows.Children.Any(b=>b.IsVisible);
                 }
                 empty.IsVisible=!buckets.Any(b=>b.Rows.IsVisible);
-            };
-            Place(group,new ScrollViewer { Content=list },0,1);
+                if (reset) directory.ScrollToHome();
+            }
+            filter.TextChanged+=(_,_)=>FilterTools(true);
+            FilterTools(false);
             detail.Content=group;
+            if (!hasHash || !hasCalculator || !hasMeasure || !hasScan) _=CheckTools();
+            async Task CheckTools()
+            {
+                if (!hasCalculator)
+                {
+                    hasCalculator=await ToolboxMath.Capability.Check();
+                    if (detail.Content!=group || closing || Exiting) return;
+                    FilterTools(false);
+                }
+                if (!hasHash)
+                {
+                    hasHash=await ChecksumSession.Capability.Check();
+                    if (detail.Content!=group || closing || Exiting) return;
+                    FilterTools(false);
+                }
+                if (!hasMeasure) await CheckMeasure();
+                if (hasScan || detail.Content!=group || closing || Exiting) return;
+                if (!await ScanSession.Capability.Check() || detail.Content!=group || closing || Exiting) return;
+                hasScan=true;
+                FilterTools(false);
+            }
+            async Task CheckMeasure()
+            {
+                if (!await PhotoSession.Check() || detail.Content!=group || closing || Exiting) return;
+                hasMeasure=true;
+                FilterTools(false);
+            }
         }
         else
         {
@@ -387,7 +463,7 @@ internal sealed partial class Workbench
                 db.RememberLocalRoot(root); SwitchSpace(false,root); LoadThreads();
             }),2);
             if (workspaceBrowser != null) detail.Content = workspaceBrowser;
-            else if (spaceRoot!=null) _=BrowseWorkspace(spaceRoot,true);
+            else if (spaceRoot!=null) _=BrowseWorkspace(spaceRoot,true,resume:position);
             else
             {
                 var empty=new StackPanel { Spacing=10,VerticalAlignment=VerticalAlignment.Center, HorizontalAlignment=HorizontalAlignment.Center };

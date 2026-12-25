@@ -21,6 +21,13 @@ let strictSettings: [SwiftSetting] = [
     .enableUpcomingFeature("NonisolatedNonsendingByDefault"),
 ]
 
+#if os(Linux)
+// The Linux projection stages sources and tests only.
+let supportFiles: [String] = []
+#else
+let supportFiles = ["Patches", "tools", "scripts", "manifest", "prepare.py", "BUILDING.md", "README.md", "PROVENANCE.md"]
+#endif
+
 let package = Package(
     name: "FloeWindowsCore",
     platforms: [.macOS(.v15)],
@@ -108,7 +115,14 @@ let package = Package(
                 "FloeCore", "FloeModels", "FloeTransport",
                 .product(name: "Crypto", package: "swift-crypto"),
             ],
-            path: "Generated/Sources/FloeProviders",
+            // Keep Apple's internal adapter builders and stream boundary internal.
+            // Linux stages both trees from this same package.
+            path: ".",
+            exclude: supportFiles + ["Tests", "Sources/FloeWindowsCore", "Sources/CQRRead", "Sources/FloeCoreHost",
+                      "Generated/manifest.json", "Generated/Tests"] +
+                     ["FloeCore", "FloeModels", "FloeSecurity", "FloeTools", "FloePersistence",
+                      "FloeAgentRuntime", "FloeTransport", "FloeToolboxCore", "FloeToolboxUtilities", "GRDB", "GRDBSQLite"].map { "Generated/Sources/" + $0 },
+            sources: ["Generated/Sources/FloeProviders", "Sources/TemporaryProvider"],
             swiftSettings: strictSettings
         ),
         .target(
@@ -142,9 +156,39 @@ let package = Package(
             path: "Sources/FloeWindowsCore",
             swiftSettings: strictSettings
         ),
+        .target(
+            name: "FloeToolboxCore",
+            path: "Generated/Sources/FloeToolboxCore",
+            swiftSettings: strictSettings
+        ),
+        .target(
+            name: "FloeToolboxUtilities",
+            dependencies: ["FloeToolboxCore", .product(name: "Crypto", package: "swift-crypto")],
+            path: "Generated/Sources/FloeToolboxUtilities",
+            swiftSettings: strictSettings
+        ),
+        .testTarget(
+            name: "FloeToolboxUtilitiesTests",
+            dependencies: ["FloeToolboxCore", "FloeToolboxUtilities"],
+            path: "Generated/Tests/FloeToolboxUtilitiesTests",
+            swiftSettings: strictSettings
+        ),
+        .target(
+            name: "CQRRead",
+            path: "Sources/CQRRead",
+            publicHeadersPath: "include",
+            cSettings: [.define("ZUECI_EMBED_NO_TO_ECI")],
+            cxxSettings: [
+                .headerSearchPath("zxing"),
+                // Upstream HybridBinarizer writes threshold images if NDEBUG is absent.
+                .define("NDEBUG"),
+                .define("NOMINMAX", .when(platforms: [.windows])),
+                .define("_CRT_SECURE_NO_WARNINGS", .when(platforms: [.windows])),
+            ]
+        ),
         .executableTarget(
             name: "FloeCoreHost",
-            dependencies: ["FloeWindowsCore"],
+            dependencies: ["FloeWindowsCore", "FloeToolboxCore", "FloeToolboxUtilities", "CQRRead"],
             path: "Sources/FloeCoreHost",
             swiftSettings: strictSettings
         ),
@@ -155,7 +199,8 @@ let package = Package(
             swiftSettings: strictSettings
         ),
     ],
-    swiftLanguageModes: [.v6]
+    swiftLanguageModes: [.v6],
+    cxxLanguageStandard: .cxx20
 )
 
 #if os(Windows)

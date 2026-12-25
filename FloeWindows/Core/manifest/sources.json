@@ -1322,7 +1322,7 @@
     {
      "src": "FloeAgent/Sources/FloeProviders/ModelDiscovery.swift",
      "dest": "Sources/FloeProviders/ModelDiscovery.swift",
-     "sha256": "d380503f298a5d5b9a4fd0f7ad8da6fbd7e35d50c02070d27ac8aa91fb603d6d",
+     "sha256": "f7cce429519a26598740cf922688815f994179a982fd709c8aecf9728318f1bc",
      "patches": []
     },
     {
@@ -1345,7 +1345,7 @@
     {
      "src": "FloeAgent/Sources/FloeProviders/ProviderCatalog.swift",
      "dest": "Sources/FloeProviders/ProviderCatalog.swift",
-     "sha256": "5f5dd4fa5af68794e4dc534338d2bd57a428c304931112373b22ff92597fbfda",
+     "sha256": "07a32f25255a3875d0c3b51a1caf0c07dc02dfab03caef0ea942e41810da7d92",
      "patches": []
     },
     {
@@ -1571,7 +1571,7 @@
     {
      "src": "FloeAgent/Sources/FloeAgentRuntime/AgentRuntime.swift",
      "dest": "Sources/FloeAgentRuntime/AgentRuntime.swift",
-     "sha256": "32d92a04da6cf96793751de3c8e6e02ef26e95ffed1264470409efc6c6797259",
+     "sha256": "9e75f5dfd9752747228663160e48a2c1cbd8bee835c04328bf4343928046af1a",
      "patches": []
     },
     {
@@ -1879,7 +1879,7 @@
     {
      "src": "FloeAgent/Sources/FloeAgentRuntime/ToolWorkflowGuidance.swift",
      "dest": "Sources/FloeAgentRuntime/ToolWorkflowGuidance.swift",
-     "sha256": "f259780eac3768bd04c3c0890f0bfca62b5d6dfa7df349a460cd416f8f00c6a8",
+     "sha256": "3b8cc2fe6a6247fae6fb21605a73fc79505254b301765d6cc46323681c40fb44",
      "patches": []
     },
     {
@@ -1898,6 +1898,108 @@
      "src": "FloeAgent/Sources/FloeAgentRuntime/UserQuestionTool.swift",
      "dest": "Sources/FloeAgentRuntime/UserQuestionTool.swift",
      "sha256": "9c53a8310eb5a9807be7a2afdb8716554031fedc03b448707825d5f0c52edc1c",
+     "patches": []
+    }
+   ]
+  },
+  "FloeToolboxCore": {
+   "files": [
+    {
+     "src": "FloeAgent/Modules/FloeToolbox/Sources/FloeToolboxCore/ToolboxError.swift",
+     "dest": "Sources/FloeToolboxCore/ToolboxError.swift",
+     "sha256": "a2298eca03628de93280411d57dc72ac36f7bd7747cc17366ccd7d9181e8f9ad",
+     "patches": []
+    }
+   ]
+  },
+  "FloeToolboxUtilities": {
+   "files": [
+    {
+     "src": "FloeAgent/Modules/FloeToolbox/Sources/FloeToolboxUtilities/ToolboxTimekeeping.swift",
+     "dest": "Sources/FloeToolboxUtilities/ToolboxTimekeeping.swift",
+     "sha256": "9ef3033519aa0546cfac86636f252786d8a71fe0b24ff9c73c2a7d5e97b9dc48",
+     "patches": []
+    },
+    {
+     "src": "FloeAgent/Modules/FloeToolbox/Sources/FloeToolboxUtilities/EverydayReports.swift",
+     "dest": "Sources/FloeToolboxUtilities/EverydayReports.swift",
+     "sha256": "8da7b7b0f61167ba8237d5b9f4b50ccdf9d027840f7be9bcfa1f00891c34bd66",
+     "patches": []
+    },
+    {
+     "src": "FloeAgent/Modules/FloeToolbox/Sources/FloeToolboxUtilities/PhotoMeasurementMath.swift",
+     "dest": "Sources/FloeToolboxUtilities/PhotoMeasurementMath.swift",
+     "sha256": "0a5ee79fefb6bb13d253de23306a943b51329e0b239acff290fa4f177679aa97",
+     "patches": []
+    },
+    {
+     "src": "FloeAgent/Modules/FloeToolbox/Sources/FloeToolboxUtilities/OpticsPageOrder.swift",
+     "dest": "Sources/FloeToolboxUtilities/OpticsPageOrder.swift",
+     "sha256": "69ebc5ac9970c71807f9b0c48d80bd690454956a0d89bd3b294d009af4babdf3",
+     "patches": []
+    },
+    {
+     "src": "FloeAgent/Modules/FloeToolbox/Sources/FloeToolboxUtilities/EverydayCalculator.swift",
+     "dest": "Sources/FloeToolboxUtilities/EverydayCalculator.swift",
+     "sha256": "3fee3c887ccab4e83501d132dd913921c99f9cbcaaa15feacf6873f64802642b",
+     "patches": []
+    },
+    {
+     "src": "FloeAgent/Modules/FloeToolbox/Sources/FloeToolboxUtilities/EverydayMeasurements.swift",
+     "dest": "Sources/FloeToolboxUtilities/EverydayMeasurements.swift",
+     "sha256": "a246a1b86708f796abbe17bb9a50cfeff8836f6461a4d4317947a97470768b1c",
+     "patches": []
+    },
+    {
+     "src": "FloeAgent/Modules/FloeToolbox/Sources/FloeToolboxUtilities/ToolboxFileChecksum.swift",
+     "dest": "Sources/FloeToolboxUtilities/ToolboxFileChecksum.swift",
+     "sha256": "58b51e6d1f34b86439cddfe6482890fafd78bac4a292695b7ab9d2759a5bae51",
+     "patches": []
+    },
+    {
+     "src": "FloeAgent/Modules/FloeToolbox/Sources/FloeToolboxUtilities/ChecksumComparison.swift",
+     "dest": "Sources/FloeToolboxUtilities/ChecksumComparison.swift",
+     "sha256": "c00def1527f4c10c7281a0f8c0f16e18873fa193299d2b0d5063fc44cf822721",
+     "patches": []
+    }
+   ]
+  },
+  "FloeToolboxUtilitiesTests": {
+   "files": [
+    {
+     "src": "FloeAgent/Modules/FloeToolbox/Tests/FloeToolboxUtilitiesTests/ToolboxTimekeepingTests.swift",
+     "dest": "Tests/FloeToolboxUtilitiesTests/ToolboxTimekeepingTests.swift",
+     "sha256": "a01e10234a7eca861a03e0c6a223fdcc92e9e8031ccf9c017da52f79671580de",
+     "patches": []
+    },
+    {
+     "src": "FloeAgent/Modules/FloeToolbox/Tests/FloeToolboxUtilitiesTests/EverydayReportTests.swift",
+     "dest": "Tests/FloeToolboxUtilitiesTests/EverydayReportTests.swift",
+     "sha256": "4fb664230b82b0a404ad28fb4cdf189c43eed833f2b8b5c335cb5d56ae580b0b",
+     "patches": []
+    },
+    {
+     "src": "FloeAgent/Modules/FloeToolbox/Tests/FloeToolboxUtilitiesTests/PhotoMeasurementTests.swift",
+     "dest": "Tests/FloeToolboxUtilitiesTests/PhotoMeasurementTests.swift",
+     "sha256": "4950667e92f1c7f35650cc53def8dfa0d1c3aaa71f021a4de1d711798dd4ec75",
+     "patches": []
+    },
+    {
+     "src": "FloeAgent/Modules/FloeToolbox/Tests/FloeToolboxUtilitiesTests/OpticsPageOrderTests.swift",
+     "dest": "Tests/FloeToolboxUtilitiesTests/OpticsPageOrderTests.swift",
+     "sha256": "b64e20927c2e0fbc9c6bd2b5f6f154d974c531da3b87900a11fa313d43c4e52a",
+     "patches": []
+    },
+    {
+     "src": "FloeAgent/Modules/FloeToolbox/Tests/FloeToolboxUtilitiesTests/EverydayToolsTests.swift",
+     "dest": "Tests/FloeToolboxUtilitiesTests/EverydayToolsTests.swift",
+     "sha256": "0ffe52bc6e140d4c427312a39a5cbd4691811895ea0195092727b13cfb77307f",
+     "patches": []
+    },
+    {
+     "src": "FloeAgent/Modules/FloeToolbox/Tests/FloeToolboxUtilitiesTests/FileChecksumTests.swift",
+     "dest": "Tests/FloeToolboxUtilitiesTests/FileChecksumTests.swift",
+     "sha256": "040f16afe59463e2536c1fdd55b2dcb385272e9212b57d129048e02fa4dd2c5f",
      "patches": []
     }
    ]
@@ -2951,7 +3053,7 @@
     {
      "src": "FloeAndroid/shared/Sources/FloeTransport/IncrementalTransport.swift",
      "dest": "Sources/FloeTransport/IncrementalTransport.swift",
-     "sha256": "6f0e8d8ee8c2ce7799c51e486d33d01a13f0269201027c79cb3a062b18106ba5",
+     "sha256": "90cf966fb08b74966a956d848b7bb2339e173316eef330b607a449977feed860",
      "patches": []
     }
    ]

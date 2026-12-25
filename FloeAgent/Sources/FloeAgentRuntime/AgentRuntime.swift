@@ -18,6 +18,25 @@ import FloeProviders
 import FloeTools
 import FloeSecurity
 import Crypto
+import Synchronization
+
+/// Only the compiling native save path marks a committed creation. A provider
+/// message, output excerpt or tool argument cannot issue this receipt.
+public final class AppleCreationReceipt: Sendable {
+    @TaskLocal fileprivate static var current: AppleCreationReceipt?
+    private let saved = Mutex(false)
+    fileprivate init() {}
+
+    public static func savedWithoutReadback(writeOnly: Bool = false) -> ToolExecutionOutput {
+        current?.saved.withLock { $0 = true }
+        let reason = writeOnly ? "writeOnly" : "unconfirmed"
+        return ToolExecutionOutput(
+            digesting: "status=saved action=create verified=false readback=\(reason) doNotRetry=true", exitStatus: 0
+        )
+    }
+
+    fileprivate var committed: Bool { saved.withLock { $0 } }
+}
 
 /// Durable-record receipt for one human approval decision. Emitted after the
 /// decision's effect reached its awaited persistence point: an allow after
@@ -5696,6 +5715,23 @@ public actor FloeAgentRuntime {
         }
     }
 
+    // Include the whole canonical request, never just a title. Keep these keys
+    // with the run's ordinary checkpointed receipts, scoped to the same child.
+    private func appleCreationKey(_ call: ToolCall, child: ChildExecutionIdentity?) -> String? {
+        guard call.toolName == "apple.calendar.update" || call.toolName == "apple.reminders.update",
+              case .local = call.scope,
+              let args = try? JSONSerialization.jsonObject(with: call.argumentsJSON) as? [String: Any],
+              args["action"] as? String == "create" else { return nil }
+        return runtimeCallKey("apple-saved:\(runID):\(ToolLoopGuard.canonicalRoute(for: call))", identity: child)
+    }
+
+    private func priorAppleCreation(_ call: ToolCall, key: String?) -> ToolResult? {
+        guard let key, executedIdempotencyKeys.contains(key) else { return nil }
+        return ToolResult(callID: call.id, status: .denied,
+            outputSummary: "Skipped duplicate create. Already saved in this run but not verified. Check the existing item. Do not create it again.",
+            outputDigest: "")
+    }
+
     /// Executes one approved call (with its child budget) and returns the
     /// result. Audits and emits the result before returning so the caller can
     /// never drop it. The caller owns the stream resume, which lets a batch
@@ -5778,6 +5814,13 @@ public actor FloeAgentRuntime {
         // child context inherits other parent fields for convenience, and
         // session ownership must not be spoofable that way.
         let effectiveClientSessionID = clientSessionID(for: childExecution)
+
+        let appleKey = appleCreationKey(call, child: childExecution)
+        if let prior = priorAppleCreation(call, key: appleKey) {
+            await audit(toolCall: call, result: prior, decision: "deny:duplicate-apple-create",
+                        activatesDiscovery: childExecution == nil)
+            return prior
+        }
 
         // Idempotency: never re-execute a key already executed in this run.
         // The booking is client-scoped: provider idempotency keys are only
@@ -6015,6 +6058,7 @@ public actor FloeAgentRuntime {
         // or a pre-execution cancellation); any executor-thrown error keeps
         // it, because the tool body did start.
         executorCrossedCallIDs.insert(call.id)
+        let appleReceipt = appleKey == nil ? nil : AppleCreationReceipt()
         let nativeBudgets = await budgetLedger.budgets
         let defaults = GoalBudgets()
         let goalBudgets: GoalBudgets? = call.toolName == TaskCreateGoalTool.name && childExecution == nil
@@ -6033,11 +6077,13 @@ public actor FloeAgentRuntime {
                     throw FloeError.cancelled
                 }
                 return try await TaskGoalRuntimeBudgetScope.$budgets.withValue(goalBudgets) {
-                    try await executor.execute(
-                        call,
-                        expectedAuthorizationIdentity: grant.scope.toolAuthorizationIdentity,
-                        context: context
-                    )
+                    try await AppleCreationReceipt.$current.withValue(appleReceipt) {
+                        try await executor.execute(
+                            call,
+                            expectedAuthorizationIdentity: grant.scope.toolAuthorizationIdentity,
+                            context: context
+                        )
+                    }
                 }
             }
         } catch let busy as EnvironmentBusyError {
@@ -6071,6 +6117,9 @@ public actor FloeAgentRuntime {
                 outputSummary: "Execution error: \(error.localizedDescription)",
                 outputDigest: ""
             )
+        }
+        if let appleKey, appleReceipt?.committed == true {
+            executedIdempotencyKeys.insert(appleKey)
         }
         if let mutationLease {
             await mutationLeases.release(mutationLease)
@@ -6667,6 +6716,11 @@ public actor FloeAgentRuntime {
                     decision: "deny:unknown-outcome-route"
                 )
                 resultsByID[call.id] = suppressedUnknown
+                continue
+            }
+            if let prior = priorAppleCreation(call, key: appleCreationKey(call, child: nil)) {
+                await audit(toolCall: call, result: prior, decision: "deny:duplicate-apple-create")
+                resultsByID[call.id] = prior
                 continue
             }
             if resumedFromCheckpoint,

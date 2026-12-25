@@ -19,6 +19,7 @@ internal sealed partial class Workbench
     private Button newTask = new(), more = new();
     private StackPanel projects = new();
     private Border sidebar = new();
+    private ScrollViewer? sidebarScroll;
 
     // One 24-unit line grid across the Windows desktop. No symbol font dependency.
     private Control Glyph(string name, IBrush? color = null, int size = 17)
@@ -32,6 +33,7 @@ internal sealed partial class Workbench
             "json" => "M9 3H8Q5 3 5 6V9L2 12L5 15V18Q5 21 8 21H9 M15 3H16Q19 3 19 6V9L22 12L19 15V18Q19 21 16 21H15",
             "codec" => "M7 7L2 12L7 17 M17 7L22 12L17 17 M14 4L10 20",
             "qr" => "M3 3H9V9H3Z M15 3H21V9H15Z M3 15H9V21H3Z M14 14H17V17H21 M21 13V14 M14 18V21H17 M20 21H21",
+            "question" => "M4 3H20Q22 3 22 5V15Q22 17 20 17H11L5 22V17H4Q2 17 2 15V5Q2 3 4 3Z M9.6 8Q10 5.8 12 5.8C15.3 5.8 15.3 9 13.1 10Q12 10.5 12 11.3 M12 14V14.2",
             "review" => "M12 2L21 6V11Q21 18 12 22Q3 18 3 11V6Z M8 12L11 15L16 9",
             "checkfile" => "M5 2H14L20 8V22H5Z M14 2V8H20 M8 14L11 17L17 11",
             "expand" => "M4 10V4H10 M14 4H20V10 M20 14V20H14 M10 20H4V14",
@@ -50,6 +52,7 @@ internal sealed partial class Workbench
             "search" => "M17 10A7 7 0 1 1 3 10A7 7 0 1 1 17 10 M15 15L21 21",
             "more" => "M4 12H5 M11.5 12H12.5 M19 12H20",
             "attach" => "M21 11L12 20C6 26 -2 17 4 11L12 3C17 -2 24 5 19 10L11 18C8 21 4 17 7 14L15 6",
+            "reasoning" => "M9 18H15 M10 21H14 M9 15C9 12 5 12 5 8A7 7 0 0 1 19 8C19 12 15 12 15 15Z M12 15V10L10 8 M12 10L14 8",
             "model" => "M5 5H19V19H5Z M9 9H15V15H9Z M9 2V5 M15 2V5 M9 19V22 M15 19V22 M2 9H5 M2 15H5 M19 9H22 M19 15H22",
             "mode" => "M4 21L17 8L14 5L1 18Z M10 9L13 12 M19 13V19 M16 16H22 M6 2V6 M4 4H8",
             "queue" => "M3 5H20 M3 11H13 M3 17H10 M18 13V21 M14 17H22",
@@ -58,6 +61,7 @@ internal sealed partial class Workbench
             "stop" => "M6 6H18V18H6Z",
             "retry" => "M4 4V10H10 M4 10A8 8 0 1 1 5 17",
             "up" => "M12 20V4 M5 11L12 4L19 11",
+            "pin" => "M15 3L21 9L18 10L14 14L14 19L5 10L10 10L14 6Z M9 15L3 21",
             "chat" => "M3 6Q3 4 5 4H19Q21 4 21 6V15Q21 17 19 17H10L5 21V17H3Z",
             "link" => "M6 4Q-2 12 6 20 M18 4Q26 12 18 20 M9 8Q5 12 9 16 M15 8Q19 12 15 16 M12 12V21",
             _ => throw new ArgumentOutOfRangeException(nameof(name))
@@ -155,25 +159,50 @@ internal sealed partial class Workbench
         return button;
     }
 
+    private double sidebarWidth = 220;
+    private GridSplitter sidebarDivider = null!;
+
     private void SetSidebar(bool hide)
     {
         collapsed = hide;
-        sidebar.IsVisible = !hide;
+        sidebar.IsVisible = sidebarDivider.IsVisible = !hide;
         pageExpand.IsVisible = hide;
-        shell.ColumnDefinitions[0].Width = new GridLength(hide ? 0 : 220);
+        var column = shell.ColumnDefinitions[0];
+        column.MinWidth = hide ? 0 : 190;
+        column.Width = new GridLength(hide ? 0 : sidebarWidth);
     }
 
-    private void FindTask()
+    private void AddSidebarDivider()
     {
-        SetSidebar(false);
-        search.IsVisible = true;
-        search.Focus();
-        search.SelectAll();
+        var host = shell;
+        var column = host.ColumnDefinitions[0];
+        // Keep the original 520-unit detail area available at the minimum window size.
+        // A temporary layout cap must not overwrite the user's preferred width.
+        host.SizeChanged += (_, e) => column.MaxWidth = Math.Clamp(e.NewSize.Width - 520, 220, 320);
+        column.PropertyChanged += (_, e) =>
+        {
+            if (shell == host && !collapsed && e.Property == ColumnDefinition.WidthProperty && column.Width.IsAbsolute)
+                sidebarWidth = Math.Clamp(column.Width.Value, 190, 320);
+        };
+        sidebarDivider = Place(host, new GridSplitter
+        {
+            Width = 6, HorizontalAlignment = HorizontalAlignment.Right,
+            Background = Brushes.Transparent, Focusable = true, KeyboardIncrement = 10,
+            ResizeDirection = GridResizeDirection.Columns, ResizeBehavior = GridResizeBehavior.CurrentAndNext
+        });
+        AutomationProperties.SetName(sidebarDivider, T("调整侧栏宽度", "Resize sidebar"));
+        AutomationProperties.SetAutomationId(sidebarDivider, "sidebar.resize");
     }
 
     private void Shortcuts(object? sender, KeyEventArgs e)
     {
         if (e.Handled || closing || Exiting || OwnedWindows.Count != 0) return;
+        if (dismissTaskSearch != null)
+        {
+            if (e.Key == Key.F && e.KeyModifiers.HasFlag(KeyModifiers.Control) && !TextFlowView.Composing(search))
+            { search.Focus(); search.SelectAll(); e.Handled = true; }
+            return;
+        }
         if (e.Key == Key.F && (e.KeyModifiers == KeyModifiers.Control ||
             e.KeyModifiers == (KeyModifiers.Control | KeyModifiers.Shift)))
         {
@@ -182,10 +211,11 @@ internal sealed partial class Workbench
                 FocusManager?.GetFocusedElement() is TextBox active && TextFlowView.Composing(active)) return;
             if (e.KeyModifiers.HasFlag(KeyModifiers.Shift)) { FindTask(); return; }
             if (TemporaryChatActive) return;
-            if (taskBrowser != null) { findInReader?.Invoke(); return; }
-            if (findInFolder != null && workspaceBrowser is { } files &&
+            if (taskBrowser != null && (!conversation.IsVisible || taskBrowser.IsKeyboardFocusWithin))
+            { findInReader?.Invoke(); return; }
+            if (findInFolder is { } folderSearch && workspaceBrowser is { } files &&
                 (inSpace || !conversation.IsVisible || files.IsKeyboardFocusWithin))
-            { findInFolder(); return; }
+            { folderSearch.Focus(); return; }
             if (inCenter) { centerQuery.Focus(); centerQuery.SelectAll(); return; }
             if (!OnPage && selected != null && conversation.IsEffectivelyVisible && textFlow != null)
             { textFlow.Find(); return; }
@@ -210,7 +240,10 @@ internal sealed partial class Workbench
         {
             if (inCenter && selection != null) { EndSelection(); e.Handled=true; return; }
             if (workspaceBrowser != null && fileBack?.Invoke() == true) { e.Handled=true; return; }
-            if (inCreative) ReturnFromCreative(); else ReturnToTask(); e.Handled=true; return;
+            if (!OnPage) HideInspector();
+            else if (inCreative) ReturnFromCreative();
+            else ReturnToTask();
+            e.Handled=true; return;
         }
         if (inSpace && e.Key == Key.Tab && e.KeyModifiers == KeyModifiers.Control)
         {
@@ -225,6 +258,8 @@ internal sealed partial class Workbench
         if (e.KeyModifiers != KeyModifiers.Control) return;
         switch (e.Key)
         {
+            case Key.Z when inCreative && e.Source is not TextBox && FocusManager?.GetFocusedElement() is not TextBox &&
+                creativePane is { CanUndo: true } pane: _ = pane.Undo(); break;
             case Key.N: StartHome(); break;
             case Key.OemComma: _ = SettingsDialog(); break;
             case Key.B: SetSidebar(!collapsed); break;
@@ -246,23 +281,25 @@ internal sealed partial class Workbench
 
     private void StartHome() => NewFromHome("");
 
-    private void SidePanel(string? query)
+    private void SidePanel()
     {
-        var side = GridOf("*", "52,Auto,Auto,Auto,Auto,*,Auto");
-        var tools = Place(side, Row(
-            IconAction("search", T("搜索会话", "Search conversations") + "  Ctrl+Shift+F", () => { FindTask(); return Task.CompletedTask; }),
+        var side = GridOf("*", "52,Auto,*,Auto");
+        // Keep the search controls and gear fixed. Everything in between scrolls
+        // together, so the workspace list can use the full height on short windows.
+        var navigation = new StackPanel();
+        var find = IconAction("search", T("搜索任务", "Search tasks") + "  Ctrl+Shift+F", () => { FindTask(); return Task.CompletedTask; });
+        AutomationProperties.SetAutomationId(find,"workspace.taskSearch.open");
+        var tools = Place(side, Row(find,
             IconAction("side", T("收起侧栏", "Hide sidebar") + "  Ctrl+B", () => { SetSidebar(true); return Task.CompletedTask; })));
         tools.HorizontalAlignment = HorizontalAlignment.Right;
         tools.Margin = new(0, 0, 8, 0);
-        search = Place(side, new TextBox { Watermark = T("搜索会话", "Search conversations"), Text = query,
-            IsVisible = !string.IsNullOrEmpty(query), Margin = new(8, 0, 8, 8), CornerRadius = new(12) }, 0, 1);
-        search.TextChanged += (source, _) => { if (source==search) FilterChanged(); };
-        search.KeyDown += (_, e) => { if (e.Key == Key.Escape) { search.Text = ""; search.IsVisible = false; FocusComposer(); e.Handled = true; } };
         Button create = null!;
         create = Do("", () => { if (newTask == create && create.IsEffectivelyVisible) StartHome(); });
-        newTask = Place(side, create, 0, 2);
+        newTask = create;
+        navigation.Children.Add(create);
         newTask.Margin = new(8, 7, 8, 2);
-        var destinations = Place(side, new StackPanel { Margin = new(8, 1, 8, 6), Spacing = 2 }, 0, 3);
+        var destinations = new StackPanel { Margin = new(8, 1, 8, 6), Spacing = 2 };
+        navigation.Children.Add(destinations);
         remoteFilter = Do("", ToggleTaskCenter);
         destinations.Children.Add(remoteFilter);
         space = Nav("space", T("空间", "Space"), () => ShowSpace());
@@ -271,7 +308,8 @@ internal sealed partial class Workbench
         creative=Nav("creative",T("创意模式","Creative"),OpenCreative);
         AutomationProperties.SetAutomationId(creative,"sidebar.creative");
         destinations.Children.Add(creative);
-        var group = sectionBar = Place(side, GridOf("*,Auto"), 0, 4);
+        var group = GridOf("*,Auto");
+        navigation.Children.Add(group);
         group.Margin = new(16, 8, 10, 0);
         Place(group, new Border { Height = 1, VerticalAlignment = VerticalAlignment.Top, Background = Edge }).Margin = new(0,0,-6,0);
         var spaces = Place(group, ButtonOf("", () => ShowSpace()));
@@ -281,10 +319,16 @@ internal sealed partial class Workbench
         Place(group, IconAction("plus", T("选择项目文件夹", "Choose project folder"), PickProject), 1).Margin = new(0,10,0,0);
         projects = new StackPanel { Spacing = 2 };
         threads = new StackPanel { Spacing = 2 };
-        var history = new StackPanel { Children = { projects, threads } };
-        // A long sidebar must reserve the scrollbar column, not overlay row actions.
-        Place(side, new ScrollViewer { Content = history, AllowAutoHide = false, Margin = new(8, 0, 8, 6) }, 0, 5);
-        var footer = Place(side, GridOf("*", "1,44"), 0, 6);
+        navigation.Children.Add(new StackPanel { Margin=new(8,0,8,6), Children={ projects,threads } });
+        var priorOffset=sidebarScroll?.Offset ?? default;
+        var scroll=sidebarScroll=Place(side,new ScrollViewer { Content=navigation, AllowAutoHide=false },0,2);
+        AutomationProperties.SetAutomationId(scroll,"sidebar.navigation");
+        if (priorOffset.Y>0)
+            Dispatcher.UIThread.Post(() =>
+            {
+                if (!Exiting && scroll==sidebarScroll && scroll.Offset.Y==0) scroll.Offset=priorOffset;
+            },DispatcherPriority.Loaded);
+        var footer = Place(side, GridOf("*", "1,44"), 0, 3);
         Place(footer, new Border { Background = Edge });
         var settings = Place(footer, IconAction("settings", T("设置", "Settings"), SettingsDialog), 0, 1);
         settings.Width = settings.Height = 44;
@@ -303,6 +347,8 @@ internal sealed partial class Workbench
         sidebar = Place(shell, Box(side, navSurface, 0, 0));
         sidebar.BorderThickness = new(0, 0, 1, 0);
         sidebar.BorderBrush = Edge;
+        scroll.Margin = new(0, 0, 5, 0); // Keep the scrollbar clear of the resize target.
+        AddSidebarDivider();
         SetSidebar(collapsed);
     }
 
@@ -338,7 +384,11 @@ internal sealed partial class Workbench
         })).Append(Item(T("配置模型", "Configure models"), ModelSettings)).ToArray());
         var folder = ButtonOf("", ChooseFolder);
         folder.IsVisible = mode != "chat";
-        var options = Row(model, folder, modes);
+        // The auto-hiding horizontal thumb can intercept clicks on the chips in narrow windows.
+        var options = new WrapPanel { ItemSpacing = 8, LineSpacing = 2, Children = { model } };
+        AddReasoning(options);
+        options.Children.Add(folder);
+        options.Children.Add(modes);
         refreshComposerProject = () =>
         {
             SetChip(folder, "folder", project == "" ? T("会话文件夹", "Project folder") : WorkspaceLabel(project), 156);
@@ -365,10 +415,7 @@ internal sealed partial class Workbench
         queuePanel = new StackPanel { Spacing = 4 };
         bottom.Children.Add(new ScrollViewer { MaxHeight = 106, Content = queuePanel });
         var attached = new ScrollViewer { MaxHeight = 96, Content = files };
-        var tools = new ScrollViewer { Content = options,
-            HorizontalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Auto,
-            VerticalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Disabled };
-        compose = Box(new StackPanel { Spacing = 6, Children = { attached, actions, tools } }, Surface);
+        compose = Box(new StackPanel { Spacing = 6, Children = { attached, actions, options } }, Surface);
         compose.BorderThickness = new(1); compose.BorderBrush = composerEdge; compose.CornerRadius = new(19);
         StyleComposer(compose,input,19);
         if (prefs.Current() == null)

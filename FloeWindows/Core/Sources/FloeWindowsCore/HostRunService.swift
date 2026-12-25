@@ -50,7 +50,7 @@ public actor HostRunService {
         }
     }
 
-    private static func profiles(
+    static func profiles(
         endpoint: WireProvider, baseURL: URL, name: String,
         hasImages: Bool = false, hasTools: Bool = false
     ) -> (ProviderProfile, ModelProfile) {
@@ -225,38 +225,31 @@ public actor HostRunService {
         guard activeID == id else { return }
         activeID = nil
         activeEngine = nil
-        let waiters = idleWaiters
+        let waiters = idleWaiters.values
         idleWaiters.removeAll()
-        for waiter in waiters { waiter.resume() }
+        for waiter in waiters {
+            waiter.timer.cancel()
+            waiter.continuation.resume()
+        }
     }
 
     // MARK: - idle wait (stdin EOF shutdown)
 
-    private var idleWaiters: [CheckedContinuation<Void, Never>] = []
+    private var idleWaiters: [UUID: (continuation: CheckedContinuation<Void, Never>, timer: Task<Void, Never>)] = [:]
 
-    /// Suspend until no run is active (or `timeout` elapses). Used at
-    /// process shutdown so an in-flight run can emit its terminal event.
+    /// Suspend until no run is active or the caller's grace period expires.
+    /// Cancelling a task group cannot wake a checked continuation. Instead,
+    /// finish and timeout take the same waiter off this actor exactly once.
     public func waitForIdle(timeoutNanoseconds: UInt64) async {
-        if activeID == nil { return }
-        await withTaskGroup(of: Void.self) { group in
-            group.addTask {
-                await withCheckedContinuation { continuation in
-                    Task { await self.registerIdleWaiter(continuation) }
-                }
+        guard activeID != nil else { return }
+        await withCheckedContinuation { continuation in
+            let id = UUID()
+            let timer = Task {
+                do { try await Task.sleep(nanoseconds: timeoutNanoseconds) }
+                catch { return }
+                idleWaiters.removeValue(forKey: id)?.continuation.resume()
             }
-            group.addTask {
-                try? await Task.sleep(nanoseconds: timeoutNanoseconds)
-            }
-            await group.next()
-            group.cancelAll()
-        }
-    }
-
-    private func registerIdleWaiter(_ continuation: CheckedContinuation<Void, Never>) async {
-        if activeID == nil {
-            continuation.resume()
-        } else {
-            idleWaiters.append(continuation)
+            idleWaiters[id] = (continuation, timer)
         }
     }
 

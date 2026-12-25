@@ -154,6 +154,21 @@ internal sealed partial class Workbench
             Check(DraftUnavailable && status.IsVisible && string.IsNullOrEmpty(input.Text), "unreadable slot is isolated and reported");
             await OpenTemporaryChat();
             Check(!TemporaryChatActive, "cannot transfer unreadable slot");
+            Check(!NeedsDraftConfirmation(), "unreadable slot alone does not block closing");
+            input.Text = "unsaved outline";
+            input.SelectionStart = 7; input.SelectionEnd = 2;
+            Select(null, other);
+            Check(selected == null && !DraftUnavailable && NeedsDraftConfirmation(),
+                "another conversation has a memory-only draft");
+            var inaccessible = new HashSet<string>();
+            db.ReadDrafts(inaccessible);
+            Check(inaccessible.SetEquals([Find("Outline").Id]), "original inaccessible slot untouched");
+            Select(Find("Outline"), root);
+            Check(input.Text == "unsaved outline" && input.SelectionStart == 7 && input.SelectionEnd == 2,
+                "return to the unsaved draft and its range");
+            input.Text = "";
+            Select(null, root);
+            Check(!NeedsDraftConfirmation(), "explicitly clearing the draft removes the warning");
         }
         else throw new InvalidOperationException();
         File.WriteAllLines(Path.Combine(db.DirectoryPath, stage + ".passed"), passed);

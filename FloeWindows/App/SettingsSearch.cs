@@ -13,7 +13,7 @@ internal sealed partial class Workbench
     private sealed record Setting(int Page, string Terms, Func<Control?> Target, Func<bool>? Available = null);
 
     private Control SettingsSidebar(Window owner, List<Button> categories, Setting[] settings,
-        Action<int> show, Func<bool> dropdown, Border marker, out Action<int> navigate, out Action refresh)
+        Action<int> show, SettingsNavigation navigation, Border marker, out Action<int> navigate, out Action refresh)
     {
         var side = GridOf("*","Auto,*");
         side.Margin = new(10,12);
@@ -85,13 +85,17 @@ internal sealed partial class Workbench
         }
         void Navigate(int page)
         {
-            if (!owner.IsVisible || !categories[page].IsVisible) return;
+            if (!owner.IsVisible || !categories[page].IsEffectivelyVisible) return;
             var match = matches[page];
             if (match?.Available?.Invoke()==false) { Filter(); return; }
             HideMarker();
             int ticket=++revision;
             show(page);
-            if (match==null) return;
+            if (match==null)
+            {
+                if (!categories[page].IsEffectivelyVisible) SettingsTarget(owner,"title")?.Focus();
+                return;
+            }
             // Resolve only after the existing lazily-built page has been attached.
             Dispatcher.UIThread.Post(() =>
             {
@@ -114,10 +118,13 @@ internal sealed partial class Workbench
         query.TextChanging+=(_,_)=>Filter();
         owner.AddHandler(KeyDownEvent, (_,e)=>
         {
-            if (e.Handled || dropdown() || e.Source is TextBox box && TextFlowView.Composing(box)) return;
+            if (e.Handled || navigation.Dropdown() || e.Source is TextBox box && TextFlowView.Composing(box)) return;
             if (e.KeyModifiers==KeyModifiers.Control && e.Key==Key.F)
             {
                 e.Handled=true;
+                revision++;
+                HideMarker();
+                navigation.Search();
                 query.Focus();
                 query.SelectAll();
                 return;

@@ -44,6 +44,9 @@ enum ToolWorkflowGuidance {
         if names.contains("apple.home.list") && names.contains("apple.home.control") {
             lines.append("Apple Home workflow: control only a writable characteristic with the exact accessoryID+characteristicID from apple.home.list. Apple capability rules: skill.read id=floe-apple.")
         }
+        if names.contains("apple.calendar.update") || names.contains("apple.reminders.update") {
+            lines.append("For clear requests to create an event or reminder, call create directly with local time and its ISO 8601 offset. Let native approval handle consent. Never repeat a save because verification is unavailable.")
+        }
         if names.contains("apple.calendar.list") || names.contains("apple.reminders.list") || names.contains("apple.automation.list") {
             lines.append("Apple edit workflow: list first for update/delete and reuse the returned stable id. For calendar events, also copy the exact occurrence token (id@start) from the list; recurring or detached events require it, span defaults to thisEvent, and futureEvents is explicit. Re-list when an occurrence is stale or ambiguous instead of substituting another instance. Apple capability rules: skill.read id=floe-apple.")
         }
@@ -88,9 +91,11 @@ enum ToolWorkflowGuidance {
         case "font.remove":
             return "Use the digest id returned by font.list."
         case "apple.calendar.update":
-            return "For update/delete, use the event id and its exact occurrence token from apple.calendar.list. If the occurrence no longer matches or matches more than one event, list again; never fall back to the first instance. Use span=futureEvents only for a recurring series and an explicit request to change later events."
+            return "On create, provide title and ISO 8601 start. Never retry an unverified save. For update/delete, use the event id and its exact occurrence token from apple.calendar.list. If the occurrence no longer matches or matches more than one event, list again; never fall back to the first instance. Use span=futureEvents only for a recurring series and an explicit request to change later events."
         case "apple.reminders.update":
-            return "For update/delete, use the id returned by apple.reminders.list."
+            return "Due is a deadline, not a guaranteed notification. Never resubmit an unverified save. For update/delete, use the id returned by apple.reminders.list."
+        case "apple.shortcuts.run":
+            return "Report only the handoff to Shortcuts, never execution or output."
         case "apple.automation.update":
             return "For update/delete, use the id returned by apple.automation.list."
         case "apple.home.control":

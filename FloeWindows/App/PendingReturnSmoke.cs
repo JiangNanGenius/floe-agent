@@ -63,6 +63,11 @@ internal sealed partial class Workbench
         input.Text = "A draft";
         var editor = input;
         await ChooseInspectorAction("browser");
+        Check(taskBrowser != null && divider.IsVisible && conversation.IsVisible && Actions().Length == 0,
+            "wide reader starts beside the active task");
+        await PressDesktopButton(taskBrowser!.GetLogicalDescendants().OfType<Button>().Single(b =>
+            AutomationProperties.GetAutomationId(b) == "reader.expand"));
+        await Wait("full reader",()=>!conversation.IsVisible && readerExpanded);
         Check(taskBrowser != null && !conversation.IsVisible && Actions().Length == 0, "reader hides task without a pending action");
         Release("question");
         await Wait("question", () => app.Pending?.Card != null);
@@ -74,11 +79,35 @@ internal sealed partial class Workbench
             "reader return reveals mounted question without submitting draft");
         await PressDesktopButton(Named("PDF"));
         var panel = review.Child;
+        var oldChoice = Named("Text");
+        var oldNext = Named("下一步");
+        var oldDecline = Named("拒绝");
+        var oldStop = Named("停止任务");
+        bool StillPending() => ReferenceEquals(displayed, question) && ReferenceEquals(app.Pending, question) &&
+            !app.Stopping && !question.Answer.Task.IsCompleted && question.Card!.Selection.SetEquals(["a"]) &&
+            review.Child == panel && editor == input && input.Text == "A draft";
+        await PressDesktopButton(remoteFilter);
+        await Wait("center hides question", () => inCenter && !conversation.IsVisible);
+        Check(ViewingRun && StillPending(), "task center retains the mounted question");
+        Stale(oldChoice);
+        Check(StillPending(), "hidden question cannot change selection");
+        Stale(oldNext);
+        Stale(oldDecline);
+        Stale(oldStop);
+        Check(StillPending(), "hidden question cannot advance, decline or stop");
+        var fromCenter = Actions().Single();
+        await PressDesktopButton(fromCenter);
+        await Wait("back to same question", () => !OnPage && conversation.IsVisible);
+        Stale(fromCenter);
+        Check(StillPending() && Actions().Length == 0, "second return cannot reopen or settle the question");
         await ChooseInspectorAction("progress");
         Check(conversation.IsVisible && divider.IsVisible && Actions().Length == 0, "split view has no duplicate action");
         Width = 740;
         await Wait("compact", () => !conversation.IsVisible);
         var fromProgress = Entry("zh-compact-progress", "待回答");
+        Stale(oldChoice);
+        Stale(oldNext);
+        Check(StillPending() && !conversation.IsVisible, "compact inspector fences hidden question handlers");
         Stale(fromBrowser);
         Check(progressPane != null && !conversation.IsVisible, "detached reader action ignored");
         await PressDesktopButton(fromProgress);
@@ -116,8 +145,14 @@ internal sealed partial class Workbench
         Stale(fromFiles);
         Check(Actions().Length == 0 && workspaceBrowser != null && displayed == approval, "resizing invalidates compact action");
         capture("en-wide-split", this);
+        var oldAllow = Named("Allow once");
+        var oldDeny = Named("Decline");
         Width = 740;
         await Wait("files compact", () => !conversation.IsVisible);
+        Stale(oldAllow);
+        Stale(oldDeny);
+        Check(!approval.Answer.Task.IsCompleted && !app.Stopping && ReferenceEquals(app.Pending, approval) &&
+            !File.Exists(Path.Combine(root,"local-deny.txt")), "hidden file review cannot approve or decline");
         await PressDesktopButton(Actions().Single());
         await Wait("approval shown", () => conversation.IsVisible && displayed == approval);
         Check(!approval.Answer.Task.IsCompleted && !File.Exists(Path.Combine(root,"local-deny.txt")), "return cannot approve");

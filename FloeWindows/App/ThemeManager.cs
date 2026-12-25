@@ -17,7 +17,7 @@ internal sealed partial class Workbench
         return chips;
     }
 
-    private sealed class ThemeEdit(Workbench app,Window settings)
+    private sealed class ThemeEdit(Workbench app,Window settings,SettingsNavigation navigation)
     {
         private readonly Dictionary<string,ThemePackage> packages=app.Installed.ToDictionary(p=>p.Theme.Key);
         internal readonly Dictionary<string,ThemePackage?> Changes=[];
@@ -34,10 +34,10 @@ internal sealed partial class Workbench
             AutomationProperties.SetAutomationId(Entry,"settings.dailyTheme");
             AutomationProperties.SetAutomationId(Automatic,"settings.holiday");
             Automatic.IsCheckedChanged+=(_,_)=>Preview();
-            Entry.Click+=async (_,_)=>
+            Entry.Click+= (_,_)=>
             {
-                if (!settings.IsVisible || settings.OwnedWindows.Count!=0) return;
-                try { await Open(); }
+                if (!Entry.IsEffectivelyVisible || !settings.IsVisible || settings.OwnedWindows.Count!=0 || navigation.InChild) return;
+                try { Open(); }
                 catch (Exception ex) when (ex is not OutOfMemoryException)
                 { app.Notice(T("主题暂时不可用。","Themes are unavailable."),true); }
             };
@@ -77,13 +77,15 @@ internal sealed partial class Workbench
             app.localThemes=packages.Values.ToArray();
         }
 
-        private async Task Open()
+        private void Open()
         {
             var body=GridOf("*","Auto,*,Auto");
-            var dialog=app.Dialog(T("主题","Themes"),new Border(),562,550);
-            dialog.Content=body;
-            dialog.ShowActivated=settings.ShowActivated;
-            dialog.MinHeight=375;
+            var dialog=settings;
+            void Close()
+            {
+                navigation.CloseChild();
+                if (Entry.IsEffectivelyVisible && dialog.IsVisible) Entry.Focus();
+            }
             var header=Place(body,GridOf("Auto,*"));
             header.Height=52;
             var titleArt=Place(body,GridOf("Auto,*"));
@@ -111,10 +113,8 @@ internal sealed partial class Workbench
                     weather.Tag is DesktopTheme current) weather.Play(current,"auto",app.Dark);
                 else weather.Pause();
             }
-            dialog.Activated+=(_,_)=>PreviewMotion();
-            dialog.Deactivated+=(_,_)=>weather?.Pause();
-            dialog.Closed+=(_,_)=>app.motionChanged-=PreviewMotion;
-            app.motionChanged+=PreviewMotion;
+            void Resume(object? sender, EventArgs e)=>PreviewMotion();
+            void Pause(object? sender, EventArgs e)=>weather?.Pause();
             string? result=null;
             void Cancel()
             {
@@ -144,7 +144,7 @@ internal sealed partial class Workbench
             }
             void Back()
             {
-                if (inList) dialog.Close();
+                if (inList) Close();
                 else Browse();
             }
             void Browse()
@@ -186,7 +186,7 @@ internal sealed partial class Workbench
                     var select=Place(line,Action("choose."+item.Key,Label(item),()=>
                     {
                         if (!inList) return;
-                        Choose(item); dialog.Close();
+                        Choose(item); Close();
                     }));
                     Hint(select,Label(item)+(chosen?T("，已选"," (selected)"):""));
                     select.HorizontalAlignment=select.HorizontalContentAlignment=HorizontalAlignment.Stretch;
@@ -199,16 +199,28 @@ internal sealed partial class Workbench
                     row.SizeChanged+=(_,_)=>art.Width=Math.Clamp(row.Bounds.Width-165,0,140);
                     if (chosen) Place(row,app.Text("✓",16,true),2).HorizontalAlignment=HorizontalAlignment.Center;
                     select.Content=row;
-                    if (packages.ContainsKey(item.Key))
+                    if (packages.TryGetValue(item.Key,out var package))
                     {
-                        var remove=Place(line,Action("remove."+item.Key,T("移除","Remove"),()=>
+                        Button remove=null!;
+                        bool Current() => open && inList && step==generation && navigation.InChild &&
+                            dialog.IsVisible && !app.Exiting && remove.IsEffectivelyVisible &&
+                            TopLevel.GetTopLevel(remove)==dialog && packages.TryGetValue(item.Key,out var current) &&
+                            ReferenceEquals(current,package);
+                        remove=Place(line,app.ButtonOf(T("移除","Remove"),async ()=>
                         {
-                            if (!inList || !packages.Remove(item.Key)) return;
+                            if (!Current() || dialog.OwnedWindows.Count!=0) return;
+                            var confirmed=await app.ConfirmIn(dialog,T(
+                                $"移除主题“{Label(item)}”？保存设置后生效，原文件会保留。",
+                                $"Remove “{Label(item)}” when you save settings? The original file will be kept."),focusCancel:true);
+                            if (!Current()) return;
+                            if (!confirmed) { remove.Focus(); return; }
+                            if (!packages.Remove(item.Key)) return;
                             Changes[item.Key]=null;
                             Revision++;
                             if (Choice.Key==item.Key) { Choice=DesktopTheme.Floe; Preview(); }
                             Browse();
                         }),1);
+                        AutomationProperties.SetAutomationId(remove,"theme.remove."+item.Key);
                         Hint(remove,T("移除 ","Remove ")+Label(item));
                     }
                     list.Children.Add(line);
@@ -219,7 +231,7 @@ internal sealed partial class Workbench
                 }
                 footer.Children.Add(Action("file",T("导入主题包","Import theme"),()=>_=Import(null)));
                 footer.Children.Add(Action("github",T("从 GitHub 导入","Import from GitHub"),Address));
-                footer.Children.Add(Action("done",T("完成","Done"),dialog.Close));
+                footer.Children.Add(Action("done",T("完成","Done"),Close));
             }
             void Address()
             {
@@ -351,21 +363,26 @@ internal sealed partial class Workbench
                     Changes[item.Key]=packages[item.Key]=package;
                     Revision++;
                     Choose(item);
-                    dialog.Close();
+                    Close();
                 },true);
                 accept.Background=accent;
                 accept.Foreground=writing;
                 footer.Children.Add(accept);
                 footer.Children.Add(Action("cancel",T("取消","Cancel"),Back));
             }
-            dialog.KeyDown+=(_,e)=>
-            {
-                if (!e.Handled && e.Key==Key.Escape && !(e.Source is TextBox box && TextFlowView.Composing(box)))
-                { e.Handled=true; Back(); }
-            };
-            dialog.Closed+=(_,_)=>{open=false; weather?.Pause(); Cancel();};
             Browse();
-            await dialog.ShowDialog(settings);
+            dialog.Activated+=Resume;
+            dialog.Deactivated+=Pause;
+            app.motionChanged+=PreviewMotion;
+            navigation.Push(body,Back,()=>
+            {
+                open=false;
+                dialog.Activated-=Resume;
+                dialog.Deactivated-=Pause;
+                app.motionChanged-=PreviewMotion;
+                weather?.Pause();
+                Cancel();
+            });
         }
     }
 #if DEBUG

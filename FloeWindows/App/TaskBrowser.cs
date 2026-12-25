@@ -12,13 +12,19 @@ namespace Floe.Windows;
 internal sealed partial class Workbench
 {
     private Grid? taskBrowser;
-    private Action? disposeReader;
+    private (Action Close, Func<bool> CanKeep)? readerLifetime;
+    private bool readerExpanded;
+    private Action<bool>? updateReaderExpansion;
+    private Func<Uri,DraftScope,Task>? followTaskLink;
     private void CloseTaskBrowser()
     {
         if (taskBrowser == null) return;
         taskBrowser = null;
-        disposeReader?.Invoke();
-        disposeReader = null;
+        readerExpanded = false;
+        updateReaderExpansion = null;
+        followTaskLink = null;
+        if (readerLifetime is { } reader) reader.Close();
+        readerLifetime = null;
         inspector.Content = null;
         ResizeStage();
     }
@@ -27,41 +33,56 @@ internal sealed partial class Workbench
 
     private Task OpenTaskBrowser(Uri? initial)
     {
-        if (OnPage || TemporaryChatActive || closing || updating || Exiting || selected == null || !compose.IsVisible) return Task.CompletedTask;
+        if (OnPage || TemporaryChatActive || closing || updating || Exiting || !compose.IsVisible) return Task.CompletedTask;
         if (taskBrowser != null || blockDocumentExit?.Invoke() == true) return Task.CompletedTask;
+        var newDraft = selected == null ? homeScope : null;
+        if (selected == null && (initial != null || newDraft == null || DraftBusy || !HomeInspectorCurrent(newDraft)))
+            return Task.CompletedTask;
         CloseFiles();
         var reader = new TaskBrowserReader();
         var originalTask = selected;
-        var originalScope = initial == null ? null : db.InspectorScope(originalTask);
+        DraftScope? originalScope;
+        try { originalScope = originalTask == null ? null : db.InspectorScope(originalTask); }
+        catch (Exception e) when (e is not OutOfMemoryException) { return Task.CompletedTask; }
         if (initial != null && originalScope == null) return Task.CompletedTask;
-        var owner = (DraftKey, project, selected.Run, input);
+        var owner = (DraftKey, project, selected?.Run, input);
         var originalOffset = scroll.Offset;
         int originalPage = pageVersion;
+        var originalReading = textFlow?.ReadingVersion;
         var window = GridOf("*","52,*");
         void Return()
         {
             if (taskBrowser != window) return;
             bool current = Current();
+            bool split = current && conversation.IsEffectivelyVisible;
+            bool keepFocus = split && (conversation.IsKeyboardFocusWithin || sidebar.IsKeyboardFocusWithin);
+            bool moved = textFlow?.ReadingVersion != originalReading;
+            if (split && moved) textFlow?.KeepReadingAnchor();
             CloseTaskBrowser();
             if (!current) return;
-            FocusComposer();
+            if (!keepFocus && (!split || textFlow?.RefocusFind() != true)) FocusComposer();
+            if (moved) return;
             Dispatcher.UIThread.Post(() =>
             {
-                if (owner == (DraftKey, project, selected?.Run, input) && pageVersion == originalPage &&
+                if (originalReading == textFlow?.ReadingVersion && owner == (DraftKey, project, selected?.Run, input) && pageVersion == originalPage &&
                     !OnPage && taskBrowser == null && conversation.IsEffectivelyVisible) scroll.Offset = originalOffset;
             },DispatcherPriority.Background);
         }
-        var header = Place(window, GridOf("*,Auto"));
+        var header = Place(window, GridOf("*,Auto,Auto"));
         var leave = Do(T("返回","Back"), Return);
         AutomationProperties.SetAutomationId(leave,"reader.return");
-        Place(header, Row(leave,Single(T("只读网页","Read-only web"),15,true)));
-        header.Margin = new(14,0);
+        var caption = Place(header, GridOf("Auto,*"));
+        Place(caption, leave);
+        var title = Place(caption, Single(T("只读网页","Read-only web"),15,true),1);
+        title.Margin = new(6,0,2,0);
+        header.Margin = new(10,0);
         AttachInspectorReturn(header, Return);
         bool Current()
         {
             if (taskBrowser != window || OnPage || TemporaryChatActive || Exiting || closing || updating ||
                 owner != (DraftKey, project, selected?.Run, input) || !input.IsAttachedToVisualTree()) return false;
-            try { return originalScope == null || InspectorCurrent(originalTask,originalScope); }
+            if (newDraft != null) return HomeInspectorCurrent(newDraft);
+            try { return originalScope == null || originalTask != null && InspectorCurrent(originalTask,originalScope); }
             catch { return false; }
         }
         var pages = new List<Page>();
@@ -71,7 +92,9 @@ internal sealed partial class Workbench
         var layout = GridOf("*", "Auto,Auto,Auto,*,Auto");
         layout.Margin = new(14);
         Place(window, layout, 0, 1);
-        var tools = Place(layout, GridOf("Auto,Auto,*,Auto"));
+        var tools = Place(layout, GridOf("Auto,*","Auto,Auto"));
+        var controls = Place(tools, GridOf("Auto,*"));
+        var location = Place(tools, GridOf("*,Auto"),1);
         Button Nav(string path, string label)
         {
             var control = new Button { Background = Brushes.Transparent, BorderThickness = new(0) };
@@ -89,28 +112,63 @@ internal sealed partial class Workbench
         var cancel = Nav("M3 3 L13 13 M3 13 L13 3", T("停止加载", "Stop loading"));
         var nav = Row(back, next, refresh, cancel);
         nav.Spacing = 0;
-        Place(tools, nav);
-        var kind = Place(tools, new ComboBox {
+        Place(controls, nav);
+        var kind = Place(controls, new ComboBox {
+            HorizontalAlignment = HorizontalAlignment.Left,
             ItemsSource = new[] { T("网址", "URL"), T("搜索", "Search") }, SelectedIndex = 0,
             VerticalAlignment = VerticalAlignment.Center, Margin = new(4, 0, 6, 0)
         }, 1);
         AutomationProperties.SetName(kind, T("浏览方式", "Browse by"));
-        var address = Place(tools, new TextBox {
+        var address = Place(location, new TextBox {
             Watermark = "https://", MaxLength = 4096, VerticalAlignment = VerticalAlignment.Center,
             HorizontalAlignment = HorizontalAlignment.Stretch
-        }, 2);
+        });
         AutomationProperties.SetName(address, T("网址或搜索词", "Address or search terms"));
-        var go = Place(tools, new Button {
+        var go = Place(location, new Button {
             Content = T("前往", "Go"), Background = Blue, Foreground = Brushes.White,
             Padding = new(12, 8), CornerRadius = new(8), BorderThickness = new(0), VerticalAlignment = VerticalAlignment.Center
-        }, 3);
+        }, 1);
         go.Margin = new(6, 0, 0, 0);
+        // The adjustable inspector may be as narrow as 280. Reflow the existing
+        // address field in place so focus, selection and requests survive resizing.
+        void Reflow(double width)
+        {
+            bool wrap = width < 510;
+            Grid.SetColumnSpan(controls, wrap ? 2 : 1);
+            Grid.SetColumn(location, wrap ? 0 : 1);
+            Grid.SetColumnSpan(location, wrap ? 2 : 1);
+            Grid.SetRow(location, wrap ? 1 : 0);
+            location.Margin = new(0,wrap ? 6 : 0,0,0);
+        }
+        window.SizeChanged += (_, e) => Reflow(e.NewSize.Width);
+        Reflow(0);
         var heading = Place(layout, Single("", 18, true), 0, 2);
         heading.Margin = new(6, 14, 6, 8);
         var contents = new StackPanel { Spacing = 12, Margin = new(8, 4, 14, 8) };
         var scrollPage = Place(layout, new ScrollViewer { Content = contents }, 0, 3);
         var find = new ReaderFind(this,layout,header,scrollPage);
         findInReader = find.Find;
+        const string expand = "M2 6V2H6 M10 2H14V6 M14 10V14H10 M6 14H2V10";
+        const string reduce = "M6 2V6H2 M10 2V6H14 M14 10H10V14 M2 10H6V14";
+        var resize = Place(header, Nav(expand,T("展开浏览器","Expand Browser")),2);
+        AutomationProperties.SetAutomationId(resize,"reader.expand");
+        var resizeIcon = (Avalonia.Controls.Shapes.Path)resize.Content!;
+        var large = resizeIcon.Data;
+        var small = Geometry.Parse(reduce);
+        updateReaderExpansion = available =>
+        {
+            resize.IsVisible = available;
+            var icon = readerExpanded ? small : large;
+            if (resizeIcon.Data == icon) return;
+            resizeIcon.Data = icon;
+            Hint(resize, readerExpanded ? T("收起浏览器","Collapse Browser") : T("展开浏览器","Expand Browser"));
+        };
+        resize.Click += (_, _) =>
+        {
+            if (!Current() || stage.Bounds.Width < 760 || !resize.IsEffectivelyVisible || !resize.IsEffectivelyEnabled) return;
+            readerExpanded = !readerExpanded;
+            ResizeStage();
+        };
         var footer = Place(layout, GridOf("*,Auto,Auto"), 0, 4);
         footer.Margin = new(4, 10, 0, 0);
         var note = Place(footer, Text("", 13));
@@ -138,7 +196,8 @@ internal sealed partial class Workbench
         };
         cancel.Click += (_, _) => StopLoading();
         go.Click += async (_, _) => await Load(address.Text ?? "", kind.SelectedIndex == 1);
-        cite.Click += (_, _) => Quote();
+        bool quoting = false;
+        cite.Click += async (_, _) => await Quote();
         retryPage.Click += async (_, _) =>
         {
             if (retryRead is { } last) await Load(last.Value, last.Search, last.Replace);
@@ -313,8 +372,10 @@ internal sealed partial class Workbench
             }
         }
 
-        void Quote()
+        async Task Quote()
         {
+            if (quoting || DraftUnavailable || DraftBusy || input.IsReadOnly || !input.IsEnabled ||
+                originalTask != null && originalScope == null) return;
             if (!Current() || !compose.IsVisible || preparing || pending != null || index < 0 || article == null || pages[index].Search) return;
             var chosen = article.SelectedText?.Trim();
             if (string.IsNullOrEmpty(chosen)) return;
@@ -328,11 +389,40 @@ internal sealed partial class Workbench
                 note.Text = T("请在任务空闲后引用。", "Quote when the task is idle.");
                 return;
             }
-            var source = new Uri(pages[index].Address).GetLeftPart(UriPartial.Path);
-            string draft = input.Text ?? "";
-            var quote = "> " + chosen.ReplaceLineEndings("\n> ");
-            input.Text = draft + (draft.Length == 0 ? "" : "\n\n") + quote + "\n" + T("来源", "Source") + " · " + source;
-            input.SelectionStart = input.SelectionEnd = input.CaretIndex = input.Text.Length;
+            var page = pages[index];
+            var text = article;
+            var range = (text.SelectionStart,text.SelectionEnd);
+            var before = Snapshot();
+            long version = draftMenuVersion;
+            int attempt = submission;
+            bool Live() => Current() && pending == null && article == text &&
+                range == (text.SelectionStart,text.SelectionEnd) && submission == attempt &&
+                !DraftBusy && !DraftUnavailable && compose.IsVisible && input.IsEnabled && !input.IsReadOnly &&
+                app.Active == null && app.Pending == null && !app.Stopping;
+            if (!Live()) return;
+            quoting = true;
+            try
+            {
+                // Revalidate only this composer's references. No attachment bytes,
+                // names or draft content enter the reader request.
+                long remaining = WorkspaceFolder.MaxBytes;
+                foreach (var path in attachments.ToArray())
+                {
+                    if (!before.Files.Any(f => f.Path == path && f.Project == project && f.Digest != null))
+                        throw new IOException();
+                    remaining -= (await ReadAttachmentBytes(path,remaining)).Length;
+                    if (!Live() || draftMenuVersion != version) return;
+                }
+                var source = new Uri(page.Address).GetLeftPart(UriPartial.Path);
+                var quote = "> " + chosen.ReplaceLineEndings("\n> ") + "\n" + T("来源", "Source") + " · " + source;
+                if (!TryAppendQuote(before,version,quote,note)) return;
+            }
+            catch (Exception e) when (e is not OutOfMemoryException)
+            {
+                if (Live()) note.Text = T("请检查附件后重试。","Check attachments and try again.");
+                return;
+            }
+            finally { quoting = false; }
             Return();
             if (!Program.Smoke) Activate();
             FocusComposer();
@@ -381,10 +471,17 @@ internal sealed partial class Workbench
                 e.Handled = true; address.Focus(); address.SelectAll();
             }
         };
+        DispatcherTimer? watch = null;
+        if (newDraft is { Root.Length: >0 })
+        {
+            watch = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(500) };
+            watch.Tick += (_,_) => { if (taskBrowser == window && !Current()) CloseTaskBrowser(); };
+        }
         var editor = input;
         void Detached(object? sender, VisualTreeAttachmentEventArgs args) { if (taskBrowser == window) CloseTaskBrowser(); }
-        disposeReader = () =>
+        void DisposeReader()
         {
+            watch?.Stop();
             editor.DetachedFromVisualTree -= Detached;
             CancelRead();
             ForgetRetry();
@@ -393,8 +490,19 @@ internal sealed partial class Workbench
             pages.Clear();
             contents.Children.Clear();
             article = null;
-        };
+        }
+        readerLifetime = (DisposeReader, () => originalTask != null && originalScope != null && Current());
         taskBrowser = window;
+        followTaskLink = (url,scope) =>
+        {
+            if (!Current() || !conversation.IsVisible || originalTask == null || !InspectorCurrent(originalTask,scope))
+                return Task.CompletedTask;
+            originalScope ??= scope;
+            if (originalScope != scope) return Task.CompletedTask;
+            CancelRead();
+            return Load(url.AbsoluteUri,false);
+        };
+        watch?.Start();
         editor.DetachedFromVisualTree += Detached;
         ShowPage();
         inspector.Content = window;

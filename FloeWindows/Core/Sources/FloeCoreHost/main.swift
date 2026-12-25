@@ -10,6 +10,16 @@
 
 import Foundation
 import FloeWindowsCore
+#if canImport(Darwin)
+import Darwin
+#elseif canImport(Glibc)
+import Glibc
+#endif
+
+#if canImport(Darwin) || canImport(Glibc)
+// Report a lost reader as an I/O failure instead of terminating by signal.
+signal(SIGPIPE, SIG_IGN)
+#endif
 
 final class StdoutWriter: @unchecked Sendable {
     private let lock = NSLock()
@@ -18,22 +28,73 @@ final class StdoutWriter: @unchecked Sendable {
     func writeLine(_ text: String) {
         guard let data = (text + "\n").data(using: .utf8) else { return }
         lock.lock()
-        handle.write(data)
-        lock.unlock()
+        defer { lock.unlock() }
+        do {
+            try handle.write(contentsOf: data)
+        } catch {
+            // The caller is gone. There is no channel for a terminal event.
+            exit(1)
+        }
     }
 }
 
 func writeDiagnostic(_ text: String) {
-    FileHandle.standardError.write(Data((text + "\n").utf8))
+    try? FileHandle.standardError.write(contentsOf: Data((text + "\n").utf8))
 }
 
 let writer = StdoutWriter()
+if CommandLine.arguments.dropFirst().elementsEqual(["--qr-read"]) {
+    #if canImport(CQRRead)
+    QRReadSession.run(writer)
+    exit(0)
+    #else
+    exit(1)
+    #endif
+}
+if CommandLine.arguments.dropFirst().elementsEqual(["--checksum"]) {
+    await ChecksumSession.run(writer)
+    exit(0)
+}
+if CommandLine.arguments.dropFirst().elementsEqual(["--calculator"]) {
+    CalculatorSession.run(writer)
+    exit(0)
+}
+if CommandLine.arguments.dropFirst().elementsEqual(["--scan-document"]) {
+    ScanDocumentSession.run(writer)
+    exit(0)
+}
+if CommandLine.arguments.dropFirst().elementsEqual(["--photo-measure"]) {
+    PhotoMeasureSession.run(writer)
+    exit(0)
+}
+if CommandLine.arguments.dropFirst().elementsEqual(["--timekeeping"]) {
+    await SilentTimekeeping.run(writer)
+    exit(0)
+}
 if CommandLine.arguments.dropFirst().elementsEqual(["--reasoning-options"]) {
     let data = FileHandle.standardInput.readData(ofLength: 8193)
     let options = HostRunService.reasoningOptions(data)
     if let json = try? JSONEncoder().encode(options) {
         writer.writeLine(String(decoding: json, as: UTF8.self))
     }
+    exit(0)
+}
+if CommandLine.arguments.dropFirst().elementsEqual(["--temporary-chat"]) {
+    // An older executable will never send this greeting. Until it arrives
+    // the client withholds all private data, including the model and key.
+    writer.writeLine(#"{"v":1,"op":"temporary","event":"ready"}"#)
+    await HostRunService.temporary(read: {
+        var data = Data()
+        while data.count < 4 << 20 {
+            let chunk = FileHandle.standardInput.availableData
+            guard !chunk.isEmpty else { break }
+            data.append(chunk)
+            if data.last == 10 && data.count <= 4 << 20 { return data }
+        }
+        throw WireError.invalidConfiguration("invalid frame")
+    }, sink: { event in
+        if let text = try? event.encodedString() { writer.writeLine(text) }
+    })
     exit(0)
 }
 let service = HostRunService()

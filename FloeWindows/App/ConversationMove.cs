@@ -124,7 +124,7 @@ internal sealed partial class Workbench
             !unavailableDrafts.Contains(task.Id) && !workspaceAttachments.Keys.Any(k => k.Draft == task.Id) &&
             (selected?.Id == task.Id ? attachments.Count == 0 :
                 !drafts.TryGetValue(task.Id, out var draft) || draft.Files.Length == 0);
-        if (choosingTaskLocation || !attached()) return;
+        if (choosingTaskLocation || !attached() || !OnPage && DocumentBlocksTaskChange(task)) return;
         choosingTaskLocation = true;
         try
         {
@@ -164,7 +164,7 @@ internal sealed partial class Workbench
             var draftText = input.Text;
             var draftMode = mode;
             var destination = await dialog.ShowDialog<TaskLocation?>(this);
-            if (destination == null || closing || Exiting) return;
+            if (destination == null || closing || Exiting || !OnPage && DocumentBlocksTaskChange(task)) return;
             if (!Available() || draftText != input.Text || draftMode != mode || db.CaptureMove(task) != source)
                 throw new InvalidOperationException();
             var result = db.MoveConversation(source, destination);
@@ -174,6 +174,7 @@ internal sealed partial class Workbench
                 project = result.Root;
                 if (!OnPage)
                 {
+                    if (divider.IsVisible && conversation.IsEffectivelyVisible) textFlow?.KeepReadingAnchor();
                     CloseTaskBrowser();
                     CloseFiles();
                     folded.Remove(project);

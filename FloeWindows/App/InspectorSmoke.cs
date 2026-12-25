@@ -16,6 +16,10 @@ internal sealed partial class Workbench
         await Task.Delay(200);
         var menu = inspectorMenu ?? throw new InvalidDataException("No menu");
         var items = menu.Items.OfType<MenuItem>().ToArray();
+        if (selected == null && !items.Select(i=>AutomationProperties.GetAutomationId(i)).SequenceEqual(
+                inspector.IsVisible ? new[]{"workspace.task.files","workspace.task.browser","workspace.task.hide"} :
+                new[]{"workspace.task.files","workspace.task.browser"}))
+            throw new InvalidDataException("Home inspector must contain only available actions");
         var row = items.Single(b => AutomationProperties.GetAutomationId(b) == "workspace.task."+id);
         var popup = TopLevel.GetTopLevel(row) ?? throw new InvalidDataException("Missing popup");
         if (screenshot != null && Environment.GetEnvironmentVariable("FLOE_TEST_IMAGES") is { } folder)
@@ -77,6 +81,102 @@ internal sealed partial class Workbench
             Check(!new[]{"local-deny","approved text","review complete","Format?","choices","secret-fixture","OTHER","workspace.",root}
                 .Any(s=>text.Contains(s,StringComparison.OrdinalIgnoreCase)), "panel excludes private text, tools, paths and other tasks");
         }
+        async Task VerifyHome()
+        {
+            var count=db.Threads().Count;
+            var tag = reopen ? "en-compact" : "zh-wide";
+            Select(null,"");
+            await Wait("personal home",()=>inspectorButton?.IsEffectivelyVisible==true);
+            input.Text="Draft"; input.SelectionStart=1; input.SelectionEnd=4;
+            var stale=await ChooseInspectorAction("files",tag+"-home-menu");
+            await Wait("project prompt",()=>workspaceBrowser?.GetLogicalDescendants().OfType<Button>().Any(x=>
+                AutomationProperties.GetAutomationId(x)=="workspace.chooseProject")==true);
+            Check(project=="" && !OnPage && selected==null && !OwnedWindows.Any() && input.SelectedText=="raf",
+                "personal inspector stays in place without opening another project or native picker");
+            capture(tag+"-choose-project",this);
+            await Press(Named(inspector,"workspace.back"));
+            Select(null,root);
+            await Wait("project home",()=>inspectorButton?.IsEffectivelyVisible==true);
+            stale.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+            Check(input.Text=="Draft" && workspaceBrowser==null && taskBrowser==null && project==root,"old menu cannot operate another home");
+            await ChooseInspectorAction("files");
+            await Wait("project files",()=>workspaceBrowser!=null && inspector.IsVisible);
+            Check(conversation.IsVisible==!reopen && !OnPage && project==root,"files follow remaining width and project");
+            capture(tag+"-home-files",this);
+            await Press(Named(inspector,"workspace.back"));
+            await Wait("back to composer",()=>workspaceBrowser==null && conversation.IsVisible);
+            input.SelectionStart=1; input.SelectionEnd=4;
+            await ChooseInspectorAction("browser");
+            var browser=taskBrowser ?? throw new InvalidDataException("Home reader missing");
+            var address=browser.GetLogicalDescendants().OfType<TextBox>().Single(x=>AutomationProperties.GetName(x)==
+                T("网址或搜索词","Address or search terms"));
+            address.Text="https://example.invalid/reference";
+            var go=Named(browser,T("前往","Go"));
+            await Wait("go",()=>go.IsEnabled);
+            await Press(go);
+            await Wait("home article",()=>browser.GetLogicalDescendants().OfType<TextBox>().Any(t=>t.IsReadOnly &&
+                t.Text?.Contains("Second section")==true));
+            var expand = browser.GetLogicalDescendants().OfType<Button>().Single(b=>
+                AutomationProperties.GetAutomationId(b)=="reader.expand");
+            Check(divider.IsVisible == !reopen && conversation.IsVisible == !reopen &&
+                expand.IsEffectivelyVisible == !reopen && address.Bounds.Width > 100,
+                "home browser follows remaining width with an editable address");
+            capture(tag+"-home-reader",this);
+            if (reopen)
+            {
+                Width=960;
+                await Wait("still narrow with sidebar",()=>stage.Bounds.Width is >=730 and <760);
+                Check(!conversation.IsVisible && !expand.IsEffectivelyVisible, "sidebar counts towards compact threshold");
+                void ToggleSidebar() => RaiseEvent(new KeyEventArgs {
+                    RoutedEvent=KeyDownEvent, Key=Key.B, KeyModifiers=KeyModifiers.Control });
+                ToggleSidebar();
+                await Wait("wide after sidebar collapse",()=>!sidebar.IsVisible && divider.IsVisible && conversation.IsVisible);
+                Check(expand.IsEffectivelyVisible && taskBrowser==browser && input.SelectedText=="raf",
+                    "collapsed sidebar reveals same browser and selection");
+                capture(tag+"-sidebar-hidden",this);
+                ToggleSidebar();
+                Width=740;
+                await Wait("back to one pane",()=>sidebar.IsVisible && !conversation.IsVisible && !expand.IsEffectivelyVisible);
+            }
+            else
+            {
+                string? loadedAddress=address.Text;
+                double originalWidth = inspectorWidth;
+                SetSidebar(true);
+                await Wait("room for max reader",()=>stage.Bounds.Width>=956);
+                foreach (double width in new double[] { 280, 520 })
+                {
+                    inspectorWidth=width;
+                    ResizeStage();
+                    await Wait("resize reader",()=>Math.Abs(browser.Bounds.Width-width)<1);
+                    var field=address.TranslatePoint(default,browser)!.Value;
+                    var browse=browser.GetLogicalDescendants().OfType<ComboBox>().Single();
+                    var kind=browse.TranslatePoint(default,browser)!.Value;
+                    Check((width==280 ? field.Y >= kind.Y+browse.Bounds.Height : Math.Abs(field.Y-kind.Y)<12)
+                        && address.Bounds.Width>100 && address.Text==loadedAddress,
+                        "address and navigation reflow at "+width);
+                    capture(tag+"-reader-"+width,this);
+                }
+                inspectorWidth=originalWidth;
+                SetSidebar(false);
+                ResizeStage();
+                await Wait("original columns",()=>sidebar.IsVisible && stage.Bounds.Width<956);
+                await Press(expand);
+                await Wait("expanded reader",()=>readerExpanded && !conversation.IsVisible && !divider.IsVisible);
+                Check(taskBrowser==browser && sidebar.IsVisible && !string.IsNullOrEmpty(loadedAddress) && address.Text==loadedAddress,
+                    "expansion keeps site and sidebar");
+                capture(tag+"-expanded-reader",this);
+                await Press(expand);
+                await Wait("reader split again",()=>!readerExpanded && divider.IsVisible && conversation.IsVisible);
+                Check(taskBrowser==browser && selected==null && input.SelectedText=="raf","same home draft on collapse");
+            }
+            await Press(Named(inspector,"reader.return"));
+            Check(input.SelectedText=="raf" && !readerExpanded && conversation.IsVisible,
+                "browser closes to selected home text");
+            Check(taskBrowser==null && selected==null && project==root && input.Text=="Draft" &&
+                db.Threads().Count==count && app.Active==null,"home reader does not start or save a conversation");
+            input.Clear();
+        }
         LayoutApp();
         await Task.Delay(260);
         if (reopen)
@@ -131,6 +231,8 @@ internal sealed partial class Workbench
             await Wait("archive",()=>progressPane==null);
             Check(inspector.Content==null,"archive clears activity");
             db.FlagHistory(legacy.Id,null);
+            Width=740;
+            await VerifyHome();
             var previous=db.Threads().Single(t=>t.Title=="local-deny");
             Select(previous,root);
             db.Delete(legacy.Id);
@@ -141,8 +243,8 @@ internal sealed partial class Workbench
             Check(inspector.Content==null && selected==previous && input.Text=="saved draft","root replacement clears previous data");
             return;
         }
-        Select(null,root);
-        Check(inspectorButton==null,"new task retains folder");
+        await VerifyHome();
+        Check(inspectorButton!=null && project==root,"new task retains file access through inspector");
         mode="chat"; input.Text="choices";
         await Press(send);
         await Wait("question",()=>app.Pending?.Card!=null);

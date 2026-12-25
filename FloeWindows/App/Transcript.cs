@@ -191,14 +191,18 @@ internal sealed partial class Workbench
         bool Current() => editor == input && owner?.Id == selected?.Id && owner?.Run == selected?.Run &&
             !TemporaryChatActive && !OnPage && !closing && !Exiting && more.IsAttachedToVisualTree() && more.IsEffectivelyVisible;
         bool CanAppend() => local && (role is "user" or "assistant") && Current() && !DraftUnavailable &&
-            app.Active == null && app.Pending == null && !preparing && !updating && compose.IsVisible;
+            app.Active == null && app.Pending == null && !app.Stopping && !preparing && !updating &&
+            editor.IsEnabled && !editor.IsReadOnly && textFlow?.CanMove == true;
         bool Append(string value)
         {
             if (!CanAppend() || string.IsNullOrWhiteSpace(value) || (legacy && value == text)) return false;
-            var draft = editor.Text ?? "";
-            editor.Text = draft.Length == 0 ? value : draft + "\n\n" + value;
+            if (owner == null || !db.MaySaveDraft(owner.Id)) return false;
+            if (!TryAppendQuote(Snapshot(),draftMenuVersion,value,status))
+            {
+                Notice(status.Text ?? DraftFailure,true);
+                return false;
+            }
             editor.Focus();
-            editor.SelectionStart = editor.SelectionEnd = editor.CaretIndex = editor.Text.Length;
             return true;
         }
         var choose = Item(T("选择文本", "Select text"), () =>

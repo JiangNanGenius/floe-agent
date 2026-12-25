@@ -65,6 +65,19 @@ internal sealed partial class Workbench
             .OfType<TControl>().FirstOrDefault(c => AutomationProperties.GetAutomationId(c) == id);
         TextBox Filter() => By<TextBox>("workspace.files.filter")!;
         ListBox Entries() => By<ListBox>("workspace.entries")!;
+        async Task ReturnFromSettings(TextBox query, int start, int end)
+        {
+            var text = query.Text;
+            query.SelectionStart = start;
+            query.SelectionEnd = end;
+            Keypress(query, Key.OemComma, KeyModifiers.Control);
+            await Wait("settings from file filter", () => OwnedWindows.Count == 1);
+            OwnedWindows.Single().Close();
+            await Wait("cancel to file filter", () => OwnedWindows.Count == 0 && !settingsOpen);
+            await Dispatcher.UIThread.InvokeAsync(() => { }, DispatcherPriority.Background);
+            Check(Filter() == query && query.IsFocused && query.Text == text && query.SelectionStart == start &&
+                query.SelectionEnd == end && Safe(), "settings preserves folder selection and draft");
+        }
         bool Loaded() => By<TextBox>("workspace.files.filter")?.IsEffectivelyVisible == true && Entries().ItemCount == 8;
         bool One(string item) => Entries().ItemCount == 1 && Entries().Items[0] as string == item;
         bool Previewed(string text) => workspaceBrowser!.GetLogicalDescendants().OfType<SelectableTextBlock>()
@@ -191,6 +204,9 @@ internal sealed partial class Workbench
         var first = Filter();
         Check(AutomationProperties.GetName(first) == T("筛选当前文件夹","Filter This Folder"), "folder accessibility label");
         Check(inSpace && !search.IsVisible, "space Ctrl F focuses current folder only");
+        first.Text = "Delta";
+        await Wait("space filter before settings", () => One("报价-Delta.txt"));
+        await ReturnFromSettings(first, 1, 4);
         Check(Safe(), "space preserves task draft");
         first.Text = "OnlyInBody";
         await Wait("no matches", () => Entries().ItemCount == 0);
@@ -272,6 +288,7 @@ internal sealed partial class Workbench
         await Wait("match in inspector", () => One("报价-Delta.txt"));
         Keypress(current, Key.F, KeyModifiers.Control);
         Check(current.IsFocused && current.SelectedText == "DeLtA", "focused inspector uses its own filter");
+        await ReturnFromSettings(current, 4, 1);
         Keypress(current, Key.Down);
         await Wait("matched file", () => By<Button>("workspace.attach") != null);
         Check(Previewed("Selected item") && Safe(), "Down selects filtered file, draft is untouched");

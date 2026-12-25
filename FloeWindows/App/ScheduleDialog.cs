@@ -36,6 +36,42 @@ internal sealed partial class Workbench
         { return time.ToString("yyyy-MM-dd HH:mm 'UTC'"); }
     }
 
+    // NumericUpDown formats or reverts the text on blur, before Save gets the click.
+    private sealed class ScheduleHours : NumericUpDown
+    {
+        protected override Type StyleKeyOverride => typeof(NumericUpDown);
+        private TextBox? editor;
+        private string Draft => (editor == null ? Text : editor.Text) ?? "";
+
+        protected override void OnApplyTemplate(Avalonia.Controls.Primitives.TemplateAppliedEventArgs e)
+        {
+            base.OnApplyTemplate(e);
+            editor = e.NameScope.Find("PART_TextBox") as TextBox;
+        }
+
+        internal bool TryRead(out int hours) =>
+            int.TryParse(Draft, ParsingNumberStyle, NumberFormat, out hours) &&
+            hours is >= 1 and <= 168 && Value == hours;
+
+        protected override void OnLostFocus(Avalonia.Interactivity.RoutedEventArgs e)
+        {
+            var raw = Draft;
+            base.OnLostFocus(e);
+            if (Text != raw) SetCurrentValue(TextProperty, raw);
+        }
+
+        protected override void OnKeyDown(KeyEventArgs e)
+        {
+            if (e.Key == Key.Enter && !TryRead(out _)) { e.Handled = true; return; }
+            base.OnKeyDown(e);
+        }
+
+        protected override void OnSpin(SpinEventArgs e)
+        {
+            if (TryRead(out _)) base.OnSpin(e);
+        }
+    }
+
     internal async Task ScheduleDialog()
     {
         var origin = inCenter ? null : selected?.Id;
@@ -294,8 +330,19 @@ internal sealed partial class Workbench
             var kind = new ComboBox { ItemsSource = kinds, SelectedIndex = (int)(pattern?.Kind ?? ScheduleKind.Once), HorizontalAlignment = HorizontalAlignment.Stretch };
             var date = new CalendarDatePicker { SelectedDate = wall.Date };
             var time = new TimePicker { SelectedTime = new TimeSpan(wall.Hour, wall.Minute, 0), ClockIdentifier = "24HourClock" };
-            var hours = new NumericUpDown { Value = pattern?.Hours ?? 6, Minimum = 1, Maximum = 168, Increment = 1, FormatString = "0" };
+            var hours = new ScheduleHours
+            {
+                Minimum = 1, Maximum = 168, Increment = 1, FormatString = "0",
+                ParsingNumberStyle = System.Globalization.NumberStyles.Integer | System.Globalization.NumberStyles.AllowDecimalPoint,
+                Value = pattern?.Hours ?? 6
+            };
             var interval = Field(T("间隔小时数", "Hours between runs"), hours);
+            var hoursError = T("请输入 1 至 168 之间的整数小时。", "Enter a whole number of hours from 1 to 168.");
+            hours.AddHandler(TextBox.TextChangedEvent, (_, _) =>
+            {
+                if (body.Children.Contains(interval) && statusText.Text == hoursError && hours.TryRead(out _))
+                    statusText.Text = "";
+            });
             date.MinWidth = 135;
             date.Margin = new(0, 0, 8, 0);
             var dates = new WrapPanel { Children = { date, time } };
@@ -304,6 +351,7 @@ internal sealed partial class Workbench
             void Timing()
             {
                 interval.IsVisible = kind.SelectedIndex == (int)ScheduleKind.Interval;
+                if (!interval.IsVisible && statusText.Text == hoursError) statusText.Text = "";
                 follow.IsVisible = kind.SelectedIndex == (int)ScheduleKind.AfterSuccess;
                 when.IsVisible = !follow.IsVisible;
             }
@@ -341,9 +389,15 @@ internal sealed partial class Workbench
                     { statusText.Text = T("请在当前会话运行中设置跟随。", "Choose follow-up during an active run."); return; }
                     upstream = owner.Run;
                 }
+                int intervalHours = 6;
+                if (frequency == ScheduleKind.Interval && !hours.TryRead(out intervalHours))
+                {
+                    statusText.Text = hoursError;
+                    hours.Focus();
+                    return;
+                }
                 var timing = new SchedulePattern(frequency, date.SelectedDate.Value.Date + time.SelectedTime.Value,
-                    tz, frequency == ScheduleKind.Interval ? (int)(hours.Value ?? 0) : 6, upstream);
-                if (timing.Hours is < 1 or > 168) { statusText.Text = T("间隔应为 1 至 168 小时。", "Choose 1 to 168 hours."); return; }
+                    tz, intervalHours, upstream);
                 long now = Store.Now;
                 var due = timing == pattern ? row!.Due : timing.Next(now);
                 if (due == null && frequency != ScheduleKind.AfterSuccess)

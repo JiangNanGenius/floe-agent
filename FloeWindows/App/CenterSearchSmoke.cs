@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 using Avalonia.Automation;
 using Avalonia.Interactivity;
+using Avalonia.Input;
 using Avalonia.LogicalTree;
 using Avalonia.VisualTree;
 
@@ -114,6 +115,37 @@ internal sealed partial class Workbench
             "title and visible Markdown hit favor matching body across pages");
         check(Untouched() && centerRoot==left,"same-name project isolated after fast replacement");
         capture(stage+"-results",this);
+        async Task RoundTrip(bool save)
+        {
+            var old = centerQuery;
+            old.Focus();
+            old.SelectionStart = 0;
+            old.SelectionEnd = 1;
+            var choice = old.SelectedText;
+            var selectedDraft = input.SelectedText;
+            check(!ShowActivated && old.IsFocused && choice == term[..1] && selectedDraft == "Draft",
+                "focused project query and independent draft selection");
+            if (save) old.RaiseEvent(new KeyEventArgs { RoutedEvent=KeyDownEvent, Key=Key.OemComma, KeyModifiers=KeyModifiers.Control });
+            else await Click(this,"sidebar.settings");
+            await wait("settings from center",()=>OwnedWindows.Count==1);
+            var modal=OwnedWindows.Single();
+            check(!modal.ShowActivated, "settings owner stays in background");
+            if (save)
+            {
+                if (modal.ClientSize.Width < 740) await Click(modal,"settings.page.0");
+                await Click(modal,T("保存","Save"));
+            }
+            else modal.RaiseEvent(new KeyEventArgs { RoutedEvent=KeyDownEvent, Key=Key.Escape });
+            await wait("returned from settings",()=>!settingsOpen && OwnedWindows.Count==0);
+            check(inCenter && centerRoot==left && centerPage==CenterPage.All && centerQuery.Text==term &&
+                (save ? centerQuery!=old : centerQuery==old), "same project scope and query after settings");
+            await wait("same matches",()=>Settled(term) && Shows(a));
+            check(centerQuery.SelectedText==choice && (!save || centerQuery.IsFocused) && Untouched() &&
+                input.SelectedText==selectedDraft && !db.Waiting(source.Id).Any(), "settings return keeps query selection, composer and attachment");
+            capture(stage+(save?"-save-return":"-cancel-return"),this);
+        }
+        await RoundTrip(false);
+        await RoundTrip(true);
         var unchangedRow = RowOf(a);
         var unchangedSearch = centerSearch;
         check(FlushDraft(), "draft saved while result is mounted");
@@ -181,9 +213,52 @@ internal sealed partial class Workbench
         ReturnToTask();
         await Task.Delay(160);
         check(!OnPage && Untouched() && centerSearch==null,"late search retired after leaving");
-        search.IsVisible=true; search.Text="hiddenMarker";
+        var before = projects.Children.ToArray();
+        var offset = sidebarScroll!.Offset;
+        await Click(this,"workspace.taskSearch.open");
+        await wait("search in workbench",()=>search.IsFocused && search.IsVisible && !sidebar.IsEffectivelyEnabled);
+        search.Text="hiddenMarker";
         await wait("sidebar safe",()=>sidebarSearch?.Hits?.Count==0);
-        check(!projects.GetLogicalDescendants().OfType<Button>().Any() &&
-              !threads.GetLogicalDescendants().OfType<Button>().Any(),"sidebar also excludes private body");
+        check(!taskMatches.GetLogicalDescendants().OfType<Button>().Any() && before.SequenceEqual(projects.Children) &&
+            sidebarScroll.Offset==offset,"search excludes hidden body and leaves navigation intact");
+        search.Text=term;
+        bool Results() => sidebarSearch is { Hits:not null, Failed:false } current && current.Query==term &&
+            taskMatches.GetLogicalDescendants().OfType<Button>().Any(button=>AutomationProperties.GetAutomationId(button)=="taskSearch.match."+a.Id);
+        await wait("matches",Results);
+        var old = ButtonAt(taskMatches,"taskSearch.match."+a.Id);
+        check(old.ContextMenu==null && taskMatches.GetLogicalDescendants().OfType<TextBlock>()
+            .Any(text=>text.Text?.Contains(T("周五","Friday"))==true) && !taskMatches.GetLogicalDescendants().OfType<Button>()
+            .Any(button=>AutomationProperties.GetAutomationId(button)=="taskSearch.match."+running.Id),
+            "visible snippet prioritized, archived excluded, no action menu");
+        capture(stage+"-task-search",this);
+        search.Text="absent";
+        Stale(old);
+        check(Untouched() && search.IsVisible,"stale row cannot navigate after query change");
+        await Click(this,"taskSearch.done");
+        await Task.Delay(120);
+        check(Untouched() && !search.IsVisible && sidebarSearch==null && sidebar.IsEffectivelyEnabled &&
+            before.SequenceEqual(projects.Children) && sidebarScroll.Offset==offset,"done preserves task and sidebar after stale query");
+        SetSidebar(true);
+        input.Focus(); input.SelectionStart=0; input.SelectionEnd=5;
+        void KeyTo(Control field, Key key, KeyModifiers mods=KeyModifiers.None) => field.RaiseEvent(
+            new KeyEventArgs { RoutedEvent=KeyDownEvent, Key=key, KeyModifiers=mods });
+        KeyTo(input,Key.F,KeyModifiers.Control|KeyModifiers.Shift);
+        search.Text=term;
+        await wait("collapsed matches",Results);
+        capture(stage+"-collapsed-search",this);
+        KeyTo(search,Key.Escape);
+        check(!search.IsVisible && input.IsFocused && input.SelectedText=="Draft" && Untouched() && !sidebar.IsVisible,
+            "escape restores original editor range without expanding sidebar");
+        KeyTo(input,Key.F,KeyModifiers.Control|KeyModifiers.Shift);
+        search.Text=term;
+        await wait("new matches",Results);
+        Stale(old);
+        check(Untouched() && search.IsVisible,"old search cannot open a task from a later search");
+        await Click(taskMatches,"taskSearch.match."+a.Id);
+        await wait("selected message from search",()=>!search.IsVisible && !OnPage && selected==a && Hit());
+        check(!sidebar.IsVisible && input.Text=="Draft A" && attachments.Count==0 && mounted.Count<=PageSize,
+            "open exact message and keep sidebar, paging and correct draft");
+        Select(source,left);
+        check(Untouched(),"source draft with attachment remains intact");
     }
 }

@@ -27,7 +27,7 @@ internal sealed partial class Workbench
 
     private void Linkify(SelectableTextBlock block, string? plain = null, Dictionary<Run,string>? targets = null)
     {
-        if (selected is not { } owner || (plain != null && !plain.Contains("https://", StringComparison.OrdinalIgnoreCase))) return;
+        if (selected is not { } rendered || (plain != null && !plain.Contains("https://", StringComparison.OrdinalIgnoreCase))) return;
         var spans = plain == null ? block.Inlines!.OfType<Run>().ToArray() : [new Run(plain)];
         List<MessageLink> links = [];
         List<Run> rebuilt = [];
@@ -82,61 +82,65 @@ internal sealed partial class Workbench
                 if (link.Start <= at && at < link.End) return link.Target;
             return null;
         }
-        Task Open(Uri url)
+        // Moving the same conversation keeps its transcript mounted. Bind a new gesture
+        // to the current owner, and reject any press or menu that predates a move.
+        Task Open(Uri url, Conversation owner)
         {
             if (version != pageVersion || !block.IsAttachedToVisualTree() || !block.IsEffectivelyVisible ||
-                !conversation.IsVisible || taskBrowser != null || selected?.Id != owner.Id || selected.Run != owner.Run ||
-                selected.Root != owner.Root || !compose.IsVisible || !IsEnabled) return Task.CompletedTask;
+                !conversation.IsVisible || owner.Id != rendered.Id || owner.Run != rendered.Run ||
+                !ReferenceEquals(selected, owner) || project != owner.Root || !compose.IsVisible || !IsEnabled) return Task.CompletedTask;
             try
             {
                 if (db.InspectorScope(owner) is { } scope && InspectorCurrent(owner,scope))
-                    return OpenTaskBrowser(url);
+                    return taskBrowser == null ? OpenTaskBrowser(url) :
+                        followTaskLink?.Invoke(url,scope) ?? Task.CompletedTask;
             }
             catch { /* The original task is no longer available. */ }
             Notice(T("无法打开链接。","Cannot open link."),true);
             return Task.CompletedTask;
         }
 
-        Uri? pressed = null;
+        (Uri? Target, Conversation? Owner) pressed = default;
         Point start = default;
         var normal = block.Cursor;
         block.PointerMoved += (_,e) =>
         {
             var point = e.GetPosition(block);
-            if (((Vector)(point-start)).Length > 4) pressed = null;
+            if (((Vector)(point-start)).Length > 4) pressed = default;
             block.Cursor = Hit(point) == null ? normal : LinkHand.Value;
         };
         block.AddHandler(PointerPressedEvent, (_,e) =>
         {
             start = e.GetPosition(block);
             pressed = e.ClickCount == 1 && e.KeyModifiers == KeyModifiers.None &&
-                e.GetCurrentPoint(block).Properties.IsLeftButtonPressed ? Hit(start) : null;
+                e.GetCurrentPoint(block).Properties.IsLeftButtonPressed ? (Hit(start), selected) : default;
         }, RoutingStrategies.Tunnel);
         block.AddHandler(PointerReleasedEvent, async (_,e) =>
         {
-            var url = pressed;
-            pressed = null;
+            var (url, owner) = pressed;
+            pressed = default;
             var point = e.GetPosition(block);
-            if (url == null || e.InitialPressMouseButton != MouseButton.Left || ((Vector)(point-start)).Length > 4 ||
+            if (url == null || owner == null || e.InitialPressMouseButton != MouseButton.Left || ((Vector)(point-start)).Length > 4 ||
                 block.SelectionStart != block.SelectionEnd) return;
             // A selection change invalidates the formatted lines between press and release.
             // Re-hit the released point after layout, never substituting a nearby link.
             await Dispatcher.UIThread.InvokeAsync(() => { }, DispatcherPriority.Background);
             if (version == pageVersion && block.IsAttachedToVisualTree() && block.SelectionStart == block.SelectionEnd &&
-                Hit(point) == url) await Open(url);
+                Hit(point) == url) await Open(url,owner);
         }, RoutingStrategies.Bubble,true);
         block.Focusable = true;
         block.KeyDown += async (_,e) =>
         {
             if (e.Key != Key.Enter || e.KeyModifiers != KeyModifiers.None || version != pageVersion ||
-                !block.IsAttachedToVisualTree() || !block.IsEffectivelyVisible || taskBrowser != null) return;
+                selected is not { } owner ||
+                !block.IsAttachedToVisualTree() || !block.IsEffectivelyVisible || !conversation.IsVisible) return;
             e.Handled = true;
             var choices = links.Select(x=>x.Target).Distinct().ToArray();
-            if (choices.Length == 1) await Open(choices[0]);
+            if (choices.Length == 1) await Open(choices[0],owner);
             else
             {
                 var menu = new MenuFlyout();
-                foreach (var url in choices) menu.Items.Add(Item(url.AbsoluteUri,()=>Open(url)));
+                foreach (var url in choices) menu.Items.Add(Item(url.AbsoluteUri,()=>Open(url,owner)));
                 menu.ShowAt(block);
             }
         };

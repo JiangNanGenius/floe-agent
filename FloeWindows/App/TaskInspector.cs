@@ -19,11 +19,14 @@ internal sealed partial class Workbench
         button = IconAction("inspector", T("任务检查器","Task Inspector"), () =>
         {
             if (button == inspectorButton && button.IsEffectivelyVisible && !OnPage && !TemporaryChatActive &&
-                !Exiting && !closing && !updating && selected is { } task && project == task.Root)
+                !Exiting && !closing && !updating && button.IsEffectivelyEnabled)
             {
                 try
                 {
-                    if (db.InspectorScope(task) is { } scope) ShowInspectorMenu(button,task,scope);
+                    if (selected is { } task && project == task.Root && db.InspectorScope(task) is { } scope)
+                        ShowInspectorMenu(button,task,scope);
+                    else if (HomeVisible && !DraftBusy && homeScope is { } home && HomeInspectorCurrent(home))
+                        ShowInspectorMenu(button,null,home);
                     else Notice(T("任务不可用","Task unavailable"),true);
                 }
                 catch (Exception e) when (e is not OutOfMemoryException)
@@ -41,11 +44,22 @@ internal sealed partial class Workbench
         selected?.Id == task.Id && selected.Run == task.Run && project == task.Root &&
         selected.Root == task.Root && db.InspectorScope(task) == scope;
 
-    private void ShowInspectorMenu(Button button, Conversation task, DraftScope scope)
+    private bool HomeInspectorCurrent(DraftScope scope)
+    {
+        if (selected != null || TemporaryChatActive || OnPage || Exiting || closing || updating ||
+            scope != homeScope || scope.Root != project) return false;
+        try { return db.DraftScopeFor(project) == scope; }
+        catch (Exception e) when (e is not OutOfMemoryException) { return false; }
+    }
+
+    private void ShowInspectorMenu(Button button, Conversation? task, DraftScope scope)
     {
         inspectorMenu?.Hide();
         var menu = inspectorMenu = new MenuFlyout();
         long revision = ++inspectorRevision;
+        var editor = input;
+        bool Current() => editor == input && button.IsEffectivelyEnabled &&
+            (task == null ? !DraftBusy && HomeInspectorCurrent(scope) : InspectorCurrent(task,scope));
         menu.Closed += (_,_) => Dispatcher.UIThread.Post(() =>
         {
             if (inspectorMenu == menu && !menu.IsOpen) inspectorMenu = null;
@@ -55,7 +69,7 @@ internal sealed partial class Workbench
             var entry = Item(title, async () =>
             {
                 if (inspectorMenu != menu || revision != inspectorRevision || inspectorButton != button ||
-                    !button.IsEffectivelyVisible || !InspectorCurrent(task,scope)) return;
+                    !button.IsEffectivelyVisible || !Current()) return;
                 inspectorRevision++;
                 await action();
             });
@@ -66,21 +80,26 @@ internal sealed partial class Workbench
         {
             if (blockDocumentExit?.Invoke() == true) return;
             CloseFiles();
-            await BrowseWorkspace(task.Root,showChanges:changes);
+            await BrowseWorkspace(scope.Root,showChanges:changes);
         }
-        if (task.Root.Length != 0)
+        if (task == null)
+            Add("files",T("文件","Files"), () => Files(false));
+        else if (task.Root.Length != 0)
         {
             Add("changes",T("变更","Changes"),() => Files(true));
             Add("files",T("文件","Files"),() => Files(false));
         }
         if (compose.IsVisible) Add("browser",T("浏览器","Browser"),OpenTaskBrowser);
-        if (HasDelegations(task)) Add("children",T("子代理","Subagents"),ShowDelegations);
-        Add("progress",T("进度","Progress"),() =>
+        if (task != null)
         {
-            if (progressPane == null && blockDocumentExit?.Invoke() != true) ShowProgress(task,scope);
-            return Task.CompletedTask;
-        });
-        Add("schedules",T("定时任务","Scheduled Tasks"),ScheduleDialog);
+            if (HasDelegations(task)) Add("children",T("子代理","Subagents"),ShowDelegations);
+            Add("progress",T("进度","Progress"),() =>
+            {
+                if (progressPane == null && blockDocumentExit?.Invoke() != true) ShowProgress(task,scope);
+                return Task.CompletedTask;
+            });
+            Add("schedules",T("定时任务","Scheduled Tasks"),ScheduleDialog);
+        }
         if (inspector.IsVisible)
         {
             menu.Items.Add(new Separator());
@@ -89,12 +108,93 @@ internal sealed partial class Workbench
         menu.ShowAt(button);
     }
 
+    private void EmptyHomeFiles(DraftScope scope)
+    {
+        CloseFiles();
+        var editor = input;
+        var pane = workspaceBrowser = GridOf("*", "Auto,*");
+        var head = Place(pane, GridOf("Auto,*"));
+        var back = Place(head, Do(T("返回", "Back"), () => { if (workspaceBrowser == pane) HideInspector(); }));
+        AutomationProperties.SetAutomationId(back,"workspace.back");
+        Place(head, Single(T("文件","Files"),15,true),1);
+        head.Margin = new(12,8);
+        AttachInspectorReturn(head,HideInspector);
+        var empty = Place(pane, new StackPanel { Spacing=12, HorizontalAlignment=HorizontalAlignment.Center,
+            VerticalAlignment=VerticalAlignment.Center },0,1);
+        empty.Children.Add(Glyph("folder",Muted,32));
+        empty.Children.Add(Single(T("尚未选择项目","No project selected"),15,true));
+        bool picking = false;
+        bool Current() => workspaceBrowser == pane && editor == input && !DraftBusy &&
+            HomeInspectorCurrent(scope) && !preparing;
+        var pick = ButtonOf(T("选择项目…","Choose Project…"),async () =>
+        {
+            if (picking || !Current()) return;
+            picking = true;
+            try
+            {
+                await PickFolder(browse: false, currentInspector: Current);
+            }
+            finally { picking=false; }
+        });
+        AutomationProperties.SetAutomationId(pick,"workspace.chooseProject");
+        pick.HorizontalAlignment=HorizontalAlignment.Center;
+        empty.Children.Add(pick);
+        inspector.Content = pane;
+        ResizeStage();
+    }
+
+    // A registered folder can still deny enumeration. Keep the personal draft until the list is ready.
+    private async Task InspectPickedProject(DraftScope target, Func<bool> current)
+    {
+        using var loading = new CancellationTokenSource();
+        var token = loading.Token;
+        Action cancel = loading.Cancel;
+        disposeBrowser = cancel;
+        FolderListing first;
+        try
+        {
+            first = await Task.Run(() =>
+            {
+                var folder = new WorkspaceFolder(target.Root);
+                if (folder.Version != target.Stamp) throw new IOException();
+                return ReadFolderListing(folder, ".", token);
+            }, token);
+            if (token.IsCancellationRequested || !current()) return;
+            if (db.DraftScopeFor(target.Root) != target) throw new IOException();
+            if (DraftUnavailable) { Notice(DraftFailure,true); return; }
+            if (!FlushDraft()) return;
+            // A historical conversation can keep a removed folder in LocalRoots.
+            if (!db.RegisteredLabels().ContainsKey(target.Root) || db.DraftScopeFor(target.Root) != target)
+                throw new IOException();
+        }
+        catch (Exception e) when (e is not OutOfMemoryException)
+        {
+            if (!token.IsCancellationRequested && current())
+                Notice(T("无法读取项目文件，请重新选择文件夹。", "Could not read project files. Choose a folder again."), true);
+            return;
+        }
+        finally
+        {
+            if (disposeBrowser == cancel) disposeBrowser = null;
+        }
+
+        // Don't register a second time after the read or revive a removed project.
+        SelectAfterDraftSaved(null, target.Root, registeredHome: target);
+        if (HomeInspectorCurrent(target)) await BrowseWorkspace(target.Root, initial: first);
+    }
+
     private void HideInspector()
     {
         if (blockDocumentExit?.Invoke() == true) return;
+        if (taskBrowser != null && leaveInspector != null) { leaveInspector(); return; }
+        // A split inspector leaves the conversation interactive while it is open.
+        bool split = (progressPane != null || workspaceBrowser != null) && conversation.IsEffectivelyVisible;
+        bool keepFocus = split && (sidebar.IsKeyboardFocusWithin ||
+            conversation.IsKeyboardFocusWithin && inspectorButton?.IsKeyboardFocusWithin != true);
+        if (split) textFlow?.KeepReadingAnchor();
         CloseTaskBrowser();
         CloseFiles();
-        FocusComposer();
+        if (!keepFocus && (!split || textFlow?.RefocusFind() != true)) FocusComposer();
     }
 
     private void CloseProgress()
@@ -141,10 +241,13 @@ internal sealed partial class Workbench
         var list = new StackPanel { Spacing=18, Margin=new(16,16,16,24) };
         Place(pane,new ScrollViewer { Content=list },0,1);
         inspector.Content = pane;
+        canKeepSidePanel = () => progressPane == pane && pane.IsEffectivelyVisible &&
+            inspector.Content == pane && InspectorCurrent(task,scope);
         ResizeStage();
         var timer = progressClock = new DispatcherTimer { Interval=TimeSpan.FromMilliseconds(500) };
         ((long,long), long, string?, Prompt?, bool)? previous = null;
-        void RefreshPanel()
+        var pages = new Dictionary<string,Stack<long>>();
+        void RefreshPanel(string? locate = null)
         {
             if (pane != progressPane) return;
             try
@@ -153,7 +256,8 @@ internal sealed partial class Workbench
                 var key = (db.InspectorRevision(),selected!.Updated,selected.Outcome,app.Pending,app.Stopping);
                 if (previous == key) return;
                 previous = key;
-                var (count,runs) = db.InspectorHistory(task,scope);
+                var through = pages.ToDictionary(pair => pair.Key,pair => pair.Value.Peek());
+                var (count,runs,earlier) = db.InspectorHistory(task,scope,through);
                 list.Children.Clear();
                 if (runs.Count == 0)
                 {
@@ -163,7 +267,35 @@ internal sealed partial class Workbench
                 foreach (var run in runs)
                 {
                     if (list.Children.Count > 0) list.Children.Add(new Border { Background=Edge, Height=1 });
-                    list.Children.Add(ProgressRun(selected,run,count--));
+                    bool hasEarlier = earlier.TryGetValue(run.Id,out var edge);
+                    bool hasNewer = pages.TryGetValue(run.Id,out var history);
+                    var navigation = hasEarlier || hasNewer ? new WrapPanel() : null;
+                    var entry = ProgressRun(selected,run,count--,navigation);
+                    list.Children.Add(entry);
+                    if (navigation == null) continue;
+                    void Turn(bool back)
+                    {
+                        if (pane != progressPane || !list.Children.Contains(entry)) return;
+                        if (back)
+                        {
+                            var stack = history ?? (pages[run.Id] = new Stack<long>());
+                            stack.Push(edge);
+                        }
+                        else if (history != null)
+                        {
+                            history.Pop();
+                            if (history.Count == 0) pages.Remove(run.Id);
+                        }
+                        // RefreshPanel rechecks owner, run and scope before reading.
+                        previous = null;
+                        RefreshPanel(run.Id);
+                    }
+                    if (hasEarlier) navigation.Children.Add(Do(T("更早操作","Earlier actions"),() => Turn(true)));
+                    if (hasNewer) navigation.Children.Add(Do(T("较新操作","Newer actions"),() => Turn(false)));
+                    if (locate == run.Id) Dispatcher.UIThread.Post(() =>
+                    {
+                        if (pane == progressPane && list.Children.Contains(entry)) navigation.BringIntoView();
+                    },DispatcherPriority.Loaded);
                 }
                 if (count > 0) list.Children.Add(Caption(T("显示最近 30 轮","Showing the last 30 runs")));
             }
@@ -185,7 +317,7 @@ internal sealed partial class Workbench
         RefreshPanel();
     }
 
-    private Control ProgressRun(Conversation task, InspectorRun run, long number)
+    private Control ProgressRun(Conversation task, InspectorRun run, long number, WrapPanel? navigation)
     {
         bool current = task.Run == run.Id;
         bool live = current && ViewingRun;
@@ -213,14 +345,19 @@ internal sealed partial class Workbench
                 .ToString("yyyy-MM-dd HH:mm:ss",CultureInfo.InvariantCulture) : null;
         if (Time(run.Start) is { } start) rows.Children.Add(Caption(T("开始  ","Started  ")+start));
         if (Time(run.End) is { } end) rows.Children.Add(Caption(T("结束  ","Ended  ")+end));
+        if (navigation != null) rows.Children.Add(navigation);
         if (run.Actions.Count > 0)
         {
             var actions = new StackPanel { Spacing=10 };
             foreach (var action in run.Actions)
             {
                 var row = GridOf("*,Auto");
-                Place(row,Text(app.ToolLabel(action.Tool),13)).Margin = new(0,0,6,0);
-                var status = Place(row,Text(app.StepState(action.State,live),12),1);
+                // Only local guidance uses the empty tool name. Never display its preview.
+                bool guidance = action.Tool.Length == 0;
+                var title = guidance ? T("追加指引","Guidance") : app.ToolLabel(action.Tool);
+                var detail = guidance ? app.Delivery(action.State,live) : app.StepState(action.State,live);
+                Place(row,Text(title,13)).Margin = new(0,0,6,0);
+                var status = Place(row,Text(detail,12),1);
                 status.MaxWidth = 110;
                 status.Foreground = Muted;
                 actions.Children.Add(row);

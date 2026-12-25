@@ -90,7 +90,8 @@ internal sealed partial class Workbench
         if (stage.EndsWith("-reopen"))
         {
             Check(selected?.Outcome=="cancelled" && app.Active==null && Order()=="Three One Two","cancelled order survives restart");
-            Check(input.Text=="Keep draft" && Rows().All(r=>Options(r.Preview).All(i=>Equals(i.Header,T("编辑","Edit")))),
+            Check(input.Text=="Keep draft" && Rows().All(r=>Options(r.Preview)
+                .Select(i=>i.Header).SequenceEqual(new object[] { T("复制全文","Copy full text"), T("编辑","Edit") })),
                 "restored draft and no sorting on review-only rows");
             capture(stage,this);
             return;
@@ -107,6 +108,25 @@ internal sealed partial class Workbench
         await Send("Bravo");
         await Send("Charlie");
         var start=app.Active!;
+        var attachment=Rows().Single(r=>r.Attached);
+        async Task ChangeCaption(string before,string after)
+        {
+            Click(Choice(before,T("编辑说明","Edit caption")));
+            await Wait("caption dialog",()=>OwnedWindows.Any(w=>w.Title==T("编辑说明","Edit caption")));
+            var window=OwnedWindows.Single(w=>w.Title==T("编辑说明","Edit caption"));
+            var box=window.GetLogicalDescendants().OfType<TextBox>().Single();
+            Check(box.Text==before,"caption editor excludes file body");
+            box.Text=after;
+            box.RaiseEvent(new KeyEventArgs { RoutedEvent=KeyDownEvent,Key=Key.Enter,KeyModifiers=KeyModifiers.Control });
+            await Wait("caption saved",()=>editingQueue==null && !window.IsVisible);
+            var saved=Rows().Single(r=>r.Attached);
+            var value=db.WaitingMessage(saved);
+            Check(saved==(attachment with { Preview=after }) && value?.Attachments?.Text==after &&
+                value.Content==after+"\n\n--- test.txt ---\nAttachment contents" && db.History(owner.Id).Count==1,
+                "only the queued caption changed");
+        }
+        await ChangeCaption("Bravo","修订 🌙");
+        await ChangeCaption("修订 🌙","Bravo");
         var initial=Rows();
         var old=Choice("Charlie",up);
         Check(Order()=="Alpha Bravo Charlie" && Options("Alpha").All(i=>!Equals(i.Header,up) && !Equals(i.Header,front))
@@ -152,16 +172,82 @@ internal sealed partial class Workbench
             cmd.CommandText="DROP TRIGGER block_queue";
             cmd.ExecuteNonQuery();
         }
+        if (ShowActivated) throw new InvalidOperationException("Must be nonactivating");
+        int reads=0;
+        const string url="https://example.invalid/transcript", slow=url+"/slow";
+        var gate=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        CancellationToken priorToken=default;
+        bool delivered=false;
+        messageLinkFixture = async (value,token) =>
+        {
+            reads++;
+            if (value==slow)
+            {
+                priorToken=token;
+                await gate.Task; // Intentionally let a stale response finish after cancellation.
+                delivered=true;
+            }
+            else if (value!=url) throw new InvalidDataException("unexpected address");
+            return TaskBrowserReader.Parse($"status=200 finalURL={value} contentType=text/html bytes=20 format=html startCharacter=0 nextOffset=none\n<p>{(value==slow ? "Late" : "Note")}</p>", CancellationToken.None);
+        };
+        static void Read(TextBox address, string value)
+        {
+            address.Text=value;
+            address.RaiseEvent(new KeyEventArgs { RoutedEvent=KeyDownEvent, Key=Key.Enter });
+        }
+        async Task<TextBox> ReadInInspector()
+        {
+            await ChooseInspectorAction("browser");
+            await Wait("reader",()=>taskBrowser!=null);
+            var address=taskBrowser!.GetLogicalDescendants().OfType<TextBox>().Single(x=>
+                Avalonia.Automation.AutomationProperties.GetName(x)==T("网址或搜索词","Address or search terms"));
+            Read(address,url);
+            await Wait("page read",()=>taskBrowser!.GetLogicalDescendants().OfType<TextBox>().Any(x=>x.IsReadOnly && x.Text=="Note"));
+            return address;
+        }
+        AttachFiles([path]);
+        await Task.Delay(200);
+        input.SelectionStart=1; input.SelectionEnd=4;
+        bool Intact() => input.Text=="Draft" && input.SelectedText=="raf" && attachments.SequenceEqual([path]);
+        var originalAddress=await ReadInInspector();
+        var priorPanel=taskBrowser!;
+        Check(reads==1 && app.Active==start && input.Text=="Draft","original reader works in first round");
+        capture(stage+"-reader-first",this);
+        Read(originalAddress,slow);
+        await Wait("pending request",()=>reads==2 && priorToken.CanBeCanceled);
+        Check(Intact() && !priorToken.IsCancellationRequested,"draft intact with a pending read");
         var retiring=Choice("Bravo",down);
         File.WriteAllText(Path.Combine(root,"Start-go"),"");
         await Wait("first consumed",()=>File.Exists(Path.Combine(root,"Bravo-ready")) && Rows().Count==2);
         Click(retiring);
         Check(Order()=="Charlie Alpha" && app.Active?.Run==final[0].Id &&
             !db.ReorderWaiting(start,final,final[0],1),"claimed item cannot move");
+        capture(stage+"-reader-next",this);
+        Check(taskBrowser==null && !priorPanel.IsAttachedToVisualTree() && !inspector.IsVisible &&
+            conversation.IsEffectivelyVisible && priorToken.IsCancellationRequested && Intact(),
+            "new turn detaches and cancels previous reader without changing the draft");
+        Read(originalAddress,url);
+        Check(reads==2 && Intact() && app.Active?.Run==final[0].Id,
+            "old run cannot read or mutate new task");
+        var currentAddress=await ReadInInspector();
+        var nextPanel=taskBrowser!;
+        Check(reads==3 && nextPanel!=priorPanel && Intact() && Order()=="Charlie Alpha",
+            "newly opened reader belongs to next round");
+        gate.SetResult();
+        await Wait("late response",()=>delivered);
+        Read(originalAddress,url);
+        Check(reads==3 && taskBrowser==nextPanel && currentAddress.Text==url &&
+            nextPanel.GetLogicalDescendants().OfType<TextBox>().Single(x=>x.IsReadOnly).Text=="Note" &&
+            selected?.Id==owner.Id && selected.Run==final[0].Id && Intact() && Order()=="Charlie Alpha",
+            "late response and detached address cannot replace the current reader or alter queue");
+        capture(stage+"-reader-reopened",this);
         File.WriteAllText(Path.Combine(root,"Bravo-go"),"");
         await Wait("queue drained",()=>app.Active==null && batch==null);
         Check(Rows().Count==0 && input.Text=="Draft" && db.History(owner.Id).Where(m=>m.Role=="user")
             .Select(m=>m.Content.Split('\n')[0]).SequenceEqual(new[]{"Start","Bravo","Charlie","Alpha"}),"real delivery order exactly once");
+        Check(taskBrowser==null && !nextPanel.IsAttachedToVisualTree() && Intact() && reads==3,
+            "subsequent turn retires an idle reader without dropping selection or attachment");
+        messageLinkFixture=null;
         Select(other,root);
         await Send("Pause");
         await Wait("pause",()=>File.Exists(Path.Combine(root,"Pause-ready")));

@@ -54,6 +54,7 @@ final class EngineLoopTests: XCTestCase {
     struct ScriptAdapter: ProviderAdapter {
         var protocolKind: ModelProtocol = .openAIChatCompletions
         let box: Box
+        var cancelAtEnd = false
 
         func stream(
             request: ProviderStreamRequest,
@@ -67,7 +68,8 @@ final class EngineLoopTests: XCTestCase {
                         try? await Task.sleep(nanoseconds: delay)
                         continuation.yield(event)
                     }
-                    continuation.finish()
+                    if cancelAtEnd { continuation.finish(throwing: CancellationError()) }
+                    else { continuation.finish() }
                 }
             }
         }
@@ -165,6 +167,65 @@ final class EngineLoopTests: XCTestCase {
             }
             XCTAssertEqual(errors, 1)
             XCTAssertEqual(box.recordedRequests().count, 1)
+        }
+    }
+
+    func testOrdinaryStreamWithoutCompletionDoesNotResend() async throws {
+        for partial in [false, true] {
+            for cancelled in [false, true] {
+                let first: [AgentEvent] = partial ? [.textDelta(.init(text: "partial"))] : []
+                let box = makeBox([first, [.completed(.init(stopReason: .endTurn))]])
+                let adapter = ScriptAdapter(box: box, cancelAtEnd: cancelled)
+                let config = makeConfiguration(adapter: adapter)
+                var text = ""
+                var terminals: [String] = []
+                for try await event in await ProviderRunEngine().run(config) {
+                    switch event {
+                    case .delta(let delta): text += delta
+                    case .error: terminals.append("error")
+                    case .cancelled: terminals.append("cancelled")
+                    case .tool, .done: XCTFail("An unfinished reply cannot request a tool or finish successfully")
+                    }
+                }
+                XCTAssertEqual(box.recordedRequests().count, 1)
+                XCTAssertEqual(text, partial ? "partial" : "")
+                XCTAssertEqual(terminals, [cancelled ? "cancelled" : "error"])
+            }
+        }
+    }
+
+    func testMissingCompletionAfterToolResultDoesNotReplay() async throws {
+        for explicitStop in [true, false] {
+            let name = "workspace.readFile"
+            var first: [AgentEvent] = [.toolRequest(makeCall(id: "read-once", name: name, arguments: "{}"))]
+            if explicitStop { first.append(.completed(.init(stopReason: .toolUse))) }
+            let box = makeBox([first, [.textDelta(.init(text: "partial"))], [.completed(.init(stopReason: .endTurn))]])
+            var config = makeConfiguration(adapter: ScriptAdapter(box: box))
+            config.toolSchemas = [ToolSchemaDescriptor(name: name, description: "read", parametersJSON: #"{"type":"object"}"#)]
+            config.allToolNames = [name]
+            let engine = ProviderRunEngine()
+            var calls: [String] = []
+            var errors = 0
+            var text = ""
+            for try await event in await engine.run(config) {
+                switch event {
+                case .tool(let id, let tool, _):
+                    XCTAssertEqual(tool, name)
+                    calls.append(id)
+                    await engine.submitToolResult(callID: id, text: "once", isError: false)
+                case .delta(let delta): text += delta
+                case .error: errors += 1
+                case .cancelled, .done: XCTFail("The follow-up ended without a completion")
+                }
+            }
+            XCTAssertEqual(errors, 1)
+            XCTAssertEqual(text, "partial")
+            XCTAssertEqual(calls, ["read-once"])
+            let requests = box.recordedRequests()
+            XCTAssertEqual(requests.count, 2)
+            XCTAssertEqual(requests.last?.replayedToolPairs.count, 1)
+            XCTAssertEqual(requests.last?.replayedToolPairs.first?.call.id, "read-once")
+            XCTAssertEqual(requests.last?.replayedToolPairs.first?.result.outputSummary, "once")
         }
     }
 

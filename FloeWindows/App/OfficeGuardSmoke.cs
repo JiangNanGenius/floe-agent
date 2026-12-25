@@ -239,13 +239,15 @@ internal sealed partial class Workbench
                 File.ReadAllBytes(original).SequenceEqual(changed),
                 "conflict keeps editor and draft, no copy created");
             capture(stage+"-conflict",this);
+            Check(DocumentBlocksQuit() && Safe() && source.Text == "Edited once" &&
+                File.ReadAllBytes(original).SequenceEqual(changed), "failed Office copy blocks exit");
         }
         finally { File.WriteAllBytes(original,bytes); }
         await PressDesktopButton(save);
         await Wait("automatic copy", () => Find<TextBox>("document.value")?.Text == "Edited once" &&
             List().SelectedItem as string == copy);
         capture(stage+"-verified",this);
-        Check(Safe(), "copy verified in the original folder");
+        Check(Safe() && !DocumentBlocksQuit(), "copy verified in the original folder");
         await TryLeave("tools");
         Check(spaceTools && Safe(),"tools usable after save");
         await TryLeave("shortcut");

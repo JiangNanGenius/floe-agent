@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 using Avalonia.VisualTree;
 using Avalonia.Automation;
+using Avalonia.Input;
+using Avalonia.Interactivity;
 
 namespace Floe.Windows;
 
@@ -49,7 +51,6 @@ internal sealed partial class Workbench
         get => centerPage == CenterPage.Remote;
         set { centerRoot = null; centerPage = value ? CenterPage.Remote : CenterPage.None; }
     }
-    private Grid sectionBar = new();
     private readonly HashSet<string> folded = new(WorkspaceFolder.Paths);
 
     private void ResetHistory()
@@ -57,19 +58,49 @@ internal sealed partial class Workbench
         selection=null;
         centerPage = CenterPage.None;
         centerRoot = null;
-        search.Text = "";
-        search.IsVisible = false;
+        CloseTaskSearch();
+    }
+
+    private sealed record CenterPosition(BatchScope Scope, Conversation Task, DraftScope? Owner, double Top);
+    private CenterPosition? centerPosition;
+
+    private CenterPosition? RememberPosition(BatchScope scope, Conversation task, Button row)
+    {
+        if (row.Parent is not Control line || line.Parent != centerRows) return null;
+        double top = line.Bounds.Y - centerScroll.Offset.Y;
+        return top < centerScroll.Viewport.Height && top + line.Bounds.Height > 0
+            ? new(scope, task, db.InspectorScope(task), top) : null;
+    }
+
+    // A body search first mounts a short placeholder. Wait for the matching row's layout.
+    private void RestorePosition(CenterPosition position, Control line)
+    {
+        void Loaded(object? sender, RoutedEventArgs args)
+        {
+            line.Loaded -= Loaded;
+            if (!ReferenceEquals(position, centerPosition) || line.Parent != centerRows) return;
+            centerPosition = null;
+            if (closing || Exiting || !inCenter || CurrentScope != position.Scope ||
+                selection != null || centerScroll.Offset.Y != 0) return;
+            double top = Math.Clamp(position.Top, Math.Min(0, 1 - line.Bounds.Height),
+                Math.Max(0, centerScroll.Viewport.Height - line.Bounds.Height));
+            centerScroll.Offset = new(0, Math.Clamp(line.Bounds.Y - top, 0, centerScroll.ScrollBarMaximum.Y));
+        }
+        line.Loaded += Loaded;
     }
 
     private void ToggleTaskCenter()
     {
         if (BlockPageChange(ToggleTaskCenter)) return;
         var back = !OnPage ? returnToResults : null;
+        var position = back != null ? centerPosition : null;
         BeginPage();
         ResetHistory();
         centerQuery.Text = back?.Query ?? "";
         centerRoot = back?.Root;
         centerPage = back?.Page ?? CenterPage.All;
+        centerPosition = position;
+        if (position != null) centerScroll.Offset = default;
         LoadThreads();
     }
 
@@ -107,23 +138,21 @@ internal sealed partial class Workbench
     private void FilterChanged()
     {
         if (Exiting) return;
-        if (renderedSidebarFilter != (search.Text?.Trim() ?? "") ||
-            inCenter && renderedTaskFilter != (centerQuery.Text?.Trim() ?? "")) LoadThreads();
+        if (inCenter && renderedTaskFilter != (centerQuery.Text?.Trim() ?? "")) LoadThreads();
     }
 
-    private void LoadThreads(TaskSearch? completed = null)
+    private void LoadThreads(TaskSearch? completed = null, bool lookupOnly = false)
     {
         // Avalonia may deliver queued TextChanged after the store is closed.
         if (Exiting) return;
         // A late search must not unmount the category or sidebar under a pointer.
         bool centerOnly = completed != null && completed == centerSearch;
-        bool sidebarOnly = completed != null && completed == sidebarSearch;
-        if (completed == null) RefreshFailedPrompt();
+        bool sidebarOnly = lookupOnly || completed != null && completed == sidebarSearch;
+        if (completed == null && !lookupOnly) RefreshFailedPrompt();
         if (!centerOnly)
         {
             renderedSidebarFilter = search.Text?.Trim() ?? "";
-            projects.Children.Clear();
-            threads.Children.Clear();
+            if (!sidebarOnly) { projects.Children.Clear(); threads.Children.Clear(); }
         }
         if (!sidebarOnly)
         {
@@ -157,17 +186,28 @@ internal sealed partial class Workbench
                 {
                     bool check = t.Mode == "goal" ? db.GoalFor(t)?.State is "paused" or "review" or "blocked" or "interrupted" :
                         t.Outcome is "failed" or "interrupted";
-                    if (!check && origins.GetValueOrDefault(t.Id)?.Uncertain != true && db.Waiting(t.Id).Count == 0) continue;
+                    if (!check && HistoryPrompt(t) == null && origins.GetValueOrDefault(t.Id)?.Uncertain != true &&
+                        db.Waiting(t.Id).Count == 0) continue;
                 }
                 displayedItems.Add(t);
             }
             bool ready = FilterByMessage(displayedItems, renderedTaskFilter, tails, ref centerSearch);
             if (selection?.Scope != CurrentScope) selection = null;
+            if (centerPosition != null && (selection != null || centerPosition.Scope != CurrentScope))
+                centerPosition = null;
             if (ready)
             {
                 BatchButton(displayedItems, flags);
+                Control? anchor = null;
                 foreach (var t in displayedItems)
-                    centerRows.Children.Add(HistoryRow(t,Flag(t),web,tails.GetValueOrDefault(t.Id),center:true));
+                {
+                    var line = HistoryRow(t,Flag(t),web,tails.GetValueOrDefault(t.Id),center:true);
+                    centerRows.Children.Add(line);
+                    if (centerPosition is { } pos && pos.Task.Id == t.Id && pos.Task.Root == t.Root) anchor = line;
+                }
+                if (centerPosition is { } position && anchor != null && centerSearch?.Failed != true)
+                    RestorePosition(position, anchor);
+                else centerPosition = null;
                 selection?.Refresh?.Invoke();
             }
             else { batchBar.IsVisible = false; batchBar.Children.Clear(); }
@@ -183,8 +223,22 @@ internal sealed partial class Workbench
                 centerRows.Children.Add(blank);
                 if (string.IsNullOrWhiteSpace(centerQuery.Text) && centerPage==CenterPage.All)
                 {
-                    string root=centerRoot??"";
-                    var start=Do(T("新建任务","New task"),()=>Select(null,root));
+                    var scope = CurrentScope;
+                    var root = scope.Root ?? "";
+                    var target = db.DraftScopeFor(root);
+                    Button start = null!;
+                    start = Do(T("新建任务","New task"), () =>
+                    {
+                        if (start.Parent != centerRows || !start.IsEffectivelyVisible || !start.IsEffectivelyEnabled ||
+                            selection != null || CurrentScope != scope || DraftBusy) return;
+                        if (target == null || db.DraftScopeFor(root) != target)
+                        {
+                            Notice(T("项目已更改或不可用，请重新选择。","Project changed or unavailable. Choose it again."), true);
+                            return;
+                        }
+                        NewFromHome(root);
+                    });
+                    AutomationProperties.SetAutomationId(start, "workspace.task.empty.new");
                     start.HorizontalAlignment=HorizontalAlignment.Center;
                     start.Background=Tint;
                     centerRows.Children.Add(start);
@@ -194,82 +248,100 @@ internal sealed partial class Workbench
 
         static string RootOf(Conversation t) => WorkspaceFolder.LocalName(t.Root, out var path) ? path : "";
         if (centerOnly) return;
-        if (!FilterByMessage(items, query, tails, ref sidebarSearch))
+        if (dismissTaskSearch != null)
         {
-            threads.Children.Add(Caption(T("正在搜索…","Searching…")));
-            return;
+            taskMatches.Children.Clear();
+            if (query.Length > 0)
+            {
+                var found = items.ToList();
+                if (!FilterByMessage(found, query, tails, ref sidebarSearch))
+                    taskMatches.Children.Add(Caption(T("正在搜索…","Searching…")));
+                else
+                {
+                    foreach (var t in found)
+                        taskMatches.Children.Add(HistoryRow(t, Flag(t), web, tails[t.Id], lookup:true));
+                    if (sidebarSearch?.Failed == true || found.Count == 0)
+                        taskMatches.Children.Add(Caption(sidebarSearch?.Failed == true ?
+                            T("无法搜索正文","Couldn’t search messages") : T("无匹配结果","No matches")));
+                }
+            }
+            else CancelSearch(ref sidebarSearch);
         }
+        if (sidebarOnly) return;
         var grouped = items.ToLookup(RootOf, WorkspaceFolder.Paths);
         foreach (var root in roots)
         {
             var children = grouped[root];
-            if (query.Length > 0 && !children.Any()) continue;
             var folder = HistoryProject(root);
             if (string.IsNullOrEmpty(folder)) folder = root;
-            var line = GridOf("*,Auto,Auto,Auto");
-            Task StartProject()
+            var line = GridOf("26,*,Auto,Auto");
+            bool CurrentProject() => line.IsAttachedToVisualTree() && line.IsEffectivelyVisible &&
+                !closing && !Exiting && WorkspaceRoots().Contains(root, WorkspaceFolder.Paths);
+            if (children.Any())
             {
-                if (BlockPageChange(() => _ = StartProject())) return Task.CompletedTask;
-                ResetHistory();
-                folded.Remove(root);
-                Select(null, root);
-                return Task.CompletedTask;
-            }
-            var start = Place(line, Nav("folder", folder, StartProject));
-            Button add = null!;
-            add = Place(line, IconAction("plus", T("新建任务 · ", "New task · ") + folder, () =>
-            {
-                if (add.IsAttachedToVisualTree() && add.IsEffectivelyVisible && WorkspaceRoots().Contains(root,WorkspaceFolder.Paths))
-                    NewFromHome(root);
-                return Task.CompletedTask;
-            }), 1);
-            add.Background = Brushes.Transparent;
-            if (!OnPage && !TemporaryChatActive && selected == null && WorkspaceFolder.Paths.Equals(root, project)) NavStyle(start, "folder", folder, true);
-            start.MinHeight = 34;
-            ProjectActions(start,root,StartProject);
-            ToolTip.SetTip(start, root);
-            if (query.Length == 0 && children.Any())
-            {
-                var expand = folded.Contains(root);
+                bool expand = folded.Contains(root);
                 var toggle = Place(line, IconAction(expand ? "right" : "down",
                     (expand ? T("展开 ", "Expand ") : T("收起 ", "Collapse ")) + folder, () =>
                     {
-                        if (!folded.Remove(root)) folded.Add(root);
+                        if (!CurrentProject()) return Task.CompletedTask;
+                        if (expand) folded.Remove(root); else folded.Add(root);
                         LoadThreads();
                         return Task.CompletedTask;
-                    }), 2);
+                    }));
                 toggle.Background = Brushes.Transparent;
+                toggle.Padding = new(3,6);
+                toggle.MinHeight = 34;
+                AutomationProperties.SetAutomationId(toggle,"sidebar.disclosure");
             }
-            var options = Place(line, IconAction("more",T("项目操作 · ","Project actions · ")+folder,() =>
+            Task StartProject()
             {
-                if (start.IsAttachedToVisualTree()) start.ContextMenu!.Open(start);
+                if (CurrentProject()) NewFromHome(root);
                 return Task.CompletedTask;
-            }),3);
-            options.Padding = add.Padding = new(4);
-            foreach (var action in line.Children.OfType<Button>().Where(b => b != start)) action.Padding = new(5);
+            }
+            var start = Place(line, Nav("folder", folder, StartProject),1);
+            AutomationProperties.SetAutomationId(start,"sidebar.project");
+            var add = Place(line, IconAction("plus", T("新建任务 · ", "New task · ") + folder, StartProject), 2);
+            AutomationProperties.SetAutomationId(add,"sidebar.projectNew");
+            add.Background = Brushes.Transparent;
+            if (!OnPage && !TemporaryChatActive && selected == null && WorkspaceFolder.Paths.Equals(root, project)) NavStyle(start, "folder", folder, true);
+            start.MinHeight = 36;
+            start.Padding = new(4,6);
+            ProjectActions(start,root,StartProject);
+            ToolTip.SetTip(start, root);
+            var options = RowOptions(line, start, 3, T("项目操作 · ","Project actions · ")+folder, CurrentProject);
+            options.Padding = add.Padding = new(5);
+            options.MinHeight = add.MinHeight = 34;
             projects.Children.Add(line);
-            if (!folded.Contains(root) || query.Length != 0)
+            if (!folded.Contains(root))
                 foreach (var t in children) projects.Children.Add(HistoryRow(t, Flag(t), web, tails.GetValueOrDefault(t.Id), true));
         }
         var registered = roots.ToHashSet(WorkspaceFolder.Paths);
-        var others = items.Where(t => !registered.Contains(RootOf(t)));
-        var heading = Caption(T("最近会话", "Recent chats"));
-        heading.Margin = new(8, 16, 0, 8);
-        threads.Children.Add(heading);
+        var others = items.Where(t => !registered.Contains(RootOf(t))).ToList();
+        if (others.Count != 0)
+        {
+            var heading = Caption(T("聊天", "Chats"));
+            heading.Margin = new(8, 16, 0, 8);
+            threads.Children.Add(heading);
+        }
         foreach (var t in others) threads.Children.Add(HistoryRow(t, Flag(t), web, tails.GetValueOrDefault(t.Id)));
-        if (query.Length > 0 && items.Count == 0) threads.Children.Add(Caption(T("无匹配结果", "No matches")));
     }
 
-    private Control HistoryRow(Conversation t, string? flag, HashSet<string> web, long tail, bool nested = false, bool center = false)
+    private Prompt? HistoryPrompt(Conversation task) =>
+        task.Outcome == "running" && app.Pending is { Answer.Task.IsCompleted: false } prompt &&
+        app.Active is { } active && active.Id == task.Id && active.Run == task.Run && active.Root == task.Root &&
+        app.CanRevealRun(active) ? prompt : null;
+
+    private Control HistoryRow(Conversation t, string? flag, HashSet<string> web, long tail, bool nested = false, bool center = false, bool lookup = false)
     {
         var displayTitle = TaskTitle(t.Title);
         var field = center ? centerQuery : search;
-        string terms = field.Text?.Trim() ?? "";
+        string terms = center || lookup ? field.Text?.Trim() ?? "" : "";
         var origin = origins.GetValueOrDefault(t.Id);
-        var result = center ? centerSearch : sidebarSearch;
+        var result = center ? centerSearch : lookup ? sidebarSearch : null;
         var hit = result?.Hits?.GetValueOrDefault(t.Id);
         var scope = center ? CurrentScope : null;
         bool archived = flag == "archived", pinned = flag == "pinned";
+        var pending = archived ? null : HistoryPrompt(t);
         Button row = null!;
         row = Do("", () =>
         {
@@ -278,10 +350,13 @@ internal sealed partial class Workbench
         Conversation? Latest()
         {
             if (closing || Exiting || updating || selection != null || !row.IsAttachedToVisualTree() ||
-                !row.IsEffectivelyVisible || field != (center ? centerQuery : search) ||
-                terms != (field.Text?.Trim() ?? "") || center && (!inCenter || scope != CurrentScope)) return null;
+                !row.IsEffectivelyVisible || !row.IsEffectivelyEnabled ||
+                (center || lookup) && (field != (center ? centerQuery : search) || terms != (field.Text?.Trim() ?? "")) ||
+                center && (!inCenter || scope != CurrentScope)) return null;
             var live = db.Threads().Find(x => x.Id == t.Id);
             if (live != t || db.HistoryFlags().GetValueOrDefault(t.Id) != flag ||
+                (pending != null || app.Active?.Id == t.Id && app.Pending != null) &&
+                (pending == null || !ReferenceEquals(pending, HistoryPrompt(t))) ||
                 result != null && (result != (center ? centerSearch : sidebarSearch) ||
                 db.ExternalRevision() != result.Revision || db.BatchSnapshot(t, flag).LastMessage != tail ||
                 db.DeviceOrigins(out _).GetValueOrDefault(t.Id) != origin || db.WebDraftOwners().Contains(t.Id) != web.Contains(t.Id)))
@@ -293,14 +368,42 @@ internal sealed partial class Workbench
         }
         void Open(Conversation current)
         {
-            if (terms != (field.Text?.Trim() ?? "")) return;
+            if ((center || lookup) && terms != (field.Text?.Trim() ?? "")) return;
+            if (lookup && blockDocumentExit?.Invoke() == true) { CloseTaskSearch(true); return; }
             if (BlockPageChange(() => { if (Latest() is { } live) Open(live); })) return;
-            search.Text = ""; search.IsVisible = false;
+            CloseTaskSearch();
 
+            var back = scope;
+            var position = scope == null ? null : RememberPosition(scope, current, row);
+            // A second message jump in the same local run keeps the original list destination.
+            if (lookup && hit != null && current == selected &&
+                centerPosition is { Owner: { } owner } previous && previous.Scope == returnToResults &&
+                InspectorCurrent(previous.Task, owner))
+            {
+                back = previous.Scope;
+                position = previous;
+            }
             folded.Remove(current.Root);
-            Select(current, current.Root);
+            // Reveal the message without tearing down a valid side-by-side preview.
+            if (lookup && hit != null && current == selected && back == returnToResults &&
+                stage.Bounds.Width >= 760 && (readerExpanded || (divider.IsVisible && conversation.IsEffectivelyVisible)) &&
+                ((taskBrowser?.IsEffectivelyVisible == true && readerLifetime is { } reader && reader.CanKeep()) ||
+                 (!readerExpanded && inspector.IsEffectivelyVisible && canKeepSidePanel?.Invoke() == true)))
+            {
+                if (readerExpanded)
+                {
+                    readerExpanded = false;
+                    ResizeStage();
+                }
+                LoadThreads();
+            }
+            else Select(current, current.Root);
             if (OnPage || selected != current) return;
-            if (scope != null && terms.Length > 0) returnToResults = scope;
+            if (back != null)
+            {
+                returnToResults = back;
+                centerPosition = position;
+            }
             if (hit != null) textFlow?.Find(terms, hit);
         }
         var archivedEntry = archived && selection == null ? db.BatchSnapshot(t, flag) : null;
@@ -318,34 +421,50 @@ internal sealed partial class Workbench
             LoadThreads();
         }
         bool current = !TemporaryChatActive && !OnPage && selected?.Id == t.Id;
-        var label = Single((pinned ? "★  " : "") + (app.Active?.Id == t.Id ? "●  " : "") + displayTitle, 13, current);
+        bool runningHere = app.Active is { } active && active.Id == t.Id && active.Run == t.Run;
+        var label = Single((pinned && center ? "★  " : "") + (!archived && runningHere && pending == null ? "●  " : "") + displayTitle, 13, current);
         if (current) label.Foreground = navInk;
         if (center || origin != null || terms.Length > 0)
         {
-            var source = origin == null ? (t.Root == "" ? "" : selection == null ? HistoryProject(t.Root) : WorkspaceLabel(t.Root)) :
+            var source = origin == null ? (t.Root == "" ? "" : HistoryProject(t.Root)) :
                 origin.Run == t.Run ? DeviceName(origin) : T("本机接手", "Local follow-up");
-            var match = terms.Length == 0 || hit != null ? StateOf(t) : T("标题", "Title");
-            if (center && selection != null && origin == null && WorkspaceFolder.LocalName(t.Root, out var path))
-            {
-                var parent = Path.GetFileName(Path.GetDirectoryName(path));
-                if (!string.IsNullOrEmpty(parent)) source = Path.Combine(parent, source);
-            }
+            var match = StateOf(t);
+            if (runningHere && app.Pending != null && pending == null && !app.Stopping) match = T("正在运行", "Running");
             var detail = Single(match + (source.Length == 0 ? "" : "  ·  " + source), 11);
-            detail.Foreground = current ? navInk : Muted;
+            detail.Foreground = pending != null ? PendingInk : current ? navInk : Muted;
             var content = new StackPanel { Spacing = 2, Children = { label, detail } };
-            if (center && hit != null)
+            if ((center || lookup) && hit != null)
             {
                 var snippet = Single(hit.Snippet, 13);
                 snippet.Foreground = Muted;
-                AutomationProperties.SetAutomationId(snippet, "center.snippet." + t.Id);
+                AutomationProperties.SetAutomationId(snippet, (lookup ? "taskSearch.snippet." : "center.snippet.") + t.Id);
                 content.Children.Insert(1, snippet);
             }
             if (center && selection is { } s) return SelectionRow(s,t,flag,content);
             row.Content = content;
         }
         else row.Content = label;
+        if (!center && !lookup && row.Content is Control titleContent)
+        {
+            row.Content = null;
+            var entry = GridOf(pending == null ? "24,*" : "24,*,20");
+            Place(entry,Glyph(pinned ? "pin" : "chat",navInk,16));
+            Place(entry,titleContent,1);
+            if (pending != null) Place(entry, Glyph(pending.Question ? "question" : "review", PendingInk, 16), 2);
+            row.Content = entry;
+            row.MinHeight = 40;
+        }
         Hint(row, displayTitle);
-        ToolTip.SetTip(row, displayTitle + "\n" + t.Root);
+        if (pending != null) AutomationProperties.SetHelpText(row, StateOf(t));
+        if (lookup)
+        {
+            row.HorizontalAlignment = row.HorizontalContentAlignment = HorizontalAlignment.Stretch;
+            row.Padding = new(12,9);
+            row.Background = current ? navSelected : Brushes.Transparent;
+            AutomationProperties.SetAutomationId(row,"taskSearch.match." + t.Id);
+            return row;
+        }
+        ToolTip.SetTip(row, displayTitle + (pending == null ? "" : "\n" + StateOf(t)) + "\n" + t.Root);
         row.HorizontalAlignment = row.HorizontalContentAlignment = HorizontalAlignment.Stretch;
         row.CornerRadius = new(22); row.Padding = new(13, 8);
         AutomationProperties.SetAutomationId(row,"history." + t.Id);
@@ -380,31 +499,42 @@ internal sealed partial class Workbench
         }
         else
         {
-            menu.Items.Add(Item(pinned ? T("取消置顶", "Unpin") : T("置顶", "Pin"), () =>
+            var run = app.Active?.Id == t.Id ? app.Active : null;
+            bool CanOrganize() => run == null && app.Active?.Id != t.Id && t.Outcome != "running";
+            if (run != null)
             {
-                if (Latest() != null) { db.FlagHistory(t.Id, pinned ? null : "pinned"); LoadThreads(); }
+                var stop = Item(T("停止任务", "Stop task"), () =>
+                {
+                    if (menu.IsOpen && Latest() is { } live && live.Run == run.Run &&
+                        app.CanRevealRun(run)) app.Stop();
+                    return Task.CompletedTask;
+                });
+                stop.IsEnabled = t.Run == run.Run && app.CanRevealRun(run);
+                menu.Items.Add(stop);
+            }
+            var pin = Item(pinned ? T("取消置顶", "Unpin") : T("置顶", "Pin"), () =>
+            {
+                if (CanOrganize() && Latest() != null) { db.FlagHistory(t.Id, pinned ? null : "pinned"); LoadThreads(); }
                 return Task.CompletedTask;
-            }));
-            if (app.Active?.Id != t.Id)
+            });
+            var rename = Item(T("重命名", "Rename"), () =>
+                CanOrganize() && Latest() is { } a ? RenameTarget(a) : Task.CompletedTask);
+            pin.IsEnabled = rename.IsEnabled = CanOrganize();
+            menu.Items.Add(pin);
+            if (CanOrganize())
+            {
                 menu.Items.Add(Item(T("归档", "Archive"), () =>
                 {
-                    if (Latest() is not { } live || live.Outcome == "running" || app.Active?.Id == live.Id) return Task.CompletedTask;
-                    db.FlagHistory(live.Id, "archived");
-                    if (selected?.Id == live.Id) Select(null, project);
-                    else LoadThreads();
-                    return Task.CompletedTask;
-                }));
-            if (app.Active?.Id == t.Id)
-            {
-                menu.Items.Add(Item(T("停止任务", "Stop task"), () =>
-                {
-                    if (Latest() is { } live && app.Active?.Id == live.Id && app.Active.Run == t.Run) app.Stop();
+                    if (Latest() is not { } live || live.Outcome == "running" || app.Active?.Id == live.Id ||
+                        DocumentBlocksTaskChange(live)) return Task.CompletedTask;
+                    var back = inCenter ? CurrentScope : returnToResults ?? new BatchScope(CenterPage.All, null, "");
+                    CommitTaskChanges([db.BatchSnapshot(live, flag)], back, restore: false, delete: false);
                     return Task.CompletedTask;
                 }));
             }
-            else
+            menu.Items.Add(rename);
+            if (CanOrganize())
             {
-                menu.Items.Add(Item(T("重命名", "Rename"), () => Latest() is { } a ? RenameTarget(a) : Task.CompletedTask));
                 if (t.Mode is "chat" or "agent" && t.Outcome is null or "completed" or "cancelled" &&
                     !origins.ContainsKey(t.Id) && !web.Contains(t.Id))
                     menu.Items.Add(Item(T("移到工作区…", "Move to Workspace…"), () =>
@@ -424,13 +554,59 @@ internal sealed partial class Workbench
         }
         if (nested) line.Margin = new(16,0,0,0);
         Place(line,row);
-        var options = Place(line,IconAction("more",T("更多操作 · ","More actions · ")+displayTitle,() =>
-        {
-            if (Latest()!=null) menu.Open(row);
-            return Task.CompletedTask;
-        }),archived ? 2 : 1);
+        var options = RowOptions(line, row, archived ? 2 : 1,
+            T("更多操作 · ","More actions · ")+displayTitle, () => Latest() != null);
         options.Padding = new(6);
         AutomationProperties.SetAutomationId(options,"history.actions."+t.Id);
         return line;
+    }
+
+    // Use the same menu and owner for the row, its trailing button and keyboard.
+    private Button RowOptions(Grid line, Button row, int column, string label, Func<bool> current)
+    {
+        var menu = row.ContextMenu!;
+        menu.Placement = PlacementMode.BottomEdgeAlignedRight;
+        Control? returnFocus = null;
+        bool Available() => selection == null && !closing && !Exiting && !updating &&
+            row.IsEffectivelyEnabled && row.IsEffectivelyVisible && row.IsAttachedToVisualTree() && current();
+        void Remember() => returnFocus = FocusManager?.GetFocusedElement() as Control;
+        void Open()
+        {
+            if (menu.IsOpen || !Available()) return;
+            Remember();
+            menu.Open(row);
+        }
+        var more = Place(line, IconAction("more", label, () => { Open(); return Task.CompletedTask; }), column);
+        more.IsEnabled = selection == null;
+        menu.Opening += (_, e) =>
+        {
+            if (!Available()) { e.Cancel = true; return; }
+            Remember();
+        };
+        line.ContextRequested += (_, e) =>
+        {
+            if (e.Handled) return;
+            e.Handled = true;
+            Open();
+        };
+        line.AddHandler(KeyDownEvent, (_, e) =>
+        {
+            if (e.Handled || menu.IsOpen || !(e.Key == Key.Apps && e.KeyModifiers == KeyModifiers.None ||
+                e.Key == Key.F10 && e.KeyModifiers == KeyModifiers.Shift)) return;
+            e.Handled = true;
+            Open();
+        }, RoutingStrategies.Tunnel);
+        menu.AddHandler(KeyDownEvent, (_, e) =>
+        {
+            if (e.Key != Key.Escape || !menu.IsOpen) return;
+            e.Handled = true;
+            var target = returnFocus;
+            menu.Close();
+            if (target is { IsEffectivelyVisible: true, IsEffectivelyEnabled: true } &&
+                TopLevel.GetTopLevel(target) == this && !closing && !Exiting) target.Focus();
+        }, RoutingStrategies.Tunnel);
+        menu.Closed += (_, _) => returnFocus = null;
+        row.DetachedFromVisualTree += (_, _) => { if (menu.IsOpen) menu.Close(); };
+        return more;
     }
 }

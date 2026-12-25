@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 using Avalonia.Automation;
+using Avalonia.VisualTree;
 using Avalonia.Input;
 using Avalonia.Interactivity;
 using Avalonia.LogicalTree;
@@ -56,6 +57,73 @@ internal sealed partial class Workbench
             capture(name, this);
             return item;
         }
+        void PressRow(MenuItem row, TopLevel host, string shot)
+        {
+            var center = row.TranslatePoint(new Rect(row.Bounds.Size).Center, host)!.Value;
+            var hit = host.InputHitTest(center);
+            Check(hit == row || row.GetVisualDescendants().Any(x => x == hit),shot+" pointer hits chosen menu row");
+            using var pointer = new Pointer(Avalonia.Input.Pointer.GetNextFreeId(), PointerType.Mouse, true);
+            row.RaiseEvent(new PointerPressedEventArgs(row, pointer, host, center, 1,
+                new PointerPointProperties(RawInputModifiers.LeftMouseButton, PointerUpdateKind.LeftButtonPressed), KeyModifiers.None));
+            row.RaiseEvent(new PointerReleasedEventArgs(row, pointer, host, center, 2,
+                new PointerPointProperties(RawInputModifiers.None, PointerUpdateKind.LeftButtonReleased), KeyModifiers.None, MouseButton.Left));
+        }
+        static void KeyOn(Control c, Key key, KeyModifiers mods = KeyModifiers.None) =>
+            c.RaiseEvent(new KeyEventArgs { RoutedEvent = KeyDownEvent, Key = key, KeyModifiers = mods });
+        void RightClick(Button row)
+        {
+            var center = row.TranslatePoint(new Rect(row.Bounds.Size).Center, this)!.Value;
+            var hit = this.InputHitTest(center);
+            Check(hit == row || row.GetVisualDescendants().Any(x => x == hit), "right pointer hits task");
+            using var mouse = new Pointer(Avalonia.Input.Pointer.GetNextFreeId(), PointerType.Mouse, true);
+            row.RaiseEvent(new PointerPressedEventArgs(row, mouse, this, center, 1,
+                new PointerPointProperties(RawInputModifiers.RightMouseButton, PointerUpdateKind.RightButtonPressed), KeyModifiers.None));
+            row.RaiseEvent(new PointerReleasedEventArgs(row, mouse, this, center, 2,
+                new PointerPointProperties(RawInputModifiers.None, PointerUpdateKind.RightButtonReleased), KeyModifiers.None, MouseButton.Right));
+        }
+        async Task<MenuItem> MenuOn(Button row, Button? more, string shot, bool stop = false, bool projectMenu = false)
+        {
+            var menu = row.ContextMenu!;
+            var origin = more ?? row;
+            Check(origin.Focus(), shot + " focus origin");
+            if (more != null) await Press(more);
+            else if (projectMenu) KeyOn(row, Key.Apps);
+            else if (shot.EndsWith("-right")) RightClick(row);
+            else KeyOn(row, Key.F10, KeyModifiers.Shift);
+            await Wait(shot, () => menu.IsOpen && menu.Bounds.Width > 0);
+            var items = menu.Items.OfType<MenuItem>().ToArray();
+            var host = TopLevel.GetTopLevel(items[0]) ?? throw new InvalidDataException("Missing popup");
+            Check(items.All(i => i.IsEffectivelyVisible && i.Bounds.Width > 0 && i.Bounds.Height > 0), shot + " visible menu");
+            if (projectMenu) Check(items[0].Header as string == T("项目任务","Project tasks"), shot + " project menu");
+            else
+            {
+                Check(items.Select(i => i.Header as string).SequenceEqual(new[] {
+                    T("停止任务","Stop task"), T("置顶","Pin"), T("重命名","Rename") }) &&
+                    items[0].IsEnabled && !items[1].IsEnabled && !items[2].IsEnabled, shot + " stop first, organize disabled");
+                var id = app.Active!.Id;
+                items[1].RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+                Refresh();
+                Check(!db.HistoryFlags().ContainsKey(id) && menu.IsOpen && row.ContextMenu == menu,
+                    shot + " disabled pin and stable refresh");
+            }
+            capture(shot,this);
+            if (host is { } popup && popup != this && popup.Bounds.Width > 0 &&
+                popup.Bounds.Height > 0 && Environment.GetEnvironmentVariable("FLOE_TEST_IMAGES") is { } folder)
+            {
+                using var image = new Avalonia.Media.Imaging.RenderTargetBitmap(
+                    new PixelSize((int)Math.Ceiling(popup.Bounds.Width),(int)Math.Ceiling(popup.Bounds.Height)));
+                image.Render(popup);
+                image.Save(Path.Combine(folder,shot+"-menu.png"));
+            }
+            if (stop) PressRow(items[0], host, shot);
+            else
+            {
+                KeyOn(items[0], Key.Escape);
+                await Wait(shot + " return", () => !menu.IsOpen && origin.IsFocused);
+                Check(origin.IsFocused && !menu.IsOpen && !OnPage, shot + " escape returns focus");
+            }
+            return items[0];
+        }
         void Stale(Button old) => old.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
         var b = db.New("B", root, "chat");
         Select(null, root);
@@ -91,8 +159,18 @@ internal sealed partial class Workbench
         Stale(first);
         Check(selected == b, "detached action ignored on re-entry");
         var cancelled = Actions().Single();
-        app.Stop();
+        bool DraftIntact() => selected == b && input.Text == "B draft" && input.SelectedText == "draf" &&
+            attachments.SequenceEqual([attachment]) && prefs.Selected == model.Id && mode == "chat";
+        await MenuOn(Named(projects, "sidebar.project"), null, "zh-wide-project", projectMenu: true);
+        var row = Named(projects, "history." + a.Id);
+        var more = Named(projects, "history.actions." + a.Id);
+        var oldStop = await MenuOn(row, null, "zh-wide-right");
+        oldStop.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+        Check(app.Active?.Run == a.Run && !app.Stopping && DraftIntact(), "dismissed stop ignored; B draft intact");
+        Check(await MenuOn(row, null, "zh-wide-key") == oldStop && DraftIntact(), "same keyboard actions");
+        Check(await MenuOn(row, more, "zh-wide-more", stop: true) == oldStop, "same more actions");
         await Wait("cancel", () => app.Active == null);
+        Check(DraftIntact() && !db.History(b.Id).Any(), "stopping A keeps B text selection attachment mode and model");
         Stale(cancelled);
         Check(selected == b && Actions().Length == 0 && db.Waiting(a.Id).Single() == queued, "cancelled click does not jump or drain");
         var resumed = db.Threads().Single(t => t.Id == a.Id);
@@ -105,6 +183,9 @@ internal sealed partial class Workbench
         await Press(Named(review, "PDF"));
         Select(b, root);
         Stale(cancelled);
+        oldStop.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+        Check(!app.Stopping && app.Pending == question && !question.Answer.Task.IsCompleted && DraftIntact(),
+            "stale stop cannot hit the next run or consume B");
         Check(app.Active?.Id == a.Id && app.Active.Run != a.Run && selected == b, "old action cannot return to next round of same task");
         await Press(remoteFilter);
         centerQuery.Text = "choices";
@@ -161,6 +242,9 @@ internal sealed partial class Workbench
         await Wait("approval", () => app.Pending?.File?.Path == "local-deny.txt");
         var approval = app.Pending!;
         Select(b, root);
+        await Wait("approval row", () => Actions().Length == 1);
+        await MenuOn(Named(projects,"history." + app.Active!.Id), null, "en-compact-key");
+        Check(DraftIntact() && app.Pending == approval && !approval.Answer.Task.IsCompleted, "menu leaves approval and draft untouched");
         await Press(await Entry("en-compact-approval", "Needs approval"));
         Check(ViewingRun && displayed == approval && !approval.Answer.Task.IsCompleted && prefs.Selected == model.Id,
             "return cannot approve or switch model");

@@ -48,7 +48,7 @@ internal sealed partial class Store
         return ((long)changes.ExecuteScalar()!,ExternalRevision());
     }
 
-    internal DraftScope? InspectorScope(Conversation task)
+    internal DraftScope? InspectorScope(Conversation task, bool requireCompleted = false)
     {
         if (!MaySaveDraft(task.Id) || PlanStamp(task.Root) is not long stamp) return null;
         var scope = new DraftScope(task.Root,stamp);
@@ -58,13 +58,15 @@ internal sealed partial class Store
             AND NOT EXISTS(SELECT 1 FROM history_flags WHERE owner=t.id AND kind='archived')
             AND NOT EXISTS(SELECT 1 FROM task_moves WHERE owner=t.id AND (root<>t.root OR stamp<>@p3))
             AND (r.scope IS NULL OR r.scope=@p4 OR EXISTS(SELECT 1 FROM task_moves WHERE owner=t.id))
-            """,task.Id,task.Root,task.Run,stamp,scope.Key);
+            AND (@p5=0 OR (t.outcome='completed' AND r.outcome='completed' AND r.scope=@p4))
+            """,task.Id,task.Root,task.Run,stamp,scope.Key,requireCompleted ? 1 : 0);
         return c.ExecuteScalar() == null ? null : scope;
     }
 
-    // Resolve only the latest 30 real boundaries and 12 recent activities per turn.
-    // The caller does not read messages, tool results, guidance previews or log output.
-    internal (long Count,List<InspectorRun> Runs) InspectorHistory(Conversation task, DraftScope scope)
+    // Keep at most 12 visible actions per run. The extra sequence number is a
+    // stable cursor even when the current task adds more steps during review.
+    internal (long Count,List<InspectorRun> Runs,Dictionary<string,long> Earlier) InspectorHistory(
+        Conversation task, DraftScope scope, IReadOnlyDictionary<string,long> through)
     {
         if (InspectorScope(task) != scope) throw new UnauthorizedAccessException();
         using var count = Cmd("SELECT count(*) FROM device_runs WHERE owner=@p0",task.Id);
@@ -81,17 +83,25 @@ internal sealed partial class Store
                 if (rows[0] is not string id || string.IsNullOrEmpty(id)) continue;
                 runs.Add(new(id,rows[1] as long?,rows[2] as long?,rows[3] as string,[]));
             }
+        var earlier = new Dictionary<string,long>();
         foreach (var run in runs)
         {
             using var cmd = Cmd("""
-                SELECT substr(tool,1,64),substr(state,1,24) FROM run_steps
-                WHERE owner=@p0 AND run=@p1 AND preview IS NULL AND grant_id IS NULL
-                ORDER BY seq DESC LIMIT 12
-                """,task.Id,run.Id);
+                SELECT substr(tool,1,64),substr(state,1,24),seq FROM run_steps
+                WHERE owner=@p0 AND run=@p1 AND grant_id IS NULL AND seq<=@p2
+                  AND ((preview IS NULL AND tool<>'') OR (tool='' AND preview IS NOT NULL AND @p4=1))
+                  AND NOT EXISTS(SELECT 1 FROM inspector_runs
+                      WHERE owner=@p0 AND run=@p1 AND scope<>@p3)
+                ORDER BY seq DESC LIMIT 13
+                """,task.Id,run.Id,through.GetValueOrDefault(run.Id,long.MaxValue),scope.Key,run.Start.HasValue ? 1 : 0);
             using var rows = cmd.ExecuteReader();
-            while (rows.Read()) run.Actions.Add((rows[0] as string ?? "",rows[1] as string ?? ""));
+            while (rows.Read())
+            {
+                if (run.Actions.Count == 12) { earlier[run.Id] = rows.GetInt64(2); break; }
+                run.Actions.Add((rows[0] as string ?? "",rows[1] as string ?? ""));
+            }
             run.Actions.Reverse();
         }
-        return (total,runs);
+        return (total,runs,earlier);
     }
 }

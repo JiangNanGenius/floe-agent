@@ -32,6 +32,29 @@ internal sealed partial class Workbench
         return filename.ReplaceLineEndings(" ") + "\n\n> " + value.Replace("\n","\n> ");
     }
 
+    // File and page excerpts append to the draft. Preserve both selection
+    // endpoints unless the caret was already following the end.
+    private bool TryAppendQuote(ComposerDraft before, long version, string quote, TextBlock info)
+    {
+        var after = Snapshot();
+        if (version != draftMenuVersion || before != (after with { Files = before.Files }) ||
+            !before.Files.SequenceEqual(after.Files))
+        {
+            info.Text = T("草稿已更改，请重试。","Draft changed. Try again.");
+            return false;
+        }
+        string text = before.Text.Length == 0 ? quote : before.Text + "\n\n" + quote;
+        bool followEnd = before.Start == before.Text.Length && before.End == before.Text.Length;
+        var next = before with { Text = text, Start = followEnd ? text.Length : before.Start,
+            End = followEnd ? text.Length : before.End };
+        try { db.WriteDraft(next); }
+        catch (Exception e) when (e is not OutOfMemoryException) { info.Text = DraftFailure; return false; }
+        input.Text = text;
+        input.SelectionStart = next.Start;
+        input.SelectionEnd = next.End;
+        return true;
+    }
+
     private async Task AppendPreviewText(WorkspaceFolder folder, string relative, WorkspaceFolder.Document document,
         Func<string> excerpt, WrapPanel actions, TextBlock info, Func<bool> current, CancellationToken token)
     {
@@ -57,25 +80,9 @@ internal sealed partial class Workbench
                 info.Text = T("没有可安全引用的正文。","No text available to quote safely.");
                 return;
             }
-            var after = Snapshot();
-            if (version != draftMenuVersion || before != (after with { Files = before.Files }) ||
-                !before.Files.SequenceEqual(after.Files))
-            {
-                info.Text = T("草稿已更改，请重试。","Draft changed. Try again.");
-                return;
-            }
             if (Store.PlanStamp(project) != folder.Version) throw new DocumentFlow.Changed();
-            string text = before.Text.Length == 0 ? quote : before.Text + "\n\n" + quote;
-            bool selectedText = before.Start != before.End;
-            var next = before with { Text = text, Start = selectedText ? before.Start : text.Length,
-                End = selectedText ? before.End : text.Length };
-            try { db.WriteDraft(next); }
-            catch (Exception e) when (e is not OutOfMemoryException) { info.Text = DraftFailure; return; }
-            editor.Text = text;
-            editor.SelectionStart = next.Start;
-            editor.SelectionEnd = next.End;
-            CloseFiles();
-            FocusComposer();
+            if (!TryAppendQuote(before,version,quote,info)) return;
+            ReturnFromFilePreview();
         }
         catch (QuoteTooLong)
         {

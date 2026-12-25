@@ -21,6 +21,8 @@ internal sealed partial class Workbench
     private Border compose = new();
     private string answerDraft = "", lastRunTitle = "";
     private TextBox? answerBox;
+    private double reviewOffsetY;
+    private (bool Note, int Start, int End) answerSelection;
 
     private string DeviceName(DeviceOrigin origin)
     {
@@ -36,24 +38,38 @@ internal sealed partial class Workbench
         return string.IsNullOrWhiteSpace(name) || name.Any(char.IsControl) ? origin.Device : RuntimeText(name.Trim(), 48);
     }
 
+    // A full-width inspector or another page can hide the conversation without
+    // unmounting this prompt. Ignore queued clicks and focus requests while hidden.
+    private bool CurrentReview(Border owner, Prompt request) =>
+        review == owner && !OnPage && owner.IsEffectivelyVisible && owner.IsEffectivelyEnabled &&
+        ViewingRun && ReferenceEquals(displayed, request) && ReferenceEquals(app.Pending, request) &&
+        !app.Stopping && !request.Answer.Task.IsCompleted;
+
     private void FocusComposer()
     {
         if (OnPage || !conversation.IsVisible) return;
         if (TemporaryChatActive) { temporary?.Editor?.Focus(); return; }
         if (displayed == null) input.Focus();
-        else if (displayed.Question && answerBox is { } box)
+        else if (displayed is { Question: true } request && answerBox is { } box)
+        {
+            var owner = review;
+            var previousFocus = FocusManager?.GetFocusedElement() as Control;
+            if (previousFocus?.IsEffectivelyVisible != true) previousFocus = null;
             Dispatcher.UIThread.Post(() =>
             {
-                if (box == answerBox && displayed?.Question == true && ViewingRun) box.Focus();
+                // A task search hit can focus Find after the question panel mounts.
+                if (box == answerBox && CurrentReview(owner, request) &&
+                    (FocusManager?.GetFocusedElement() is not Control { IsEffectivelyVisible: true } focus || focus == previousFocus))
+                    box.Focus();
             }, DispatcherPriority.Loaded);
+        }
     }
 
     private Control ReviewPanel(Prompt request)
     {
         review.Background = PendingSurface;
         var owner = review;
-        bool Current() => review == owner && ViewingRun && displayed == request && app.Pending == request &&
-            !app.Stopping && !request.Answer.Task.IsCompleted;
+        bool Current() => CurrentReview(owner, request);
         void Resolve(string? answer) { if (Current()) request.Answer.TrySetResult(answer); }
         string heading = request.Question ? T("需要你的回答", "Question") : request.Title;
         Control body = Plain(request.Text);
@@ -77,8 +93,33 @@ internal sealed partial class Workbench
         var card = request.Card;
         if (card is { Count: > 1 }) heading += $"  {card.Index}/{card.Count}";
         var choices = card is { Options.Length: > 0 };
+        TextBox AnswerField(string placeholder, string value, bool note = false)
+        {
+            var field = new TextBox { Watermark = placeholder, Text = value, ClearSelectionOnLostFocus = false };
+            // A remount replaces both controls. Keep only the active range for this pending question.
+            if (answerSelection.Note == note)
+            {
+                field.SelectionStart = Math.Clamp(answerSelection.Start, 0, value.Length);
+                field.SelectionEnd = Math.Clamp(answerSelection.End, 0, value.Length);
+            }
+            void Remember()
+            {
+                if (field.Parent != owner.Child || !Current()) return;
+                answerBox = field;
+                answerSelection = (note, field.SelectionStart, field.SelectionEnd);
+            }
+            field.GotFocus += (_, e) => { if (e.Source == field) Remember(); };
+            field.PropertyChanged += (_, e) =>
+            {
+                if (answerBox == field && (e.Property == TextBox.SelectionStartProperty ||
+                    e.Property == TextBox.SelectionEndProperty)) Remember();
+            };
+            return field;
+        }
         if (choices)
         {
+            // Remember the last edited field for navigation, but keep choice edits bound to the custom answer.
+            var custom = AnswerField(T("其他回答", "Other answer"), card!.Custom);
             var items = new StackPanel { Spacing = 4, Children = { body } };
             var buttons = new Dictionary<string, Button>();
             void RenderChoices()
@@ -105,7 +146,7 @@ internal sealed partial class Workbench
                     {
                         card.Selection.Clear();
                         card.Custom = "";
-                        answerBox!.Text = "";
+                        custom.Text = "";
                     }
                     if (!card.Selection.Add(choice.Id)) card.Selection.Remove(choice.Id);
                     RenderChoices();
@@ -117,25 +158,39 @@ internal sealed partial class Workbench
             }
             RenderChoices();
             body = items;
-            answerBox = new TextBox { Watermark = T("其他回答", "Other answer"), Text = card.Custom };
-            answerBox.TextChanging += (sender, _) =>
+            answerBox = custom;
+            custom.TextChanging += (_, _) =>
             {
-                if (!Current() || sender != answerBox) return;
-                card.Custom = answerBox.Text ?? "";
+                if (custom.Parent != owner.Child || !Current()) return;
+                card.Custom = custom.Text ?? "";
                 if (!card.Multiple && !string.IsNullOrWhiteSpace(card.Custom)) { card.Selection.Clear(); RenderChoices(); }
             };
         }
         else answerBox = null;
+        var viewer = new ScrollViewer { MaxHeight = 190, Content = body };
         var panel = new StackPanel { Margin = new(12), Spacing = 6, Children = {
-            Text(heading, 15, true), new ScrollViewer { MaxHeight = 190, Content = body }
+            Text(heading, 15, true), viewer
         }};
+        // Switching tasks rebuilds the card. Keep only this prompt's reading position.
+        viewer.ScrollChanged += (_, e) =>
+        {
+            if (e.Source == viewer && e.OffsetDelta.Y != 0 && e.ExtentDelta.Y == 0 && e.ViewportDelta.Y == 0 &&
+                owner.Child == panel && Current()) reviewOffsetY = viewer.Offset.Y;
+        };
+        void RestoreReading(object? sender, Avalonia.Interactivity.RoutedEventArgs e)
+        {
+            viewer.Loaded -= RestoreReading;
+            if (owner.Child == panel && Current() && viewer.Offset.Y == 0)
+                viewer.Offset = new(0, Math.Min(reviewOffsetY, viewer.ScrollBarMaximum.Y));
+        }
+        if (reviewOffsetY > 0) viewer.Loaded += RestoreReading;
         if (answerBox != null) panel.Children.Add(answerBox);
         if (request.Question && (!choices || card!.Notes))
         {
-            var reply = new TextBox { Watermark = choices ? T("备注（可选）", "Optional note") : T("输入回答", "Your answer"), Text = answerDraft };
+            var reply = AnswerField(choices ? T("备注（可选）", "Optional note") : T("输入回答", "Your answer"), answerDraft, note: choices);
             reply.TextChanging += (_, _) => { if (Current()) answerDraft = reply.Text ?? ""; };
             panel.Children.Add(reply);
-            answerBox ??= reply;
+            if (!choices || answerSelection.Note) answerBox = reply;
         }
         panel.Children.Add(Row(Do(T("拒绝", "Decline"), () => Resolve(null)),
             Do(T("停止任务", "Stop task"), () => { if (Current()) app.Stop(); }),
@@ -239,7 +294,6 @@ internal sealed partial class Workbench
         centerRoot = null;
         centerPage = CenterPage.Remote;
         SetSidebar(false);
-        search.Text = "";
         LoadThreads();
         var rows = db.Threads().Where(t => origins.ContainsKey(t.Id)).ToList();
         var target = rows.Find(t => t.Id == app.Active?.Id) ??

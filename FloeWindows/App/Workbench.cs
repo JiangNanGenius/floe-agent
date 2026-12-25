@@ -20,7 +20,7 @@ internal sealed partial class Workbench : Window
     private Conversation? selected;
     private string project = "";
     private string mode = "agent";
-    private TextBox search = new(), input = new();
+    private TextBox search = new() { IsVisible = false }, input = new();
     private StackPanel transcript = new(), threads = new();
     private ScrollViewer scroll = new();
     private TextBlock status = new(), title = new();
@@ -32,7 +32,7 @@ internal sealed partial class Workbench : Window
     private TextBox console = new();
     private Prompt? displayed;
     private bool running;
-    private bool closing;
+    private bool closing, confirmingQuit;
     private bool updating;
     private readonly List<string> attachments = [];
     private WindowNotificationManager? notifications;
@@ -115,6 +115,8 @@ internal sealed partial class Workbench : Window
         Title = "Floe Agent"; Width = 1180; Height = 800; MinWidth = 740; MinHeight = 600;
         Icon = new WindowIcon(AssetLoader.Open(new Uri("avares://FloeAgent/Floe.ico")));
         (selected, project) = db.RestoreSelection();
+        foreach (var root in WorkspaceRoots())
+            if (!WorkspaceFolder.Paths.Equals(root,project)) folded.Add(root);
         mode = selected?.Mode ?? prefs.DefaultMode;
         InitializeDrafts();
         BindHomeScope();
@@ -152,6 +154,7 @@ internal sealed partial class Workbench : Window
             CloseTaskBrowser();
             if (Exiting) return;
             e.Cancel = true;
+            if (confirmingQuit) return;
             FlushDraft();
             if (prefs.Tray && OperatingSystem.IsWindows()) Hide(); else Dispatcher.UIThread.Post(Exit);
         };
@@ -187,20 +190,51 @@ internal sealed partial class Workbench : Window
         };
     }
     public void Reveal() { Show(); WindowState = WindowState.Normal; Activate(); }
+    private bool NeedsDraftConfirmation()
+    {
+        if (!FlushDraft()) return true;
+        if (!draftReadError && unavailableDrafts.Count == 0) return false;
+        // An unreadable slot cannot be overwritten. It may still have edits parked by Select.
+        if (!TemporaryChatActive && DraftUnavailable &&
+            (!string.IsNullOrEmpty(input.Text) || attachments.Count != 0)) return true;
+        if ((draftReadError || unavailableDrafts.Contains(ComposerDraft.Home)) &&
+            homeFiles.Values.Any(files => files.Length != 0)) return true;
+        return drafts.Any(d => (draftReadError || unavailableDrafts.Contains(d.Key)) &&
+            (d.Value.Text.Length != 0 || d.Value.Files.Length != 0));
+    }
+
+    private bool DocumentBlocksQuit()
+    {
+        if (blockDocumentExit?.Invoke() != true) return false;
+        closing = false;
+        if (!IsVisible || WindowState == WindowState.Minimized) Reveal();
+        return true;
+    }
+
+    private async Task<bool> ConfirmQuit(string caption, string question)
+    {
+        confirmingQuit = true;
+        try
+        {
+            if (!IsVisible) Reveal();
+            return await Confirm(caption, question) && !DocumentBlocksQuit();
+        }
+        finally { confirmingQuit = false; }
+    }
+
     public async void Exit()
     {
-        if (Exiting) return;
+        if (Exiting || confirmingQuit || !Program.Smoke && DocumentBlocksQuit()) return;
         CloseTaskBrowser();
         if (app.Active != null)
         {
             Reveal();
-            if (!closing && !await Confirm(T("退出 Floe", "Quit Floe"), T("停止正在运行的任务并退出？", "Stop the running task and quit?"))) return;
+            if (!closing && !await ConfirmQuit(T("退出 Floe", "Quit Floe"), T("停止正在运行的任务并退出？", "Stop the running task and quit?"))) return;
             closing = true;
             if (app.Active != null) { app.Stop(); return; }
         }
-        if ((!FlushDraft() || DraftUnavailable && !TemporaryChatActive &&
-            (!string.IsNullOrEmpty(input.Text) || attachments.Count != 0)) && !Program.Smoke &&
-            !await Confirm(T("草稿未保存", "Unsaved draft"), T("仍要退出？", "Quit anyway?")))
+        if (NeedsDraftConfirmation() && !Program.Smoke &&
+            !await ConfirmQuit(T("草稿未保存", "Unsaved draft"), T("仍要退出？", "Quit anyway?")))
         {
             closing = false;
             Reveal();
@@ -224,7 +258,8 @@ internal sealed partial class Workbench : Window
         if (Exiting) return;
         CloseTextFlow();
         CloseTaskBrowser();
-        var draft = input.Text; var query = search.Text;
+        CloseTaskSearch();
+        var draft = input.Text;
         Background = Surface; Foreground = Ink;
         // Layout changes are not navigation. Retain the exact live Office pane,
         // including its revision, pending edits, selection and access checks.
@@ -235,7 +270,7 @@ internal sealed partial class Workbench : Window
         shell = GridOf("220,*");
         welcomeMark = new HolidayMark(this);
         PaintChrome(DesktopTheme.Floe);
-        SidePanel(query);
+        SidePanel();
         BuildStage();
         var column = conversation;
         var top = GridOf("Auto,*,Auto,Auto,Auto,Auto,Auto");
@@ -264,10 +299,10 @@ internal sealed partial class Workbench : Window
         if (home) Place(top, taskReturn, 4);
         BuildRecoveryMenu(top);
         inspectorButton = null;
-        if (selected != null && db.MaySaveDraft(selected.Id))
-            inspectorButton = Place(top, InspectorButton(), 4);
+        if (selected == null || db.MaySaveDraft(selected.Id))
+            inspectorButton = Place(top, InspectorButton(), home ? 6 : 4);
         else
-            Place(top, IconAction("folder", T("项目文件", "Project files"), () => BrowseWorkspace(project)), home ? 6 : 4);
+            Place(top, IconAction("folder", T("项目文件", "Project files"), () => BrowseWorkspace(project)), 4);
         more = Place(top, Menu(IconAction("more", T("更多操作", "More actions"), () => Task.CompletedTask),
             Item(T("会话内查找", "Find in conversation") + "  Ctrl+F", FindInConversation),
             Item(T("移动草稿", "Move draft"), MoveComposerDraft),
@@ -329,11 +364,15 @@ internal sealed partial class Workbench : Window
         foreach (var key in new[] { "TextControlBorderBrushFocused", "TextControlBorderBrushPointerOver",
             "TextControlBackgroundFocused", "TextControlBackgroundPointerOver" }) input.Resources[key] = Brushes.Transparent;
         input.Resources["TextControlBorderThemeThicknessFocused"] = new Thickness(0);
+        var editorSlot = DraftTextKey;
         input.PropertyChanged += (sender, e) =>
         {
             if (sender == input && (e.Property == TextBox.TextProperty || e.Property == TextBox.SelectionStartProperty ||
                 e.Property == TextBox.SelectionEndProperty))
             {
+                // Select restores the destination text on the old control before rebuilding it.
+                if (e.Property == TextBox.TextProperty && steeringDraft == editorSlot && DraftTextKey == editorSlot)
+                    steeringDraft = null;
                 draftMenuVersion++;
                 ScheduleDraft();
             }
@@ -369,6 +408,13 @@ internal sealed partial class Workbench : Window
             LeavePage(); LoadThreads(); FocusComposer(); return;
         }
         if (!leavingTemporary && !FlushDraft()) return;
+        SelectAfterDraftSaved(next, root);
+    }
+
+    // Archiving the open task already flushed the draft before changing its status.
+    private void SelectAfterDraftSaved(Conversation? next, string root, BatchScope? back = null,
+        DraftScope? registeredHome = null)
+    {
         LeavePage();
         CloseTextFlow();
         if (selected == null)
@@ -380,17 +426,37 @@ internal sealed partial class Workbench : Window
             drafts[DraftTextKey] = (input.Text ?? "", selected == null ? [] : attachments.ToArray(), mode);
         else drafts.Remove(DraftTextKey);
         selected = next; project = next?.Root ?? root;
-        RememberWorkspace(project);
-        BindHomeScope();
+        if (registeredHome != null) homeScope = registeredHome;
+        else
+        {
+            RememberWorkspace(project);
+            BindHomeScope();
+        }
         try { db.RememberSelection(selected, project); }
         catch (Microsoft.Data.Sqlite.SqliteException) { Notice(T("无法保存侧栏位置。", "Could not save sidebar selection."), true); }
         mode = next?.Mode ?? prefs.DefaultMode;
         RestoreEditor();
-        console.Text = ""; LayoutApp(); FocusComposer();
+        if (back != null)
+        {
+            centerRoot = back.Root;
+            centerPage = back.Page;
+            centerQuery.Text = back.Query;
+        }
+        console.Text = "";
+        LayoutApp();
+        if (back == null) FocusComposer();
     }
-    async Task ChooseFolder()
+    // Sidebar additions browse independently. The composer and empty Files inspector bind the draft.
+    Task PickProject() => PickFolder(browse: true);
+    Task ChooseFolder() => PickFolder(browse: false);
+    async Task PickFolder(bool browse, Func<bool>? currentInspector = null)
     {
-        if(project.Length>0) {
+        var origin = (input, selected?.Id, selected?.Run, project, temporary, pageHeader.Content, submission);
+        bool Current() => !DraftBusy && currentInspector?.Invoke() != false &&
+            origin == (input, selected?.Id, selected?.Run, project, temporary, pageHeader.Content, submission) &&
+            blockDocumentExit?.Invoke() != true;
+        if (!Current()) return;
+        if (!browse && project.Length > 0) {
             var panel = new StackPanel { Spacing = 14, Children = {
                 Row(Glyph("folder"), Text(WorkspaceLabel(project), 18, true)), Plain(project) } };
             var dialog=Dialog(T("项目文件夹","Project folder"),panel,540,290);
@@ -402,14 +468,45 @@ internal sealed partial class Workbench : Window
             }));
             panel.Children.Add(Row(Do(T("新建独立会话","New chat without project"),()=>{dialog.Close(false);Select(null,"");}),
                 Do(T("切换文件夹","Change folder"),()=>dialog.Close(true),true)));
-            if(!await dialog.ShowDialog<bool>(this))return;
+            if (!await dialog.ShowDialog<bool>(this) || !Current()) return;
         }
-        await PickProject();
-    }
-    async Task PickProject()
-    {
         var folders = await StorageProvider.OpenFolderPickerAsync(new() { AllowMultiple = false });
-        if (folders.FirstOrDefault()?.TryGetLocalPath() is { } path) Select(null, path);
+        if (!Current() || folders.FirstOrDefault() is not { } folder) return;
+        if (folder.TryGetLocalPath() is not { } path || !WorkspaceFolder.LocalName(path, out var root) ||
+            Store.PlanStamp(root) is not { } stamp)
+        {
+            Notice(T("请选择可用的本地文件夹。", "Choose an available local folder."), true);
+            return;
+        }
+        bool Register()
+        {
+            if (!Current()) return false;
+            if (Store.PlanStamp(root) != stamp)
+            {
+                Notice(T("项目已更改或不可用。", "Project changed or unavailable."), true);
+                return false;
+            }
+            try { db.RememberLocalRoot(root); }
+            catch (Microsoft.Data.Sqlite.SqliteException)
+            {
+                Notice(T("无法保存工作区。", "Could not save workspace."), true);
+                return false;
+            }
+            return true;
+        }
+        if (currentInspector != null)
+        {
+            if (Register()) await InspectPickedProject(new(root, stamp), Current);
+            return;
+        }
+        void Open()
+        {
+            if (!Register()) return;
+            if (!browse) { Select(null, root); return; }
+            folded.Remove(root);
+            _ = ShowSpace(root);
+        }
+        if (!CheckTemporaryExit(Open)) Open();
     }
     Task Rename() => selected is { } item ? RenameTarget(item) : Task.CompletedTask;
     Task Delete() => selected is { } item ? DeleteTarget(item) : Task.CompletedTask;
@@ -420,19 +517,22 @@ internal sealed partial class Workbench : Window
     private async Task RenameTarget(Conversation item)
     {
         if (!CanEditHistory(item)) return;
-        var value = (await InputDialog(T("重命名会话", "Rename conversation"), item.Title))?.Trim();
-        if (string.IsNullOrEmpty(value) || !CanEditHistory(item)) return;
-        var name = RuntimeText(value,150);
-        if (!db.RenameHistory(item,name)) return;
+        var name = await RenameDialog(T("重命名会话", "Rename conversation"), item.Title, 150,
+            value => CanEditHistory(item) && db.RenameHistory(item, value));
+        if (name == null) return;
         if (selected?.Id == item.Id) selected = selected with { Title = name };
         LoadThreads(); Refresh();
     }
 
+    // Only actions on the selected row can tear down its live document.
+    private bool DocumentBlocksTaskChange(Conversation item) =>
+        selected?.Id == item.Id && blockDocumentExit?.Invoke() == true;
+
     private async Task DeleteTarget(Conversation item)
     {
-        if (!CanEditHistory(item) || !await Confirm(T("删除会话", "Delete conversation"),
+        if (!CanEditHistory(item) || DocumentBlocksTaskChange(item) || !await Confirm(T("删除会话", "Delete conversation"),
             T($"永久删除「{item.Title}」的历史记录？项目文件会保留。", $"Permanently delete “{item.Title}”? Project files are kept.")) ||
-            !CanEditHistory(item) || !db.DeleteHistory(item)) return;
+            !CanEditHistory(item) || DocumentBlocksTaskChange(item) || !db.DeleteHistory(item)) return;
         var id = item.Id;
         ClearDeletedTask(id);
         if (selected?.Id == id)
@@ -469,13 +569,14 @@ internal sealed partial class Workbench : Window
     async Task Attach()
     {
         if (TemporaryChatActive) return;
-        var owner = (DraftKey, project, input);
+        var owner = (DraftKey, project, input, submission);
         var result = await StorageProvider.OpenFilePickerAsync(new() { AllowMultiple = true });
-        if (owner != (DraftKey, project, input) || Exiting) return;
+        if (owner != (DraftKey, project, input, submission) || Exiting) return;
         await AddPickedFiles(result.Select(f => f.TryGetLocalPath()).OfType<string>().ToArray());
     }
     private int submission;
     private bool preparing;
+    private string? steeringDraft;
     async Task Submit()
     {
         if (TemporaryChatActive || preparing || !compose.IsVisible) return;
@@ -487,6 +588,15 @@ internal sealed partial class Workbench : Window
     async Task PrepareInput()
     {
         var original = input.Text;
+        // The same task, text and paths can reappear after navigation or a later edit.
+        var draft = (Editor: input, Version: draftMenuVersion);
+        bool OwnsDraft() => draft == (input, draftMenuVersion) && !TextFlowView.Composing(input);
+        // The recovery menu tracks selection too. Keep only this send valid across caret moves.
+        void TrackSelection(object? sender, AvaloniaPropertyChangedEventArgs change)
+        {
+            if (sender == input && (change.Property == TextBox.SelectionStartProperty ||
+                change.Property == TextBox.SelectionEndProperty)) draft.Version++;
+        }
         var text = original?.Trim() ?? "";
         if (app.Recovering || updating || closing || text == "" && attachments.Count == 0) return;
         var active = app.Active;
@@ -499,15 +609,30 @@ internal sealed partial class Workbench : Window
                 Notice(T("请将带附件的消息加入队列。", "Queue messages with attachments."));
                 return;
             }
-            await app.Steer(text);
-            if (selected?.Id == active.Id && input.Text == original) { input.Text = ""; FlushDraft(); }
-            else if (selected?.Id != active.Id && drafts.TryGetValue(active.Id, out var saved) && saved.Text == original && saved.Files.Length == 0)
+            if (TextFlowView.Composing(input)) return;
+            // Only the untouched draft belongs to this send, even if a later edit has identical text.
+            steeringDraft = active.Id;
+            try
             {
-                if (!draftReadError && !unavailableDrafts.Contains(active.Id))
-                    db.WriteDraft(new(active.Id, "", saved.Mode, 0, 0, []));
-                drafts.Remove(active.Id);
-                draftSelections.Remove(active.Id);
+                await app.Steer(text);
+                if (steeringDraft == active.Id && app.Active == active && !app.Stopping && !Exiting && !TemporaryChatActive)
+                {
+                    if (ViewingRun && input.Text == original && attachments.Count == 0 && !TextFlowView.Composing(input))
+                    {
+                        input.Text = "";
+                        FlushDraft();
+                    }
+                    else if (selected?.Id != active.Id && drafts.TryGetValue(active.Id, out var saved) &&
+                             saved.Text == original && saved.Files.Length == 0)
+                    {
+                        if (!draftReadError && !unavailableDrafts.Contains(active.Id))
+                            db.WriteDraft(new(active.Id, "", saved.Mode, 0, 0, []));
+                        drafts.Remove(active.Id);
+                        draftSelections.Remove(active.Id);
+                    }
+                }
             }
+            finally { steeringDraft = null; }
             if (ViewingRun && app.Active == active) { ReadHistory(); Refresh(); }
             return;
         }
@@ -541,44 +666,88 @@ internal sealed partial class Workbench : Window
                 if (stamp == null) { Notice(T("项目不可用。", "Project unavailable."), true); return; }
                 if (text.Length is 0 or > 4096)
                 { Notice(T("请填写目标，最多 4096 字。", "Enter a goal of up to 4,096 characters."), true); return; }
-                var spec = await GoalEditor(new(text, ""), true);
-                if (spec == null || TemporaryChatActive || OnPage || closing || Exiting || originalProject != project ||
-                    selected != null || input.Text != original || mode != originalMode || app.Active != null) return;
-                turn = new(spec, stamp.Value, null);
-                text = GoalInstruction(spec, false);
+                Task? admitted = null;
+                async Task<bool?> Start(GoalSpec spec, Func<bool> open)
+                {
+                    bool Current() => open() && OwnsDraft() && selected == null && !TemporaryChatActive && !OnPage &&
+                        !closing && !Exiting && !updating && !app.Recovering && app.Active == null && !runningGoal &&
+                        originalProject == project && Store.PlanStamp(project) == stamp && originalMode == mode &&
+                        original == input.Text && originalFiles.SequenceEqual(attachments) && prefs.Current() == chosen;
+                    if (!Current()) return null;
+                    bool? accepted = false;
+                    try
+                    {
+                        var prompt = await PrepareMessage(GoalInstruction(spec, false), Current);
+                        if (prompt == null || !Current()) return null;
+                        accepted = null;
+                        await Launch(prompt, goal: new(spec, stamp.Value, null), goalReceipt: run =>
+                        {
+                            admitted = run;
+                            accepted = run != null;
+                        });
+                    }
+                    catch (Exception e) when (e is not OutOfMemoryException)
+                    {
+                        if (accepted == true)
+                            Notice(T("目标已创建，请在任务列表中查看。", "Goal created. Check the task list."), true);
+                    }
+                    if (accepted == true) return true;
+                    return Current() ? accepted : null;
+                }
+                await GoalEditor(new(text, ""), true, startGoal: Start);
+                if (admitted != null) await admitted;
+                return;
             }
         }
-        var content = new StringBuilder(text); List<string> images = [];
-        long total = 0;
-        var sources = new List<HistoryFile?>();
-        var rootVersion = originalFiles.Length is > 0 and <= 64 && originalProject.Length > 0 &&
-            (owner == null || db.MaySaveDraft(owner.Id)) ? Store.PlanStamp(originalProject) : null;
-        foreach (var path in originalFiles)
+        async Task<Message?> PrepareMessage(string body, Func<bool>? current = null)
         {
-            var file = new FileInfo(path);
-            var dataBytes = await ReadAttachmentBytes(path, 8L * 1024 * 1024 - total);
-            total += dataBytes.Length;
-            if (rootVersion is long stamp)
-                sources.Add(await Task.Run(() => WorkspaceFolder.IndexFile(originalProject,stamp,path,dataBytes)));
-            var mime = file.Extension.ToLowerInvariant() switch { ".png" => "png", ".jpg" or ".jpeg" => "jpeg", ".webp" => "webp", _ => null };
-            if (mime != null)
+            bool StillCurrent() => current?.Invoke() ?? OwnsDraft();
+            var content = new StringBuilder(body); List<string> images = [];
+            long total = 0;
+            var sources = new List<HistoryFile?>();
+            var rootVersion = originalFiles.Length is > 0 and <= 64 && originalProject.Length > 0 &&
+                (owner == null || db.MaySaveDraft(owner.Id)) ? Store.PlanStamp(originalProject) : null;
+            foreach (var path in originalFiles)
             {
-                if (!prefs.Current()!.Vision) throw new InvalidOperationException(T("请启用模型的图片能力。", "Enable image support for this model."));
-                images.Add("data:image/" + mime + ";base64," + Convert.ToBase64String(dataBytes));
-                content.Append("\n[").Append(file.Name).Append(']');
+                if (!StillCurrent()) return null;
+                var file = new FileInfo(path);
+                byte[] dataBytes;
+                draft.Editor.PropertyChanged += TrackSelection;
+                try
+                {
+                    dataBytes = await ReadAttachmentBytes(path, 8L * 1024 * 1024 - total);
+                    if (!StillCurrent()) return null;
+                    if (rootVersion is long stamp)
+                    {
+                        sources.Add(await Task.Run(() => WorkspaceFolder.IndexFile(originalProject,stamp,path,dataBytes)));
+                        if (!StillCurrent()) return null;
+                    }
+                }
+                catch (IOException) when (!StillCurrent()) { return null; }
+                finally { draft.Editor.PropertyChanged -= TrackSelection; }
+                total += dataBytes.Length;
+                var mime = file.Extension.ToLowerInvariant() switch { ".png" => "png", ".jpg" or ".jpeg" => "jpeg", ".webp" => "webp", _ => null };
+                if (mime != null)
+                {
+                    if (!prefs.Current()!.Vision) throw new InvalidOperationException(T("请启用模型的图片能力。", "Enable image support for this model."));
+                    images.Add("data:image/" + mime + ";base64," + Convert.ToBase64String(dataBytes));
+                    content.Append("\n[").Append(file.Name).Append(']');
+                }
+                else
+                {
+                    string data = new UTF8Encoding(false, true).GetString(dataBytes);
+                    if (data.Contains('\0')) throw new InvalidDataException(T("请选择文本或图片。", "Select text or images."));
+                    content.Append("\n\n--- ").Append(file.Name).Append(" ---\n").Append(data);
+                }
             }
-            else
-            {
-                string data = new UTF8Encoding(false, true).GetString(dataBytes);
-                if (data.Contains('\0')) throw new InvalidDataException(T("请选择文本或图片。", "Select text or images."));
-                content.Append("\n\n--- ").Append(file.Name).Append(" ---\n").Append(data);
-            }
+            if (owner!=selected || project!=originalProject || prefs.Current()!=chosen || original!=input.Text ||
+                !originalFiles.SequenceEqual(attachments) || TemporaryChatActive || OnPage || closing || Exiting || updating || app.Active != active || originalMode != mode) return null;
+            return new Message("user", content.ToString(), images.Count > 0 ? images.ToArray() : null,
+                originalFiles.Length == 0 ? null : new AttachmentSummary(body, originalFiles.Select(f => Path.GetFileName(f)).ToArray()))
+                { LocalFiles=sources.Any(f=>f!=null) ? sources.ToArray() : null };
         }
-        if (owner!=selected || project!=originalProject || prefs.Current()!=chosen || original!=input.Text ||
-            !originalFiles.SequenceEqual(attachments) || TemporaryChatActive || OnPage || closing || Exiting || updating || app.Active != active || originalMode != mode) return;
-        var message = new Message("user", content.ToString(), images.Count > 0 ? images.ToArray() : null,
-            originalFiles.Length == 0 ? null : new AttachmentSummary(text, originalFiles.Select(f => Path.GetFileName(f)).ToArray()))
-            { LocalFiles=sources.Any(f=>f!=null) ? sources.ToArray() : null };
+        var message = await PrepareMessage(text);
+        if (message == null) return;
         if (active != null)
         {
             if (!QueueMode || !ViewingRun || app.Stopping || app.Pending != null) return;
@@ -589,7 +758,8 @@ internal sealed partial class Workbench : Window
         }
         await Launch(message, goal: turn);
     }
-    async Task Launch(Message message, bool consumeDraft = true, GoalTurn? goal = null)
+    async Task Launch(Message message, bool consumeDraft = true, GoalTurn? goal = null,
+        Action<Task?>? goalReceipt = null)
     {
         var before = selected;
         var oldDraft = DraftKey;
@@ -600,27 +770,47 @@ internal sealed partial class Workbench : Window
             ? new Conversation(Store.Uuid(), RuntimeText((goal?.Spec.Objective ?? message.Content).Trim().Split('\n')[0], 56), project, mode, Store.Now)
             : before with { Mode = mode };
         // StartRun atomically inserts the first message and conversation.
+        var admission = goalReceipt == null ? null :
+            new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
         var run = goal == null ? RunLocal(selected, message, consumedDraft: consumed) :
-            RunGoal(selected, message, goal, consumed);
-        if (run.IsFaulted)
+            RunGoal(selected, message, goal, consumed, admission == null ? null : ok => admission.TrySetResult(ok));
+        if (admission != null)
+        {
+            // The editor waits only for the first transaction, never for a model or a verification run.
+            await Task.WhenAny(admission.Task, run);
+            if (!admission.Task.IsCompletedSuccessfully || !admission.Task.Result)
+            {
+                selected = before;
+                if (admission.Task.IsCompletedSuccessfully) goalReceipt!(null);
+                await run;
+                return;
+            }
+            goalReceipt!(run);
+        }
+        else if (run.IsFaulted)
         {
             selected = before;
             await run;
             return;
         }
-        try { db.RememberSelection(selected, project); }
-        catch (Microsoft.Data.Sqlite.SqliteException) { Notice(T("无法保存侧栏位置。", "Could not save sidebar selection."), true); }
+        void Remember()
+        {
+            try { db.RememberSelection(selected, project); }
+            catch (Microsoft.Data.Sqlite.SqliteException) { Notice(T("无法保存侧栏位置。", "Could not save sidebar selection."), true); }
+        }
+        if (admission == null) Remember();
         if (consumeDraft)
         {
             ForgetWorkspaceAttachments(oldDraft);
             draftSelections.Remove(before?.Id ?? "new/");
             input.Text = ""; attachments.Clear();
         }
+        if (admission != null) Remember();
         console.Text = ""; terminal.IsVisible = false;
         if (before == null) LayoutApp(); else Refresh();
         preparing = false;
         FocusComposer();
-        await run;
+        if (admission == null) await run;
     }
     void Refresh()
     {
@@ -630,7 +820,14 @@ internal sealed partial class Workbench : Window
         if (running != busy)
         {
             running = busy;
-            if (selected != null) selected = db.Threads().Find(t => t.Id == selected.Id);
+            if (selected is { } previous)
+            {
+                selected = db.Threads().Find(t => t.Id == previous.Id);
+                // A queued turn starts without Launch. Retire the old reader before rendering the new turn.
+                if (selected == null || selected.Run != previous.Run || selected.Root != previous.Root)
+                    CloseTaskBrowser();
+            }
+            if (effortButton is { } button) _ = BindReasoning(button);
             LoadThreads(); ReadHistory();
         }
         else if (promptChanged || stopping != app.Stopping) LoadThreads();
@@ -674,7 +871,13 @@ internal sealed partial class Workbench : Window
         if (promptChanged && app.Pending != null && !closing && !IsActive && prefs.Notifications)
             Program.Notify(StateOf(app.Active!) + "  ·  " + lastRunTitle);
 #endif
-        if (promptChanged) answerDraft = "";
+        if (promptChanged)
+        {
+            answerDraft = "";
+            answerSelection = default;
+            reviewOffsetY = 0;
+        }
+        if (visiblePrompt == null) answerBox = null;
         compose.IsVisible = visiblePrompt == null;
         if (displayed != visiblePrompt)
         {
