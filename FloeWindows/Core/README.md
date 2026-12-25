@@ -1,7 +1,7 @@
 # Floe Windows Core
 
 Headless Floe agent core for Windows 11 x64 (public preview
-`1.0.0-preview.2`), built as a single Swift executable **`FloeCoreHost`**
+`1.0.0-preview.3`), built as a single Swift executable **`FloeCoreHost`**
 speaking a typed UTF-8 JSONL protocol on stdin/stdout. The C# host owns the
 UI, project tools, settings/vault and process stdio; this package owns the
 model transport, streaming tool loop, cancellation/steering and the isolated

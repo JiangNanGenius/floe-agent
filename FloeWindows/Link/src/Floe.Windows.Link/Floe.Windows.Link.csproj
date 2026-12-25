@@ -8,8 +8,8 @@
     <AssemblyName>Floe.Windows.Link</AssemblyName>
     <RootNamespace>Floe.Windows.Link</RootNamespace>
     <Description>Windows DeviceLink transport for Floe (iroh QUIC, remoteControl v1 host). No UI.</Description>
-    <Version>1.0.0-preview.2</Version>
-    <PackageVersion>1.0.0-preview.2</PackageVersion>
+    <Version>1.0.0-preview.3</Version>
+    <PackageVersion>1.0.0-preview.3</PackageVersion>
     <!-- The native transport (floe_link_native.dll) ships x64 only; any
          CPU target runs it correctly on Windows x64. -->
     <GenerateDocumentationFile>true</GenerateDocumentationFile>

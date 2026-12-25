@@ -1,6 +1,6 @@
 [package]
 name = "floe-link-native"
-version = "1.0.0-preview.2"
+version = "1.0.0-preview.3"
 edition = "2021"
 description = "Windows DeviceLink transport helper for Floe (iroh 1.2.0, ALPN floe/device-link/1)"
 license = "MPL-2.0"

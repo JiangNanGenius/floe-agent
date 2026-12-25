@@ -173,7 +173,7 @@ public enum EverydayCalculator {
             guard let token = advance() else { throw ToolboxError.invalid("calculator syntax") }
             switch token {
             case .number(let value): return value
-            case .constant(let name): return name == "pi" ? Double.pi : M_E
+            case .constant(let name): return name == "pi" ? Double.pi : 2.718281828459045
             case .function(let name):
                 guard case .leftParenthesis? = advance() else { throw ToolboxError.invalid("calculator syntax") }
                 let argument = try parseExpression()
