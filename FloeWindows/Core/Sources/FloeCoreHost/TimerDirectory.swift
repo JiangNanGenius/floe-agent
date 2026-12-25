@@ -38,7 +38,7 @@ final class TimerDirectory {
 
     private func checked(_ path: String, folder: Bool, lock: Bool = false) throws -> HANDLE {
         let handle = path.withCString(encodedAs: UTF16.self) {
-            CreateFileW($0, lock ? DWORD(GENERIC_READ | GENERIC_WRITE) : DWORD(FILE_READ_ATTRIBUTES),
+            CreateFileW($0, lock ? DWORD(GENERIC_READ) | DWORD(bitPattern: GENERIC_WRITE) : DWORD(FILE_READ_ATTRIBUTES),
                         lock ? 0 : DWORD(FILE_SHARE_READ | FILE_SHARE_WRITE), nil,
                         lock ? DWORD(OPEN_ALWAYS) : DWORD(OPEN_EXISTING),
                         DWORD(FILE_FLAG_OPEN_REPARSE_POINT) | (folder ? DWORD(FILE_FLAG_BACKUP_SEMANTICS) : 0), nil)
@@ -48,7 +48,7 @@ final class TimerDirectory {
             throw Failure.unsafe
         }
         var info = BY_HANDLE_FILE_INFORMATION()
-        guard GetFileInformationByHandle(handle, &info) != 0,
+        guard GetFileInformationByHandle(handle, &info),
               GetFileType(handle) == FILE_TYPE_DISK,
               info.dwFileAttributes & DWORD(FILE_ATTRIBUTE_REPARSE_POINT) == 0,
               (info.dwFileAttributes & DWORD(FILE_ATTRIBUTE_DIRECTORY) != 0) == folder,

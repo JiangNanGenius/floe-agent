@@ -270,6 +270,54 @@ def run_case(host_bin: str, provider: str, port: int, workdir: str) -> None:
     print(f"PASS {provider}: {len(transcript)} events, terminal={transcript[-1]['event']}")
 
 
+def check_windows_timer_lease(host_bin: str, workdir: str) -> None:
+    """Exercise the installed host with two owners in one disposable profile."""
+    from pathlib import Path
+
+    if not __debug__:
+        raise RuntimeError("Timer checks require Python assertions")
+    directory = Path(workdir) / "Timekeeping"
+    directory.mkdir(mode=0o700)
+    state = directory / "state.json"
+    command = [host_bin, "--timekeeping"]
+    ready = {"v": 1, "op": "timekeeping", "event": "ready"}
+
+    def read_once():
+        child = subprocess.run(command, input=b'{"op":"read"}\n', cwd=workdir,
+                               stdout=subprocess.PIPE, check=True, timeout=15)
+        handshake, result = map(json.loads, child.stdout.splitlines())
+        assert handshake == ready
+        return result
+
+    with subprocess.Popen(command, cwd=workdir, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as owner:
+        deadline = threading.Timer(30, owner.kill)
+        deadline.start()
+        try:
+            assert wait_for_line(owner.stdout) == ready
+            owner.stdin.write(b'{"op":"read"}\n')
+            owner.stdin.flush()
+            assert wait_for_line(owner.stdout)["archive"]["revision"] == 0
+            owner.stdin.write(b'{"op":"add","revision":0,"label":"test","duration":60}\n')
+            owner.stdin.flush()
+            archive = wait_for_line(owner.stdout)["archive"]
+            assert archive["revision"] == 1 and len(archive["timers"]) == 1
+            saved = state.read_bytes()
+            assert read_once() == {"error": "busy"}
+            assert state.read_bytes() == saved
+            owner.stdin.close()
+            assert owner.wait(timeout=10) == 0
+        finally:
+            deadline.cancel()
+            if owner.poll() is None:
+                owner.kill()
+    reopened = read_once()["archive"]
+    assert reopened["revision"] == 1 and len(reopened["timers"]) == 1
+    assert reopened["timers"][0]["id"] == archive["timers"][0]["id"]
+    assert reopened["timers"][0]["label"] == "test"
+    assert state.read_bytes() == saved
+    print("PASS timer lease: save, reject second owner, reopen")
+
+
 def main() -> int:
     host_bin = sys.argv[1] if len(sys.argv) > 1 else os.environ.get("FLOE_HOST_BIN")
     if not host_bin:
@@ -295,6 +343,9 @@ def main() -> int:
             print(f"FAIL {provider}: {exc}")
             failures += 1
     server.shutdown()
+    if os.name == "nt":
+        with tempfile.TemporaryDirectory(prefix="floe-timer-") as workdir:
+            check_windows_timer_lease(host_bin, workdir)
     return 1 if failures else 0
 
 

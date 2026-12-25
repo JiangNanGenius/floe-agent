@@ -1,8 +1,8 @@
 # Floe Agent for Windows
 
-Windows 11 x64 · 1.0.0 Preview 3 · Build 3
+Windows 11 x64 · 1.0.0 Preview 4 · Build 4
 
-[更新内容与安装说明 · Release notes and setup](PREVIEW_3.md)
+[更新内容与安装说明 · Release notes and setup](PREVIEW_4.md)
 
 [下一版桌面操作指南](../docs/DESKTOP_WORKFLOW.zh-CN.md) · [Desktop guide for the next release](../docs/DESKTOP_WORKFLOW.md)
 
