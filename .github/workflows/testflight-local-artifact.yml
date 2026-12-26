@@ -13,6 +13,9 @@ name: Sign and upload verified local device artifact
       artifact_sha256:
         required: true
         type: string
+      secure_testflight:
+        required: true
+        type: string
 permissions:
   contents: write
   actions: read
@@ -21,13 +24,14 @@ concurrency:
   cancel-in-progress: false
 jobs:
   upload:
-    runs-on: macos-26
+    runs-on: xcode-27
     timeout-minutes: 50
     env:
-      DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
+      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
       RELEASE_TAG: ${{ inputs.tag }}
+      ARTIFACT_SHA256: ${{ inputs.artifact_sha256 }}
     defaults:
       run:
         working-directory: FloeAgent
@@ -36,7 +40,34 @@ jobs:
       uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
       with:
         fetch-depth: 0
-        ref: ${{ inputs.tag }}
+        persist-credentials: false
+        ref: refs/tags/v1.9.19
+    - name: Verify approved operation, source, transport and recipient
+      id: secure_recipient
+      env:
+        SOURCE_SHA: 728dd56f1d25f48cc122acbe343ffb615ac9f5e6
+        SECURE_TESTFLIGHT: ${{ inputs.secure_testflight }}
+        SOURCE_DRAFT: ${{ inputs.transport_tag }}
+      run: |
+        set -euo pipefail
+        umask 077
+        test "$GITHUB_REPOSITORY" = JiangNanGenius/floe-agent
+        test "$GITHUB_EVENT_NAME" = workflow_dispatch
+        test "$GITHUB_REF" = 'refs/tags/ios-signing-447'
+        test "$RELEASE_TAG" = v1.9.19
+        test "$SOURCE_DRAFT" = v1.9.19-local-transport-728dd56f1d25
+        test "$ARTIFACT_SHA256" = '340453b886c82495b860a3d906bcb87407a53aafc06e842dee0fdea2d6245e01'
+        test "$(git rev-parse refs/tags/v1.9.19)" = d685ec2f43873b407857e82885b914fae302b9a7
+        test "$(git rev-parse 'refs/tags/v1.9.19^{commit}')" = "$SOURCE_SHA"
+        test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+        test "$(xcodebuild -version | tail -1)" = "Build version 27B52"
+        python3 - <<'RECIPIENT'
+        import json, os
+        if json.loads(os.environ['SECURE_TESTFLIGHT'])['recipient_sha256'] != 'bef45a9914c7725259916c0c3806ae245709cf1769e62103abc7928cd32b17da':
+            raise SystemExit('Unexpected receipt certificate')
+        RECIPIENT
+        git show "$SOURCE_SHA:.github/scripts/secure_testflight_artifact.py" > "$RUNNER_TEMP/secure_testflight_artifact.py"
+        python3 "$RUNNER_TEMP/secure_testflight_artifact.py" validate
     - name: Require exact local release source
       id: source
       run: |
@@ -45,7 +76,7 @@ jobs:
         echo "SOURCE_SHA=$(git rev-parse HEAD)" >> "$GITHUB_ENV"
         # Release text can be a separately recorded packaging-policy change.
         # Never alter App source or move its tag to correct distribution copy.
-        export RELEASE_METADATA_SHA="${{ github.sha }}"
+        export RELEASE_METADATA_SHA="$(git rev-parse HEAD)"
         python3 - <<'METADATA'
         import os, pathlib, re, subprocess
         project = pathlib.Path('project.yml').read_text()
@@ -134,7 +165,7 @@ jobs:
         p=json.loads((root/'provenance.json').read_text())
         assert p['source_sha']==os.environ['SOURCE_SHA']
         assert 'v'+p['version']==os.environ['RELEASE_TAG']
-        assert p['build'].isdigit()
+        assert (p['build'],p['version'],p['xcode_build'],p['sdk'])==('447','1.9.19','27C47','iphoneos27.3')
         apps=list((root/'Payload').glob('*.app')); assert len(apps)==1
         info=plistlib.loads((apps[0]/'Info.plist').read_bytes())
         assert (info['CFBundleIdentifier'],info['CFBundleShortVersionString'],info['CFBundleVersion'])==('org.floeagent.ios',p['version'],p['build'])
@@ -245,7 +276,7 @@ jobs:
           "$RUNNER_TEMP/FloeScreenShare.entitlements"
         test "$(/usr/libexec/PlistBuddy -c 'Print :com.apple.developer.icloud-container-environment' "$RUNNER_TEMP/Floe.entitlements")" = Production
         test "$(/usr/libexec/PlistBuddy -c 'Print :com.apple.developer.ubiquity-kvstore-identifier' "$RUNNER_TEMP/Floe.entitlements")" = QYL72C43K6.org.floeagent.ios
-    - name: Sign, verify, package, and upload to TestFlight
+    - name: Sign, verify, and package for TestFlight
       env:
         APPLE_SHARE_PROVISIONING_PROFILE_BASE64: ${{ secrets.APPLE_SHARE_PROVISIONING_PROFILE_BASE64 }}
         APPLE_WIDGETS_PROVISIONING_PROFILE_BASE64: ${{ secrets.APPLE_WIDGETS_PROVISIONING_PROFILE_BASE64 }}
@@ -289,17 +320,49 @@ jobs:
           python3 -B scripts/verify_driver_transport.py --signed-ipa "$RUNNER_TEMP/TestFlightExport/FloeAgent.ipa" --transport "$RUNNER_TEMP/FloeSignedPayload"
         fi
         python3 scripts/audit_native_runtime_free.py --ipa "$RUNNER_TEMP/TestFlightExport/FloeAgent.ipa"
+    - name: Encrypt TestFlight export and symbols before upload
+      id: encrypt_export
+      if: ${{ always() && inputs.secure_testflight != '' && steps.secure_recipient.outcome == 'success' }}
+      env:
+        SECURE_TESTFLIGHT: ${{ inputs.secure_testflight }}
+        SIGNING_JOB_STATUS: ${{ job.status }}
+      run: |
+        set -euo pipefail
+        umask 077
+        python3 "$RUNNER_TEMP/secure_testflight_artifact.py" encrypt-early
+    - name: Upload only encrypted TestFlight artifacts
+      if: ${{ always() && inputs.secure_testflight != '' && steps.encrypt_export.outcome == 'success' }}
+      uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+      with:
+        name: secure-testflight-${{ inputs.tag }}
+        path: |
+          ${{ runner.temp }}/FloeTestFlightExport.cms
+          ${{ runner.temp }}/FloeTestFlightEvidence.cms
+        if-no-files-found: error
+        compression-level: 0
+    - name: Validate package with Apple
+      env:
+        ASC_KEY_ID: ${{ secrets.APP_STORE_CONNECT_API_KEY_ID }}
+        ASC_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_ISSUER_ID }}
+      run: |
+        set -euo pipefail
         xcrun altool --validate-app \
           --file "$RUNNER_TEMP/TestFlightExport/FloeAgent.ipa" \
           --type ios \
           --apiKey "$ASC_KEY_ID" \
           --apiIssuer "$ASC_ISSUER_ID"
+    - name: Upload validated package to TestFlight
+      env:
+        ASC_KEY_ID: ${{ secrets.APP_STORE_CONNECT_API_KEY_ID }}
+        ASC_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_ISSUER_ID }}
+      run: |
+        set -euo pipefail
         xcrun altool --upload-app \
           --file "$RUNNER_TEMP/TestFlightExport/FloeAgent.ipa" \
           --type ios \
           --apiKey "$ASC_KEY_ID" \
           --apiIssuer "$ASC_ISSUER_ID" \
-          | tee "$RUNNER_TEMP/TestFlightExport/UPLOAD-RECEIPT.txt"
+          > "$RUNNER_TEMP/TestFlightExport/UPLOAD-RECEIPT.txt"
         python3 - <<'SUMMARY'
         import json, os, pathlib
         root = pathlib.Path(os.environ['RUNNER_TEMP'])
@@ -322,22 +385,24 @@ jobs:
             ''.join(key + '=' + str(value).replace('\r', '\\r').replace('\n', '\\n') + '\n'
                     for key, value in summary.items()))
         SUMMARY
-    - name: Upload TestFlight evidence
+    - name: Encrypt TestFlight upload receipt
+      id: encrypt_upload
+      if: ${{ always() && inputs.secure_testflight != '' && steps.secure_recipient.outcome == 'success' }}
+      env:
+        SECURE_TESTFLIGHT: ${{ inputs.secure_testflight }}
+        SIGNING_JOB_STATUS: ${{ job.status }}
+      run: |
+        set -euo pipefail
+        umask 077
+        python3 "$RUNNER_TEMP/secure_testflight_artifact.py" encrypt-upload
+    - name: Upload only encrypted TestFlight receipt
+      if: ${{ always() && inputs.secure_testflight != '' && steps.encrypt_upload.outcome == 'success' }}
       uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
       with:
-        name: testflight-${{ steps.source.outputs.version }}-build${{ steps.source.outputs.build }}
-        path: ${{ runner.temp }}/TestFlightExport/
+        name: secure-testflight-${{ inputs.tag }}-upload
+        path: ${{ runner.temp }}/FloeTestFlightUpload.cms
         if-no-files-found: error
-    - name: Retain local provenance and symbols
-      if: always()
-      uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-      with:
-        name: local-${{ inputs.tag }}-provenance-symbols
-        path: |-
-          ${{ runner.temp }}/FloeSignedPayload/provenance.json
-          ${{ runner.temp }}/FloeSignedPayload/symbols/
-          ${{ runner.temp }}/apns-signing-profile.json
-        if-no-files-found: warn
+        compression-level: 0
     - name: Confirm Apple processing and existing internal Floe QA availability
       env:
         ASC_KEY_ID: ${{ secrets.APP_STORE_CONNECT_API_KEY_ID }}
@@ -376,14 +441,25 @@ jobs:
                     report['expired']=build['attributes'].get('expired')
                     assert report['internalBuildState']=='IN_BETA_TESTING' and report['expired'] is False
                     pathlib.Path(os.environ['RUNNER_TEMP'],'APPLE-INTERNAL.json').write_text(json.dumps(report,indent=2))
-                    print(json.dumps(report)); break
+                    print('Floe QA availability and release notes verified'); break
             time.sleep(20)
         else: raise RuntimeError('Apple processing timeout; inspect before retrying any upload')
         CHECK
-    - name: Save Apple internal availability evidence
-      if: always()
+    - name: Encrypt Apple internal availability evidence
+      id: encrypt_apple
+      if: ${{ always() && inputs.secure_testflight != '' && steps.secure_recipient.outcome == 'success' }}
+      env:
+        SECURE_TESTFLIGHT: ${{ inputs.secure_testflight }}
+        SIGNING_JOB_STATUS: ${{ job.status }}
+      run: |
+        set -euo pipefail
+        umask 077
+        python3 "$RUNNER_TEMP/secure_testflight_artifact.py" encrypt-apple
+    - name: Upload only encrypted Apple internal evidence
+      if: ${{ always() && inputs.secure_testflight != '' && steps.encrypt_apple.outcome == 'success' }}
       uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
       with:
-        name: local-${{ inputs.tag }}-apple-internal
-        path: ${{ runner.temp }}/APPLE-INTERNAL.json
-        if-no-files-found: warn
+        name: secure-testflight-${{ inputs.tag }}-apple
+        path: ${{ runner.temp }}/FloeTestFlightApple.cms
+        if-no-files-found: error
+        compression-level: 0
