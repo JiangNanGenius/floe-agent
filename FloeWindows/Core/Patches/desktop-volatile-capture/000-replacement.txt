@@ -1,0 +1,3 @@
+        // The wire database path never confers a file capability.
+        precondition(durableRoot == nil, "Desktop tool captures are run-local")
+        self.durableRoot = nil

@@ -91,11 +91,13 @@ public static class WorkspaceReadTools
 
     // MARK: - workspace.readFile
 
-    public static string ReadFile(WorkspaceGuard guard, JsonArgs args, CancellationToken token)
+    public static string ReadFile(WorkspaceGuard guard, JsonArgs args, CancellationToken token,
+        Action<FileStream, string, int>? checkPage = null)
     {
         token.ThrowIfCancellationRequested();
         var relative = args.RequiredString("path");
-        var offset = Math.Max(0, args.OptionalInt("offset") ?? 0);
+        var offset = args.OptionalInt("offset") ?? 0;
+        if (offset < 0) throw HostToolException.Validation("Invalid file offset.");
         var limit = Math.Min(args.OptionalInt("limit") ?? FloeLimits.ReadChunkBytes, FloeLimits.ReadChunkBytes);
         if (limit <= 0)
         {
@@ -108,13 +110,15 @@ public static class WorkspaceReadTools
             throw HostToolException.Validation($"path is a directory, not a file: {relative}");
         }
 
-        var info = new FileInfo(full);
-        var totalBytes = info.Length;
+        using var input = new FileStream(full, FileMode.Open, FileAccess.Read, FileShare.Read);
+        checkPage?.Invoke(input, full, offset);
+        var totalBytes = input.Length;
+        if (offset > totalBytes) throw HostToolException.Validation("File offset exceeds the current source.");
         var start = Math.Min(offset, totalBytes);
         var toRead = (int)Math.Min(limit, totalBytes - start);
         byte[] data;
-        using (var stream = new FileStream(full, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
         {
+            var stream = input;
             stream.Seek(start, SeekOrigin.Begin);
             data = new byte[toRead];
             var read = 0;
@@ -130,7 +134,7 @@ public static class WorkspaceReadTools
             }
             if (read < toRead)
             {
-                Array.Resize(ref data, read);
+                throw HostToolException.Validation("Source changed during read. The page is unavailable.");
             }
         }
 
@@ -143,6 +147,9 @@ public static class WorkspaceReadTools
         // fail the strict decode below instead of being silently dropped.
         var moreFollows = start + data.Length < totalBytes;
         var trim = moreFollows ? Utf8Text.TrimToScalarBoundary(data, data.Length) : data.Length;
+        if (trim == 0 && moreFollows) throw HostToolException.Validation("Increase limit to fit a complete UTF-8 character.");
+        // Recheck before returning any data. Continuations must use the same file.
+        checkPage?.Invoke(input, full, Math.Max(1, offset));
         var dropped = trim < data.Length;
         var text = Utf8Text.DecodePage(data.AsSpan(0, trim).ToArray());
         var end = start + trim;

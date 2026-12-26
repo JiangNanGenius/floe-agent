@@ -60,7 +60,7 @@ internal sealed class McpServerClient : IDisposable
             ["clientInfo"] = new JsonObject
             {
                 ["name"] = "FloeWindowsExtensions",
-                ["version"] = "1.0.0-preview.4",
+                ["version"] = "1.0.0-preview.5",
             },
         };
         var (body, _) = await PostAsync(id, "initialize", parameters, token).ConfigureAwait(false);
@@ -158,7 +158,7 @@ internal sealed class McpServerClient : IDisposable
             ?? throw Protocol($"tools/call \"{toolName}\" returned no result object");
 
         var text = ToolResultText(result, out var isError);
-        if (text.Length > ExtensionLimits.MaxToolResultBytes)
+        if (Encoding.UTF8.GetByteCount(text) > ExtensionLimits.MaxToolResultBytes)
         {
             throw ExtensionException.TooLarge(
                 $"MCP tool \"{toolName}\" on server \"{_serverName}\" returned more than {ExtensionLimits.MaxToolResultBytes / 1024} KiB of text");
@@ -179,12 +179,15 @@ internal sealed class McpServerClient : IDisposable
             return result.ToJsonString();
         }
         var builder = new StringBuilder();
+        bool first = true;
         foreach (var node in content)
         {
             if (node is not JsonObject item)
             {
                 continue;
             }
+            if (!first) builder.Append('\n');
+            first = false;
             var type = (string?)item["type"];
             if (type == "text" && item["text"] is JsonValue textValue &&
                 textValue.TryGetValue<string>(out var text))
@@ -195,9 +198,8 @@ internal sealed class McpServerClient : IDisposable
             {
                 builder.Append(other);
             }
-            builder.Append('\n');
         }
-        return builder.ToString().TrimEnd('\n');
+        return builder.ToString();
     }
 
     // MARK: - Transport

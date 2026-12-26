@@ -1,0 +1,1 @@
+    // No native execution context is exposed to the model.

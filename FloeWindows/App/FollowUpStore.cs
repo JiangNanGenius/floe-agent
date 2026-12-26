@@ -116,6 +116,16 @@ internal sealed partial class Store
         return receipt;
     }
 
+    internal void SetLocalFollowUpPaused(FollowUp plan, ProjectGrant grant, bool pause) =>
+        ScheduleTransaction(() =>
+        {
+            var current = SharedFollowUp(grant, plan.Id);
+            // A check can advance the due time and baseline without changing the plan.
+            if (current != (plan with { Next = current.Next, Baseline = current.Baseline }))
+                throw new DeviceFailure("conflict");
+            ChangeFollowUp(current, pause ? "pause" : "resume", Now / 1000);
+        });
+
     internal void StopLocalFollowUp(FollowUp plan) =>
         ScheduleTransaction(() => ChangeFollowUp(plan, "stop", 0));
 

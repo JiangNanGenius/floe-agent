@@ -35,13 +35,13 @@ public sealed partial class ShellTools
         _jobs = jobs;
     }
 
-    public async Task<string> ExecuteShellAsync(WorkspaceGuard guard, JsonArgs args, CancellationToken token)
+    public async Task<string> ExecuteShellAsync(WorkspaceGuard guard, JsonArgs args, CancellationToken token, Action? commandFailed = null)
     {
         var request = ShellRequest.Parse(args, guard);
         var approved = await _approve("high", request.ApprovalText).ConfigureAwait(false);
         if (!approved)
         {
-            throw HostToolException.Denied($"exec.shell host={request.Host} command={request.Command}");
+            throw HostToolException.Denied("exec.shell");
         }
 
         token.ThrowIfCancellationRequested();
@@ -52,7 +52,7 @@ public sealed partial class ShellTools
             var job = BackgroundJob.ForProcess(
                 _jobs.NextId(), process, jobHandle,
                 Math.Min(request.MaxOutputBytes, FloeLimits.MaxBackgroundOutputBytes),
-                $"{request.Host}: {ShellRequest.FirstLine(request.Command)}");
+                request.Host);
             _jobs.Add(job);
             // Background pumps outlive this call: the caller's token is not valid
             // after ExecuteAsync returns, so they drain until EOF or job stop.
@@ -79,7 +79,7 @@ public sealed partial class ShellTools
         var fgStderrPump = PumpAsync(process.StandardError, "stderr", capture, _output, null, token);
         try
         {
-            return await AwaitAndSummarizeAsync(process, fgStdoutPump, fgStderrPump, capture, request, token).ConfigureAwait(false);
+            return await AwaitAndSummarizeAsync(process, fgStdoutPump, fgStderrPump, capture, request, token, commandFailed).ConfigureAwait(false);
         }
         finally
         {
@@ -185,7 +185,7 @@ public sealed partial class ShellTools
         Task stderrPump,
         BoundedCapture capture,
         ShellRequest request,
-        CancellationToken token)
+        CancellationToken token, Action? commandFailed)
     {
         var started = DateTime.UtcNow;
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(token);
@@ -221,7 +221,7 @@ public sealed partial class ShellTools
         }
         catch (Exception)
         {
-            // pumps are best effort after a kill
+            capture.SealIncomplete();
         }
 
         if (token.IsCancellationRequested)
@@ -231,26 +231,25 @@ public sealed partial class ShellTools
 
         var durationMs = (long)(DateTime.UtcNow - started).TotalMilliseconds;
         var exitCode = timedOut ? 124 : SafeExitCode(process);
+        if (exitCode != 0) commandFailed?.Invoke();
+        var snapshot = capture.Read();
         var builder = new StringBuilder();
-        builder.Append("host=").Append(request.Host)
+        builder.Append("stdoutBytes=").Append(snapshot.StdoutBytes)
+            .Append(" stderrBytes=").Append(snapshot.StderrBytes)
+            .Append(" stdoutTruncated=").Append(snapshot.StdoutTruncated ? "true" : "false")
+            .Append(" stderrTruncated=").Append(snapshot.StderrTruncated ? "true" : "false");
+        if (timedOut) builder.Append(" timedOut=true");
+        builder.Append("\nhost=").Append(request.Host)
             .Append(" cwd=").Append(request.DisplayCwd)
-            .Append(" exit=").Append(exitCode)
-            .Append(" durationMs=").Append(durationMs)
-            .Append(" stdoutBytes=").Append(capture.StdoutBytes)
-            .Append(" stderrBytes=").Append(capture.StderrBytes)
-            .Append(" stdoutTruncated=").Append(capture.StdoutTruncated ? "true" : "false")
-            .Append(" stderrTruncated=").Append(capture.StderrTruncated ? "true" : "false");
+            .Append(" exit=").Append(exitCode?.ToString(System.Globalization.CultureInfo.InvariantCulture) ?? "unknown")
+            .Append(" durationMs=").Append(durationMs);
         if (request.AdvisoryTimeout.HasValue)
         {
             builder.Append(" timeoutAdvisory=").Append(
                 request.AdvisoryTimeout.Value.ToString(System.Globalization.CultureInfo.InvariantCulture));
         }
-        if (timedOut)
-        {
-            builder.Append(" timedOut=true");
-        }
-        builder.Append("\n[stdout]\n").Append(capture.Stdout)
-            .Append("\n[stderr]\n").Append(capture.Stderr);
+        builder.Append("\n[stdout]\n").Append(snapshot.Stdout)
+            .Append("\n[stderr]\n").Append(snapshot.Stderr);
         return builder.ToString();
     }
 
@@ -266,15 +265,15 @@ public sealed partial class ShellTools
         }
     }
 
-    private static int SafeExitCode(Process process)
+    private static int? SafeExitCode(Process process)
     {
         try
         {
-            return process.HasExited ? process.ExitCode : -1;
+            return process.HasExited ? process.ExitCode : null;
         }
         catch (Exception)
         {
-            return -1;
+            return null;
         }
     }
 
@@ -287,29 +286,28 @@ public sealed partial class ShellTools
         CancellationToken token)
     {
         var prefix = jobPrefix == null ? $"[{label}] " : $"[{jobPrefix}] [{label}] ";
+        var buffer = new byte[8192];
+        var decoder = StreamEncoding.GetDecoder();
+        var chars = new char[StreamEncoding.GetMaxCharCount(buffer.Length)];
+        var displayRemaining = FloeLimits.DefaultOutputBytes;
         try
         {
             while (true)
             {
-                var line = await reader.ReadLineAsync(token).ConfigureAwait(false);
-                if (line == null)
-                {
-                    return;
-                }
-                var stored = capture.Append(label, line);
-                if (stored)
-                {
-                    output(prefix + line);
-                }
+                int n = await reader.BaseStream.ReadAsync(buffer.AsMemory(), token).ConfigureAwait(false);
+                if (n == 0) return;
+                int saved = capture.Append(label, buffer.AsSpan(0, n));
+                // Display is independently bounded. Keep draining the pipe after either limit.
+                int show = Math.Min(saved, displayRemaining);
+                if (show == 0) continue;
+                displayRemaining -= show;
+                var length = decoder.GetChars(buffer, 0, show, chars, 0, false);
+                if (length != 0) output(prefix + new string(chars, 0, length));
             }
         }
-        catch (OperationCanceledException)
+        catch (Exception ex) when (ex is OperationCanceledException or IOException or ObjectDisposedException)
         {
-            // drained on cancel
-        }
-        catch (IOException)
-        {
-            // stream closed by kill
+            capture.MarkIncomplete(label);
         }
     }
 
@@ -333,12 +331,6 @@ public sealed partial class ShellTools
             (Background ? "\n[background]" : "") +
             (Environment.Count > 0 ? "\n[env] " + System.Text.Json.JsonSerializer.Serialize(Environment) : "") +
             (Stdin is null ? "" : "\n[stdin] " + System.Text.Json.JsonSerializer.Serialize(Stdin));
-
-        internal static string FirstLine(string command)
-        {
-            var line = command.Split('\n', 2)[0].Trim();
-            return line.Length <= 120 ? line : line.Substring(0, 117) + "...";
-        }
 
         private static readonly HashSet<string> BlockedEnvironmentKeys = new(StringComparer.OrdinalIgnoreCase)
         {
@@ -427,8 +419,9 @@ public sealed partial class ShellTools
                 }
             }
 
-            var maxOutput = args.OptionalInt("maxOutputBytes") ?? FloeLimits.DefaultOutputBytes;
-            if (maxOutput <= 0 || maxOutput > FloeLimits.MaxOutputBytes)
+            var requestedOutput = args.OptionalInt("maxOutputBytes");
+            var maxOutput = requestedOutput ?? FloeLimits.MaxBackgroundOutputBytes;
+            if (requestedOutput is <= 0 or > FloeLimits.MaxOutputBytes)
             {
                 throw HostToolException.Validation(
                     $"maxOutputBytes must be between 1 and {FloeLimits.MaxOutputBytes}");

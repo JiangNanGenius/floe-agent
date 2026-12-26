@@ -58,6 +58,18 @@ internal sealed partial class Runtime
         FollowUpsChanged?.Invoke();
     }
 
+    internal bool CanPauseOrResumeFollowUp(ProjectGrant grant) =>
+        Settings.Executor && Settings.Bridge && grant.Files && Link?.Peers.Any(p => p.Id == grant.Peer) == true;
+
+    internal void SetLocalFollowUpPaused(FollowUp plan, ProjectGrant grant, bool pause)
+    {
+        if (Installing || endingFollowUps) throw new DeviceFailure("busy");
+        if (!CanPauseOrResumeFollowUp(grant)) throw new DeviceFailure("notShared");
+        Db.SetLocalFollowUpPaused(plan, grant, pause);
+        RecheckFollowUp();
+        FollowUpsChanged?.Invoke();
+    }
+
     internal void StopLocalFollowUp(FollowUp plan)
     {
         Db.StopLocalFollowUp(plan);

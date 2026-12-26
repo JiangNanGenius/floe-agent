@@ -2,8 +2,8 @@
 # Release-bound Windows runner. Build first, test the installed package, then expose the exact bytes as CI artifacts.
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path "$PSScriptRoot\..").Path
-$version = '1.0.0-preview.4'
-$build = 4
+$version = '1.0.0-preview.5'
+$build = 5
 $payload = "$root\out\app"
 $release = New-Item -ItemType Directory "$root\out\release"
 $evidence = New-Item -ItemType Directory -Force "$root\out\evidence"
@@ -33,7 +33,7 @@ foreach ($file in (Get-Content "$root\out\windows-payload.json" -Raw | ConvertFr
 }
 python "$root\Core\scripts\mock_endpoint_test.py" "$installation\current\Core\FloeCoreHost.exe"
 if ($LASTEXITCODE) { throw 'Installed provider protocol tests failed' }
-python "$PSScriptRoot\verify_app.py" "$app" "$evidence"
+python "$PSScriptRoot\verify_app.py" "$app" "$evidence" --long-results
 if ($LASTEXITCODE) { throw 'Installed application failed' }
 python "$PSScriptRoot\verify_wire.py" "$evidence\control.json"
 if ($LASTEXITCODE) { throw 'Remote task wire compatibility failed' }
@@ -43,6 +43,17 @@ Set-Content $sentinel 'keep'
 Invoke-FloeSetup "$installation\uninstall.exe"
 for ($i=0; $i -lt 45 -and (Test-Path $app); $i++) { Start-Sleep 1 }
 if ((Test-Path $app) -or !(Test-Path $sentinel) -or (Get-Content $sentinel) -ne 'keep') { throw 'Uninstall failed to preserve user files' }
+# Exercise the published installer, independently of the staged release files.
+$oldDir = New-Item -ItemType Directory -Path (Join-Path $env:RUNNER_TEMP ([guid]::NewGuid().ToString('N')))
+$oldExe = Join-Path $oldDir.FullName 'Floe-Agent-Setup-1.0.0-preview.4-x64.exe'
+$setupHash = (Get-FileHash -LiteralPath $installer -Algorithm SHA256).Hash
+Invoke-WebRequest -Uri 'https://github.com/JiangNanGenius/floe-agent/releases/download/floe-windows-v1.0.0-preview.4/Floe-Agent-Setup-1.0.0-preview.4-x64.exe' -OutFile $oldExe -MaximumRetryCount 0 -TimeoutSec 180
+python "$PSScriptRoot\upgrade_preview.py" "$oldExe" "$installer" "$payload" "$version" "$build" "$evidence\upgrade"
+if ($LASTEXITCODE) { throw 'Manual upgrade verification failed' }
+if ((Get-FileHash -LiteralPath $installer -Algorithm SHA256).Hash -ne $setupHash) { throw 'Installer changed' }
+if ((Test-Path $app) -or !(Test-Path $sentinel) -or (Get-Content $sentinel) -ne 'keep') { throw 'Upgrade uninstall failed' }
+Remove-Item -LiteralPath $oldExe
+[IO.Directory]::Delete($oldDir.FullName)
 $hashes = @{}
 foreach($file in $installer,$archive) {
     $hashes[[IO.Path]::GetFileName($file)] = (Get-FileHash $file).Hash.ToLowerInvariant()

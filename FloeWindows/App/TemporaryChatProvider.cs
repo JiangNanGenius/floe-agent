@@ -45,7 +45,7 @@ internal sealed class TemporaryChatProvider(HttpClient client, ModelProfile mode
         if (name == "web_fetch" && args["url"]?.GetValue<string>() is { Length: > 0 and <= 4096 } raw &&
             Uri.TryCreate(raw, UriKind.Absolute, out var address) && address.Scheme == "https" && address.UserInfo.Length == 0)
             return await web.FetchAsync(new JsonArgs(new() { ["url"] = raw, ["localNetwork"] = false,
-                ["maxCharacters"] = 12000 }), token);
+                ["maxCharacters"] = 12000 }), token, allowContinuation: false);
         if (name == "web_search" && SearchAvailable && args["query"]?.GetValue<string>() is { Length: > 0 and <= 1024 } query)
             return await web.SearchAsync(new JsonArgs(new() { ["query"] = query, ["endpoint"] = search }), token);
         throw new InvalidDataException();
@@ -230,7 +230,14 @@ internal sealed class TemporaryChatProvider(HttpClient client, ModelProfile mode
             {
                 token.ThrowIfCancellationRequested();
                 var value = await ReadPublic(calls[i].Name, inputs[i], token);
-                results.Add(value.Length > 16000 ? value[..16000] : value);
+                if (value.Length > 16000)
+                {
+                    const string notice = "\n[Partial temporary response. Remaining text unavailable. Do not retry automatically.]";
+                    int end = 16000 - notice.Length;
+                    if (char.IsLowSurrogate(value[end])) end--;
+                    value = value[..end] + notice;
+                }
+                results.Add(value);
             }
             if (anthropic)
             {

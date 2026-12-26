@@ -135,14 +135,17 @@ internal sealed partial class Workbench
         WorkspaceFolder.Item Item, double Offset, double Top, bool Focus);
 
     private sealed record FolderListing(WorkspaceFolder Folder, List<WorkspaceFolder.Item> Items,
-        bool Limited, WorkspaceTransfer.Target? Identity);
+        bool Limited, WorkspaceTransfer.Target? Identity, WorkspaceTransfer.TerminalPath? Terminal = null);
 
     private static FolderListing ReadFolderListing(WorkspaceFolder folder, string relative, CancellationToken token)
     {
         var before = WorkspaceTransfer.FolderIdentity(folder,relative);
+        var terminalPath = WorkspaceTransfer.TerminalIdentity(folder,before);
         var entries = folder.List(relative,token);
         var identity = before != null && WorkspaceTransfer.FolderIdentity(folder,relative) == before ? before : null;
-        return new(folder, entries.Items, entries.Limited, identity);
+        if (terminalPath != null && WorkspaceTransfer.TerminalIdentity(folder,identity) != terminalPath)
+            terminalPath = null;
+        return new(folder, entries.Items, entries.Limited, identity, terminalPath);
     }
 
     private async Task BrowseWorkspace(string root, bool detached=false, bool showChanges=false,
@@ -220,7 +223,12 @@ internal sealed partial class Workbench
         var panes = Place(grid, GridOf("2*,3*"), 0, 1);
         panes.Margin = new(0, 10);
         var listing = Place(panes, GridOf("*", "Auto,*"));
-        var filter = Place(listing, new TextBox {
+        var folderBar = Place(listing, GridOf("*,Auto"));
+        var folderActions = Place(folderBar, IconAction("more", T("文件夹操作","Folder actions"),
+            () => Task.CompletedTask), 1);
+        folderActions.IsVisible = false;
+        AutomationProperties.SetAutomationId(folderActions,"workspace.folderActions");
+        var filter = Place(folderBar, new TextBox {
             Watermark = T("筛选当前文件夹", "Filter This Folder"), MaxLength = 256, ClearSelectionOnLostFocus = false,
             Margin = new(0, 0, 0, 8), CornerRadius = new(8), IsVisible = false
         });
@@ -649,6 +657,62 @@ internal sealed partial class Workbench
         changesButton.IsVisible = scope != null;
         refresh = ButtonOf(T("刷新", "Refresh"), () => Load(folder, changes));
         bool FolderOwner() => !TemporaryChatActive && (detached || owner == null || originalTask != null);
+        MenuFlyout DirectoryMenu(WorkspaceFolder current, WorkspaceTransfer.Target parent, WorkspaceTransfer.TerminalPath? identity)
+        {
+            var menu = new MenuFlyout();
+            CancellationToken? opened = null;
+            (long,long)? revision = null;
+            int attempt = -1;
+            bool consumed = false;
+            menu.Opening += (_,_) =>
+            {
+                opened = loading?.Token;
+                attempt = submission;
+                try { revision = db.InspectorRevision(); }
+                catch (Microsoft.Data.Sqlite.SqliteException) { revision = null; }
+            };
+            menu.Closed += (_,_) => Dispatcher.UIThread.Post(() =>
+            {
+                if (folderActions.Flyout == menu && !menu.IsOpen)
+                    folderActions.Flyout = DirectoryMenu(current,parent,identity);
+            });
+            var entry = Item(T("在终端中打开","Open in Terminal"), () =>
+            {
+                if (consumed || closed || workspaceBrowser != grid || folderActions.Flyout != menu)
+                    return Task.CompletedTask;
+                consumed = true;
+                bool Active() => opened is { } token && Fresh(token) && attempt == submission &&
+                    folderActions.Flyout == menu && folderActions.IsEffectivelyVisible && listing.IsVisible &&
+                    source == current && listedFolder == parent && folder == parent.Relative &&
+                    !changes && !choosing && !binding && reviewing == null && !viewingCopy &&
+                    !DraftBusy && !app.Stopping && !transferringWorkspaceFile && Editable() && FolderOwner() &&
+                    SameFolder() && db.WebStamp(normalized) == current.Version &&
+                    revision != null && revision == db.InspectorRevision();
+                try
+                {
+                    if (identity == null)
+                    {
+                        info.Text = T("无法确认此本机目录。请刷新或选择其他文件夹。",
+                            "Cannot verify this local folder. Refresh or choose another folder.");
+                        return Task.CompletedTask;
+                    }
+                    if (!Active()) throw new IOException();
+                    if (blockDocumentExit?.Invoke() == true) return Task.CompletedTask;
+                    if (!WorkspaceTransfer.OpenTerminal(current,parent,identity,Active))
+                        info.Text = T("无法启动系统命令提示符。请检查它是否可用。",
+                            "Could not start Command Prompt. Check that it is available.");
+                }
+                catch (Exception e) when (e is not OutOfMemoryException)
+                {
+                    info.Text = T("暂时无法打开终端。请检查项目权限并刷新文件夹。",
+                        "Cannot open a terminal here. Check project access and refresh the folder.");
+                }
+                return Task.CompletedTask;
+            });
+            AutomationProperties.SetAutomationId(entry,"workspace.openTerminal");
+            menu.Items.Add(entry);
+            return menu;
+        }
         async Task CreateFolder()
         {
             if (transferringWorkspaceFile || source is not { } current || listedFolder is not { } parent ||
@@ -703,6 +767,7 @@ internal sealed partial class Workbench
                 !DraftUnavailable && compose.IsVisible;
             newFolder.IsVisible = listedFolder != null && listing.IsVisible && !changes && reviewing == null &&
                 !choosing && FolderOwner() && filter.IsVisible;
+            folderActions.IsVisible = newFolder.IsVisible && folderActions.Flyout != null;
             UpdateReview();
             done.Content=reviewing != null || stage.Bounds.Width < 760 ? T("文件列表","File list") : T("关闭","Close");
             foreach (var button in new[]{up,filesButton,changesButton,refresh}) button.Padding = compact ? new(5,6) : new(10,8);
@@ -781,6 +846,8 @@ internal sealed partial class Workbench
                 !Path.GetFileName(destination).Contains(filter.Text ?? "",StringComparison.OrdinalIgnoreCase)) filter.Clear();
             list.ItemsSource = null;
             snapshot = rows = [];
+            folderActions.Flyout?.Hide();
+            folderActions.Flyout = null;
             listedFolder = null;
             folder = relative;
             changes = journal;
@@ -812,6 +879,8 @@ internal sealed partial class Workbench
                 if (position != null && (!WorkspaceRoots().Contains(normalized,WorkspaceFolder.Paths) ||
                     result.Identity != position.Directory)) { Failure(token); return; }
                 listedFolder = result.Identity;
+                if (OperatingSystem.IsWindows() && listedFolder is { } directory && FolderOwner())
+                    folderActions.Flyout = DirectoryMenu(current,directory,result.Terminal);
                 (snapshot, limited) = (result.Items, result.Limited);
                 list.ItemTemplate = journal ? recordTemplate : null;
                 filter.IsVisible = !journal;
@@ -870,9 +939,125 @@ internal sealed partial class Workbench
             {
                 bool recorded = item.RecordedHash != null;
                 if (recorded) label.Text += $"\n{ActionName(item)}  ·  {When(item)}";
-                var doc = await Task.Run(() => recorded ? current.PreviewChange(store,owner!,item,token)
-                    : current.Preview(item.Relative,token),token);
+                bool drawing = !recorded && review == null && WorkspaceTransfer.Drawing(item.Relative);
+                WorkspaceFolder.Document? doc;
+                try
+                {
+                    doc = await Task.Run(() => recorded ? current.PreviewChange(store,owner!,item,token)
+                        : current.Preview(item.Relative,token),token);
+                }
+                catch (Exception e) when (drawing && saved == null &&
+                    e is InvalidDataException or System.Text.DecoderFallbackException)
+                {
+                    // Binary and large drawings never become a synthetic preview or an attachment.
+                    doc = null;
+                }
                 if (!Fresh(token)) return;
+
+                string denied = WorkspaceTransfer.PdfPreview(doc)
+                    ? T("无法打开此 PDF。请检查访问权限并刷新。","Cannot open this PDF. Check access and refresh.")
+                    : T("仅可打开有读写权限的本机项目原件。请检查权限并刷新。",
+                        "Only writable local project files can be opened. Check access and refresh.");
+                string unverifiable = T("无法核对文件或格式，请刷新后重试。",
+                    "Cannot verify the file or its format. Refresh and try again.");
+                bool LocalSelection(WorkspaceTransfer.Target parent)
+                {
+                    try
+                    {
+                        int i = list.SelectedIndex;
+                        return Fresh(token) && FolderOwner() && !app.Stopping && !changes && !choosing && !binding &&
+                            !transferringWorkspaceFile && reviewing == null && displayedItem == item && showing &&
+                            list.Selection.Count == 1 && i >= 0 && i < rows.Count && rows[i] == item &&
+                            applied == (filter.Text ?? "") && source == current && listedFolder == parent &&
+                            parent.Relative == folder && SameFolder() && db.RegisteredLabels().ContainsKey(normalized);
+                    }
+                    catch (Microsoft.Data.Sqlite.SqliteException) { return false; }
+                }
+                async Task OfferOpen(Func<Task> reload)
+                {
+                    if (listedFolder is not { } parent || !LocalSelection(parent)) { info.Text = denied; return; }
+                    WorkspaceTransfer.OpenVersion expected;
+                    try
+                    {
+                        expected = await Task.Run(() =>
+                        {
+                            using var pin = new WorkspaceTransfer.OpenPin(current,item.Relative,parent,token,preview:doc);
+                            return pin.Version;
+                        },token);
+                    }
+                    catch (Exception e) when (e is not OutOfMemoryException)
+                    {
+                        if (Fresh(token)) info.Text = e is UnauthorizedAccessException ? denied : unverifiable;
+                        return;
+                    }
+                    if (!Fresh(token)) return;
+                    if (!LocalSelection(parent)) { info.Text = denied; return; }
+                    if (drawing && item.ListedAt != expected.Modified)
+                    {
+                        info.Text = T("图纸已变更，请刷新文件列表。","Drawing changed. Refresh the file list.");
+                        return;
+                    }
+                    ActionButton("open",T("用默认应用打开","Open in Default App"),async () =>
+                    {
+                        bool Visible() => !token.IsCancellationRequested && !closed && workspaceBrowser == grid &&
+                            grid.IsEffectivelyVisible && actions.IsEffectivelyVisible && displayedItem == item;
+                        if (!Visible() || !actions.IsEnabled) return;
+                        probeExternal = null;
+                        actions.IsEnabled = false;
+                        try
+                        {
+                            if (!LocalSelection(parent) || !Editable()) { info.Text = denied; return; }
+                            if (blockDocumentExit?.Invoke() == true) return;
+                            if (drawing && !await Confirm(T("打开图纸原件？","Open the original drawing?"),
+                                T("默认应用可更改此文件。","The default app can change this file.") + "\n" + expected.Path)) return;
+                            if (!Visible()) return;
+                            if (!LocalSelection(parent) || !Editable()) { info.Text = denied; return; }
+                            using var pin = await Task.Run(() =>
+                                new WorkspaceTransfer.OpenPin(current,item.Relative,parent,token,expected,doc),token);
+                            if (!Visible()) return;
+                            if (!LocalSelection(parent) || !Editable()) { info.Text = denied; return; }
+                            if (blockDocumentExit?.Invoke() == true) return;
+                            pin.Verify(current,item.Relative,parent);
+                            if (!Program.Smoke)
+                            {
+                                using var opened = Process.Start(new ProcessStartInfo(expected.Path)
+                                    { UseShellExecute = true, Verb = "open", ErrorDialog = false });
+                            }
+                            if (Visible()) probeExternal = () =>
+                            {
+                                probeExternal = null;
+                                if (!Visible()) return;
+                                if (!LocalSelection(parent)) { info.Text = denied; return; }
+                                _ = reload();
+                            };
+                        }
+                        catch (System.ComponentModel.Win32Exception e) when (e.NativeErrorCode == 1223) { }
+                        catch (System.ComponentModel.Win32Exception e) when (e.NativeErrorCode == 5)
+                        {
+                            if (Visible()) info.Text = denied;
+                        }
+                        catch (System.ComponentModel.Win32Exception)
+                        {
+                            if (Visible()) info.Text = T("无法打开文件，请检查是否已安装并设置合适的默认应用。",
+                                "Could not open the file. Check that a suitable default app is installed and selected.");
+                        }
+                        catch (Exception e) when (e is not OutOfMemoryException)
+                        {
+                            if (Visible()) info.Text = e is UnauthorizedAccessException ? denied : unverifiable;
+                        }
+                        finally { if (!token.IsCancellationRequested && workspaceBrowser == grid) actions.IsEnabled = true; }
+                    });
+                }
+
+                if (doc == null)
+                {
+                    view.Content = Text(T("使用本机应用查看图纸。","View the drawing in a local app."));
+                    actions.IsEnabled = true;
+                    Task ReloadDrawing() => Fresh(token) ? Preview(item) : Task.CompletedTask;
+                    ActionButton("reload",T("重新读取","Reload"),ReloadDrawing);
+                    await OfferOpen(ReloadDrawing);
+                    return;
+                }
                 if (saved != null && (saved.Relative != item.Relative || doc.Hash != saved.Sha256))
                     throw new DocumentFlow.Changed();
                 if (review != null)
@@ -968,15 +1153,15 @@ internal sealed partial class Workbench
                     }
                     await Preview(item);
                 }
-                async Task Use(Func<bool>? attachmentCurrent = null, FileReference? remove = null)
+                async Task UseAttachment(Func<bool> attachmentCurrent, FileReference? remove = null)
                 {
-                    if (!Fresh(token) || !actions.IsEnabled || attachmentCurrent?.Invoke() == false) return;
+                    if (!Fresh(token) || !actions.IsEnabled || !attachmentCurrent()) return;
                     int attempt = submission;
                     var selection = (draftMenuVersion, input.SelectionStart, input.SelectionEnd);
                     actions.IsEnabled = false;
                     try
                     {
-                        if (attachmentCurrent != null && remove == null)
+                        if (remove == null)
                         {
                             bool SameDraft() => Fresh(token) && attempt == submission && attachmentCurrent() &&
                                 selection == (draftMenuVersion, input.SelectionStart, input.SelectionEnd);
@@ -996,37 +1181,27 @@ internal sealed partial class Workbench
                             }
                         }
                         var bytes = await Task.Run(() => current.Read(item.Relative, WorkspaceFolder.MaxBytes, token), token);
-                        if (!Fresh(token) || attachmentCurrent != null && (attempt != submission || !attachmentCurrent())) return;
+                        if (!Fresh(token) || attempt != submission || !attachmentCurrent()) return;
                         if (!bytes.AsSpan().SequenceEqual(doc.Bytes))
                         {
                             info.Text=T("文件已变更，请重新读取。","File changed. Reload before using it.");
                             return;
                         }
-                        if (attachmentCurrent != null)
+                        if (Store.PlanStamp(project) != current.Version ||
+                            selection != (draftMenuVersion, input.SelectionStart, input.SelectionEnd)) return;
+                        if (remove != null)
                         {
-                            if (Store.PlanStamp(project) != current.Version ||
-                                selection != (draftMenuVersion, input.SelectionStart, input.SelectionEnd)) return;
-                            if (remove != null)
-                            {
-                                if (RemoveProjectAttachments(current,[remove],info))
-                                    info.Text = T("已从附件移除。","Attachment removed.");
-                                return;
-                            }
-                            if (attachments.Contains(doc.Path,WorkspaceFolder.Paths)) return;
-                            attachments.Add(doc.Path);
-                            workspaceAttachments[(draft, doc.Path)] = new(current, item.Relative, doc.Hash);
-                            draftVersions.Remove((draft, doc.Path));
-                            ScheduleDraft();
-                            Refresh();
-                            ReturnFromFilePreview();
+                            if (RemoveProjectAttachments(current,[remove],info))
+                                info.Text = T("已从附件移除。","Attachment removed.");
+                            return;
                         }
-                        else
-                        {
-                            if (!Program.Smoke)
-                                Process.Start(new ProcessStartInfo(doc.Path) { UseShellExecute = true, Verb = "open" });
-                            // Read back on return only for this live preview. Never replace unsaved Office edits.
-                            probeExternal = () => { probeExternal=null; _=Reload(); };
-                        }
+                        if (attachments.Contains(doc.Path,WorkspaceFolder.Paths)) return;
+                        attachments.Add(doc.Path);
+                        workspaceAttachments[(draft, doc.Path)] = new(current, item.Relative, doc.Hash);
+                        draftVersions.Remove((draft, doc.Path));
+                        ScheduleDraft();
+                        Refresh();
+                        ReturnFromFilePreview();
                     }
                     catch (Exception e) when (e is not OutOfMemoryException) { Failure(token); }
                     finally { if (Fresh(token)) actions.IsEnabled = true; }
@@ -1182,8 +1357,14 @@ internal sealed partial class Workbench
                     ActionButton("quote",T("引用正文","Quote Body"), () =>
                         AppendPreviewText(current,item.Relative,doc,
                             () => OfficeExcerpt(Path.GetFileName(doc.Path),office,token),actions,info,CanQuote,token));
-                if (doc.External)
-                    ActionButton("open",T("用默认应用打开","Open in Default App"),()=>Use());
+                if (doc.External || drawing)
+                {
+                    if (DocumentFlow.Supports(item.Relative) && office is not { ReadOnly: false })
+                        info.Text = T("此文档仅供预览，无法在外部打开原件。",
+                            "Preview only. The original cannot be opened externally.");
+                    else await OfferOpen(Reload);
+                    if (!Fresh(token)) return;
+                }
                 ActionButton("reload",T("重新读取","Reload"),Reload);
                 if (Editable() && CanUsePreview() && previewText != null && !string.IsNullOrEmpty(doc.Text))
                 {
@@ -1244,7 +1425,7 @@ internal sealed partial class Workbench
                             input == editor && files.Tag == identity && CanUsePreview() && !DraftBusy &&
                             !transferringWorkspaceFile && blockDocumentExit?.Invoke() != true;
                         button = ButtonOf(attached == null ? T("添加到本轮","Attach to Turn") :
-                            T("从附件移除","Remove Attachment"), () => Use(Live,attached), attached == null);
+                            T("从附件移除","Remove Attachment"), () => UseAttachment(Live,attached), attached == null);
                         AutomationProperties.SetAutomationId(button,attached == null ? "workspace.attach" : "workspace.attachment.remove");
                         slot.Child = button;
                     }
@@ -1486,6 +1667,8 @@ internal sealed partial class Workbench
         disposeBrowser=() =>
         {
             accessCheck.Stop();
+            folderActions.Flyout?.Hide();
+            folderActions.Flyout = null;
             if (!detached) refreshDraftReview = null;
             reviewButton.Flyout?.Hide();
             reviewButton.Flyout = null;

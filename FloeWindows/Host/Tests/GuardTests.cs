@@ -97,6 +97,27 @@ public static class GuardTests
             Require.Contains(page2, "nextOffset=none", "final page not truncated");
         }));
 
+        checks.Add(Test.Check("guard.readfile.whole.scalar.and.source.change", async () =>
+        {
+            using var fx = HostFixture.Workspace();
+            const string name = "slice.txt";
+            var bytes = Utf8Text.Encode("甲乙🌊无尾换行");
+            fx.WriteFileBytes(name, bytes);
+            Task<string> Read(int offset, int limit) => fx.Host.ExecuteAsync("workspace.readFile",
+                fx.Args(("path", name), ("offset", offset), ("limit", limit)), "agent", CancellationToken.None);
+            Require.ThrowsAsync<HostToolException>(() => Read(-1, 6));
+            var first = await Read(0, 6);
+            Require.Equal("6", Header(first, "nextOffset")!, "two complete three-byte characters");
+            Require.True(first.EndsWith("甲乙", StringComparison.Ordinal), "no partial lead byte");
+            Require.ThrowsAsync<HostToolException>(() => Read(6, 1));
+            var second = await Read(6, 4);
+            Require.Equal("10", Header(second, "nextOffset")!, "one complete non-BMP scalar");
+            Require.True(second.EndsWith("🌊", StringComparison.Ordinal), "paired UTF-16");
+            fx.WriteFileBytes(name, Utf8Text.Encode("changed"));
+            Require.ThrowsAsync<HostToolException>(() => Read(6, 4));
+            Require.True((await Read(0, 64)).EndsWith("changed", StringComparison.Ordinal), "explicit new read");
+        }));
+
         checks.Add(Test.Check("guard.readfile.refuses.binary", async () =>
         {
             using var fx = HostFixture.Workspace();

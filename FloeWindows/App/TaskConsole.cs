@@ -55,6 +55,8 @@ internal sealed partial class Workbench
             var owner = review;
             var previousFocus = FocusManager?.GetFocusedElement() as Control;
             if (previousFocus?.IsEffectivelyVisible != true) previousFocus = null;
+            // A question can arrive while the user is typing in the split file inspector.
+            if (previousFocus != null && previousFocus == findInFolder?.Field) return;
             Dispatcher.UIThread.Post(() =>
             {
                 // A task search hit can focus Find after the question panel mounts.

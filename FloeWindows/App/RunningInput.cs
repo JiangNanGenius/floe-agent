@@ -295,7 +295,7 @@ internal sealed partial class Workbench
     }
 
     private async Task RunLocal(Conversation owner, Message message, WaitingInput? queued = null, ComposerDraft? consumedDraft = null,
-        PlanReview? confirmedPlan = null)
+        PlanReview? confirmedPlan = null, Action? onSubmitted = null)
     {
         string run = confirmedPlan?.Operation ?? queued?.Id ?? Store.Uuid();
         var model = prefs.Current()!;
@@ -308,7 +308,9 @@ internal sealed partial class Workbench
             try
             {
                 var runningTurn = app.Run(owner, message, group.Run, consumedDraft: consumedDraft,
-                    localPlan: owner.Mode == "plan", confirmedPlan: confirmedPlan, effort: group.Effort);
+                    localPlan: owner.Mode == "plan", confirmedPlan: confirmedPlan, effort: group.Effort,
+                    onSubmitted: onSubmitted);
+                onSubmitted = null;
                 confirmedPlan = null;
                 consumedDraft = null;
                 if (!runningTurn.IsFaulted && queued != null)

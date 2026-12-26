@@ -19,6 +19,25 @@ class Fixture(BaseHTTPRequestHandler):
             self.send_error(400)
             return
         payload = json.loads(self.rfile.read(length))
+        if getattr(self.server, "long_results", None) is not None and payload.get("model") == "fixture-long":
+            state = self.server.long_results
+            try:
+                if state.failed or not payload.get("stream"):
+                    raise ValueError("invalid smoke stream")
+                delta, reason = state.step(payload)
+            except Exception:
+                state.failed = True
+                self.send_error(422)
+                return
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+            self.end_headers()
+            for d, r in ((delta, None), ({}, reason)):
+                chunk = dict(id="chatcmpl-1", object="chat.completion.chunk", created=1, model="fixture-long",
+                             choices=[dict(index=0, delta=d, finish_reason=r)])
+                self.wfile.write(("data: " + json.dumps(chunk) + "\n\n").encode())
+            self.wfile.write(b"data: [DONE]\n\n")
+            return
         if not payload.get("stream") or payload.get("model") != "fixture" or payload.get("tools"):
             self.send_error(422)
             return
@@ -44,14 +63,23 @@ def main():
     parser.add_argument("evidence", type=Path)
     parser.add_argument("--ui-only", action="store_true")
     parser.add_argument("--task-console", action="store_true")
+    parser.add_argument("--long-results", action="store_true")
     options = parser.parse_args()
     binary = options.app.resolve(strict=True)
     folder = options.evidence.resolve()
     folder.mkdir(parents=True, exist_ok=True)
     with ThreadingHTTPServer(("127.0.0.1", 0), Fixture) as httpd, tempfile.TemporaryDirectory() as tmp:
         httpd.requests = 0
+        if options.long_results:
+            if options.ui_only or options.task_console:
+                raise SystemExit("Use the standard installed smoke profile")
+            from long_results import LongResults
+            httpd.long_results = LongResults()
         threading.Thread(target=httpd.serve_forever, daemon=True).start()
         env = dict(os.environ, FLOE_TEST_IMAGES=str(folder), TEMP=tmp, TMP=tmp, TMPDIR=tmp)
+        env.pop("FLOE_TEST_LONG_RESULTS", None)
+        if options.long_results:
+            env["FLOE_TEST_LONG_RESULTS"] = "1"
         if not options.ui_only:
             env["FLOE_TEST_PORT"] = str(httpd.server_port)
         task_server = None
@@ -77,7 +105,7 @@ def main():
                                           if not any(k in p.lower() for k in ("swift", "dotnet", "cargo")))
         proc = subprocess.Popen([str(binary), "--smoke-test"], cwd=tmp, env=env)
         try:
-            code = proc.wait(timeout=90)
+            code = proc.wait(timeout=160 if options.long_results else 90)
         finally:
             if proc.poll() is None:
                 proc.kill()
@@ -95,6 +123,8 @@ def main():
             print("PASS task console, local draft isolation, answer, approval, result, stop and revoke")
         if code or httpd.requests != (0 if options.ui_only else 1):
             raise SystemExit(f"App smoke failed: exit={code}, provider requests={httpd.requests}")
+        if options.long_results:
+            httpd.long_results.verify(root)
         with sqlite3.connect((root / "desktop.sqlite").resolve(strict=True).as_uri()+"?mode=ro&immutable=1", uri=True) as db:
             if db.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
                 raise SystemExit("SQLite integrity check failed")

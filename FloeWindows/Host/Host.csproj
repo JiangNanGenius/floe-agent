@@ -14,7 +14,7 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <AssemblyName>Floe.Windows.Host</AssemblyName>
     <RootNamespace>Floe.Windows.Host</RootNamespace>
-    <Version>1.0.0-preview.4</Version>
+    <Version>1.0.0-preview.5</Version>
     <Product>Floe Windows Host</Product>
     <Description>Floe native Windows tool host: workspace file tools, bounded shell execution and public web tools.</Description>
     <!-- AnyCPU IL: the product target is Windows 11 x64; CI packs/windows-specific hosts

@@ -16,46 +16,73 @@ namespace Floe.Windows.Host;
 /// <summary>Per-run bounded stdout/stderr capture.</summary>
 public sealed class BoundedCapture
 {
-    private readonly int _cap;
-    private readonly StringBuilder _stdout = new();
-    private readonly StringBuilder _stderr = new();
+    private readonly object gate = new();
+    private readonly int cap;
+    private readonly MemoryStream stdout = new(), stderr = new();
+    private long outBytes, errBytes;
+    private bool outGap, errGap, sealedIncomplete;
+    public BoundedCapture(int cap) => this.cap = Math.Clamp(cap, 1, FloeLimits.MaxBackgroundOutputBytes);
 
-    public BoundedCapture(int cap)
+    // The downloader supplies one complete string. Shell pipes deliver exact
+    // bytes, including an unterminated final line, without allocating a line.
+    public bool Append(string label, string text) => Append(label, Utf8Text.Encode(text)) > 0;
+
+    internal int Append(string label, ReadOnlySpan<byte> chunk)
     {
-        _cap = cap;
+        lock (gate)
+        {
+            if (sealedIncomplete) return 0;
+            bool error = label == "stderr";
+            var target = error ? stderr : stdout;
+            if (error) errBytes += chunk.Length; else outBytes += chunk.Length;
+            var keep = Math.Min(chunk.Length, cap - (int)(stdout.Length + stderr.Length));
+            if (keep > 0) target.Write(chunk[..keep]);
+            if (keep < chunk.Length) MarkIncomplete(label);
+            return keep;
+        }
     }
 
-    public int StdoutBytes { get; private set; }
-    public int StderrBytes { get; private set; }
-    public bool StdoutTruncated { get; private set; }
-    public bool StderrTruncated { get; private set; }
-    public string Stdout => _stdout.ToString();
-    public string Stderr => _stderr.ToString();
-
-    public bool Append(string label, string line)
+    internal void MarkIncomplete(string label)
     {
-        var bytes = Utf8Text.Encode(line).Length + 1;
-        if (label == "stdout")
+        lock (gate)
         {
-            StdoutBytes += bytes;
-            if (_stdout.Length < _cap)
-            {
-                _stdout.Append(line).Append('\n');
-                return true;
-            }
-            StdoutTruncated = true;
-            return false;
+            if (label == "stderr") errGap = true; else outGap = true;
         }
-        else
+    }
+
+    // A cancelled or failed job can still have a pipe draining. Do not
+    // append late bytes to a snapshot that has already been handed out.
+    internal void SealIncomplete()
+    {
+        lock (gate) { sealedIncomplete = outGap = errGap = true; }
+    }
+
+    public readonly record struct Snapshot(string Stdout, string Stderr, long StdoutBytes,
+        long StderrBytes, bool StdoutTruncated, bool StderrTruncated);
+
+    public Snapshot Read()
+    {
+        lock (gate)
         {
-            StderrBytes += bytes;
-            if (_stderr.Length < _cap)
-            {
-                _stderr.Append(line).Append('\n');
-                return true;
-            }
-            StderrTruncated = true;
-            return false;
+            var output = Prefix(stdout, out var stdoutGap);
+            var error = Prefix(stderr, out var stderrGap);
+            return new(output, error, outBytes, errBytes, outGap || stdoutGap, errGap || stderrGap);
+        }
+    }
+
+    private static string Prefix(MemoryStream stream, out bool gap)
+    {
+        var data = stream.GetBuffer();
+        var count = (int)stream.Length;
+        var end = Utf8Text.TrimToScalarBoundary(data, count);
+        int binary = Array.IndexOf(data, (byte)0, 0, end);
+        if (binary >= 0) end = binary;
+        gap = end != count;
+        try { return new UTF8Encoding(false, true).GetString(data, 0, end); }
+        catch (DecoderFallbackException ex)
+        {
+            gap = true;
+            return Encoding.UTF8.GetString(data, 0, Math.Max(0, ex.Index));
         }
     }
 }
@@ -88,7 +115,9 @@ public sealed class BackgroundJob
     public string Summary { get; }
     public DateTime StartedUtc { get; }
     public DateTime? FinishedUtc { get; private set; }
-    public bool Completed { get; private set; }
+    internal object Gate => _gate;
+    private bool completed;
+    public bool Completed { get { lock (_gate) return completed; } private set => completed = value; }
     public int? ExitCode { get; private set; }
     public string? Failure { get; private set; }
     public bool Cancelled { get; private set; }
@@ -133,6 +162,7 @@ public sealed class BackgroundJob
                 return;
             }
             Completed = true;
+            Capture.SealIncomplete();
             Failure = message;
             FinishedUtc = DateTime.UtcNow;
             ReleaseJobHandle();
@@ -161,6 +191,7 @@ public sealed class BackgroundJob
             {
                 return;
             }
+            Capture.SealIncomplete();
             Cancelled = true;
             Completed = true;
             FinishedUtc = DateTime.UtcNow;

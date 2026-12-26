@@ -3,6 +3,7 @@ using Avalonia.Automation;
 using Avalonia.Input;
 using Avalonia.Platform.Storage;
 using System.Globalization;
+using System.Net.NetworkInformation;
 
 namespace Floe.Windows;
 
@@ -11,12 +12,12 @@ internal sealed partial class Workbench
     private Window? toolboxWindow;
     private static string ToolboxIcon(string key) => key switch
     {
-        "timer"=>"schedule", "photoMeasure"=>"expand", "scanner"=>"folder", _=>key
+        "timer"=>"schedule", "photoMeasure"=>"expand", "scanner"=>"folder", "wifi"=>"link", _=>key
     };
 
     private async Task OpenToolbox(int index)
     {
-        if (toolboxWindow != null || closing || Exiting ||
+        if (toolboxWindow != null || closing || Exiting || (index==9 && !OperatingSystem.IsWindows()) ||
             (index is 0 or 1 && !ToolboxMath.Capability.Available) || (index==7 && !PhotoSession.Available) ||
             (index==4 && !ChecksumSession.Capability.Available) || (index==8 && !ScanSession.Available)) return;
         DiscardTemporaryChat();
@@ -80,7 +81,14 @@ internal sealed partial class Workbench
             if (File.Exists(EffortBinding.Host)) Timers(Page("timer",L("秒表与倒计时","Stopwatch and timers")));
             if (PhotoSession.Available) Photos(Page("photoMeasure",L("图片比例测量","Photo measure")));
             if (ScanSession.Available) Scanner(Page("scanner",L("图片转 PDF","Images to PDF")));
-            Navigate(index==8 ? pages.Count-1 : index);
+            if (OperatingSystem.IsWindows()) WiFi(Page("wifi",L("Wi-Fi 诊断","Wi-Fi diagnostics")));
+            // Optional pages can be absent. The directory IDs stay fixed.
+            Navigate(index switch
+            {
+                8 => pages.FindIndex(page => page.Icon=="scanner"),
+                9 => pages.FindIndex(page => page.Icon=="wifi"),
+                _ => index
+            });
             Window.KeyDown += (_, e) =>
             {
                 if (!e.Handled && e.Key == Key.Escape) { e.Handled = true; Window.Close(); }
@@ -89,6 +97,7 @@ internal sealed partial class Workbench
             {
                 closed = true;
                 Cancel();
+                wifiPageChanged?.Invoke();
                 checksumPageChanged?.Invoke();
                 try { await Task.WhenAll(math.DisposeAsync().AsTask(), checksums.DisposeAsync().AsTask()); }
                 catch (Exception ex) when (ex is IOException or InvalidOperationException or System.ComponentModel.Win32Exception) { }
@@ -125,7 +134,119 @@ internal sealed partial class Workbench
             scanPageChanged?.Invoke();
             qrPageChanged?.Invoke();
             checksumPageChanged?.Invoke();
+            wifiPageChanged?.Invoke();
             if (selected==1) enterUnits?.Invoke();
+        }
+
+        private Action? wifiPageChanged;
+
+        private void WiFi(StackPanel body)
+        {
+            wifiPageChanged = () =>
+            {
+                body.Children.Clear();
+                if (closed || content.Content != body) return;
+                var rows = new StackPanel { Spacing = 8 };
+                bool Current() => !closed && !timerLeaving && content.Content == body && body.Children.Contains(rows);
+                body.Children.Add(w.Text(L("手动读取本机无线接口。链路速率不代表上网速度。",
+                    "Read wireless adapter status on demand. Link speed is not internet speed.")));
+                var actions = Row();
+                body.Children.Add(actions);
+                var note = Note(body);
+                body.Children.Add(rows);
+                var read = Action("wifi.read", L("读取状态","Read status"), Read, true);
+                read.Click += (_, _) =>
+                {
+                    if (!Current() || Program.Smoke) return;
+                    string refresh = L("刷新","Refresh");
+                    read.Content = refresh;
+                    AutomationProperties.SetName(read, refresh);
+                };
+                actions.Children.Add(read);
+                actions.Children.Add(Action("wifi.settings", L("打开 Wi-Fi 设置","Open Wi-Fi settings"), OpenSettings));
+
+                void Read()
+                {
+                    if (!Current() || !actions.IsEnabled || !OperatingSystem.IsWindows() || Program.Smoke) return;
+                    rows.Children.Clear();
+                    _ = Run(note, token => Task.FromResult(ReadWiFi(token)), items =>
+                    {
+                        if (!Current()) return;
+                        if (items.Count == 0)
+                            note.Text = L("未找到无线接口。","No wireless adapters found.");
+                        foreach (var (state, speed) in items)
+                        {
+                            int number = rows.Children.Count + 1;
+                            string status = state switch
+                            {
+                                OperationalStatus.Up => L("已连接","Connected"),
+                                OperationalStatus.Down or OperationalStatus.LowerLayerDown => L("未连接","Not connected"),
+                                _ => L("状态不可用","Status unavailable")
+                            };
+                            string label = L($"无线接口 {number} · {status}", $"Wireless adapter {number} · {status}");
+                            if (state == OperationalStatus.Up)
+                            {
+                                string rate = speed is long value ? $"{value:N0} bit/s" : "—";
+                                label += "\n" + L($"链路速率：{rate}", $"Link speed: {rate}");
+                            }
+                            rows.Children.Add(w.Box(w.Text(label), w.PanelColor));
+                        }
+                    }, busy => actions.IsEnabled = !busy);
+                }
+
+                void OpenSettings()
+                {
+                    if (!Current() || !actions.IsEnabled || !OperatingSystem.IsWindows() || Program.Smoke) return;
+                    try
+                    {
+                        using var settings = System.Diagnostics.Process.Start(
+                            new System.Diagnostics.ProcessStartInfo("ms-settings:network-wifi")
+                            { UseShellExecute = true, ErrorDialog = false });
+                    }
+                    catch (Exception ex) when (ex is not OutOfMemoryException)
+                    {
+                        note.Text = L("无法打开 Wi-Fi 设置。请从 Windows 设置中打开。", "Open Wi-Fi manually in Windows Settings.");
+                    }
+                }
+            };
+        }
+
+        // Keep only the state and reported speed of each interface in this snapshot.
+        private static List<(OperationalStatus State, long? Speed)> ReadWiFi(CancellationToken token)
+        {
+            var items = new List<(OperationalStatus, long?)>();
+            try
+            {
+                token.ThrowIfCancellationRequested();
+                foreach (var adapter in NetworkInterface.GetAllNetworkInterfaces())
+                {
+                    token.ThrowIfCancellationRequested();
+                    if (adapter.NetworkInterfaceType != NetworkInterfaceType.Wireless80211) continue;
+                    var state = adapter.OperationalStatus;
+                    long? speed = null;
+                    if (state == OperationalStatus.Up)
+                    {
+                        try
+                        {
+                            long bits = adapter.Speed;
+                            if (bits > 0 && bits != long.MaxValue && bits != uint.MaxValue) speed = bits;
+                        }
+                        catch (NotSupportedException) { /* Keep the reported state without a rate. */ }
+                    }
+                    items.Add((state, speed));
+                }
+                return items;
+            }
+            catch (OperationCanceledException) { throw; }
+            catch (Exception ex) when (ex is UnauthorizedAccessException or System.Security.SecurityException or
+                System.ComponentModel.Win32Exception { NativeErrorCode: 5 or 10013 })
+            {
+                throw new ToolboxError("系统拒绝读取无线接口状态。","Windows denied access to wireless adapter status.");
+            }
+            catch (Exception ex) when (ex is not OutOfMemoryException)
+            {
+                throw new ToolboxError("暂时无法读取无线接口状态，请刷新重试。","Wireless adapter status is unavailable. Try refreshing.");
+            }
         }
 
         private void Cancel()

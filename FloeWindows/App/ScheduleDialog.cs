@@ -100,8 +100,10 @@ internal sealed partial class Workbench
         int page = 0;
         string unavailable = T("原任务不可用，请重新核对。","The original task is unavailable. Check it again.");
         var error = T("无法完成，请刷新后重试。", "Could not complete. Refresh and retry.");
-        Button ActionButton(string label, Action callback, bool primary = false) => Do(label, () =>
+        Button ActionButton(string label, Action callback, bool primary = false, int? listPage = null) => Do(label, () =>
         {
+            if (listPage is int version && (page != version || scheduleListWindow != window || !window.IsVisible ||
+                closing || Exiting || updating)) return;
             statusText.Text = "";
             try { callback(); }
             catch { statusText.Text = error; }
@@ -297,7 +299,20 @@ internal sealed partial class Workbench
                         Content = new SelectableTextBlock { Text = check.Draft, TextWrapping = TextWrapping.Wrap } });
                 }
                 if (plan.State != "stopped")
-                    card.Children.Add(ActionButton(T("停止跟进", "Stop follow-up"), () => app.StopLocalFollowUp(plan)));
+                {
+                    var controls = new WrapPanel();
+                    if (!plan.Once && plan.State is ("active" or "paused") && app.CanPauseOrResumeFollowUp(grant))
+                    {
+                        bool pause = plan.State == "active";
+                        if (!pause)
+                            card.Children.Add(Text(T("恢复后将立即安排一次检查。", "Resuming schedules a check right away."), 13));
+                        controls.Children.Add(ActionButton(pause ? T("暂停跟进", "Pause follow-up") : T("恢复跟进", "Resume follow-up"),
+                            () => app.SetLocalFollowUpPaused(plan, grant, pause), listPage: page));
+                    }
+                    controls.Children.Add(ActionButton(T("停止跟进", "Stop follow-up"),
+                        () => app.StopLocalFollowUp(plan), listPage: page));
+                    card.Children.Add(controls);
+                }
                 body.Children.Add(Box(card, GroupColor, 14, 14));
             }
         }

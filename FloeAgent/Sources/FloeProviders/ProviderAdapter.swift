@@ -360,6 +360,56 @@ public struct ProviderStreamRequest: Sendable {
     public var allToolNames: [String]
     /// Local prompt admission hint for an exact lookup in the preceding tool batch.
     public var exactLocalToolNames: [String] = []
+
+    // Local schema selection happens after result planning. Bind only an
+    // actual retention receipt, never a ref parsed from result text. This
+    // transient hint is neither a capability nor part of dispatch snapshots.
+    private struct LocalPagingHint: Sendable {
+        let call: ToolCall
+        let replay: Bool
+        let digest: String
+        let ref: String
+    }
+    private var localPagingHints: [String: LocalPagingHint] = [:]
+    private var conflictingPagingIDs: Set<String> = []
+
+    private func uniqueLocalResult(_ id: String, replay: Bool) -> (ToolCall, String)? {
+        let calls = pendingToolCalls.filter { $0.id == id }
+        let results = toolResults.filter { $0.callID == id }
+        let history = replayedToolPairs.filter { $0.call.id == id || $0.result.callID == id }
+        if replay {
+            guard calls.isEmpty, results.isEmpty, history.count == 1, let pair = history.first,
+                  pair.call.id == id, pair.result.callID == id, pair.isPortableHistory != true else { return nil }
+            return (pair.call, pair.result.outputSummary)
+        }
+        guard history.isEmpty, calls.count == 1, results.count == 1,
+              let call = calls.first, let result = results.first else { return nil }
+        return (call, result.output)
+    }
+
+    public mutating func bindLocalPagingReference(_ ref: String, callID: String, replay: Bool = false) {
+        guard provider.kind == .local, toolSchemas.contains(where: { $0.name == "tools.readResult" }),
+              !conflictingPagingIDs.contains(callID) else { return }
+        guard let (call, output) = uniqueLocalResult(callID, replay: replay),
+              localPagingHints[callID] == nil else {
+            conflictingPagingIDs.insert(callID)
+            localPagingHints[callID] = nil
+            return
+        }
+        localPagingHints[callID] = LocalPagingHint(call: call, replay: replay,
+            digest: FloeDigest.sha256Hex(Data(output.utf8)), ref: ref)
+    }
+
+    /// Copies used for retries keep a hint only for the identical call,
+    /// channel and result. A reused ID alone is never sufficient.
+    public var localPagingReferences: [String: String] {
+        guard provider.kind == .local, toolSchemas.contains(where: { $0.name == "tools.readResult" }) else { return [:] }
+        return localPagingHints.compactMapValues { hint in
+            guard let (call, output) = uniqueLocalResult(hint.call.id, replay: hint.replay),
+                  call == hint.call, FloeDigest.sha256Hex(Data(output.utf8)) == hint.digest else { return nil }
+            return hint.ref
+        }
+    }
     public var reasoningPolicy: ProviderReasoningPolicy
     /// Transient liveness only. Partial arguments are never dispatched,
     /// persisted as a tool call, or exposed as model text.

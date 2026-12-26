@@ -40,7 +40,8 @@ internal sealed partial class Workbench
         AutomationProperties.SetAutomationId(field, "taskSearch.input");
         var done = Place(head, Do(T("完成","Done"), () => Dismiss(true)), 1);
         AutomationProperties.SetAutomationId(done, "taskSearch.done");
-        var matches = taskMatches = new StackPanel { Spacing = 3 };
+        var matches = taskMatches = new StackPanel { Spacing = 3, Focusable = true, IsTabStop = false };
+        matches.LostFocus += (_, e) => { if (e.Source == matches) matches.Tag = null; };
         var results = Place(content, new ScrollViewer { Content = matches }, 0, 2);
         AutomationProperties.SetAutomationId(results,"taskSearch.results");
         void Dismiss(bool restore)

@@ -27,6 +27,8 @@ public sealed partial class WebTools
 
     private readonly Action<string> _output;
     private readonly BackgroundJobRegistry _jobs;
+    private sealed record ResponsePage(string Url, string Format, bool Local, string Header, string Body);
+    private ResponsePage? previousPage;
 
     public WebTools(Action<string> output, BackgroundJobRegistry jobs)
     {
@@ -54,7 +56,10 @@ public sealed partial class WebTools
 
     // MARK: - web.fetch
 
-    public async Task<string> FetchAsync(JsonArgs args, CancellationToken token)
+    public Task<string> FetchAsync(JsonArgs args, CancellationToken token) =>
+        FetchAsync(args, token, allowContinuation: true);
+
+    public async Task<string> FetchAsync(JsonArgs args, CancellationToken token, bool allowContinuation)
     {
         var urlText = args.RequiredString("url");
         if (!Uri.TryCreate(urlText, UriKind.Absolute, out var url))
@@ -67,13 +72,23 @@ public sealed partial class WebTools
         {
             throw HostToolException.Validation("format must be text, markdown, html or json");
         }
-        var maxCharacters = args.OptionalInt("maxCharacters") ?? FloeLimits.DefaultFetchCharacters;
+        var explicitLimit = args.OptionalInt("maxCharacters");
+        var maxCharacters = explicitLimit ?? FloeLimits.DefaultFetchCharacters;
         if (maxCharacters < FloeLimits.MinFetchCharacters || maxCharacters > FloeLimits.MaxFetchCharacters)
         {
             throw HostToolException.Validation(
                 $"maxCharacters must be between {FloeLimits.MinFetchCharacters} and {FloeLimits.MaxFetchCharacters}");
         }
-        var startCharacter = Math.Max(0, args.OptionalInt("startCharacter") ?? 0);
+        token.ThrowIfCancellationRequested();
+        var startCharacter = args.OptionalInt("startCharacter") ?? 0;
+        if (startCharacter != 0)
+        {
+            var previous = previousPage;
+            if (!allowContinuation || previous == null || previous.Url != urlText || previous.Format != format || previous.Local != localNetwork)
+                throw HostToolException.Validation("Previous response unavailable. No network request was repeated.");
+            return Page(previous, startCharacter, maxCharacters);
+        }
+        previousPage = null;
         var timeoutSeconds = Math.Clamp(args.OptionalDouble("timeout") ?? 30, 1, 120);
 
         using var cts = CancellationTokenSource.CreateLinkedTokenSource(token);
@@ -81,31 +96,53 @@ public sealed partial class WebTools
 
         var (status, finalUrl, contentType, bytes) = await GetBoundedAsync(url, localNetwork, cts.Token).ConfigureAwait(false);
 
+        string source;
+        try { source = new UTF8Encoding(false, true).GetString(bytes); }
+        catch (DecoderFallbackException)
+        {
+            throw HostToolException.Validation("Invalid UTF-8 response. No readable copy retained. Do not repeat automatically.");
+        }
         string body;
         switch (format)
         {
             case "html":
             case "json":
-                body = RelaxedUtf8.GetString(bytes);
+                body = source;
                 break;
             case "markdown":
-                body = HtmlToMarkdown(RelaxedUtf8.GetString(bytes));
+                body = HtmlToMarkdown(source);
                 break;
             default:
-                body = HtmlToText(RelaxedUtf8.GetString(bytes));
+                body = HtmlToText(source);
                 break;
         }
 
-        var page = body.Length > startCharacter ? body.Substring(startCharacter) : string.Empty;
-        var truncated = page.Length > maxCharacters;
-        if (truncated)
-        {
-            page = page.Substring(0, maxCharacters);
-        }
-        var nextOffset = truncated ? (startCharacter + maxCharacters).ToString(System.Globalization.CultureInfo.InvariantCulture) : "none";
         var header = string.Create(System.Globalization.CultureInfo.InvariantCulture,
-            $"status={status} finalURL={finalUrl} contentType={contentType} bytes={bytes.Length} format={format} startCharacter={startCharacter} nextOffset={nextOffset}");
-        return header + "\n" + page;
+            $"status={status} finalURL={finalUrl} contentType={contentType} bytes={bytes.Length} format={format}");
+        if (Encoding.UTF8.GetByteCount(body) > FloeLimits.MaxFetchBytes)
+            throw new HostToolException(HostErrorCode.TooLarge, "Converted response exceeds the capture limit. No copy retained.");
+        var responsePage = new ResponsePage(urlText, format, localNetwork, header, body);
+        if (explicitLimit != null && body.Length > maxCharacters)
+        {
+            if (!allowContinuation)
+            {
+                int end = char.IsLowSurrogate(body[maxCharacters]) ? maxCharacters - 1 : maxCharacters;
+                return header + "\n[Partial result. No retained copy for paging.]\n" + body[..end];
+            }
+            previousPage = responsePage;
+        }
+        return Page(responsePage, 0, explicitLimit ?? body.Length);
+    }
+
+    private static string Page(ResponsePage source, int start, int limit)
+    {
+        var body = source.Body;
+        if (start < 0 || start > body.Length || (start < body.Length && char.IsLowSurrogate(body[start])))
+            throw HostToolException.Validation("Invalid response offset. Use the returned nextOffset.");
+        var end = Math.Min(start + limit, body.Length);
+        if (end < body.Length && char.IsLowSurrogate(body[end])) end--;
+        var next = end < body.Length ? end.ToString(System.Globalization.CultureInfo.InvariantCulture) : "none";
+        return $"{source.Header} startCharacter={start} nextOffset={next}\n" + body[start..end];
     }
 
     /// <summary>GET with manual, policy-revalidated redirect handling and a hard byte cap.</summary>
@@ -167,6 +204,10 @@ public sealed partial class WebTools
             }
             memory.Write(buffer, 0, read);
         }
+        if (response.Content.Headers.ContentEncoding.Count == 0 &&
+            response.Content.Headers.ContentLength is long expected && total != expected)
+            throw new HostToolException(HostErrorCode.ExternalFailure,
+                "Incomplete response. No verified copy retained. Do not repeat automatically.");
         return memory.ToArray();
     }
 
@@ -325,7 +366,7 @@ public sealed partial class WebTools
     private string StartBackgroundDownload(WorkspaceGuard guard, UndoLog undo, JsonArgs args, CancellationToken token)
     {
         var job = BackgroundJob.ForWorkload(_jobs.NextId(), new CancellationTokenSource(),
-            FloeLimits.MaxBackgroundOutputBytes, $"download: {args.OptionalString("url") ?? "?"}");
+            FloeLimits.MaxBackgroundOutputBytes, "download");
         _jobs.Add(job);
         using var registration = token.Register(static state => ((CancellationTokenSource)state!).Cancel(), job.WorkCts);
         _ = Task.Run(async () =>

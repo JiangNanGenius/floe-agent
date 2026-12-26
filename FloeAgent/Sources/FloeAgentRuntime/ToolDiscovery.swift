@@ -406,7 +406,7 @@ enum ToolDiscovery {
             lines.append("Scheduled tasks use \(n("task.schedule")) (list/create/update/enable/disable/delete/runNow/history). The model, project, environment and permission binding are frozen from THIS task at creation and revalidated when the task runs; the tool never grants permissions and never widens this task's ceiling. `interval` is an absolute duration, `afterSuccess` is bound to one concrete upstream run and fires at most once after it succeeds, and daily/weekly times stay anchored to the device calendar timezone (missed times coalesce to the most recent one). A due task may run late or be reported as pending — never claim it ran without the real run/occurrence state.")
         }
         if names.contains(ToolResultPagingTool.name) {
-            lines.append("After context compaction hides part of an earlier tool output, use \(n(ToolResultPagingTool.name)) to page the captured result by call id (omit callID to list this task's retained results). It never re-runs the tool and states honestly when nothing was retained.")
+            lines.append("Answer when evidence suffices. Otherwise use \(n(ToolResultPagingTool.name)) as needed. {} lists captures. Search by query, then read the relevant ref at matchOffset using offset and length in UTF-8 bytes. Use nextOffset only if needed. Never exhaust pages by default, infer missing bytes or repeat the source operation automatically.")
         }
         if names.contains("skill.list") { lines.append("Use \(n("skill.list")) for the complete installed guide inventory.") }
         if names.isSuperset(of: ["skill.search", "skill.read"]) {

@@ -772,7 +772,21 @@ internal sealed partial class Workbench : Window
         // StartRun atomically inserts the first message and conversation.
         var admission = goalReceipt == null ? null :
             new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-        var run = goal == null ? RunLocal(selected, message, consumedDraft: consumed) :
+        var owner = selected.Id;
+        var editor = input;
+        bool submitted = false;
+        void ConsumeInput()
+        {
+            ForgetWorkspaceAttachments(oldDraft);
+            draftSelections.Remove(before?.Id ?? "new/");
+            input.Text = ""; attachments.Clear();
+        }
+        void Submitted()
+        {
+            submitted = true;
+            if (consumeDraft) ConsumeInput();
+        }
+        var run = goal == null ? RunLocal(selected, message, consumedDraft: consumed, onSubmitted: Submitted) :
             RunGoal(selected, message, goal, consumed, admission == null ? null : ok => admission.TrySetResult(ok));
         if (admission != null)
         {
@@ -787,9 +801,17 @@ internal sealed partial class Workbench : Window
             }
             goalReceipt!(run);
         }
-        else if (run.IsFaulted)
+        else if (!submitted && run.IsFaulted)
         {
             selected = before;
+            await run;
+            return;
+        }
+        // A synchronous notification can select another task or start a new draft.
+        if (submitted && (input != editor || selected?.Id != owner || OnPage || TemporaryChatActive ||
+            closing || Exiting || updating || !string.IsNullOrEmpty(input.Text) || attachments.Count != 0))
+        {
+            preparing = false;
             await run;
             return;
         }
@@ -799,12 +821,7 @@ internal sealed partial class Workbench : Window
             catch (Microsoft.Data.Sqlite.SqliteException) { Notice(T("无法保存侧栏位置。", "Could not save sidebar selection."), true); }
         }
         if (admission == null) Remember();
-        if (consumeDraft)
-        {
-            ForgetWorkspaceAttachments(oldDraft);
-            draftSelections.Remove(before?.Id ?? "new/");
-            input.Text = ""; attachments.Clear();
-        }
+        if (goal != null && consumeDraft) ConsumeInput();
         if (admission != null) Remember();
         console.Text = ""; terminal.IsVisible = false;
         if (before == null) LayoutApp(); else Refresh();
@@ -828,9 +845,10 @@ internal sealed partial class Workbench : Window
                     CloseTaskBrowser();
             }
             if (effortButton is { } button) _ = BindReasoning(button);
-            LoadThreads(); ReadHistory();
+            LoadThreads(keepSearchFocus: !busy); ReadHistory();
         }
-        else if (promptChanged || stopping != app.Stopping) LoadThreads();
+        else if (promptChanged || stopping != app.Stopping)
+            LoadThreads(keepSearchFocus: promptChanged && app.Pending != null);
         stopping = app.Stopping;
         if (app.Active is { } active)
         {

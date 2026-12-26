@@ -44,7 +44,7 @@ public struct ToolResultPagingTool: AgentTool {
 
     public static let name = "tools.readResult"
     public static let toolDescription =
-        "Read a bounded range of a tool result captured for this task, or search all retained results. Use it after context compaction hides part of an earlier output, or to page through a result the tool marked as truncated. Every result has a stable ref (also in the index); `ref` reads exactly that occurrence, while a bare callID resolves the current run first and then the same task's earlier run (useful after resume or from a delegated child). Omit both to list retained results for the whole task. `query` performs a literal search and returns refs plus match offsets. Reads never re-run the tool and never fabricate output for an evicted or unretained result. A page reports the retained capture, the exact UTF-8 byte range actually delivered and nextOffset/endOffset; a mid-character offset is rounded back to that character's leading byte. Paging pages are never summarized again. This tool cannot observe provider-internal compaction, so it makes no claim about what other context copies contain."
+        "Read a bounded range of a tool result captured for this task, or search all retained results. Answer immediately when evidence suffices. Otherwise search with query and read only relevant ranges by ref and offset. Never drain pages by default or repeat the operation automatically. nextOffset=none ends retained bytes only. Check capture for missing source or retention bytes. Every result has a stable ref (also in the index); `ref` reads exactly that occurrence, while a bare callID resolves the current run first and then the same task's earlier run (useful after resume or from a delegated child). Omit both to list retained results for the whole task. `query` performs a literal search and returns refs plus match offsets. Reads never re-run the tool and never fabricate output for an evicted or unretained result. A page reports the retained capture, the exact UTF-8 byte range actually delivered and nextOffset/endOffset; a mid-character offset is rounded back to that character's leading byte. Paging pages are never summarized again. This tool cannot observe provider-internal compaction, so it makes no claim about what other context copies contain."
     public static let parametersJSON = #"""
     {"type":"object","properties":{
       "ref":{"type":"string","description":"Stable capture ref (tr_...) from an earlier index page or result note."},
@@ -172,7 +172,7 @@ public struct ToolResultPagingTool: AgentTool {
                     + " truncated=\(result.truncated ? "true" : "false")"
             ]
             if result.hits.isEmpty {
-                lines.append("No retained tool result in this task contains that literal text. Do not assume the tool never ran; the capture may be absent or evicted.")
+                lines.append("No match in scanned bytes. Captures may be partial, absent or evicted. Do not repeat the operation automatically.")
             } else {
                 lines.append("Matches (newest first). Read exact bytes with ref plus offset:")
                 for hit in result.hits {
@@ -188,6 +188,7 @@ public struct ToolResultPagingTool: AgentTool {
                     )
                     lines.append("ref=\(hit.ref) run=\(hit.runID.uuidString) callID=\(displayCallID) tool=\(displayTool)"
                         + " totalBytes=\(hit.totalBytes) matchOffset=\(hit.matchOffset)"
+                        + " capture=\(Self.captureState(hit.executionReportedTruncation, hit.retentionTruncated))"
                         + " more=\(hit.hasAdditionalMatches ? "true" : "false")")
                     lines.append("  excerpt: \(Self.displayMetadata(hit.excerpt, characters: 600, bytes: 1_800))")
                 }
@@ -206,7 +207,7 @@ public struct ToolResultPagingTool: AgentTool {
             }
             var lines = ["status=ok mode=index retained=\(rows.count) evicted=\(evicted)"]
             if rows.isEmpty {
-                lines.append("No retained tool results for this task. Older captures are not recreated; re-run a tool only if repeating its side effects is safe.")
+                lines.append("No retained tool results for this task. Older captures are not recreated; do not repeat the operation automatically.")
             } else {
                 lines.append("Retained results for this task (newest first):")
                 for row in rows {

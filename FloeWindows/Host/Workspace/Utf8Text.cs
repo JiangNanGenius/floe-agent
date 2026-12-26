@@ -72,23 +72,18 @@ public static class Utf8Text
     /// </summary>
     public static int TrimToScalarBoundary(byte[] data, int count)
     {
-        var end = Math.Min(count, data.Length);
-        // Skip back over continuation bytes, then drop a partial lead byte so
-        // the returned length ends exactly on a scalar boundary.
-        while (end > 0 && (data[end - 1] & 0xC0) == 0x80)
+        int limit = Math.Clamp(count, 0, data.Length);
+        int last = limit - 1;
+        while (last >= 0 && (data[last] & 0xC0) == 0x80) last--;
+        if (last < 0) return limit; // invalid input remains visible to the strict decoder
+        int width = data[last] switch
         {
-            end--;
-        }
-        if (end > 0 && data[end - 1] >= 0xC0)
-        {
-            var lead = data[end - 1];
-            var expected = lead >= 0xF0 ? 4 : lead >= 0xE0 ? 3 : 2;
-            if (end - 1 + expected > count)
-            {
-                end--;
-            }
-        }
-        return end;
+            >= 0xF0 and <= 0xF4 => 4,
+            >= 0xE0 and <= 0xEF => 3,
+            >= 0xC2 and <= 0xDF => 2,
+            _ => 1
+        };
+        return last + width > limit ? last : limit;
     }
 
     public static string Sha256Hex(byte[] data)

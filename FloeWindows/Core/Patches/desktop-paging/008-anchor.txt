@@ -1,0 +1,1 @@
+The current run wins, then an earlier run of the same task.

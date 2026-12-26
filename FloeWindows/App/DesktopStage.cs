@@ -300,21 +300,25 @@ internal sealed partial class Workbench
                 ("codec","encoding",T("文本编码","Text encoding")), ("checkfile","hash",T("文件校验","File checksum")),
                 ("qr","qr",T("二维码","QR code")), ("timer","timer",T("秒表与倒计时","Stopwatch and timers")),
                 ("photoMeasure","photoMeasure",T("图片比例测量","Photo measure")),
-                ("scanner","scanner",T("图片转 PDF","Images to PDF")) };
+                ("scanner","scanner",T("图片转 PDF","Images to PDF")),
+                ("wifi","wifi",T("Wi-Fi 诊断","Wi-Fi diagnostics")) };
             var descriptions=new[] { T("计算表达式，换算单位","Evaluate and convert units"), "",
                 T("格式化、压缩和排序","Format, minify and sort"), T("Base64 与 URL 互转","Base64 and URL encoding"),
                 T("计算并比对文件或文本摘要","Verify file or text checksums"), T("生成和保存二维码","Create and save QR codes"),
                 T("分段计时和静音倒计时","Record laps and run silent countdowns"),
                 T("按已知长度测量图片","Measure from a known length"),
-                T("整理图片，导出整本 PDF 或单页 PNG","Reorder images and save a PDF or a single PNG") };
+                T("整理图片，导出整本 PDF 或单页 PNG","Reorder images and save a PDF or a single PNG"),
+                T("查看无线接口状态和链路速率","Check wireless adapter status and link speed") };
             var groups=new[] { (T("实用工具","Utilities"),File.Exists(EffortBinding.Host) ? new[]{4,2,3,5,0,1,6} : new[]{4,2,3,5,0,1}),
                 (T("测量与定位","Measure and explore"),new[]{7}),
-                (T("文档","Documents"),new[]{8}) };
+                (T("文档","Documents"),new[]{8}),
+                (T("网络","Network"),OperatingSystem.IsWindows() ? new[]{9} : Array.Empty<int>()) };
             bool hasHash=ChecksumSession.Capability.Available;
             bool hasMeasure=PhotoSession.Available,hasScan=ScanSession.Available,hasCalculator=ToolboxMath.Capability.Available;
             var buckets=new List<(TextBlock Label,WrapPanel Rows)>();
             foreach (var (name,indices) in groups)
             {
+                if (indices.Length==0) continue;
                 var title=Caption(name);
                 items.Children.Add(title);
                 var rows=new WrapPanel();
@@ -379,6 +383,7 @@ internal sealed partial class Workbench
                     var (icon,key,label)=labels[index];
                     return Has(label) || Has(key) || Has(icon) || Has(descriptions[index]) ||
                         key=="photoMeasure" && Has("图片比例测量 图片测量 标定 长度 面积 角度 photo measure image length area angle") ||
+                        key=="wifi" && Has("wifi wi-fi wi‑fi wlan 无线网络 无线诊断 Wi-Fi 信息 Wi-Fi information Wi-Fi 诊断 Wi-Fi diagnostics") ||
                         key=="scanner" && Has("图片转 PDF 图片转PDF 文档扫描 文档图片与 PDF 扫描件 导出单页 合并图片 images to pdf image to pdf document scanner png") ||
                         key=="hash" && Has("文件校验 文本校验 文件摘要 文本摘要 file checksum text checksum sha256 sha-256 sha512 sha-512 sha1 sha-1 md5 crc32") ||
                         key=="timer" && Has("秒表 倒计时 计时器 stopwatch countdown timers") ||

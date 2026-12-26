@@ -81,7 +81,7 @@ public static class ToolCatalog
         {
             Name = "workspace.readFile",
             NeedsWorkspace = true,
-            Description = "Read up to 64 KiB of any UTF-8 plain-text workspace file with truncation reporting. Binary or non-UTF-8 bytes are refused. Returns path/offset/truncated/totalLines/bytes/totalBytes/nextOffset/pageSHA256 headers followed by the page text; pass nextOffset as offset until it is none.",
+            Description = "Read up to 64 KiB of any UTF-8 plain-text workspace file with truncation reporting. Binary or non-UTF-8 bytes are refused. Returns path/offset/truncated/totalLines/bytes/totalBytes/nextOffset/pageSHA256 headers followed by the page text; use nextOffset only if another page is needed. A changed source cannot continue a previous read.",
             Parameters = Schema(
                 ("path", "string", "Workspace-relative file path", null),
                 ("offset", "integer", "UTF-8 byte boundary (0-based); use the previous nextOffset", null),
@@ -142,7 +142,7 @@ public static class ToolCatalog
         {
             Name = "exec.shell",
             NeedsWorkspace = true,
-            Description = "Execute one bounded command on this Windows host (powershell default, cmd, or wsl) with the working directory confined to the workspace. The cwd is not a sandbox: the command runs unelevated with the host user's privileges, and the exact command string is shown for approval before every run. Output streams line-by-line with a 64 KiB capture cap; timeoutPolicy=\"hard\" enforces a real deadline (exit 124), a bare timeout is advisory and never kills. Cancellation, timeout and stop kill the whole process tree via a Job Object. Pass background=true to retain the command as a background job (see jobs.status/jobs.result/jobs.cancel).",
+            Description = "Execute one bounded command on this Windows host (powershell default, cmd, or wsl) with the working directory confined to the workspace. The cwd is not a sandbox: the command runs unelevated with the host user's privileges, and the exact command string is shown for approval before every run. Check the actual exit code separately from output truncation. Nonzero exit diagnostics remain readable. Do not repeat the command to fetch more output. A missing tail is not recoverable by paging; timeoutPolicy=\"hard\" enforces a real deadline (exit 124), a bare timeout is advisory and never kills. Cancellation, timeout and stop kill the whole process tree via a Job Object. Pass background=true to retain the command as a background job (see jobs.status/jobs.result/jobs.cancel).",
             Parameters = Schema(
                 ("command", "string", "Command line or whole script body", null),
                 ("script", "string", "Alias for command when passing a multi-line script body", null),
@@ -153,14 +153,14 @@ public static class ToolCatalog
                 ("timeout", "number", "Duration seconds. Advisory unless timeoutPolicy=\"hard\". Canonical name; timeoutSeconds is an accepted alias.", null),
                 ("timeoutSeconds", "number", "Alias for timeout; must equal timeout when both are present", null),
                 ("timeoutPolicy", "string", "hard = a real user-requested deadline; advisory (default) never kills", "hard|advisory"),
-                ("maxOutputBytes", "integer", "Combined capture cap (default 65536, max 262144)", null),
+                ("maxOutputBytes", "integer", "Optional smaller combined capture limit in bytes (1-262144). Omit for up to 1 MiB", null),
                 ("background", "boolean", "Start as a retained background job and return jobID instead of waiting", null)),
         },
         new ToolDescriptor
         {
             Name = "jobs.submit",
             NeedsWorkspace = true,
-            Description = "Submit a long-running operation as a background job and return a jobID. Admitted targets: exec.shell and network.download. arguments is a JSON-encoded object for the target tool. Track with jobs.status, collect output with jobs.result, stop with jobs.cancel. wait=true (default) blocks until the job settles and returns its result.",
+            Description = "Submit a long-running operation as a background job and return a jobID. Admitted targets: exec.shell and network.download. arguments is a JSON-encoded object for the target tool. Omit background or use true. A completed job may have a nonzero exit code. Track with jobs.status, collect output with jobs.result, stop with jobs.cancel. wait=true (default) blocks until the job settles and returns its result.",
             Parameters = Schema(
                 ("tool", "string", "Target tool name: exec.shell or network.download", null),
                 ("arguments", "string", "JSON-encoded arguments object for the target tool", null),
@@ -179,11 +179,11 @@ public static class ToolCatalog
         {
             Name = "jobs.result",
             NeedsWorkspace = true,
-            Description = "Return the captured stdout/stderr of a background job, bounded by maxBytes with offset paging.",
+            Description = "Read a captured job snapshot. Running output can change. For completed jobs, resultTruncated with nextOffset means more captured data is available. Truncated streams or a cancelled job can still have missing source data.",
             Parameters = Schema(
                 ("jobID", "string", "Background job ID", null),
-                ("offset", "integer", "Character offset into the captured output", null),
-                ("maxBytes", "integer", "Maximum output bytes (default 65536, max 1048576)", null)),
+                ("offset", "integer", "UTF-16 offset from nextOffset of a completed job only", null),
+                ("maxBytes", "integer", "Maximum output bytes (default and maximum 1048576)", null)),
         },
         new ToolDescriptor
         {
@@ -211,11 +211,11 @@ public static class ToolCatalog
         {
             Name = "web.fetch",
             NeedsWorkspace = false,
-            Description = "Fetch a public HTTPS page without a browser. Every redirect is revalidated against the public-target policy (loopback, private, link-local and credential URLs are blocked). Returns status/finalURL/contentType/format headers and readable text; use startCharacter to page long output. Set localNetwork=true only for a user-requested LAN diagnostic.",
+            Description = "Fetch a public HTTPS page without a browser. Every redirect is revalidated against the public-target policy (loopback, private, link-local and credential URLs are blocked). Returns status/finalURL/contentType/format headers and readable text. Explicit startCharacter pages require the same captured response. Set localNetwork=true only for a user-requested LAN diagnostic.",
             Parameters = Schema(
                 ("url", "string", "HTTPS URL, or local HTTP URL for user-requested diagnostics", null),
                 ("format", "string", "Output format", "text|markdown|html|json"),
-                ("maxCharacters", "integer", "Maximum output characters (1000-200000, default 40000)", null),
+                ("maxCharacters", "integer", "Optional smaller page in UTF-16 units (1000-200000). Omit for the bounded response", null),
                 ("startCharacter", "integer", "Character offset into the extracted output for long pages", null),
                 ("timeout", "number", "Timeout in seconds (default 30, max 120)", null),
                 ("localNetwork", "boolean", "Enable only for a local-network target requested by the user", null)),

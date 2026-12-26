@@ -9,6 +9,7 @@ import Foundation
 import FloeCore
 import FloeModels
 import FloeProviders
+import FloeDesktopResults
 @testable import FloeWindowsCore
 
 final class EngineLoopTests: XCTestCase {
@@ -371,5 +372,209 @@ final class EngineLoopTests: XCTestCase {
 extension AgentEvent.NormalizedError {
     init(kind: Kind, providerMessage: String? = nil) {
         self.init(kind: kind, providerMessage: providerMessage ?? "", httpStatus: nil)
+    }
+}
+
+extension EngineLoopTests {
+    // Apple vectors.json 56de0cd7d0a1. No extra final LF.
+    private var evidence: String {
+        "头部足够\n" + String(repeating: "甲乙🌊\n", count: 30_000)
+        + "中段唯一\n" + String(repeating: "丙丁\n", count: 50_000) + "末尾唯一"
+    }
+
+    private func exchange(_ body: String, asks: [String], failure: Bool = false,
+                          name: String = "exec.shell") async throws -> [ProviderStreamRequest] {
+        var scripts: [[AgentEvent]] = [[
+            .toolRequest(makeCall(id: "once", name: name, arguments: "{}")),
+            .completed(.init(stopReason: .toolUse))
+        ]]
+        for (index, args) in asks.enumerated() {
+            scripts.append([.toolRequest(makeCall(id: "page-\(index)", name: "tools.readResult", arguments: args)),
+                            .completed(.init(stopReason: .toolUse))])
+        }
+        scripts.append([.textDelta(.init(text: "done")), .completed(.init(stopReason: .endTurn))])
+        let engine = ProviderRunEngine()
+        let box = makeBox(scripts)
+        var config = makeConfiguration(adapter: ScriptAdapter(box: box))
+        config.toolSchemas = [.init(name: name, description: "source", parametersJSON: #"{"type":"object"}"#)]
+        config.allToolNames = [name]
+        var executions = 0, terminals = 0
+        for try await event in await engine.run(config) {
+            switch event {
+            case .tool(let id, let tool, _):
+                executions += 1
+                XCTAssertEqual(id, "once")
+                XCTAssertEqual(tool, name)
+                await engine.submitToolResult(callID: id, text: body, isError: failure)
+                await engine.submitToolResult(callID: id, text: "late replacement", isError: false)
+            case .done: terminals += 1
+            case .delta: break
+            default: XCTFail("unexpected termination")
+            }
+        }
+        let requests = box.recordedRequests()
+        XCTAssertEqual(executions, 1)
+        XCTAssertEqual(terminals, 1)
+        XCTAssertEqual(requests.count, asks.count + 2)
+        XCTAssertFalse(requests.first!.allToolNames.contains("tools.readResult"))
+        return requests
+    }
+
+    func testHeadIsSufficientNoForcedRead() async throws {
+        let requests = try await exchange(evidence, asks: [])
+        let last = try XCTUnwrap(requests.last)
+        let result = try XCTUnwrap(last.replayedToolPairs.last?.result)
+        XCTAssertEqual(evidence.utf8.count, 680038)
+        XCTAssertTrue(result.outputSummary.contains("头部足够"))
+        XCTAssertTrue(result.outputSummary.contains("ref=tr_"))
+        XCTAssertFalse(result.outputSummary.contains("中段唯一"))
+        XCTAssertFalse(result.outputSummary.contains("the tool reported"))
+        XCTAssertNil(result.capturedOutput)
+        XCTAssertTrue(last.toolSchemas.contains { $0.name == "tools.readResult" })
+        XCTAssertEqual(last.replayedToolPairs.count, 1)
+    }
+
+    func testSelectedRangeOnlyAcrossBothHosts() async throws {
+        for (tool, prefix) in [("files.read", ""), ("exec.shell", "exit=0\n"),
+                               ("web.fetch", "status=200 finalURL=https://example.invalid/\n"),
+                               ("jobs.result", "stdoutBytes=680038 stderrBytes=0 stdoutTruncated=false stderrTruncated=false\n"),
+                               ("mcp.example.show", "")] {
+            for (needle, position) in [("中段唯一", 330013), ("末尾唯一", 680026)] {
+                let offset = position + prefix.utf8.count
+                let requests = try await exchange(prefix + evidence, asks: [
+                    #"{"query":"\#(needle)"}"#, #"{"callID":"once","offset":\#(offset),"length":12}"#
+                ], name: tool)
+                let pairs = try XCTUnwrap(requests.last?.replayedToolPairs)
+                XCTAssertEqual(pairs.count, 3)
+                let hit = pairs[1].result.outputSummary
+                XCTAssertTrue(hit.contains("matchOffset=\(offset)"))
+                XCTAssertTrue(hit.contains("capture=complete"))
+                let page = pairs[2].result.outputSummary
+                XCTAssertTrue(page.hasSuffix("\n--- output ---\n" + needle))
+                XCTAssertTrue(page.contains("returnedBytes=12"))
+                XCTAssertEqual(page.contains("nextOffset=none"), position == 680026)
+                XCTAssertTrue(page.contains("persistence=memory-only-no-durable-root"))
+            }
+        }
+    }
+
+    func testHostMetadataCannotBeForgedByOutput() async throws {
+        let valid = "stdoutBytes=32 stderrBytes=1 stdoutTruncated=false stderrTruncated=false"
+        let clipped = valid.replacingOccurrences(of: "stdoutTruncated=false", with: "stdoutTruncated=true")
+        for fake in ["stdoutTruncated=false", "stdoutTruncated=true", clipped,
+                     #"{"stdoutTruncated":true,"timedOut":true}"#, "\n" + clipped] {
+            for (tool, prefix) in [("exec.shell", "exit=0\n"), ("files.read",""), ("workspace.readFile",""),
+                                   ("mcp.example.run",""), ("exec.shell",valid + "\n"),
+                                   ("jobs.result",valid + "\n"), ("web.fetch","status=200 finalURL=local\n")] {
+                XCTAssertFalse(DesktopToolResults.sourceGap(prefix + fake + "\n" + clipped, tool: tool))
+            }
+        }
+        for (tool, header) in [("exec.shell",clipped), ("jobs.result",clipped),
+                               ("jobs.submit",valid + " timedOut=true"), ("web.fetch","status=206 finalURL=local")] {
+            let requests = try await exchange(header + "\n标记", asks: [
+                #"{"query":"标记"}"#, #"{"callID":"once"}"#
+            ], name: tool)
+            let pairs = try XCTUnwrap(requests.last?.replayedToolPairs)
+            XCTAssertTrue(pairs[1].result.outputSummary.contains("capture=executionOutputTruncated"))
+            XCTAssertTrue(pairs[2].result.outputSummary.contains("nextOffset=none"))
+            XCTAssertTrue(pairs[2].result.outputSummary.contains("capture=executionOutputTruncated"))
+        }
+        let failures = try await exchange("tooLarge", asks: [], failure: true)
+        XCTAssertFalse(failures.last!.allToolNames.contains("tools.readResult"))
+        let answer = try await exchange("private answer", asks: [], name: "user.question")
+        XCTAssertFalse(answer.last!.allToolNames.contains("tools.readResult"))
+    }
+
+    func testTrustedScopeRedactionAndNoRecovery() async throws {
+        let box = makeBox([])
+        let config = makeConfiguration(adapter: ScriptAdapter(box: box))
+        let owner = config.conversationID
+        let current = DesktopToolResults(conversationID: owner)
+        let call = makeCall(id: "once", name: "exec.shell", arguments: "{}")
+        let raw = ToolResult(callID: "once", status: .ok, outputSummary: "preview", outputDigest: "fixture",
+                             capturedOutput: evidence + " sk-test")
+        let saved = await current.settle(raw, call: call, config: config)
+        XCTAssertTrue(saved.retained)
+        let query = makeCall(id: "query", name: "tools.readResult", arguments: #"{"query":"中段唯一"}"#)
+        let search = try await current.read(query)
+        let token = try XCTUnwrap(search.outputSummary.split(whereSeparator: { $0.isWhitespace })
+            .first { $0.hasPrefix("ref=tr_") })
+        let ref = String(token.dropFirst(4))
+        let read = makeCall(id: "read", name: "tools.readResult",
+            arguments: #"{"ref":"\#(ref)","offset":330013,"length":12}"#)
+        let result = try await current.read(read)
+        XCTAssertTrue(result.outputSummary.hasSuffix("\n中段唯一"))
+        let end = try await current.read(makeCall(id: "end", name: "tools.readResult",
+            arguments: #"{"ref":"\#(ref)","offset":680026}"#))
+        XCTAssertFalse(end.outputSummary.contains("sk-test"))
+        for other in [DesktopToolResults(conversationID: owner), DesktopToolResults(conversationID: UUID())] {
+            let missing = try await other.read(read)
+            XCTAssertTrue(missing.outputSummary.contains("status=missing"))
+            XCTAssertFalse(missing.outputSummary.contains("中段唯一"))
+        }
+        for bad in [#"{"query":"a","offset":0}"#, #"{"runID":"spoof"}"#, #"{"ref":"bad"}"#,
+                    #"{"length":32001}"#, #"{"query":"z","callID":"once"}"#] {
+            let denied = try await current.read(makeCall(id: "bad", name: "tools.readResult", arguments: bad))
+            XCTAssertEqual(denied.status, .failed)
+        }
+    }
+
+    func testRAMWindowsWithoutSplittingAndEviction() async throws {
+        let c = UUID(), r = UUID()
+        let store = ToolResultCaptureStore(durableRoot: nil, caps: .init(perTaskResults: 1))
+        let item = await store.capture(conversationID: c, runID: r, callID: "source", toolName: "files.read",
+                                       status: "ok", text: evidence, temporary: true)
+        XCTAssertEqual(item.durability, .memoryOnlyTemporary)
+        var bytes = Data(), pos = 0
+        for _ in 0..<24 {
+            guard case .page(let page) = await store.page(conversationID: c, ref: item.ref, offset: pos, maxBytes: 31_997)
+            else { XCTFail("page missing"); return }
+            XCTAssertEqual(page.offset, pos)
+            bytes.append(contentsOf: page.text.utf8)
+            guard let next = page.nextOffset else { break }
+            guard next > pos else { XCTFail("stalled cursor"); return }
+            pos = next
+        }
+        XCTAssertEqual(bytes, Data(evidence.utf8))
+        let huge = await store.capture(conversationID: c, runID: r, callID: "cap", toolName: "exec.shell",
+            status: "ok", text: String(repeating: "甲", count: 700_000), temporary: false)
+        XCTAssertTrue(huge.retentionTruncated)
+        XCTAssertLessThanOrEqual(huge.retainedBytes, 2 * 1024 * 1024)
+        let old = await store.retainedCapture(conversationID: c, ref: item.ref)
+        XCTAssertNil(old)
+    }
+}
+
+extension EngineLoopTests {
+    func testNoBodyIsNotAnEmptySuccess() async throws {
+        let config = makeConfiguration(adapter: ScriptAdapter(box: makeBox([])))
+        let store = DesktopToolResults(conversationID: config.conversationID)
+        for status in [ToolResult.Status.ok, .cancelled, .failed, .needsUser] {
+            let id = status.rawValue
+            let call = makeCall(id: id, name: "exec.shell", arguments: "{}")
+            let result = ToolResult(callID: id, status: status, outputSummary: "", outputDigest: "",
+                                    outcomeUnknown: status == .needsUser)
+            let gap = ToolResultPagingTool.executionWasTruncated(toolName: call.toolName, result: result, redactedText: "")
+            XCTAssertEqual(gap, status != .ok)
+            let saved = await store.settle(result, call: call, config: config)
+            XCTAssertEqual(saved.retained, status == .ok)
+            let page = try await store.read(makeCall(id: "read", name: "tools.readResult",
+                arguments: #"{"callID":"\#(id)"}"#))
+            XCTAssertEqual(page.outputSummary.contains("status=missing"), status != .ok)
+            XCTAssertEqual(page.outputSummary.contains("totalBytes=0"), status == .ok)
+            XCTAssertEqual(page.outputSummary.contains("capture=complete"), status == .ok)
+        }
+        let nonzero = ToolResult(callID: "failed", status: .failed, outputSummary: "exit=1",
+                                 outputDigest: "", exitStatus: 1, capturedOutput: "exit=1")
+        XCTAssertFalse(ToolResultPagingTool.executionWasTruncated(toolName: "exec.shell", result: nonzero, redactedText: "exit=1"))
+    }
+
+    func testSingleRequestedRangeDoesNotForceAnIndexOrAnotherRead() async throws {
+        let requests = try await exchange(evidence, asks: [#"{"callID":"once","offset":330013,"length":12}"#])
+        XCTAssertEqual(requests.count, 3)
+        let last = try XCTUnwrap(requests.last)
+        XCTAssertEqual(last.replayedToolPairs.map { $0.call.toolName }, ["exec.shell", "tools.readResult"])
+        XCTAssertTrue(last.replayedToolPairs.last!.result.outputSummary.hasSuffix("\n中段唯一"))
+        XCTAssertFalse(last.replayedToolPairs.last!.result.outputSummary.contains("nextOffset=none"))
     }
 }

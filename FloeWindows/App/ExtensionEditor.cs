@@ -256,6 +256,8 @@ internal sealed partial class Workbench
             }
 #endif
             int revision = revisionNumber;
+            // Two different rows can be loading before the first detail page opens.
+            int latestView = 0;
             foreach (var entry in draft.Entries())
             {
                 bool skill = entry.Kind == "skills";
@@ -316,18 +318,27 @@ internal sealed partial class Workbench
                     view = Mark(host.ButtonOf(T("查看","View"), async () =>
                     {
                         int current=mount;
-                        if (!Current(revision,current) || !view.IsEffectivelyVisible) return;
+                        if (!Current(revision,current) || !view.IsEffectivelyVisible || !view.IsEnabled) return;
+                        int request = ++latestView;
+                        bool CurrentView() => request == latestView && Current(revision,current) && view.IsEffectivelyVisible;
                         view.IsEnabled=false;
                         try
                         {
                             var metadata=await Task.Run(()=>ExtensionDraft.ReadLocalSkill(file));
-                            if (!Current(revision,current) || !view.IsEffectivelyVisible) return;
+                            if (!CurrentView()) return;
+                            if (result.Text == FileProblem) result.Text = detail;
+                            view.Content = T("查看","View");
                             Details(view, SensitiveExtensionValue(metadata.Name) ? title : metadata.Name,
                                 SensitiveExtensionValue(metadata.Description) ? T("描述已隐藏","Description hidden") : metadata.Description,
                                 T("本地技能","Local skill")+" · SKILL.md",
                                 entry.Enabled ? T("已启用","Enabled") : T("已停用","Disabled"),entry);
                         }
-                        catch { if (Current(revision,current)) result.Text=FileProblem; }
+                        catch
+                        {
+                            if (!CurrentView()) return;
+                            result.Text = FileProblem;
+                            view.Content = T("重试","Retry");
+                        }
                         finally { view.IsEnabled=true; }
                     }),id+".view");
                     actions.Children.Insert(0,view);

@@ -1,0 +1,3 @@
+import FloeTools
+
+public struct ToolResultPagingTool: AgentTool {

@@ -1,0 +1,1 @@
+    // Read-only, handled in the run loop before any host dispatch.

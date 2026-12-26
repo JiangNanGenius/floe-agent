@@ -175,7 +175,8 @@ internal sealed partial class Runtime(Store store, Preferences settings) : IAsyn
 
     public async Task Run(Conversation thread, Message prompt, string? reservedRun = null, ProjectGrant? source = null, string? creation = null, string? webOperation = null, ComposerDraft? consumedDraft = null,
         bool localPlan = false, PlanReview? confirmedPlan = null, GoalTurn? goal = null, WebProject? webProject = null,
-        AnswerRecovery? recovery = null, RunEffort? effort = null, Action<bool>? goalReceipt = null)
+        AnswerRecovery? recovery = null, RunEffort? effort = null, Action<bool>? goalReceipt = null,
+        Action? onSubmitted = null)
     {
         if (Active != null) throw new InvalidOperationException(T("已有任务在运行。", "A task is running."));
         var model = Settings.Current() ?? throw new InvalidOperationException(T("请先添加模型。", "Add a model first."));
@@ -238,12 +239,16 @@ internal sealed partial class Runtime(Store store, Preferences settings) : IAsyn
         Recovering = recovery != null;
         Active = current; Answer = "";
         cancel = new(); var token = cancel.Token;
-        if (goalReceipt == null) Changed?.Invoke();
+        bool editorSubmission = goalReceipt != null || onSubmitted != null;
+        if (!editorSubmission) Changed?.Invoke();
         string outcome = "failed";
         try
         {
-            // The first goal has committed. A failing refresh must still release the active run.
-            if (goalReceipt != null) Changed?.Invoke();
+            // StartRun has committed. Consume the submitted input before a refresh can
+            // re-enter the editor. A failed refresh must still finalize this run.
+            onSubmitted?.Invoke();
+            if (editorSubmission) Changed?.Invoke();
+            onSubmitted = null;
             bool askFiles = webFiles || source == null && webOperation == null && executionMode == "agent" &&
                 Db.FileReviewChoice(current.Id, current.Root) == true;
             long projectStamp = askFiles ? ProjectGrant.RootStamp(current.Root) : 0;
@@ -259,7 +264,28 @@ internal sealed partial class Runtime(Store store, Preferences settings) : IAsyn
             Directory.CreateDirectory(state);
             if (model.Tools && (webOperation == null || webFiles))
             {
-                host = new ToolHost(thread.Root, state, Approve, Activity);
+                var readStamp = thread.Root.Length == 0 ? null : Store.PlanStamp(thread.Root);
+                void HostOutput(string line)
+                {
+                    if (token.IsCancellationRequested) return;
+                    if (!Dispatcher.UIThread.CheckAccess())
+                    {
+                        Dispatcher.UIThread.Post(() => HostOutput(line));
+                        return;
+                    }
+                    // A previous host can still be draining after another run starts.
+                    if (!ReferenceEquals(Active, current) || Stopping) return;
+                    Activity(secret.Length == 0 ? line : line.Replace(secret, "••••", StringComparison.Ordinal));
+                }
+                host = new ToolHost(thread.Root, state, Approve, HostOutput, (stream, full) =>
+                {
+                    token.ThrowIfCancellationRequested();
+                    CheckWebRun();
+                    if (readStamp == null || Store.PlanStamp(thread.Root) != readStamp ||
+                        (source != null && (!Settings.Executor || !source.Files || !Db.Authorized(source) || !Db.Owns(current, source))) ||
+                        !SameFile(stream, full)) throw new UnauthorizedAccessException();
+                    return OperatingSystem.IsWindows() ? WorkspaceFileId(stream) : (0u, 0UL);
+                });
                 foreach (var item in host.Describe(executionMode))
                 {
                     var descriptor = item!.DeepClone().AsObject();
@@ -289,6 +315,8 @@ internal sealed partial class Runtime(Store store, Preferences settings) : IAsyn
                 }
             }
             if (!Recovering) AddDelegationTools(tools, current, model, source, webOperation);
+            bool longSmoke = Program.Smoke && model.Id == "qa-long";
+            if (longSmoke) PrepareLongFixture(host ?? throw new InvalidDataException(), tools, thread.Root, prompt.Content);
             var allowed = tools.Select(t => t!["name"]!.GetValue<string>()).ToHashSet();
             if (allowed.Count != tools.Count) throw new InvalidDataException("Tool name conflict");
             token.ThrowIfCancellationRequested();
@@ -343,8 +371,13 @@ internal sealed partial class Runtime(Store store, Preferences settings) : IAsyn
                             var call = (string)e["callId"]!;
                             if (!calls.Add(call) || calls.Count > 128) throw new InvalidDataException("Repeated or excessive tool calls");
                             var args = e["arguments"]!.AsObject();
+                            if (longSmoke && (calls.Count != 1 || call != "once" || !allowed.Contains(name) ||
+                                args.Count != 1 || (name == "jobs.result" ? (string?)args["jobID"] != "synthetic" :
+                                    name != "workspace.readFile" || (string?)args["path"] != "qa.txt")))
+                                throw new InvalidDataException("Unexpected smoke operation");
                             var step = Db.BeginStep(current, PublicTool(name));
-                            Activity(name);
+                            var actionName = allowed.Contains(name) ? name : PublicTool(name);
+                            Activity(actionName);
                             string stepState = "completed";
                             bool error = false; string result;
                             try
@@ -400,21 +433,40 @@ internal sealed partial class Runtime(Store store, Preferences settings) : IAsyn
                                     await AskQuestions(args, token) :
                                     name is "checklist.updatePlan" or "checklist.readPlan" or "plan.submit" ? Plan(thread.Id, name, args, planStamp) :
                                     extra.Contains(name) ? await extensions!.ExecuteAsync(name, args, executionMode, token) :
-                                    await host!.ExecuteAsync(name, args, executionMode, token);
+                                    await host!.ExecuteAsync(name, args, executionMode, token, () => stepState = "failed");
                             }
                             catch (Exception ex) when (ex is not OperationCanceledException)
                             {
                                 error = true;
-                                result = webOperation == null ? ex.Message : T("操作未执行。", "Operation unavailable.");
-                                if (stepState != "declined") stepState = ex is UnauthorizedAccessException ? "blocked" : "failed";
+                                if (webOperation != null) result = T("操作未执行。", "Operation unavailable.");
+                                else if (name.StartsWith("mcp.", StringComparison.Ordinal))
+                                    result = ex is ExtensionException { Code: ExtensionErrorCode.TooLarge }
+                                        ? T("扩展结果超过上限，未保留，未自动重试。", "Extension result exceeded the limit. No copy retained or automatic retry.")
+                                        : T("扩展未返回可核实的结果，未自动重试。", "No verified extension result. No automatic retry.");
+                                else result = ex.Message;
+                                if (stepState != "declined") stepState = ex switch
+                                {
+                                    UnauthorizedAccessException => "blocked",
+                                    HostToolException { Code: HostErrorCode.Denied } or
+                                    ExtensionException { Code: ExtensionErrorCode.Denied } => "declined",
+                                    _ => "failed"
+                                };
                             }
                             Db.EndStep(current, step, stepState);
                             token.ThrowIfCancellationRequested();
+                            if (source != null && (!Settings.Executor || !Db.Authorized(source) || !Db.Owns(current, source)))
+                                throw new UnauthorizedAccessException();
                             var activity = askFiles && stepState == "declined"
                                 ? ToolLabel(name) + " · " + StepState(stepState, false)
-                                : name + (error ? " · " + result : "");
+                                : actionName + (stepState == "completed" ? "" : " · " + StepState(stepState, false));
                             Db.Append(thread.Id, new("activity", activity));
-                            await Send(new { v = 1, op = "result", id = current.Run, callId = call, text = result, error }, token, CheckWebRun);
+                            await Send(new { v = 1, op = "result", id = current.Run, callId = call, text = result, error }, token, () =>
+                            {
+                                token.ThrowIfCancellationRequested();
+                                CheckWebRun();
+                                if (source != null && (!Settings.Executor || !Db.Authorized(source) || !Db.Owns(current, source)))
+                                    throw new UnauthorizedAccessException();
+                            });
                             break;
                         case "done":
                             limited = (string?)e["stopReason"] == "maxTokens";
@@ -446,6 +498,9 @@ internal sealed partial class Runtime(Store store, Preferences settings) : IAsyn
         {
             var reason = secret.Length > 0 ? ex.Message.Replace(secret, "••••") : ex.Message;
             Db.Append(thread.Id, new("error", reason));
+            if (onSubmitted != null)
+                throw new InvalidOperationException(T("消息已保存，任务未启动。请查看会话记录。",
+                    "Message saved. The task could not start. Check the conversation."), ex);
         }
         finally
         {

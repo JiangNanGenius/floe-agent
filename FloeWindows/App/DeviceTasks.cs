@@ -186,7 +186,10 @@ internal sealed partial class Runtime
     [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Explicit, Size = 52)]
     struct HandleInfo
     {
+        [System.Runtime.InteropServices.FieldOffset(28)] public uint Volume;
         [System.Runtime.InteropServices.FieldOffset(40)] public uint Links;
+        [System.Runtime.InteropServices.FieldOffset(44)] public uint IndexHigh;
+        [System.Runtime.InteropServices.FieldOffset(48)] public uint IndexLow;
     }
     [System.Runtime.InteropServices.DllImport("kernel32.dll", ExactSpelling = true)]
     static extern bool GetFileInformationByHandle(Microsoft.Win32.SafeHandles.SafeFileHandle handle, out HandleInfo info);
@@ -200,6 +203,13 @@ internal sealed partial class Runtime
         uint n = GetFinalPathNameByHandle(stream.SafeFileHandle, resolved, (uint)resolved.Capacity, 0);
         return n > 0 && n < resolved.Capacity && string.Equals(resolved.ToString(), @"\\?\" + path, StringComparison.OrdinalIgnoreCase)
             && GetFileInformationByHandle(stream.SafeFileHandle, out var info) && info.Links == 1;
+    }
+
+    internal static (uint Volume, ulong Index) WorkspaceFileId(FileStream file)
+    {
+        if (!OperatingSystem.IsWindows() || !GetFileInformationByHandle(file.SafeFileHandle, out var info) ||
+            info.Links != 1 || (info.IndexHigh | info.IndexLow) == 0) throw new IOException();
+        return (info.Volume, ((ulong)info.IndexHigh << 32) | info.IndexLow);
     }
 
     static void GuardExport(string root, string relative, bool allowDirectory = false, bool create = false)

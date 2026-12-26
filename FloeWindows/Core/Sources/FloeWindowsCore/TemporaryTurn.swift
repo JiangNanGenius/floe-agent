@@ -91,8 +91,12 @@ extension HostRunService {
                     guard case .result(let result) = try WireInbound(jsonData: read()), result.id == id,
                           result.callId == call.id, !result.error, result.text.utf16.count <= 16000
                     else { throw TemporaryFailure.invalidRequest }
-                    let reply = ToolResult(callID: call.id, status: .ok, outputSummary: result.text,
-                                           outputDigest: FloeDigest.sha256Hex(Data(result.text.utf8)))
+                    // The authorized response already fits this temporary turn's
+                    // separate 16k UTF-16 limit. No history or capture files.
+                    let text = SecretRedactor.redact(result.text, secret: credentials.apiKey)
+                    let reply = ToolResult(callID: call.id, status: .ok, outputSummary: text,
+                                           outputDigest: FloeDigest.sha256Hex(Data(text.utf8)),
+                                           maximumSummaryCharacters: text.count)
                     request.replayedToolPairs.append(ReplayedToolPair(call: call, result: reply))
                 }
             }

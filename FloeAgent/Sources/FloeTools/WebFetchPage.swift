@@ -11,7 +11,8 @@ public enum WebFetchPage {
     public static func output(body: String, statusCode: Int, contentType: String, url: String,
                               truncated: Bool, format: Format, startCharacter: Int, maxCharacters: Int,
                               cookieCount: Int = 0, cookieOrigin: String? = nil) throws -> ToolExecutionOutput {
-        let rendered = render(body: body, contentType: contentType, format: format, baseURL: URL(string: url))
+        // Redact before slicing. A preview can split a credential in the middle.
+        let rendered = SecretRedactor.redact(render(body: body, contentType: contentType, format: format, baseURL: URL(string: url)))
         let total = rendered.count
         let pageStart = min(max(0, startCharacter), total)
         let returned = String(rendered.dropFirst(pageStart).prefix(max(0, maxCharacters)))
@@ -22,13 +23,15 @@ public enum WebFetchPage {
             : lower.contains("enable javascript") || lower.contains("sign in to continue")
                 ? "page_may_require_browser_interaction"
                 : nil
-        let title = Self.extractTitle(body)
+        let title = Self.extractTitle(SecretRedactor.redact(body))
+        let incomplete = truncated || statusCode == 206 || binary
         var payload: [String: Any] = [
-            "url": url,
+            "url": SecretRedactor.redact(url),
             "statusCode": statusCode,
             "contentType": contentType,
             "format": format.rawValue,
-            "truncated": truncated || nextStart != nil,
+            "truncated": incomplete || nextStart != nil,
+            "sourceTruncated": incomplete,
             "totalCharacters": total,
             "returnedCharacters": returned.count,
             "browserFallback": fallback ?? "",
@@ -40,17 +43,17 @@ public enum WebFetchPage {
         if let origin = cookieOrigin { payload["cookieOrigin"] = origin }
         let data = try JSONSerialization.data(withJSONObject: payload, options: [.sortedKeys])
         let summary = String(decoding: data, as: UTF8.self)
-        let digest = FloeDigest.sha256Hex(data)
-        let capture = !binary && rendered.count > returned.count
-            ? String(rendered.prefix(262_144))
-            : nil
+        // Preserve the admitted text from this response only. Never refetch to
+        // fill gaps. The task store applies its separate byte quota after redaction.
+        let capture = !binary && total > returned.count ? rendered : nil
+        let digest = FloeDigest.sha256Hex(capture.map { Data($0.utf8) } ?? data)
         return ToolExecutionOutput(
             summary: summary,
             fullOutputSHA256: digest,
             exitStatus: (200...399).contains(statusCode) ? 0 : 22,
             maximumSummaryCharacters: 262_144,
             capturedOutput: capture,
-            capturedOutputTruncated: rendered.count > 262_144
+            capturedOutputTruncated: incomplete
         )
     }
 

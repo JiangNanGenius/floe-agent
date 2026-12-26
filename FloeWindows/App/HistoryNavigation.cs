@@ -141,7 +141,7 @@ internal sealed partial class Workbench
         if (inCenter && renderedTaskFilter != (centerQuery.Text?.Trim() ?? "")) LoadThreads();
     }
 
-    private void LoadThreads(TaskSearch? completed = null, bool lookupOnly = false)
+    private void LoadThreads(TaskSearch? completed = null, bool lookupOnly = false, bool keepSearchFocus = false)
     {
         // Avalonia may deliver queued TextChanged after the store is closed.
         if (Exiting) return;
@@ -250,7 +250,19 @@ internal sealed partial class Workbench
         if (centerOnly) return;
         if (dismissTaskSearch != null)
         {
-            taskMatches.Children.Clear();
+            // Park focus on the list while a background refresh replaces its buttons.
+            // The query box would route Enter to the first result, even if the old hit vanished.
+            var matches = taskMatches;
+            bool CanReturn() => matches == taskMatches && dismissTaskSearch != null &&
+                IsActive && !closing && !Exiting && !updating && OwnedWindows.Count == 0 &&
+                matches.IsAttachedToVisualTree() && matches.IsEffectivelyVisible && matches.IsEffectivelyEnabled &&
+                query.Length != 0 && search.Text?.Trim() == query && !TextFlowView.Composing(search);
+            if (!(keepSearchFocus || completed != null && completed == sidebarSearch) || !CanReturn())
+                matches.Tag = null;
+            else if (keepSearchFocus && FocusManager?.GetFocusedElement() is Button { Tag: { } key } source &&
+                     source.Parent == matches && matches.Focus() && matches.IsFocused)
+                matches.Tag = key;
+            matches.Children.Clear();
             if (query.Length > 0)
             {
                 var found = items.ToList();
@@ -258,8 +270,17 @@ internal sealed partial class Workbench
                     taskMatches.Children.Add(Caption(T("正在搜索…","Searching…")));
                 else
                 {
+                    var keyToRestore = matches.Tag;
+                    matches.Tag = null;
+                    Button? target = null;
                     foreach (var t in found)
-                        taskMatches.Children.Add(HistoryRow(t, Flag(t), web, tails[t.Id], lookup:true));
+                    {
+                        var row = HistoryRow(t, Flag(t), web, tails[t.Id], lookup:true);
+                        matches.Children.Add(row);
+                        if (keyToRestore != null && Equals(keyToRestore, row.Tag)) target = row as Button;
+                    }
+                    if (target != null && matches.IsFocused && CanReturn() && sidebarSearch?.Failed == false)
+                        target.Focus(NavigationMethod.Directional);
                     if (sidebarSearch?.Failed == true || found.Count == 0)
                         taskMatches.Children.Add(Caption(sidebarSearch?.Failed == true ?
                             T("无法搜索正文","Couldn’t search messages") : T("无匹配结果","No matches")));
@@ -461,6 +482,10 @@ internal sealed partial class Workbench
             row.HorizontalAlignment = row.HorizontalContentAlignment = HorizontalAlignment.Stretch;
             row.Padding = new(12,9);
             row.Background = current ? navSelected : Brushes.Transparent;
+            // Identity only. Latest still validates a fresh click against the store and prompt.
+            if (origin?.Revoked != true && result?.Failed == false)
+                row.Tag = (terms, t.Id, t.Root, t.Run, origin?.Device, origin?.Run, web.Contains(t.Id),
+                    hit?.Sequence, hit?.Block, hit?.Offset);
             AutomationProperties.SetAutomationId(row,"taskSearch.match." + t.Id);
             return row;
         }

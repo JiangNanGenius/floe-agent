@@ -45,6 +45,114 @@ internal static partial class WorkspaceTransfer
         return full;
     }
 
+    internal static bool Drawing(string relative) =>
+        Path.GetExtension(relative).ToLowerInvariant() is ".dwg" or ".dxf" or ".step" or ".stp";
+
+    // File type only. The live local preview and its explicit Open action authorize the handoff.
+    internal static bool PdfPreview(WorkspaceFolder.Document? preview) =>
+        preview is { External: true, Image: false, Text: null } &&
+        string.Equals(Path.GetExtension(preview.Path), ".pdf", StringComparison.OrdinalIgnoreCase);
+
+    // Recognition only. No CAD parser, attachment, renderer or shell fallback.
+    private static bool DrawingHeader(string path, ReadOnlySpan<byte> bytes)
+    {
+        string ext = Path.GetExtension(path).ToLowerInvariant();
+        if (ext == ".dwg")
+            return bytes.Length >= 6 && bytes.StartsWith("AC10"u8) &&
+                bytes[4] is >= 48 and <= 57 && bytes[5] is >= 48 and <= 57;
+        if (ext == ".dxf" && bytes.StartsWith("AutoCAD Binary DXF\r\n\x1a\0"u8)) return true;
+        if (bytes.StartsWith("\uFEFF"u8)) bytes = bytes[3..];
+        var text = Encoding.ASCII.GetString(bytes).TrimStart();
+        const string step = "ISO-10303-21;";
+        if (ext is ".step" or ".stp") return text.StartsWith(step, StringComparison.Ordinal)
+            && text[step.Length..].TrimStart().StartsWith("HEADER;", StringComparison.Ordinal);
+        if (ext != ".dxf") return false;
+        using var reader = new StringReader(text);
+        while (reader.ReadLine()?.Trim() is { } code)
+        {
+            if (code == "999") { reader.ReadLine(); continue; }
+            return code == "0" && reader.ReadLine()?.Trim() == "SECTION" && reader.ReadLine()?.Trim() == "2";
+        }
+        return false;
+    }
+
+    internal sealed record OpenVersion(string Path, (uint Volume, ulong Index) Id, long Created, long Modified,
+        long Length, string? Header);
+
+    // Preserve identity through dispatch. Share read/write with the associated app, never delete.
+    internal sealed class OpenPin : IDisposable
+    {
+        readonly DirectoryPins directories = new();
+        readonly FileStream held, check;
+        readonly bool viewPdf;
+        internal OpenVersion Version { get; }
+
+        internal OpenPin(WorkspaceFolder folder, string relative, Target parent, CancellationToken token,
+            OpenVersion? expected = null, WorkspaceFolder.Document? preview = null)
+        {
+            token.ThrowIfCancellationRequested();
+            string path = Resolve(folder, relative, false);
+            try
+            {
+                directories.Hold(Path.GetDirectoryName(path)!);
+                held = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+                if (!held.CanSeek || !Runtime.WorkspaceHandleMatches(held, path) ||
+                    FolderIdentity(folder, parent.Relative) != parent ||
+                    !WorkspaceFolder.Paths.Equals(Resolve(folder, relative, false), path)) throw new IOException();
+                viewPdf = PdfPreview(preview) && preview?.Path == path;
+                if (!viewPdf && (File.GetAttributes(path) & FileAttributes.ReadOnly) != 0) throw new UnauthorizedAccessException();
+                // Keep writers out until the last access check on the UI thread.
+                check = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+                if (!Runtime.WorkspaceHandleMatches(check, path)) throw new IOException();
+                (uint, ulong) id = OperatingSystem.IsWindows() ? Runtime.WorkspaceFileId(held) :
+                    Program.Smoke ? default : throw new PlatformNotSupportedException();
+                string? header = null;
+                if (Drawing(relative))
+                {
+                    var prefix = new byte[(int)Math.Min(4096,check.Length)];
+                    check.ReadExactly(prefix);
+                    if (!DrawingHeader(path,prefix)) throw new InvalidDataException();
+                    header = Utf8Text.Sha256Hex(prefix);
+                }
+                Version = new(path,id,File.GetCreationTimeUtc(path).Ticks,File.GetLastWriteTimeUtc(path).Ticks,
+                    check.Length,header);
+                if (expected != null)
+                {
+                    if (Version != expected) throw new DocumentFlow.Changed();
+                    if (header == null && preview?.External != true) throw new InvalidDataException();
+                    if (preview != null)
+                    {
+                        if (preview.Path != path || check.Length > WorkspaceFolder.MaxBytes ||
+                            check.Length != preview.Bytes.Length) throw new DocumentFlow.Changed();
+                        check.Position = 0;
+                        var bytes = new byte[preview.Bytes.Length];
+                        check.ReadExactly(bytes);
+                        if (!bytes.AsSpan().SequenceEqual(preview.Bytes)) throw new DocumentFlow.Changed();
+                    }
+                }
+                token.ThrowIfCancellationRequested();
+            }
+            catch { Dispose(); throw; }
+        }
+
+        internal void Verify(WorkspaceFolder folder, string relative, Target parent)
+        {
+            string path = Resolve(folder,relative,false);
+            if (path != Version.Path || FolderIdentity(folder,parent.Relative) != parent ||
+                !Runtime.WorkspaceHandleMatches(held,path) || held.Length != Version.Length ||
+                File.GetLastWriteTimeUtc(path).Ticks != Version.Modified ||
+                File.GetCreationTimeUtc(path).Ticks != Version.Created) throw new DocumentFlow.Changed();
+            if (!viewPdf && (File.GetAttributes(path) & FileAttributes.ReadOnly) != 0) throw new UnauthorizedAccessException();
+            check.Dispose();
+            // The existing PDF viewer handoff needs read access. This does not constrain the receiving app.
+            using var access = new FileStream(path, FileMode.Open, viewPdf ? FileAccess.Read : FileAccess.ReadWrite, FileShare.Read);
+            if (!Runtime.WorkspaceHandleMatches(access,path) || access.Length != Version.Length ||
+                File.GetLastWriteTimeUtc(path).Ticks != Version.Modified) throw new DocumentFlow.Changed();
+        }
+
+        public void Dispose() { check?.Dispose(); held?.Dispose(); directories.Dispose(); }
+    }
+
     private static bool Occupied(string full)
     {
         try { _ = File.GetAttributes(full); return true; }
@@ -204,4 +312,97 @@ internal static partial class WorkspaceTransfer
     static extern bool SetFileInformationByHandle(SafeFileHandle handle,int kind,byte[] data,uint size);
     [DllImport("libSystem.dylib",ExactSpelling=true)]
     static extern int renamex_np(string source,string dest,uint flags);
+
+    // The displayed list and the click must identify the same directories, even
+    // if a replacement inherited its predecessor's creation timestamp.
+    internal sealed record TerminalPath(string Path, (uint,ulong) Root, (uint,ulong) Directory);
+
+    internal static TerminalPath? TerminalIdentity(WorkspaceFolder folder, Target? target)
+    {
+        if (!OperatingSystem.IsWindows() || target == null) return null;
+        try
+        {
+            if (FolderIdentity(folder,target.Relative) != target) return null;
+            var path = target.Relative == "." ? folder.Root : Resolve(folder,target.Relative,true);
+            if (path.Length >= 259 || !WorkspaceFolder.LocalName(path,out var clean) || clean != path) return null;
+            (uint,ulong) Id(string name)
+            {
+                using var handle = CreateFileW(name,0x80,3,0,3,0x02200000,0);
+                return Runtime.TerminalDirectoryId(handle,name);
+            }
+            var root = Id(folder.Root);
+            return new(path,root,target.Relative == "." ? root : Id(path));
+        }
+        catch (Exception e) when (e is not OutOfMemoryException) { return null; }
+    }
+
+    // Use the OS command interpreter in a fresh console. /D disables AutoRun.
+    // No /C or /K, shell association, PATH search, profile or user command.
+    internal static bool OpenTerminal(WorkspaceFolder folder, Target target, TerminalPath expected, Func<bool> current)
+    {
+        if (!OperatingSystem.IsWindows() || Program.Smoke) return false;
+        if (!current() || TerminalIdentity(folder,target) != expected) throw new IOException();
+        using var pins = new DirectoryPins();
+        pins.Hold(expected.Path);
+        var system = Environment.SystemDirectory;
+        if (string.IsNullOrEmpty(system) || !Path.IsPathFullyQualified(system) ||
+            system.IndexOfAny([';', '\0']) >= 0 || Path.GetDirectoryName(system) is not { Length: > 0 } windows ||
+            !string.Equals(Path.GetFileName(system),"System32",StringComparison.OrdinalIgnoreCase)) return false;
+        string executable = Path.Combine(system,"cmd.exe");
+        if (!File.Exists(executable) || (File.GetAttributes(executable) & FileAttributes.ReparsePoint) != 0) return false;
+        using var binary = new FileStream(executable,FileMode.Open,FileAccess.Read,FileShare.Read);
+        // Windows system binaries can be hard-linked into the component store.
+        if (!Runtime.TerminalPathMatches(binary.SafeFileHandle,executable)) return false;
+        if (TerminalIdentity(folder,target) != expected || !current()) throw new IOException();
+        var startup = new ConsoleStartup { Size = (uint)Marshal.SizeOf<ConsoleStartup>() };
+        // Handle inheritance and environment inheritance are independent. Supply a
+        // sorted UTF-16LE block, never the app's environment or a null fallback.
+        byte[] environment = Encoding.Unicode.GetBytes(
+            $"ComSpec={executable}\0PATH={system}\0SystemRoot={windows}\0\0");
+        const uint newConsole = 0x10, unicodeEnvironment = 0x400;
+        if (!CreateProcessW(executable,new StringBuilder("cmd.exe /D"),0,0,false,
+                            newConsole | unicodeEnvironment,environment,expected.Path,ref startup,out var child))
+            return false;
+        CloseHandle(child.Thread);
+        CloseHandle(child.Process);
+        return true; // launch accepted, not proof of the resulting prompt or cwd
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    struct ConsoleStartup
+    {
+        public uint Size;
+        public nint Reserved, Desktop, Title;
+        public uint X, Y, Width, Height, Columns, Rows, Fill, Flags;
+        public ushort Show, ExtraSize;
+        public nint Extra, Input, Output, Error;
+    }
+    [StructLayout(LayoutKind.Sequential)]
+    struct ConsoleProcess { public nint Process, Thread; public uint ProcessId, ThreadId; }
+
+    [DllImport("kernel32.dll",CharSet=CharSet.Unicode,ExactSpelling=true)]
+    static extern bool CreateProcessW(string application,StringBuilder arguments,nint processSecurity,nint threadSecurity,
+        bool inherit,uint flags,[In] byte[] environment,string directory,ref ConsoleStartup startup,out ConsoleProcess process);
+    [DllImport("kernel32.dll",ExactSpelling=true)]
+    static extern bool CloseHandle(nint handle);
+}
+
+internal sealed partial class Runtime
+{
+    internal static bool TerminalPathMatches(SafeFileHandle handle,string path)
+    {
+        if (handle.IsInvalid) return false;
+        var resolved = new StringBuilder(32768);
+        uint n = GetFinalPathNameByHandle(handle,resolved,(uint)resolved.Capacity,0);
+        return n > 0 && n < resolved.Capacity &&
+            string.Equals(resolved.ToString(),@"\\?\" + path,StringComparison.OrdinalIgnoreCase);
+    }
+
+    internal static (uint,ulong) TerminalDirectoryId(SafeFileHandle handle,string path)
+    {
+        if (!TerminalPathMatches(handle,path) || !GetFileInformationByHandle(handle,out var info) ||
+            (info.IndexHigh | info.IndexLow) == 0 || !Directory.Exists(path) ||
+            (File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0) throw new IOException();
+        return (info.Volume,((ulong)info.IndexHigh << 32) | info.IndexLow);
+    }
 }

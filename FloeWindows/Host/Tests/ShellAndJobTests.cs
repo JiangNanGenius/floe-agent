@@ -10,6 +10,43 @@ public static class ShellAndJobTests
 {
     public static void Register(List<(string Name, Func<Task> Body)> checks)
     {
+        checks.Add(Test.Check("capture.exact.unterminated.bytes", () =>
+        {
+            // Same byte sequence as Apple's vectors.json. No child process.
+            var sample = "头部足够\n" + string.Concat(Enumerable.Repeat("甲乙🌊\n", 30000))
+                + "中段唯一\n" + string.Concat(Enumerable.Repeat("丙丁\n", 50000)) + "末尾唯一";
+            var capture = new BoundedCapture(FloeLimits.MaxBackgroundOutputBytes);
+            Require.True(capture.Append("stdout", sample), "captured");
+            var page = capture.Read();
+            Require.Equal(sample, page.Stdout, "no invented final LF");
+            Require.True(!page.StdoutTruncated && page.StdoutBytes == 680038, "byte count");
+            var cap = new BoundedCapture(8);
+            cap.Append("stdout", "甲乙🌊");
+            cap.Append("stderr", "x");
+            var bounded = cap.Read();
+            Require.Equal("甲乙", bounded.Stdout, "cut in the middle of an emoji");
+            Require.True(bounded.StdoutBytes == 10 && bounded.StderrBytes == 1 &&
+                         bounded.StdoutTruncated && bounded.StderrTruncated, "both source cuts remain visible");
+            return Task.CompletedTask;
+        }));
+
+        checks.Add(Test.Check("jobs.reject.foreground.before.approval", () =>
+        {
+            using var fx = HostFixture.Workspace();
+            foreach (bool wait in new[] { true, false })
+            {
+                fx.ApproveNext(false);
+                var inner = fx.Args(("command", "jobID=not-a-receipt"), ("background", false));
+                var ex = Require.ThrowsAsync<HostToolException>(() =>
+                    fx.Host.ExecuteAsync("jobs.submit", fx.Args(("tool", "exec.shell"),
+                        ("arguments", inner.ToJsonString()), ("wait", wait)), "agent", CancellationToken.None));
+                Require.True(ex.Code == HostErrorCode.ValidationFailed, "rejected before shell");
+                Require.True(!ex.Message.Contains("not-a-receipt"), "no command in error");
+                Require.True(fx.Approvals.Count == 0 && fx.Output.Count == 0, "neither prompt nor output");
+            }
+            return Task.CompletedTask;
+        }));
+
         checks.Add(Test.Check("shell.approval.sees.exact.command", async () =>
         {
             Require.Windows("exec.shell");
@@ -24,6 +61,7 @@ public static class ShellAndJobTests
             var (_, detail) = fx.Approvals[0];
             Require.Equal("high", fx.Approvals[0].Risk, "shell risk is high");
             Require.Contains(detail, command, "approval shows the exact command");
+            Require.True(!ex.Message.Contains(command), "denial does not return the command");
             Require.Contains(detail, "host=cmd", "approval names the host");
         }));
 

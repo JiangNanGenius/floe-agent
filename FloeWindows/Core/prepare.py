@@ -82,6 +82,20 @@ def apply_patch(name: str, data: bytes, hunks: list[dict], src: str) -> bytes:
     return text.encode("utf-8")
 
 
+def provenance(runtime: bytes) -> bytes:
+    """Project only the upstream pure capture classifier, not the app actor."""
+    start = b"    static func executionWasTruncated("
+    end = b"    /// Removes retained captured results for one task"
+    if runtime.count(start) != 1 or runtime.count(end) != 1 or runtime.index(start) >= runtime.index(end):
+        raise PrepareError("Review AgentRuntime result provenance anchors")
+    methods = runtime[runtime.index(start):runtime.index(end)]
+    if methods.count(b"static func ") != 3 or b"static func legacyShellCut(" not in methods \
+            or b"static func reportsExecutionCaptureTruncation(" not in methods:
+        raise PrepareError("Review projected provenance functions")
+    return (b"\nimport FloeModels\nextension ToolResultPagingTool {\n" +
+            methods.replace(start, b"    public static func executionWasTruncated(", 1) + b"}\n")
+
+
 def main(argv: list[str]) -> int:
     check_only = "--check" in argv
     with open(MANIFEST, "r", encoding="utf-8") as fh:
@@ -117,6 +131,40 @@ def main(argv: list[str]) -> int:
             if data is None:
                 continue
             plan.append((os.path.join(GENERATED, entry["dest"]), data, label))
+
+    # Start from the pinned, already ported modules. The full Apple target
+    # is excluded from both desktop shipping graphs. No second source pin.
+    result_files = {
+        "ToolResultCaptureStore.swift": "desktop-volatile-capture",
+        "ToolResultSelection.swift": None,
+        "ToolResultPagingTool.swift": "desktop-paging",
+    }
+    for filename, adapter in result_files.items():
+        source = os.path.join(GENERATED, "Sources", "FloeAgentRuntime", filename)
+        matches = [body for path, body, _ in plan if path == source]
+        if len(matches) != 1:
+            errors.append(f"Expected one pinned runtime input for {filename}")
+            continue
+        body = matches[0]
+        if adapter:
+            try:
+                body = apply_patch(adapter, body, load_patch_hunks(patches_dir, adapter), filename)
+            except PrepareError as exc:
+                errors.append(str(exc))
+                continue
+        if filename == "ToolResultPagingTool.swift":
+            runtime = os.path.join(GENERATED, "Sources", "FloeAgentRuntime", "AgentRuntime.swift")
+            upstream = [data for path, data, _ in plan if path == runtime]
+            if len(upstream) != 1:
+                errors.append("Missing or ambiguous pinned AgentRuntime source")
+                continue
+            try:
+                body += provenance(upstream[0])
+            except PrepareError as exc:
+                errors.append(str(exc))
+                continue
+        plan.append((os.path.join(GENERATED, "Sources", "FloeDesktopResults", filename),
+                     body, f"FloeDesktopResults: {filename}"))
 
     for resource_dir, entries in manifest.get("resources", {}).items():
         for entry in entries:

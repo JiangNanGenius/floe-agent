@@ -33,10 +33,29 @@ public sealed class ToolHost : IDisposable
     private readonly ShellTools _shell;
     private readonly WebTools _web;
     private bool _disposed;
+    private readonly Dictionary<string, (long Size, DateTime Created, DateTime Written, uint Volume, ulong Index)> _filePages = new(StringComparer.Ordinal);
+    private readonly Func<FileStream, string, (uint Volume, ulong Index)>? _fileIdentity;
+
+    private void CheckPage(FileStream stream, string full, int offset)
+    {
+        var identity = _fileIdentity?.Invoke(stream, full) ?? (0u, 0UL);
+        var now = (stream.Length, File.GetCreationTimeUtc(stream.SafeFileHandle),
+            File.GetLastWriteTimeUtc(stream.SafeFileHandle), identity.Item1, identity.Item2);
+        lock (_filePages)
+        {
+            if (offset > 0 && (!_filePages.TryGetValue(full, out var before) || before != now))
+                throw HostToolException.Validation("Source changed or earlier page unavailable. Do not combine versions.");
+            if (_filePages.Count >= 128 && !_filePages.ContainsKey(full))
+                throw HostToolException.Validation("File version limit reached. No page was returned.");
+            _filePages[full] = now;
+        }
+    }
 
     public ToolHost(string root, string stateDirectory,
-        Func<string, string, Task<bool>> approve, Action<string> output)
+        Func<string, string, Task<bool>> approve, Action<string> output,
+        Func<FileStream, string, (uint Volume, ulong Index)>? fileIdentity = null)
     {
+        _fileIdentity = fileIdentity;
         _approve = approve ?? throw new ArgumentNullException(nameof(approve));
         _output = output ?? throw new ArgumentNullException(nameof(output));
         var hasWorkspace = !string.IsNullOrWhiteSpace(root);
@@ -103,7 +122,10 @@ public sealed class ToolHost : IDisposable
     }
 
     /// <summary>Executes one tool call; throws HostToolException on failure.</summary>
-    public async Task<string> ExecuteAsync(string name, JsonObject args, string mode, CancellationToken token)
+    public Task<string> ExecuteAsync(string name, JsonObject args, string mode, CancellationToken token) =>
+        ExecuteAsync(name, args, mode, token, null);
+
+    public async Task<string> ExecuteAsync(string name, JsonObject args, string mode, CancellationToken token, Action? commandFailed)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         var parsedMode = HostModePolicy.Parse(mode);
@@ -119,21 +141,21 @@ public sealed class ToolHost : IDisposable
             throw HostToolException.Validation($"tool '{name}' is not available in {mode} mode");
         }
         token.ThrowIfCancellationRequested();
-        return await ExecuteCoreAsync(descriptor.Name, new JsonArgs(args), token).ConfigureAwait(false);
+        return await ExecuteCoreAsync(descriptor.Name, new JsonArgs(args), token, commandFailed).ConfigureAwait(false);
     }
 
-    private async Task<string> ExecuteCoreAsync(string name, JsonArgs args, CancellationToken token) =>
+    private async Task<string> ExecuteCoreAsync(string name, JsonArgs args, CancellationToken token, Action? commandFailed = null) =>
         name switch
         {
             "workspace.listDirectory" => WorkspaceReadTools.ListDirectory(Guard, args, token),
-            "workspace.readFile" => WorkspaceReadTools.ReadFile(Guard, args, token),
+            "workspace.readFile" => WorkspaceReadTools.ReadFile(Guard, args, token, CheckPage),
             "workspace.searchFiles" => WorkspaceReadTools.SearchFiles(Guard, args, token),
             "workspace.createFile" => WorkspaceWriteTools.CreateFile(Guard, _undo, _output, args, token),
             "workspace.writeFile" => WorkspaceWriteTools.WriteFile(Guard, _undo, _output, args, token),
             "workspace.applyPatch" => WorkspaceWriteTools.ApplyPatch(Guard, _undo, _output, args, token),
             "workspace.undo" => ExecuteUndo(args),
-            "exec.shell" => await _shell.ExecuteShellAsync(Guard, args, token).ConfigureAwait(false),
-            "jobs.submit" => await JobsSubmitAsync(args, token).ConfigureAwait(false),
+            "exec.shell" => await _shell.ExecuteShellAsync(Guard, args, token, commandFailed).ConfigureAwait(false),
+            "jobs.submit" => await JobsSubmitAsync(args, token, commandFailed).ConfigureAwait(false),
             "jobs.status" => JobsStatus(args),
             "jobs.result" => JobsResult(args),
             "jobs.cancel" => JobsCancel(args),
@@ -157,7 +179,7 @@ public sealed class ToolHost : IDisposable
 
     // MARK: - jobs.*
 
-    private async Task<string> JobsSubmitAsync(JsonArgs args, CancellationToken token)
+    private async Task<string> JobsSubmitAsync(JsonArgs args, CancellationToken token, Action? commandFailed)
     {
         var target = args.RequiredString("tool");
         if (target is not ("exec.shell" or "network.download"))
@@ -185,10 +207,10 @@ public sealed class ToolHost : IDisposable
             throw HostToolException.Validation("purpose must be at most 240 bytes");
         }
         var wait = args.OptionalBool("wait", defaultValue: true);
-        if (!inner.ContainsKey("background"))
-        {
-            inner["background"] = true;
-        }
+        // Never search foreground stdout for a job identity, even for wait=false.
+        if (!new JsonArgs(inner).OptionalBool("background", defaultValue: true))
+            throw HostToolException.Validation("jobs.submit requires a background job. Nothing was submitted.");
+        inner["background"] = true;
 
         var submitted = await ExecuteCoreAsync(target, new JsonArgs(inner), token).ConfigureAwait(false);
         if (!wait)
@@ -201,19 +223,18 @@ public sealed class ToolHost : IDisposable
         {
             await Task.Delay(200, token).ConfigureAwait(false);
         }
+        if (job.Cancelled || job.Failure != null || job.ExitCode is not (null or 0))
+            commandFailed?.Invoke();
         return JobsResultText(job, offset: 0, maxBytes: FloeLimits.MaxBackgroundOutputBytes);
     }
 
     private static string ExtractJobId(string submitted)
     {
         const string prefix = "jobID=";
-        var start = submitted.IndexOf(prefix, StringComparison.Ordinal);
-        if (start < 0)
-        {
+        if (!submitted.StartsWith(prefix, StringComparison.Ordinal))
             throw new HostToolException(HostErrorCode.ExternalFailure,
-                $"background submission did not return a jobID: {submitted}");
-        }
-        start += prefix.Length;
+                "Background submission unconfirmed. Do not repeat it.");
+        int start = prefix.Length;
         var end = submitted.IndexOfAny(new[] { ' ', '\n', '\r' }, start);
         return end < 0 ? submitted.Substring(start) : submitted.Substring(start, end - start);
     }
@@ -240,6 +261,11 @@ public sealed class ToolHost : IDisposable
     }
 
     private static string DescribeJob(BackgroundJob job)
+    {
+        lock (job.Gate) return DescribeJobLocked(job);
+    }
+
+    private static string DescribeJobLocked(BackgroundJob job)
     {
         string status;
         if (job.Cancelled)
@@ -273,7 +299,7 @@ public sealed class ToolHost : IDisposable
         }
         if (job.Failure != null)
         {
-            builder.Append(" failure=").Append(job.Failure);
+            builder.Append(" failure=unconfirmed");
         }
         var pid = job.ProcessId;
         if (pid.HasValue)
@@ -287,8 +313,9 @@ public sealed class ToolHost : IDisposable
     private string JobsResult(JsonArgs args)
     {
         var job = _jobs.Require(args.RequiredString("jobID"));
-        var offset = Math.Max(0, args.OptionalInt("offset") ?? 0);
-        var maxBytes = Math.Clamp(args.OptionalInt("maxBytes") ?? FloeLimits.DefaultOutputBytes,
+        var offset = args.OptionalInt("offset") ?? 0;
+        if (offset < 0) throw HostToolException.Validation("Invalid job offset.");
+        var maxBytes = Math.Clamp(args.OptionalInt("maxBytes") ?? FloeLimits.MaxBackgroundOutputBytes,
             1, FloeLimits.MaxBackgroundOutputBytes);
         return JobsResultText(job, offset, maxBytes);
     }
@@ -296,28 +323,37 @@ public sealed class ToolHost : IDisposable
     private static string JobsResultText(BackgroundJob job, int offset, int maxBytes)
     {
         var builder = new StringBuilder();
-        builder.Append(DescribeJob(job));
-        var body = new StringBuilder();
-        body.Append("[stdout]\n").Append(job.Capture.Stdout)
-            .Append("\n[stderr]\n").Append(job.Capture.Stderr);
-        var text = body.ToString();
-        if (offset > 0)
+        BoundedCapture.Snapshot capture;
+        string description;
+        bool completed;
+        lock (job.Gate)
         {
-            text = offset < text.Length ? text.Substring(offset) : string.Empty;
+            completed = job.Completed;
+            capture = job.Capture.Read();
+            description = DescribeJobLocked(job);
         }
-        var bytes = Utf8Text.Encode(text);
-        var truncated = false;
-        if (bytes.Length > maxBytes)
-        {
-            bytes = bytes.AsSpan(0, maxBytes).ToArray();
-            truncated = true;
-        }
-        builder.Append("\nstdoutBytes=").Append(job.Capture.StdoutBytes)
-            .Append(" stderrBytes=").Append(job.Capture.StderrBytes)
-            .Append(" stdoutTruncated=").Append(job.Capture.StdoutTruncated ? "true" : "false")
-            .Append(" stderrTruncated=").Append(job.Capture.StderrTruncated ? "true" : "false")
+        var text = "[stdout]\n" + capture.Stdout + "\n[stderr]\n" + capture.Stderr;
+        // This source uses UTF-16 offsets, unlike tools.readResult's UTF-8 bytes.
+        if (offset > text.Length || (offset < text.Length && char.IsLowSurrogate(text[offset])))
+            throw HostToolException.Validation("Invalid job offset. Use a previous nextOffset.");
+        if (!completed && offset != 0)
+            throw HostToolException.Validation("Job output is still changing. Read a completed job before continuing.");
+        var bytes = Utf8Text.Encode(text[offset..]);
+        var truncated = bytes.Length > maxBytes;
+        var end = truncated ? Utf8Text.TrimToScalarBoundary(bytes, maxBytes) : bytes.Length;
+        if (truncated && end == 0)
+            throw HostToolException.Validation("maxBytes cannot hold the next character. Increase maxBytes.");
+        var page = Utf8Text.DecodePage(bytes.AsSpan(0, end).ToArray());
+        var next = truncated && completed
+            ? (offset + page.Length).ToString(System.Globalization.CultureInfo.InvariantCulture) : "none";
+        builder.Append("stdoutBytes=").Append(capture.StdoutBytes)
+            .Append(" stderrBytes=").Append(capture.StderrBytes)
+            .Append(" stdoutTruncated=").Append(capture.StdoutTruncated ? "true" : "false")
+            .Append(" stderrTruncated=").Append(capture.StderrTruncated ? "true" : "false")
+            .Append('\n').Append(description)
             .Append(" resultTruncated=").Append(truncated ? "true" : "false")
-            .Append('\n').Append(Utf8Text.DecodePage(bytes));
+            .Append(" offset=").Append(offset).Append(" nextOffset=").Append(next)
+            .Append('\n').Append(page);
         return builder.ToString();
     }
 

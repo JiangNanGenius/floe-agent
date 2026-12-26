@@ -618,7 +618,7 @@
     {
      "src": "FloeAgent/Sources/FloeTools/WebFetchPage.swift",
      "dest": "Sources/FloeTools/WebFetchPage.swift",
-     "sha256": "78f81dd9cfe17fd337c272f9f4185d733c66c5316d280799aa6801354c2f6d09",
+     "sha256": "05b8155e6828e82b6725a4fbe321a4290f87f029bc61e0eec00538beecdb7d09",
      "patches": []
     }
    ]
@@ -1328,7 +1328,7 @@
     {
      "src": "FloeAgent/Sources/FloeProviders/ProviderAdapter.swift",
      "dest": "Sources/FloeProviders/ProviderAdapter.swift",
-     "sha256": "d07aac76f7cc3f36b907fc6f3f0d1d461be430e53ab985c176c48076e0752361",
+     "sha256": "851e7dbe8b945e72aaff6035925de1532481e1ae1120c94d020b03631ad8e99d",
      "patches": [
       "windows-transport-import",
       "windows-bounded-http",
@@ -1571,7 +1571,7 @@
     {
      "src": "FloeAgent/Sources/FloeAgentRuntime/AgentRuntime.swift",
      "dest": "Sources/FloeAgentRuntime/AgentRuntime.swift",
-     "sha256": "9e75f5dfd9752747228663160e48a2c1cbd8bee835c04328bf4343928046af1a",
+     "sha256": "dd733ed4629717e168555f1198d46e8884410a73dbdac113e2365d09dd0d5bcd",
      "patches": []
     },
     {
@@ -1811,7 +1811,7 @@
     {
      "src": "FloeAgent/Sources/FloeAgentRuntime/SubagentRunner.swift",
      "dest": "Sources/FloeAgentRuntime/SubagentRunner.swift",
-     "sha256": "ade53f534fb0b55f626dfb197b923e128c8c8018fc13826f88ec24d83306ed2d",
+     "sha256": "9db23106b92239803f864e24da12a8ad0256ef7dd10fea424a090dc0d78de553",
      "patches": []
     },
     {
@@ -1847,13 +1847,13 @@
     {
      "src": "FloeAgent/Sources/FloeAgentRuntime/ToolDiscovery.swift",
      "dest": "Sources/FloeAgentRuntime/ToolDiscovery.swift",
-     "sha256": "928744f97560a5fed31c0b4ce0d7d202af00b29223cce0e4697e679b3b602314",
+     "sha256": "470c7f3b72ecebd0c39e8cbeef48cc895f212e902ed61b11fcc85320954550d5",
      "patches": []
     },
     {
      "src": "FloeAgent/Sources/FloeAgentRuntime/ToolResultCaptureStore.swift",
      "dest": "Sources/FloeAgentRuntime/ToolResultCaptureStore.swift",
-     "sha256": "f3753ee2222afce0d3dc6d66f1a2d1cbeacee5d3a78af3757f00945145743ee1",
+     "sha256": "387504da579c1857671d0879c0d785e2875b876293d10fe032915c43bcc9c261",
      "patches": [
       "windows-tool-capture"
      ]
@@ -1861,13 +1861,13 @@
     {
      "src": "FloeAgent/Sources/FloeAgentRuntime/ToolResultPagingTool.swift",
      "dest": "Sources/FloeAgentRuntime/ToolResultPagingTool.swift",
-     "sha256": "dc1aeca4cd4280b6db7168a2e779786750e9e044925ac86296a90ff0eca912b5",
+     "sha256": "80d7e472c96ce62393f6af72b2878d3b35b61759354897f821eb28f7974064f4",
      "patches": []
     },
     {
      "src": "FloeAgent/Sources/FloeAgentRuntime/ToolResultSelection.swift",
      "dest": "Sources/FloeAgentRuntime/ToolResultSelection.swift",
-     "sha256": "f0c3fd531b30da5542be4a3420e85220a59203cdff59de523731a6559656f967",
+     "sha256": "c1a3a55abafdc1212ff66eaf62dab613c53d59dd5eb7bce1e784d9dddd5db836",
      "patches": []
     },
     {

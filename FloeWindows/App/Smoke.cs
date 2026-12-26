@@ -321,6 +321,11 @@ internal sealed partial class Workbench
             }
             db.Delete(t.Id);
             if (db.History(t.Id).Count != 0) throw new InvalidOperationException("Delete");
+            if (Environment.GetEnvironmentVariable("FLOE_TEST_LONG_RESULTS") == "1")
+            {
+                if (port is <= 1023 or > 65535) throw new InvalidDataException("Missing fixture");
+                await CheckLongResults(port);
+            }
             if (int.TryParse(Environment.GetEnvironmentVariable("FLOE_TEST_FLOW_PORT"), out int flowPort) &&
                 flowPort is > 1023 and <= 65535) await CheckWorkflow(flowPort, Screenshot);
             if (int.TryParse(Environment.GetEnvironmentVariable("FLOE_TEST_WEB_PORT"), out int webPort) &&
