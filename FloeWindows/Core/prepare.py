@@ -130,7 +130,7 @@ def main(argv: list[str]) -> int:
                     break
             if data is None:
                 continue
-            plan.append((os.path.join(GENERATED, entry["dest"]), data, label))
+            plan.append((os.path.join(GENERATED, *entry["dest"].split("/")), data, label))
 
     # Start from the pinned, already ported modules. The full Apple target
     # is excluded from both desktop shipping graphs. No second source pin.

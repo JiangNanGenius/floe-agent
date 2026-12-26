@@ -18,8 +18,8 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <RootNamespace>Floe.Windows.Updates</RootNamespace>
     <AssemblyName>Floe.Windows.Updates</AssemblyName>
-    <Version>1.0.0-preview.5</Version>
-    <InformationalVersion>1.0.0-preview.5+build.5</InformationalVersion>
+    <Version>1.0.0-preview.6</Version>
+    <InformationalVersion>1.0.0-preview.6+build.6</InformationalVersion>
     <GenerateDocumentationFile>false</GenerateDocumentationFile>
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
     <WarningLevel>4</WarningLevel>

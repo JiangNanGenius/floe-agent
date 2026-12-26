@@ -72,7 +72,7 @@ def main():
             os.getenv("RUNNER_ENVIRONMENT") == "github-hosted" and __debug__, "disposable runner required")
     prior, setup, payload, version, build, images = sys.argv[1:]
     prior, setup, payload, images = map(Path, (prior, setup, payload, images))
-    require(version == "1.0.0-preview.5" and build == "5" and
+    require(version == "1.0.0-preview.6" and build == "6" and
             setup.name == f"Floe-Agent-Setup-{version}-x64.exe", "candidate build")
     require(prior.name == f"Floe-Agent-Setup-{OLD}-x64.exe" and prior.stat().st_size == 94185140 and
             sha(prior) == SETUP, "wrong Preview 4")

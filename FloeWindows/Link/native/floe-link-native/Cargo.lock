@@ -607,7 +607,7 @@ checksum = "5905ec755cc8386d7928353e4d356d2be3e89e81e5ca01fe630a1ca4d08dc175"
 
 [[package]]
 name = "floe-link-native"
-version = "1.0.0-preview.5"
+version = "1.0.0-preview.6"
 dependencies = [
  "iroh",
  "serde",

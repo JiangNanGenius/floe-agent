@@ -2,8 +2,8 @@
 # Release-bound Windows runner. Build first, test the installed package, then expose the exact bytes as CI artifacts.
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path "$PSScriptRoot\..").Path
-$version = '1.0.0-preview.5'
-$build = 5
+$version = '1.0.0-preview.6'
+$build = 6
 $payload = "$root\out\app"
 $release = New-Item -ItemType Directory "$root\out\release"
 $evidence = New-Item -ItemType Directory -Force "$root\out\evidence"
