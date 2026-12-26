@@ -50,10 +50,14 @@ def check(work):
     identity = dict(identity="Floe.Agent", channel="preview", arch="x64")
     manifest = ".floe-install.json"
 
+    # Synthetic signed migration, with the same channel before and after P8.
+    def label(n):
+        return {9: "1.0.0", 10: "1.0.1"}.get(n, f"1.0.0-preview.{n}")
+
     def build(n, broken=False):
         tree = work / f"fixture-{n}"
         shutil.copytree(output, tree)
-        version = f"1.0.0-preview.{n}"
+        version = label(n)
         metadata = dict(**identity, version=version, build=n, entryPoint="FloeAgent.exe")
         (tree / manifest).write_text(json.dumps(metadata))
         if broken:
@@ -83,7 +87,7 @@ def check(work):
 
         def publish(n, payload, channel="preview", bad=False, redirect=False):
             path = ("/redirect/" if redirect else "/") + payload.name
-            version = f"1.0.0-preview.{n}"
+            version = label(n)
             item = dict(name=payload.name, url=url + path, size=payload.stat().st_size,
                         sha256=hashlib.sha256(payload.read_bytes()).hexdigest())
             record = dict(version=version, build=n, notes="offline", artifacts={"payload": item})
@@ -154,6 +158,26 @@ def check(work):
                 wait_for(target, "RolledBack")
                 invoke("run", "READY")
                 require((data / "starts.log").is_file(), "No healthy application launches")
+
+                eight = build(8)[1]
+                for n, archive in [(8, eight), (9, build(9)[1])]:
+                    publish(n, archive)
+                    invoke("check", "UPDATE:" + label(n))
+                    invoke("install", "INSTALL_STAGED")
+                    target = previous.parent / f"{label(n)}+{n}"
+                    wait_for(target, "Confirmed")
+                    invoke("version", f"{label(n)} {n}")
+                    invoke("run", "READY")
+                    require((current / "Core/data").read_text() == f"build-{n}", "Migration content")
+                publish(8, eight)
+                invoke("check", "CURRENT")
+                publish(10, build(10, broken=True)[1])
+                invoke("install", "INSTALL_STAGED")
+                wait_for(target, "RolledBack")
+                invoke("version", "1.0.0 9")
+                invoke("run", "READY")
+                require((current / "Core/data").read_text() == "build-9", "Recovery changed payload")
+                print("Verified signed preview-to-stable migration, downgrade refusal and rollback")
             require(sentinel.read_text() == "keep", "User data changed")
         finally:
             server.shutdown()

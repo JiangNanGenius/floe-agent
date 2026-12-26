@@ -1,8 +1,8 @@
 # Floe Agent for Windows
 
-Windows 11 x64 · 1.0.0 Preview 8 · Build 8
+Windows 11 x64 · 1.0.0 · Build 9
 
-[更新内容与安装说明 · Release notes and setup](PREVIEW_8.md)
+[更新内容与安装说明 · Release notes and setup](RELEASE_1.0.0.md)
 
 [下一版桌面操作指南](../docs/DESKTOP_WORKFLOW.zh-CN.md) · [Desktop guide for the next release](../docs/DESKTOP_WORKFLOW.md)
 
@@ -58,4 +58,4 @@ The [Windows workflow](../.github/workflows/windows-preview.yml) is the build en
 - [Device Link transport](Link/README.md)
 - [Update implementation](Updates/README.md)
 
-For a producer build, run the workflow on the exact release commit. Keep the Windows tag under `floe-windows-v*` and use a GitHub pre-release with Latest disabled. Before signing, run `Packaging/prepare_feed.py` against the successful run and matching immutable tag. The macOS release owner runs `Packaging/keychain.py sign` locally. CI only receives the public key. Check published assets with `Packaging/verify_release.py --feed` before activating `feed/preview.json` on main, then repeat against the live feed. Never move a published tag.
+For a producer build, run the workflow on the exact release commit. Keep the Windows tag under `floe-windows-v*` and use a regular GitHub release for a stable version with Latest disabled (make_latest=false). Before signing, run `Packaging/prepare_feed.py` against the successful run and matching immutable tag. The macOS release owner runs `Packaging/keychain.py sign` locally. CI only receives the public key. Check published assets with `Packaging/verify_release.py --feed` before any separately authorized activation of `feed/preview.json` on main, then repeat against the live feed. Never move a published tag.

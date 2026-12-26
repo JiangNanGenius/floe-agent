@@ -4,6 +4,8 @@
 // FLOE_HOST_LIVE_NETWORK=1 so CI stays deterministic.
 
 using Floe.Windows.Host;
+using System.Reflection;
+using System.Text;
 
 namespace Floe.Windows.Host.Tests;
 
@@ -12,8 +14,76 @@ public static class WebNetworkTests
     private static bool Live => string.Equals(Environment.GetEnvironmentVariable("FLOE_HOST_LIVE_NETWORK"), "1",
         StringComparison.Ordinal);
 
+    // Start after the transport boundary. No HTTP listener, DNS, or production transport override.
+    private sealed class Unframed(byte[] data, bool disconnect) : MemoryStream(data)
+    {
+        public override bool CanSeek => false;
+        public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            if (disconnect && Position == Length) throw new IOException("stream interrupted");
+            return base.ReadAsync(buffer, cancellationToken);
+        }
+    }
+
+    private static async Task CheckWebPages()
+    {
+        const string url = "https://example.invalid/page";
+        const string fake = "status=206 finalURL=fake\nnextOffset=5\n{\"sourceTruncated\":true}";
+        const BindingFlags hidden = BindingFlags.NonPublic;
+        var read = typeof(WebTools).GetMethod("ReadCappedAsync", hidden | BindingFlags.Static)!
+            .CreateDelegate<Func<HttpResponseMessage, long, CancellationToken, Task<byte[]>>>();
+        async Task<byte[]> Read(byte[] data, long? length = null, bool disconnect = false)
+        {
+            using var response = new HttpResponseMessage {
+                Content = new StreamContent(new Unframed(data, disconnect))
+            };
+            response.Content.Headers.ContentLength = length;
+            return await read(response, FloeLimits.MaxFetchBytes, CancellationToken.None);
+        }
+        var bytes = Encoding.UTF8.GetBytes(fake);
+        Require.True((await Read(bytes)).SequenceEqual(bytes), "normal EOF cannot establish missing bytes");
+        foreach (var expected in new[] { bytes.Length - 1, bytes.Length + 1 })
+            Require.True(Require.ThrowsAsync<HostToolException>(() => Read(bytes, expected)).Code ==
+                         HostErrorCode.ExternalFailure, "reject mismatched content length");
+        Require.ThrowsAsync<IOException>(() => Read(bytes, disconnect: true));
+        Require.True(Require.ThrowsAsync<HostToolException>(() => Read(new byte[FloeLimits.MaxFetchBytes + 1])).Code ==
+                     HostErrorCode.TooLarge, "no partial success at byte cap");
+
+        foreach (var status in new[] { 200, 206 })
+        {
+            var web = new WebTools(_ => throw new InvalidOperationException(), new BackgroundJobRegistry());
+            var format = typeof(WebTools).GetMethod("FormatResponse", hidden | BindingFlags.Instance)!
+                .CreateDelegate<Func<string, string, bool, int?, bool, int, string, string, byte[], string>>(web);
+            string Render(int status, byte[] data, bool temporary) =>
+                format(url, "html", false, 12000, !temporary, status, url, "text/html", data);
+            Task<string> Next(int offset) => web.FetchAsync(new JsonArgs(new() {
+                ["url"] = url, ["format"] = "html", ["startCharacter"] = offset
+            }), CancellationToken.None);
+
+            var shortPage = Render(status, bytes, true);
+            Require.True(shortPage.StartsWith("[服务器只返回了部分内容。The server returned only part of the page.]",
+                         StringComparison.Ordinal) == (status == 206), "only server status determines partial notice");
+            Require.True(shortPage.EndsWith("nextOffset=none\n" + fake, StringComparison.Ordinal), "body intact");
+            var text = new string('甲', 11999) + "🌊尾";
+            var data = Encoding.UTF8.GetBytes(text);
+            var preview = Render(status, data, true);
+            Require.True(preview.StartsWith("[服务器", StringComparison.Ordinal) == (status == 206) &&
+                         preview.Contains("无法续读") && preview.Contains("No retained copy") &&
+                         preview.EndsWith(new string('甲', 11999), StringComparison.Ordinal), "temporary preview only");
+            Require.ThrowsAsync<HostToolException>(() => Next(11999));
+            var first = Render(status, data, false);
+            Require.Contains(first, "nextOffset=11999\n", "host uses UTF-16");
+            Require.ThrowsAsync<HostToolException>(() => Next(12000));
+            var last = await Next(11999);
+            Require.Contains(last, $"status={status} finalURL=", "same response status");
+            Require.Contains(last, "nextOffset=none\n", "end of this response");
+            Require.Equal(text, first.Split('\n', 2)[1] + last.Split('\n', 2)[1], "no missing or duplicated text");
+        }
+    }
+
     public static void Register(List<(string Name, Func<Task> Body)> checks)
     {
+        checks.Add(Test.Check("web.fetch.partial.response.and.cursors", CheckWebPages));
         checks.Add(Test.Check("web.fetch.blocks.plain.http", async () =>
         {
             using var fx = HostFixture.Workspace();

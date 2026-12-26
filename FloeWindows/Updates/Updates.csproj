@@ -1,7 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
   <!--
-    Floe.Windows.Updates - signed self-update library for the Floe Agent Windows preview.
+    Floe.Windows.Updates - signed self-update library for the Floe Agent Windows.
 
     Build requirements:
       * .NET 10 SDK (net10.0).
@@ -18,8 +18,8 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <RootNamespace>Floe.Windows.Updates</RootNamespace>
     <AssemblyName>Floe.Windows.Updates</AssemblyName>
-    <Version>1.0.0-preview.8</Version>
-    <InformationalVersion>1.0.0-preview.8+build.8</InformationalVersion>
+    <Version>1.0.0</Version>
+    <InformationalVersion>1.0.0+build.9</InformationalVersion>
     <GenerateDocumentationFile>false</GenerateDocumentationFile>
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
     <WarningLevel>4</WarningLevel>

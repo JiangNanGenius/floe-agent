@@ -96,6 +96,13 @@ public sealed partial class WebTools
 
         var (status, finalUrl, contentType, bytes) = await GetBoundedAsync(url, localNetwork, cts.Token).ConfigureAwait(false);
 
+        return FormatResponse(urlText, format, localNetwork, explicitLimit, allowContinuation,
+            status, finalUrl, contentType, bytes);
+    }
+
+    private string FormatResponse(string urlText, string format, bool localNetwork, int? explicitLimit,
+        bool allowContinuation, int status, string finalUrl, string contentType, byte[] bytes)
+    {
         string source;
         try { source = new UTF8Encoding(false, true).GetString(bytes); }
         catch (DecoderFallbackException)
@@ -122,16 +129,22 @@ public sealed partial class WebTools
         if (Encoding.UTF8.GetByteCount(body) > FloeLimits.MaxFetchBytes)
             throw new HostToolException(HostErrorCode.TooLarge, "Converted response exceeds the capture limit. No copy retained.");
         var responsePage = new ResponsePage(urlText, format, localNetwork, header, body);
-        if (explicitLimit != null && body.Length > maxCharacters)
+        int limit = explicitLimit ?? body.Length;
+        if (!allowContinuation)
         {
-            if (!allowContinuation)
+            // Temporary chat has no paging store. Keep notices ahead of the untrusted page.
+            var notice = status == (int)HttpStatusCode.PartialContent
+                ? "[服务器只返回了部分内容。The server returned only part of the page.]\n" : "";
+            if (body.Length > limit)
             {
-                int end = char.IsLowSurrogate(body[maxCharacters]) ? maxCharacters - 1 : maxCharacters;
-                return header + "\n[Partial result. No retained copy for paging.]\n" + body[..end];
+                int end = char.IsLowSurrogate(body[limit]) ? limit - 1 : limit;
+                return notice + "[仅保留开头，无法续读。Preview only. No retained copy for paging.]\n"
+                    + header + "\n" + body[..end];
             }
-            previousPage = responsePage;
+            return notice + Page(responsePage, 0, limit);
         }
-        return Page(responsePage, 0, explicitLimit ?? body.Length);
+        if (body.Length > limit) previousPage = responsePage;
+        return Page(responsePage, 0, limit);
     }
 
     private static string Page(ResponsePage source, int start, int limit)

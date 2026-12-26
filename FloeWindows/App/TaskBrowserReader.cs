@@ -107,7 +107,8 @@ internal sealed class TaskBrowserReader
         if (status is < 200 or >= 300) throw new ReadFailure(Failure.Status, status);
         var type = header.Groups[3].Value.ToLowerInvariant();
         var raw = response[(start + 1)..];
-        bool partial = header.Groups[4].Value != "none";
+        // nextOffset describes this response, not the completeness of the resource.
+        bool partial = status == (int)HttpStatusCode.PartialContent || header.Groups[4].Value != "none";
         if (type is "text/html" or "application/xhtml+xml") return ReadHtml(source, raw, partial, token);
         if (type is not ("text/plain" or "text/markdown" or "application/json" or "text/csv"))
             throw new ReadFailure(Failure.Unsupported);

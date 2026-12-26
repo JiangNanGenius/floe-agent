@@ -2,13 +2,12 @@
 import argparse
 from datetime import datetime, timezone
 import json
-import re
 import subprocess
 import sys
 from pathlib import Path
 from zipfile import ZipFile
 
-from verify_release import ROOT, REPO, decode, digest, gh, require
+from verify_release import ROOT, REPO, decode, digest, gh, release_order, require
 
 
 def main():
@@ -19,7 +18,7 @@ def main():
     ap.add_argument("--build", required=True, type=int)
     ap.add_argument("--notes", required=True)
     args = ap.parse_args()
-    require(re.fullmatch(r"\d+\.\d+\.\d+-preview\.\d+", args.version), "Invalid preview version")
+    candidate = release_order(args.version)
     run = gh(f"actions/runs/{args.run}")
     require(run["conclusion"] == "success" and run["head_repository"]["full_name"] == REPO
             and run["path"] == ".github/workflows/windows-preview.yml", "Unqualified build")
@@ -55,7 +54,8 @@ def main():
         import base64
         current = max(json.loads(base64.b64decode(json.loads(envelope)["signed"]))["releases"], key=lambda e:e["build"])
         decode(envelope, current["version"])
-        require(current["build"] < args.build, "Refusing non-monotonic publication")
+        require(current["build"] < args.build and release_order(current["version"]) <= candidate,
+                "Refusing non-monotonic publication")
     feed = dict(schema=1, identity="Floe.Agent", channel="preview", arch="x64",
                 releasedAt=datetime.now(timezone.utc).isoformat(), releases=[release])
     unsigned = folder / "candidate.json"

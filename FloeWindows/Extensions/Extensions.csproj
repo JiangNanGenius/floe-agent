@@ -2,7 +2,7 @@
 
   <!--
     Floe.Windows.Extensions - user-configured skills (SKILL.md) and remote MCP
-    servers for the Floe Agent Windows preview.
+    servers for the Floe Agent Windows.
 
       * Target: net10.0, nullable + implicit usings enabled, warnings as errors.
       * No package dependencies: System.Text.Json and HttpClient ship with the
@@ -18,7 +18,7 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <AssemblyName>Floe.Windows.Extensions</AssemblyName>
     <RootNamespace>Floe.Windows.Extensions</RootNamespace>
-    <Version>1.0.0-preview.8</Version>
+    <Version>1.0.0</Version>
     <Product>Floe Windows Extensions</Product>
     <Description>Configurable SKILL.md skills and Streamable HTTP MCP servers with explicit approval. No embedded secrets, no autoexec.</Description>
     <Platforms>x64</Platforms>

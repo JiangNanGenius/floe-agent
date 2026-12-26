@@ -2,18 +2,27 @@
 # Release-bound Windows runner. Build first, test the installed package, then expose the exact bytes as CI artifacts.
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path "$PSScriptRoot\..").Path
-$version = '1.0.0-preview.8'
-$build = 8
+$version = '1.0.0'
+$build = 9
 $payload = "$root\out\app"
 $release = New-Item -ItemType Directory "$root\out\release"
 $evidence = New-Item -ItemType Directory -Force "$root\out\evidence"
 $installer = "$release\Floe-Agent-Setup-$version-x64.exe"
 $archive = "$release\Floe-Agent-$version-win-x64.zip"
+function Assert-FloeVersion([string]$file) {
+    $info = [Diagnostics.FileVersionInfo]::GetVersionInfo($file)
+    if ("$($info.FileMajorPart).$($info.FileMinorPart).$($info.FileBuildPart).$($info.FilePrivatePart)" -ne "$version.$build") {
+        throw "Wrong file version: $file"
+    }
+}
+Assert-FloeVersion "$payload\FloeAgent.exe"
+Assert-FloeVersion "$payload\FloeAgent.dll"
 $manifest = [ordered]@{ identity='Floe.Agent'; channel='preview'; arch='x64'; version=$version; build=$build; entryPoint='FloeAgent.exe' }
 $manifest | ConvertTo-Json | Set-Content "$payload\.floe-install.json" -Encoding utf8NoBOM
 [IO.Compression.ZipFile]::CreateFromDirectory($payload, $archive, [IO.Compression.CompressionLevel]::Optimal, $false)
 makensis.exe /V2 "/DAPP_VERSION=$version" "/DAPP_BUILD=$build" "/DPUBLISH_DIR=$payload" "/DOUT_DIR=$release" "$root\Updates\setup\FloeAgent.nsi"
 if ($LASTEXITCODE -or !(Test-Path $installer)) { throw 'NSIS failed' }
+Assert-FloeVersion $installer
 if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted') {
     throw 'Clean installation acceptance requires the disposable Windows CI user'
 }
@@ -45,9 +54,9 @@ for ($i=0; $i -lt 45 -and (Test-Path $app); $i++) { Start-Sleep 1 }
 if ((Test-Path $app) -or !(Test-Path $sentinel) -or (Get-Content $sentinel) -ne 'keep') { throw 'Uninstall failed to preserve user files' }
 # Exercise the published installer, independently of the staged release files.
 $oldDir = New-Item -ItemType Directory -Path (Join-Path $env:RUNNER_TEMP ([guid]::NewGuid().ToString('N')))
-$oldExe = Join-Path $oldDir.FullName 'Floe-Agent-Setup-1.0.0-preview.4-x64.exe'
+$oldExe = Join-Path $oldDir.FullName 'Floe-Agent-Setup-1.0.0-preview.8-x64.exe'
 $setupHash = (Get-FileHash -LiteralPath $installer -Algorithm SHA256).Hash
-Invoke-WebRequest -Uri 'https://github.com/JiangNanGenius/floe-agent/releases/download/floe-windows-v1.0.0-preview.4/Floe-Agent-Setup-1.0.0-preview.4-x64.exe' -OutFile $oldExe -MaximumRetryCount 0 -TimeoutSec 180
+Invoke-WebRequest -Uri 'https://github.com/JiangNanGenius/floe-agent/releases/download/floe-windows-v1.0.0-preview.8/Floe-Agent-Setup-1.0.0-preview.8-x64.exe' -OutFile $oldExe -MaximumRetryCount 0 -TimeoutSec 180
 python "$PSScriptRoot\upgrade_preview.py" "$oldExe" "$installer" "$payload" "$version" "$build" "$evidence\upgrade"
 if ($LASTEXITCODE) { throw 'Manual upgrade verification failed' }
 if ((Get-FileHash -LiteralPath $installer -Algorithm SHA256).Hash -ne $setupHash) { throw 'Installer changed' }

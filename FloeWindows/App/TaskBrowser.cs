@@ -290,7 +290,7 @@ internal sealed partial class Workbench
             }
             find.Bind(article,positions.GetValueOrDefault(page));
             find.Busy(pending!=null);
-            if (page.Partial) note.Text = T("页面较长，仅显示部分内容。", "Only part of the page is shown.");
+            if (page.Partial) note.Text = T("仅显示此网页的部分内容。", "Only part of the page is shown.");
             if (page.Search && page.Links.Count == 0) note.Text = T("没有可打开的结果。", "No readable results.");
             if (!page.Search && page.Links.Count > 0) contents.Children.Add(Caption(T("链接", "Links")));
             foreach (var link in page.Links)

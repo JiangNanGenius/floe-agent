@@ -27,6 +27,7 @@ static class UpdateRoutes
             Url = $"{UpdateConstants.ReleaseAssetBase}/{Tag}/{Name}",
             Sha256 = Convert.ToHexStringLower(SHA256.HashData(bytes))
         };
+        var tag = Tag;
         string scenario = "normal";
         var hits = new List<string>();
         HttpResponseMessage Respond(HttpRequestMessage r)
@@ -45,13 +46,13 @@ static class UpdateRoutes
             if (url.Host != "api.github.com") throw new InvalidOperationException();
             if (url.AbsolutePath.Contains("/contents/") && r.Headers.Accept.ToString() == "application/vnd.github.raw+json")
                 return Ok(original);
-            if (url.AbsolutePath.EndsWith("/releases/tags/" + Tag))
+            if (url.AbsolutePath.EndsWith("/releases/tags/" + tag, StringComparison.Ordinal))
                 return Ok(JsonSerializer.SerializeToUtf8Bytes(new
                 {
-                    tag_name = Tag,
-                    draft = false,
-                    prerelease = true,
-                    assets = new[]{new{name=Name,id=500,size=bytes.Length,browser_download_url=payload.Url,
+                    tag_name = tag,
+                    draft = scenario == "draft",
+                    prerelease = tag.Contains("-preview.", StringComparison.Ordinal) != (scenario == "wrong-status"),
+                    assets = new[]{new{name=payload.Name,id=500,size=bytes.Length,browser_download_url=payload.Url,
                         digest="sha256:"+(scenario=="digest"?"bad":payload.Sha256)}}
                 }));
             if (url.AbsolutePath.EndsWith("/releases/assets/500") && r.Headers.Accept.ToString() == "application/octet-stream")
@@ -81,6 +82,50 @@ static class UpdateRoutes
                     throw new Exception("Incorrect fallback or leaked partial");
             }
         }
+        const string old = "1.0.0-preview.8";
+        const string stable = "1.0.0";
+        var previous = new InstalledInfo
+        {
+            VersionDirectory = path,
+            Manifest = new InstallManifest
+            {
+                Identity = UpdateConstants.Identity, Channel = "preview", Arch = "x64",
+                Version = old, Build = 8, EntryPoint = "FloeAgent.exe"
+            }
+        };
+        var current = previous with { Manifest = previous.Manifest with { Version = stable, Build = 9 } };
+        var next = new FeedRelease { Version = stable, Build = 9, Artifacts = new() };
+        if (!VersionComparer.IsUpgrade(next, previous) || VersionComparer.IsUpgrade(next, current) ||
+            VersionComparer.IsUpgrade(next with { Version = old, Build = 8 }, current) ||
+            VersionComparer.IsUpgrade(next with { Version = old, Build = 10 }, current) ||
+            VersionComparer.IsUpgrade(next with { Build = 8 }, previous) ||
+            !InstallLayout.IsVersionDirectoryName(InstallLayout.VersionDirectoryName(next)))
+            throw new InvalidDataException("Windows version ordering");
+
+        var originalPayload = payload;
+        foreach (var version in new[] { old, stable })
+        {
+            tag = "floe-windows-v" + version;
+            string name = $"Floe-Agent-{version}-win-x64.zip";
+            payload = originalPayload with { Name = name, Url = $"{UpdateConstants.ReleaseAssetBase}/{tag}/{name}" };
+            foreach (var mode in new[] { "normal", "wrong-status", "draft" })
+            {
+                scenario = mode;
+                hits.Clear();
+                try
+                {
+                    destination = await service.DownloadArtifactAsync(payload, path, default);
+                    if (mode != "normal" || hits.Count != 3 || !File.ReadAllBytes(destination).SequenceEqual(bytes))
+                        throw new InvalidDataException("Unexpected release route");
+                    File.Delete(destination);
+                }
+                catch (PayloadIntegrityException) when (mode != "normal" && hits.Count == 2) { }
+                if (Directory.EnumerateFiles(path, "*.part-*").Any()) throw new InvalidDataException("Release residue");
+            }
+        }
+        tag = Tag;
+        payload = originalPayload;
+        Console.WriteLine("PASS P8 to stable, no downgrade, preview and stable fallback, wrong status and draft rejected");
         if (Environment.GetEnvironmentVariable("FLOE_OTA_ARCHIVE") is { } archive)
         {
             payload = verified.Releases.Single(r => r.Artifacts.Payload?.Name == Name).Artifacts.Payload!;

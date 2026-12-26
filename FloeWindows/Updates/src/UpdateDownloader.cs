@@ -103,13 +103,13 @@ public sealed class UpdateDownloader
         if (!artifact.Url.StartsWith(prefix, StringComparison.Ordinal)) throw new PayloadIntegrityException("Unapproved release path");
         var parts = artifact.Url[prefix.Length..].Split('/');
         if (parts.Length != 2 || parts[1] != artifact.Name ||
-            !System.Text.RegularExpressions.Regex.IsMatch(parts[0], @"\Afloe-windows-v[0-9]+\.[0-9]+\.[0-9]+-preview\.[0-9]+\z"))
-            throw new PayloadIntegrityException("Unexpected preview tag or asset");
+            !System.Text.RegularExpressions.Regex.IsMatch(parts[0], @"\Afloe-windows-v[0-9]+\.[0-9]+\.[0-9]+(?:-preview\.[0-9]+)?\z"))
+            throw new PayloadIntegrityException("Unexpected Windows tag or asset");
         var bytes = await DownloadAsync(new Uri(Api + "/releases/tags/" + parts[0]), null, null, token);
         using var doc = JsonDocument.Parse(bytes);
         var release = doc.RootElement;
         if (release.GetProperty("tag_name").GetString() != parts[0] || release.GetProperty("draft").GetBoolean() ||
-            !release.GetProperty("prerelease").GetBoolean()) throw new PayloadIntegrityException("Release mismatch");
+            release.GetProperty("prerelease").GetBoolean() != parts[0].Contains("-preview.", StringComparison.Ordinal)) throw new PayloadIntegrityException("Release mismatch");
         var asset = release.GetProperty("assets").EnumerateArray().Single(a => a.GetProperty("name").GetString() == artifact.Name);
         var id = asset.GetProperty("id").GetInt64();
         if (id <= 0 || asset.GetProperty("browser_download_url").GetString() != artifact.Url ||

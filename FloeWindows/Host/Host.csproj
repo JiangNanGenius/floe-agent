@@ -2,7 +2,7 @@
 
   <!--
     Floe Windows Host — standalone native tool host library.
-    Namespace: Floe.Windows.Host  |  Target: net10.0 (Windows 11 x64 preview).
+    Namespace: Floe.Windows.Host  |  Target: net10.0 (Windows 11 x64).
 
     The sibling Tests/ directory is a separate console test project
     (Tests.csproj). It is deliberately excluded from this library so the
@@ -14,7 +14,7 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <AssemblyName>Floe.Windows.Host</AssemblyName>
     <RootNamespace>Floe.Windows.Host</RootNamespace>
-    <Version>1.0.0-preview.8</Version>
+    <Version>1.0.0</Version>
     <Product>Floe Windows Host</Product>
     <Description>Floe native Windows tool host: workspace file tools, bounded shell execution and public web tools.</Description>
     <!-- AnyCPU IL: the product target is Windows 11 x64; CI packs/windows-specific hosts

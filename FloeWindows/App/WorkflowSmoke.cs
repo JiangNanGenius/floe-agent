@@ -400,6 +400,12 @@ internal sealed partial class Workbench
             await Pointer((Button)SettingsTarget(settingsWindow,"done")!);
         await Wait("return to task", () => OwnedWindows.Count == 0 && input.IsFocused);
         Require(input.Text == "Unsaved\n\nfirst" && selected?.Id == a.Id, "settings return to same conversation with draft and focus");
+        foreach (var (status, next, partial) in new[] { (200, "none", false), (200, "200000", true),
+                     (206, "none", true), (206, "200000", true) })
+        {
+            var page = TaskBrowserReader.Parse($"status={status} finalURL=https://example.invalid/ contentType=text/html bytes=26 format=html startCharacter=0 nextOffset={next}\nstatus=206 nextOffset=none", CancellationToken.None);
+            Require(page.Partial == partial, $"browser response {status} cursor {next}");
+        }
         async Task<Grid> ReadFixture()
         {
             var browse = ((MenuFlyout)more.Flyout!).Items.OfType<MenuItem>().Single(i => i.Header is "浏览网页");

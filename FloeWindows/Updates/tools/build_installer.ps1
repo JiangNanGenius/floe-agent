@@ -1,7 +1,7 @@
 #requires -Version 7
 <#
 .SYNOPSIS
-  Builds the Floe Agent Windows preview installer, deterministic payload and
+  Builds the Floe Agent Windows installer, deterministic payload and
   unsigned feed document for coordinator signing.
 
 .DESCRIPTION
@@ -15,13 +15,13 @@
   Nothing here touches the private key.
 
 .EXAMPLE
-  pwsh tools/build_installer.ps1 -PublishDir out/publish -Version 1.0.0-preview.8 -Build 8
+  pwsh tools/build_installer.ps1 -PublishDir out/publish -Version 1.0.0 -Build 9
 #>
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)][string]$PublishDir,
-    [string]$Version = "1.0.0-preview.8",
-    [int]$Build = 8,
+    [string]$Version = "1.0.0",
+    [int]$Build = 9,
     [string]$OutDir = "out",
     [string]$UpdatesDir = $PSScriptRoot,
     [string]$Python = "python"
@@ -44,7 +44,7 @@ if ($publicKey.Length -ne 32) { throw "public.key must decode to 32 bytes" }
 Write-Host "pinned public key OK ($($publicKey.Length) bytes)"
 
 # --- deterministic payload zip ------------------------------------------------
-$payloadName = "Floe-Agent-$Version-x64.payload.zip"
+$payloadName = "Floe-Agent-$Version-win-x64.zip"
 $payloadPath = Join-Path $OutDir $payloadName
 if (Test-Path $payloadPath) { Remove-Item $payloadPath -Force }
 
@@ -96,7 +96,7 @@ $feed = [ordered]@{
         [ordered]@{
             version   = $Version
             build     = $Build
-            notes     = "Floe Agent $Version (build $Build) Windows preview."
+            notes     = "Floe Agent $Version (build $Build) Windows."
             artifacts = [ordered]@{
                 installer = [ordered]@{
                     name   = $setupName
@@ -124,6 +124,4 @@ Write-Host "  installer: $setupPath"
 Write-Host "  payload:   $payloadPath"
 Write-Host "  unsigned:  $unsignedPath"
 Write-Host ""
-Write-Host "next: sign the feed (private key via stdin, never on disk):"
-Write-Host "  $Python `"$UpdatesDir\sign.py`" --feed `"$unsignedPath`" --out preview.json"
-Write-Host "then commit the signed feed at FloeWindows/feed/preview.json, tag $tag and upload both artifacts."
+Write-Host "Unsigned local candidate only. Release packages must pass the Windows workflow and prepare_feed.py."

@@ -1,4 +1,4 @@
-"""Verify the public preview release independently of CI and the local signing identity."""
+"""Verify the public Windows release independently of CI and the local signing identity."""
 import argparse
 import base64
 import hashlib
@@ -19,6 +19,15 @@ FEED = f"https://raw.githubusercontent.com/{REPO}/main/FloeWindows/feed/preview.
 def require(ok, reason):
     if not ok:
         raise SystemExit(reason)
+
+
+def release_order(version):
+    """The Windows line uses three numeric parts and historical preview.N tags."""
+    number = r"(0|[1-9][0-9]*)"
+    match = re.fullmatch(rf"{number}\.{number}\.{number}(?:-preview\.{number})?", version)
+    require(match, "Invalid Windows version")
+    major, minor, patch, preview = match.groups()
+    return int(major), int(minor), int(patch), preview is None, int(preview or 0)
 
 
 def gh(route):
@@ -62,11 +71,13 @@ def main():
     parser.add_argument("--previous-latest", required=True)
     parser.add_argument("--feed", type=Path, help="Check candidate locally against published assets before activating")
     opts = parser.parse_args()
-    require(re.fullmatch(r"\d+\.\d+\.\d+-preview\.\d+", opts.version), "Invalid preview version")
+    stable = release_order(opts.version)[3]
     tag = "floe-windows-v" + opts.version
     release = gh("releases/tags/" + tag)
-    require(release["prerelease"] and not release["draft"] and release["tag_name"] == tag, "Not a public prerelease")
+    require(release["prerelease"] is (not stable) and release["draft"] is False and
+            release["tag_name"] == tag, "Unexpected Windows release status")
     require(gh("commits/" + tag)["sha"] == opts.sha, "Wrong source commit")
+    require(opts.previous_latest != tag, "Windows may not claim Latest")
     require(gh("releases/latest")["tag_name"] == opts.previous_latest, "Shared Latest changed, verify release ownership")
     assets = {a["name"]: a for a in release["assets"]}
     with tempfile.TemporaryDirectory() as tmp:
@@ -77,6 +88,7 @@ def main():
         entry = decode(feed.read_bytes(), opts.version)
         installer = f"Floe-Agent-Setup-{opts.version}-x64.exe"
         require(entry["artifacts"]["installer"]["name"] == installer, "Wrong installer name")
+        require(entry["artifacts"]["payload"]["name"] == f"Floe-Agent-{opts.version}-win-x64.zip", "Wrong payload name")
         for role in ("installer", "payload"):
             item = entry["artifacts"][role]
             name = item["name"]
@@ -96,10 +108,16 @@ def main():
                     handle.seek(struct.unpack("<I", handle.read(4))[0])
                     require(handle.read(4) == b"PE\0\0", "Not a Windows PE installer")
             print(role, name, item["size"], digest(file))
-        checksum = installer + ".sha256"
-        download(assets[checksum]["browser_download_url"], tmp / checksum, 1024)
-        require((tmp / checksum).read_text().strip().split() == [digest(tmp / installer), installer],
-                "Installer checksum file mismatch")
+            if role == "installer" or stable:
+                checksum = name + ".sha256"
+                sidecar = assets[checksum]
+                require(sidecar["browser_download_url"] == url + ".sha256" and 0 < sidecar["size"] <= 1024,
+                        "Unexpected checksum asset")
+                download(sidecar["browser_download_url"], tmp / checksum, 1024)
+                require((tmp / checksum).stat().st_size == sidecar["size"] and
+                        sidecar["digest"] == "sha256:" + digest(tmp / checksum) and
+                        (tmp / checksum).read_text().strip().split() == [digest(file), name],
+                        "Checksum file mismatch")
     print(tag, opts.sha, "verified", "staged" if opts.feed else "live", "preview feed")
 
 
