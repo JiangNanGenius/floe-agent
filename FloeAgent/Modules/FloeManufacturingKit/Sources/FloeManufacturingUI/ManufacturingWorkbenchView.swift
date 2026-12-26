@@ -15,7 +15,9 @@ public struct ManufacturingWorkbenchView: View {
     @State private var visibilityBeforeResearch:NavigationSplitViewVisibility?
     @State private var visibilityBeforeExpansion: NavigationSplitViewVisibility?
     @State private var exportItem: ExportItem?
-    @State private var playing = false
+    @State private var inlinePreview: CAMPreviewModel?
+    @State private var inlineGeneration: UUID?
+    @Environment(\.scenePhase) private var scenePhase
     @State private var viewportRevision = UUID()
     @State private var playbackRate = 5.0
     @State private var researchFile:URL?
@@ -136,7 +138,7 @@ public struct ManufacturingWorkbenchView: View {
             NavigationStack {
             VStack(spacing:0) {
                 ZStack(alignment:.topLeading) {
-                    StockViewport(study:model.study,inputRevision:viewportRevision,artifact:model.artifact,replay:model.replay,showPaths:model.showPaths,showFixtures:model.showFixtures,smoothStock:model.smoothStock,showAssembly:model.showAssembly,showReference:model.showReference)
+                    StockViewport(study:model.study,inputRevision:viewportRevision,artifact:model.artifact,replay:replayPosition,showPaths:model.showPaths,showFixtures:model.showFixtures,smoothStock:model.smoothStock,showAssembly:model.showAssembly,showReference:model.showReference,preview:currentPreview?.frame)
                     VStack(alignment:.leading,spacing:5) {
                         Text(model.study.name).font(.headline).lineLimit(2).truncationMode(.middle)
                         Text(model.smoothStock ? L("平滑着色 · 保留原始边界","Smooth shading · original edges retained") : L("原始网格 · 近似去料","Raw mesh · approximate stock")).font(.caption).foregroundStyle(.secondary)
@@ -275,18 +277,18 @@ public struct ManufacturingWorkbenchView: View {
             }
         }
         .onChange(of:model.study) { _,_ in
-            viewportRevision = UUID(); playing = false
+            viewportRevision = UUID(); discardReplay()
             if !model.isBusy { do { try model.saveDraft() } catch { model.report(error) } }
         }
-        .onChange(of:model.generation) { _,_ in exportItem = nil }
+        .onChange(of:model.generation) { _,_ in exportItem = nil; discardReplay() }
         .onChange(of:model.requiresSourceUpdate) { _,stale in
             if stale {
-                exportItem = nil; camPreview = nil; playing = false
+                exportItem = nil; camPreview = nil; discardReplay()
                 if editor == .ncPost { editor = nil }
             }
         }
         .onOpenURL { loadDocument($0) }
-        .onDisappear { sourceCheck?.cancel(); sourceCheck = nil; checkingSource = false }
+        .onDisappear { inlinePreview?.stop(); sourceCheck?.cancel(); sourceCheck = nil; checkingSource = false }
         .fileImporter(isPresented:$importFile,allowedContentTypes:[.json,.data]) { outcome in
             switch outcome { case .success(let url): loadDocument(url); case .failure(let error): model.report(error) }
         }
@@ -302,23 +304,30 @@ public struct ManufacturingWorkbenchView: View {
         .sheet(item:$exportItem) { item in
             MachiningExportReview(url:item.url)
         }
-        .task(id:playing) {
-            guard playing else { return }
-            if model.replay >= 1 { model.replay = 0 }
-            let clock = ContinuousClock()
-            var lastTick = clock.now
-            while !Task.isCancelled && playing && model.replay < 1 {
-                try? await Task.sleep(for:.milliseconds(40)); if Task.isCancelled { break }
-                let now = clock.now
-                let elapsed = lastTick.duration(to:now).components
-                let seconds = max(0,Double(elapsed.seconds)+Double(elapsed.attoseconds)/1e18)
-                lastTick = now
-                if let timeline = timedReplay {
-                    model.replay = min(1,model.replay+seconds*playbackRate/max(timeline.totalSeconds,0.001))
-                } else { model.replay = min(1,model.replay+0.008) }
-            }
-            if !Task.isCancelled { playing = false }
+        .onChange(of:scenePhase) { _,phase in if phase != .active { inlinePreview?.stop() } }
+        .onChange(of:playbackRate) { _,speed in currentPreview?.settings.speed = speed }
+    }
+    private var currentPreview: CAMPreviewModel? {
+        guard inlineGeneration == model.generation, model.artifact != nil, !model.requiresSourceUpdate else { return nil }
+        return inlinePreview
+    }
+    private var replayPosition: Double { currentPreview?.normalizedPosition ?? model.replay }
+    private func discardReplay() {
+        inlinePreview?.close(persistCursor:false)
+        inlinePreview = nil
+        inlineGeneration = nil
+    }
+    private func replay(to fraction: Double, play: Bool) {
+        guard let artifact = model.artifact, !model.requiresSourceUpdate, !model.isBusy else { return }
+        let player: CAMPreviewModel
+        if let currentPreview { player = currentPreview }
+        else {
+            discardReplay()
+            player = CAMPreviewModel(source:.study(model.study,artifact), directory:model.directory)
+            inlineGeneration = model.generation
+            inlinePreview = player
         }
+        player.requestInline(position:fraction, play:play, speed:timedReplay == nil ? 1 : playbackRate)
     }
     private var setupIssue: (message: String, sheet: EditorSheet)? {
         let study = model.study
@@ -424,7 +433,7 @@ public struct ManufacturingWorkbenchView: View {
 
     private func withCurrentSource(_ action: @escaping @MainActor () throws -> Void) {
         guard !model.isBusy, !checkingSource else { return }
-        playing = false
+        inlinePreview?.stop()
         guard let check = beforeCalculate ?? model.validateLiveSource else {
             do { try action() } catch { model.report(error) }
             return
@@ -580,13 +589,19 @@ public struct ManufacturingWorkbenchView: View {
     private var replayBar: some View {
         VStack(spacing:0) {
             HStack(spacing:12) {
-                Button { playing.toggle() } label: { Image(systemName:playing ? "pause.fill":"play.fill").frame(width:44,height:44) }.disabled(model.artifact == nil).accessibilityLabel(L("回放刀路","Replay toolpath")).accessibilityIdentifier("study.replay")
-                Slider(value:$model.replay,in:0...1).frame(minWidth:100).layoutPriority(1).disabled(model.artifact == nil).accessibilityLabel(L("刀路位置","Toolpath position")).accessibilityIdentifier("study.replayPosition")
+                Button {
+                    if currentPreview?.willPlay == true { currentPreview?.stop() }
+                    else { replay(to:replayPosition, play:true) }
+                } label: { Image(systemName:currentPreview?.willPlay == true ? "pause.fill":"play.fill").frame(width:44,height:44) }.disabled(model.artifact == nil).accessibilityLabel(L("回放刀路","Replay toolpath")).accessibilityIdentifier("study.replay")
+                Slider(value:Binding(get:{ replayPosition }, set:{ replay(to:$0,play:false) }),in:0...1).frame(minWidth:100).layoutPriority(1).disabled(model.artifact == nil).accessibilityLabel(L("刀路位置","Toolpath position")).accessibilityIdentifier("study.replayPosition")
                 if let timeline = timedReplay {
-                    Text(String(format:"%.1f / %.1f s",model.replay*timeline.totalSeconds,timeline.totalSeconds)).font(.caption.monospacedDigit()).fixedSize().accessibilityIdentifier("cutting.replayTime")
-                } else if let frames = model.artifact?.result.frames, !frames.isEmpty {
-                    Text(L("快照 ","Snapshot ")+"\(min(frames.count,Int(Double(frames.count)*model.replay)+1))/\(frames.count)").font(.caption.monospacedDigit()).foregroundStyle(.secondary).accessibilityLabel(L("工序快照","Phase snapshot"))
+                    Text(String(format:"%.1f / %.1f s",replayPosition*timeline.totalSeconds,timeline.totalSeconds)).font(.caption.monospacedDigit()).fixedSize().accessibilityIdentifier("cutting.replayTime")
+                } else {
+                    Text(String(format:"%.1f%%",replayPosition*100)).font(.caption.monospacedDigit())
                 }
+            }
+            if let notice = currentPreview?.notice, !notice.isEmpty {
+                Text(notice).font(.caption).foregroundStyle(.secondary)
             }
             ScrollView(.horizontal,showsIndicators:false) {
                 HStack(spacing:12) {
@@ -625,7 +640,7 @@ public struct ManufacturingWorkbenchView: View {
                             if !timeline.excludedPathIndices.isEmpty {
                                 Text(String(format:L("另有 %d 条路径未计时","%d additional paths have no timing"),timeline.excludedPathIndices.count)).font(.caption).foregroundStyle(.secondary)
                             }
-                            if timedReplay != nil, let sample = try? timeline.sample(atSeconds:model.replay*timeline.totalSeconds) {
+                            if timedReplay != nil, let sample = try? timeline.sample(atSeconds:replayPosition*timeline.totalSeconds) {
                                 Text(String(format:L("当前进给 %.1f mm/min","Current feed %.1f mm/min"),sample.feedMMPerMinute)).font(.caption.monospacedDigit()).accessibilityIdentifier("cutting.currentFeed")
                                 if let rpm = sample.rpm { Text(String(format:L("当前主轴 %.0f rpm","Current spindle %.0f rpm"),rpm)).font(.caption.monospacedDigit()).accessibilityIdentifier("cutting.currentRPM") }
                                 else if result.paths.indices.contains(sample.pathIndex), let operationID = result.paths[sample.pathIndex].operationID,

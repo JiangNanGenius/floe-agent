@@ -15,6 +15,7 @@ struct StockViewport: UIViewRepresentable {
     var smoothStock: Bool
     var showAssembly: Bool
     var showReference: Bool
+    var preview: CAMPreviewFrame? = nil
     final class Coordinator {
         var signature = ""
         var studyID: UUID?
@@ -22,6 +23,7 @@ struct StockViewport: UIViewRepresentable {
         var cameraSpan: Float = 0
         let stock = SCNNode(), paths = SCNNode(), fixtures = SCNNode(), tool = SCNNode(), axis = SCNNode(), assembly = SCNNode(), reference = SCNNode()
         var activeToolSignature = ""
+        var stockKey: String?
         var pathIndices:[Int] = []
         var pointIndices:[Int] = []
         var samples: [SCNVector3] = []
@@ -70,10 +72,13 @@ struct StockViewport: UIViewRepresentable {
             view.pointOfView?.look(at:center)
             view.pointOfView?.camera?.zFar = max(2000,Double(span)*12)
         }
+        SCNTransaction.begin()
+        SCNTransaction.disableActions = true
+        defer { SCNTransaction.commit() }
         let frames = artifact?.result.frames ?? []
         let timeline = study.acMotion == nil ? artifact?.result.cuttingTimeline : nil
         let sample: CuttingTimeline.Sample?
-        if let timeline, timeline.excludedPathIndices.isEmpty {
+        if preview == nil, let timeline, timeline.excludedPathIndices.isEmpty {
             sample = try? timeline.sample(atSeconds:replay*timeline.totalSeconds)
         } else { sample = nil }
         let timedPath:ManufacturingResult.Path? = sample.flatMap { sample in
@@ -83,15 +88,15 @@ struct StockViewport: UIViewRepresentable {
         let timedKind = timedPath?.kind
         let timedFrameName = timedPath?.operationID.map { "cam-"+$0 } ?? (timedKind == "milling-slot" ? "milling" : timedKind)
         let frameIndex: Int
-        if frames.isEmpty || replay >= 1 { frameIndex = -1 }
+        if preview != nil || frames.isEmpty || replay >= 1 { frameIndex = -1 }
         else if let name = timedFrameName, let stages = artifact?.result.stages,
                 let current = stages.firstIndex(where:{ $0.name == name }) {
             let completed = Set(["initial"]+stages.prefix(current).map(\.name))
             frameIndex = frames.lastIndex(where:{ completed.contains($0.name) }) ?? 0
         } else { frameIndex = min(frames.count-1,Int(Double(frames.count)*replay)) }
-        let signature = "\(inputRevision)-\(artifact?.inputSHA256 ?? "blank")-\(artifact?.elapsedSeconds ?? 0)-\(frameIndex)-\(smoothStock)"
+        let signature = "\(preview != nil)-\(inputRevision)-\(artifact?.inputSHA256 ?? "blank")-\(artifact?.elapsedSeconds ?? 0)-\(frameIndex)-\(smoothStock)"
         if signature != c.signature {
-            c.signature = signature
+            c.signature = signature; c.stockKey = nil
             for node in [c.stock,c.paths,c.fixtures,c.reference] { node.childNodes.forEach { $0.removeFromParentNode() } }
             c.stock.geometry = nil; c.reference.geometry = nil; c.samples = []; c.pathIndices = []; c.pointIndices = []; c.activeToolSignature = ""
             c.assembly.childNodes.forEach { $0.removeFromParentNode() }
@@ -103,7 +108,7 @@ struct StockViewport: UIViewRepresentable {
                 c.reference.geometry = geometry
             }
             if let result = artifact?.result {
-                c.stock.geometry = frameIndex >= 0 ? mesh(vertices:frames[frameIndex].vertices,triangles:frames[frameIndex].triangles) : mesh(vertices:result.vertices,triangles:result.triangles)
+                if preview == nil { c.stock.geometry = frameIndex >= 0 ? mesh(vertices:frames[frameIndex].vertices,triangles:frames[frameIndex].triangles) : mesh(vertices:result.vertices,triangles:result.triangles) }
                 for (pathIndex,path) in result.paths.enumerated() {
                     let points = path.points.map(coordinate)
                     c.samples.append(contentsOf:points)
@@ -144,7 +149,18 @@ struct StockViewport: UIViewRepresentable {
             }
         }
         c.paths.isHidden = !showPaths; c.fixtures.isHidden = !showFixtures; c.reference.isHidden = !showReference
-        c.tool.isHidden = c.samples.isEmpty || artifact == nil
+        if let preview {
+            let stock = preview.scene.bodies.first { $0.role == "stock" }
+            let key = stock.map { $0.geometryKey + String(preview.livePlayback) }
+            if c.stockKey != key {
+                c.stockKey = key
+                if let vertices = stock?.shape.vertices, let triangles = stock?.shape.triangles {
+                    c.stock.geometry = mesh(vertices:vertices, triangles:triangles, live:preview.livePlayback)
+                } else { c.stock.geometry = nil }
+            }
+            if let r = stock?.frame.rotation { c.stock.eulerAngles.x = Float(atan2(r[3],r[0])) }
+        } else { c.stock.eulerAngles.x = 0 }
+        c.tool.isHidden = preview != nil ? preview?.tools.first == nil : c.samples.isEmpty || artifact == nil
         if !c.samples.isEmpty { c.tool.position = c.samples[min(c.samples.count-1,Int(Double(c.samples.count-1)*replay))] }
         if let sample { c.tool.position = coordinate(sample.pointMM) }
         let phase = frameIndex >= 0 ? frames[frameIndex].name : ""
@@ -152,7 +168,7 @@ struct StockViewport: UIViewRepresentable {
         var powerAxis: SIMD3<Float>?
         var activeCAMPath = timedPath
         var activePointIndex = sample.flatMap { artifact?.result.cuttingTimeline?.segments[$0.segmentIndex].startPointIndex } ?? 0
-        if sample == nil, !c.pathIndices.isEmpty, study.acMotion == nil {
+        if preview == nil, sample == nil, !c.pathIndices.isEmpty, study.acMotion == nil {
             let i = min(c.pathIndices.count-1,Int(Double(c.pathIndices.count-1)*replay))
             activeCAMPath = artifact?.result.paths[c.pathIndices[i]]; activePointIndex = c.pointIndices[i]
         }
@@ -173,7 +189,18 @@ struct StockViewport: UIViewRepresentable {
             cutterKind = tool.kind; cutterRadius = tool.diameterMM/2; cutterLength = tool.cuttingLengthMM
             tipAngle = tool.tipAngleDegrees; activeAssembly = tool.assembly
         }
-        if powerAxis != nil {
+        if let tool = preview?.tools.first {
+            c.tool.position = coordinate(tool.tipMM)
+            if !tool.turning {
+                let axis = coordinate(tool.axis)
+                powerAxis = SIMD3<Float>(axis.x,axis.y,axis.z)
+                if let definition = tool.definition {
+                    cutterKind = definition.kind; cutterRadius = definition.diameterMM/2
+                    cutterLength = definition.cuttingLengthMM; tipAngle = definition.tipAngleDegrees
+                    activeAssembly = definition.assembly
+                }
+            } else { powerAxis = nil }
+        } else if powerAxis != nil {
             // The current CAM path owns its exact cutter and assembly.
         } else if timedKind == "milling-slot" {
             let angle = study.milling.angleDegrees * .pi/180
@@ -212,8 +239,8 @@ struct StockViewport: UIViewRepresentable {
         view.accessibilityValue = faces > 0 ? "\(faces) triangles; assembly \(c.assembly.isHidden ? "hidden" : "shown")" : "blank stock"
     }
     private func coordinate(_ p: [Double]) -> SCNVector3 { SCNVector3(Float(p[2]),Float(p[0]),Float(p[1])) }
-    private func mesh(vertices inputVertices: [[Double]], triangles: [[Int]],smoothing:Bool = true) -> SCNGeometry {
-        let geometry = CAMSurfaceGeometry.make(inputVertices,triangles:triangles,smooth:smoothStock && smoothing,cellSize:study.stock.resolutionMM,coordinate:coordinate)
+    private func mesh(vertices inputVertices: [[Double]], triangles: [[Int]],smoothing:Bool = true,live:Bool = false) -> SCNGeometry {
+        let geometry = CAMSurfaceGeometry.make(inputVertices,triangles:triangles,smooth:smoothStock && smoothing,cellSize:study.stock.resolutionMM,live:live,coordinate:coordinate)
         let material = SCNMaterial(); material.diffuse.contents = UIColor.systemGray3
         material.lightingModel = .physicallyBased; material.metalness.contents = 0.35; material.roughness.contents = 0.65
         geometry.materials = [material]; return geometry

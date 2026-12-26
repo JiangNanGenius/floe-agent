@@ -5,7 +5,37 @@ import simd
 import FloeManufacturingCore
 
 @MainActor enum CAMSurfaceGeometry {
-    static func make(_ raw:[[Double]],triangles rawTriangles:[[Int]],smooth:Bool,cellSize:Double,coordinate:([Double])->SCNVector3)->SCNGeometry {
+    /// Playback uses exact source triangles and flat face normals. Avoid
+    /// rebuilding the per-corner adjacency and angle weights on the UI thread
+    /// for each moving frame. Pausing restores the chosen shading.
+    private static func moving(_ raw: [[Double]], triangles: [[Int]],
+                               coordinate: ([Double]) -> SCNVector3) -> SCNGeometry {
+        guard !triangles.isEmpty, triangles.count <= 180_000, raw.count <= 540_000 else { return SCNGeometry() }
+        var points = [SCNVector3]()
+        points.reserveCapacity(raw.count)
+        for v in raw {
+            guard v.count == 3, v[0].isFinite, v[1].isFinite, v[2].isFinite else { return SCNGeometry() }
+            points.append(coordinate(v))
+        }
+        var vertices = [SCNVector3](), normals = [SCNVector3]()
+        vertices.reserveCapacity(triangles.count * 3)
+        normals.reserveCapacity(triangles.count * 3)
+        for t in triangles {
+            guard t.count == 3, points.indices.contains(t[0]), points.indices.contains(t[1]),
+                  points.indices.contains(t[2]) else { return SCNGeometry() }
+            let a = points[t[0]], b = points[t[1]], c = points[t[2]]
+            let cross = simd_cross(SIMD3(b.x-a.x,b.y-a.y,b.z-a.z), SIMD3(c.x-a.x,c.y-a.y,c.z-a.z))
+            let n = simd_length_squared(cross) > 1e-24 ? simd_normalize(cross) : SIMD3<Float>(0,0,1)
+            let normal = SCNVector3(n.x,n.y,n.z)
+            vertices.append(a); vertices.append(b); vertices.append(c)
+            normals.append(normal); normals.append(normal); normals.append(normal)
+        }
+        let faces = SCNGeometryElement(indices:Array(0..<Int32(vertices.count)),primitiveType:.triangles)
+        return SCNGeometry(sources:[SCNGeometrySource(vertices:vertices), SCNGeometrySource(normals:normals)], elements:[faces])
+    }
+
+    static func make(_ raw:[[Double]],triangles rawTriangles:[[Int]],smooth:Bool,cellSize:Double,live:Bool = false,coordinate:([Double])->SCNVector3)->SCNGeometry {
+        if live { return moving(raw, triangles:rawTriangles, coordinate:coordinate) }
         let mesh = smooth ? ManufacturingDisplaySurface.mesh(raw,triangles:rawTriangles,cellSizeMM:cellSize) : nil
         let vertices = mesh?.vertices ?? raw,triangles = mesh?.triangles ?? rawTriangles
         if mesh?.circularRings == true {

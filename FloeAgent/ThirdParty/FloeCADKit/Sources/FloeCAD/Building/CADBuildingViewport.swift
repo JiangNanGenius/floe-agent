@@ -27,6 +27,10 @@ public nonisolated struct CADBuildingPalette: Equatable, Sendable {
     public var right: [UUID: UInt32] = [:]
     /// IDs of existing rectangular spaces and authored slabs only.
     public var floors: [UUID: UInt32] = [:]
+    public var floorTiles: [UUID: Data] = [:]
+    public var floorRepeatMM: [UUID: SIMD2<Double>] = [:]
+    public var leftRepeatMM: [UUID: SIMD2<Double>] = [:]
+    public var rightRepeatMM: [UUID: SIMD2<Double>] = [:]
 
     /// At a recorded slab, offer that slab rather than covering its finish with a second plane.
     /// Do not infer associations by name, wall count or array position.
@@ -88,8 +92,16 @@ extension CADBuildingPalette {
                     return simd_normalize(SIMD3(normal.x, normal.y, normal.z)).y > 0.999
                 }
                 if !top.isEmpty {
-                    scene.bodies[i].faceMaterials = [.init(faceIndex: 1, triangles: top,
-                        material: Self.paint(finish, roughness: 0.74))]
+                    var material = Self.paint(finish, roughness: 0.74)
+                    if mesh.texcoords == nil, let tile = floorTiles[element.id],
+                       let scale = Self.validScale(floorRepeatMM[element.id]),
+                       let textured = Self.tileMaterial(tile) {
+                        let vertices = mesh.positions.map { body.modelMatrix * SIMD4<Float>($0, 1) }
+                        scene.bodies[i].renderMesh.texcoords = vertices.map { SIMD2($0.x / scale.x, $0.z / scale.y) }
+                        scene.bodies[i].meshRevision = Self.uvRevision(body.meshRevision, scale, .zero)
+                        material = textured
+                    }
+                    scene.bodies[i].faceMaterials = [.init(faceIndex: 1, triangles: top, material: material)]
                 }
             } else if element.kind == .wall {
                 // Explicit native face assignments and in-progress material
@@ -101,7 +113,13 @@ extension CADBuildingPalette {
                    body.faceMaterials.isEmpty,
                    body.renderMesh.texcoords == nil,
                    let uv = Self.wallCoordinates(body, wall: element, repeatMM: .init(repeating: 1000)) {
-                    scene.bodies[i].renderMesh.texcoords = uv
+                    let leftScale = Self.validScale(leftRepeatMM[element.id]) ?? .init(repeating: 1000)
+                    let rightScale = Self.validScale(rightRepeatMM[element.id]) ?? .init(repeating: 1000)
+                    scene.bodies[i].renderMesh.texcoords = Self.sideCoordinates(uv, body: body, wall: element,
+                                                                                left: leftScale, right: rightScale)
+                    if leftScale != .init(repeating: 1000) || rightScale != .init(repeating: 1000) {
+                        scene.bodies[i].meshRevision = Self.uvRevision(body.meshRevision, leftScale, rightScale)
+                    }
                     if let tile = whiteWallTile {
                         scene.bodies[i].material = Self.tileMaterial(tile)
                     }
@@ -138,14 +156,53 @@ extension CADBuildingPalette {
                     -Float((room.a[1] + room.b[1]) / 2), 1)
                 let matrix = simd_float4x4(columns: (SIMD4(Float(w),0,0,0), SIMD4(0,1,0,0),
                                                       SIMD4(0,0,Float(d),0), center))
-                let finish = Self.paint(rgb, roughness: 0.74)
+                var finish = Self.paint(rgb, roughness: 0.74)
+                var plane = Self.floorPlane
+                var revision: UInt64 = 1
+                if let tile = floorTiles[room.id], let scale = Self.validScale(floorRepeatMM[room.id]),
+                   let textured = Self.tileMaterial(tile) {
+                    let extent = SIMD2(Float(w), Float(d)) / scale
+                    plane.texcoords = [SIMD2(0,extent.y),extent,SIMD2(extent.x,0),.zero]
+                    revision = Self.uvRevision(revision, scale, extent)
+                    finish = textured
+                }
                 scene.bodies.append(BodyDrawable(
                     id: BodyID(raw: CADBuildingIdentity.uuid(room.id, "display-floor")),
-                    renderMesh: Self.floorPlane, edges: nil, meshRevision: 1,
+                    renderMesh: plane, edges: nil, meshRevision: revision,
                     modelMatrix: matrix, baseColor: finish.baseColor, material: finish))
             }
         }
         return scene
+    }
+
+    private static func validScale(_ scale: SIMD2<Double>?) -> SIMD2<Float>? {
+        guard let scale, (1...100_000).contains(scale.x), (1...100_000).contains(scale.y) else { return nil }
+        return SIMD2(Float(scale.x), Float(scale.y))
+    }
+
+    private static func uvRevision(_ base: UInt64, _ a: SIMD2<Float>, _ b: SIMD2<Float>) -> UInt64 {
+        // The render cache can outlive a finish or size change on the same CAD body.
+        var hash = Hasher()
+        hash.combine(base)
+        hash.combine(a)
+        hash.combine(b)
+        return UInt64(truncatingIfNeeded: hash.finalize())
+    }
+
+    static func sideCoordinates(_ uv: [SIMD2<Float>], body: BodyDrawable, wall: CADBuildingElement,
+                                left: SIMD2<Float>, right: SIMD2<Float>) -> [SIMD2<Float>] {
+        let unit = SIMD2<Float>(repeating: 1000)
+        guard (left != unit || right != unit), wall.lengthMM > 0,
+              uv.count == body.renderMesh.normals.count else { return uv }
+        let normal = SIMD3<Float>(Float((wall.a[1] - wall.b[1]) / wall.lengthMM), 0,
+                                  Float((wall.a[0] - wall.b[0]) / wall.lengthMM))
+        return uv.indices.map { index in
+            let n = body.modelMatrix * SIMD4(body.renderMesh.normals[index], 0)
+            let dot = simd_dot(simd_normalize(SIMD3(n.x, n.y, n.z)), normal)
+            if dot > 0.999 { return uv[index] * (unit / left) }
+            if dot < -0.999 { return uv[index] * (unit / right) }
+            return uv[index]
+        }
     }
 
     private static let floorPlane = RenderMesh(

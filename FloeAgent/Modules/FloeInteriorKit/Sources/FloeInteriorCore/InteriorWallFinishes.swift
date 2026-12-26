@@ -60,7 +60,17 @@ public enum InteriorWallFinishCatalog {
     // fallback colour is also used on machines without the local texture.
     public static let openSurfaces: [InteriorWallFinish] = [
         .init(id: "floe.polyhaven.red_brick_03", version: "1", nameZH: "红砖", nameEN: "Red brick", colorHex: "AA6954"),
-        .init(id: "floe.polyhaven.white_plaster_02", version: "1", nameZH: "暖色抹灰", nameEN: "Warm plaster", colorHex: "8E877A")
+        .init(id: "floe.polyhaven.white_plaster_02", version: "1", nameZH: "暖色抹灰", nameEN: "Warm plaster", colorHex: "8E877A"),
+        .init(id: "floe.polyhaven.long_white_tiles", version: "1", nameZH: "长条白砖", nameEN: "White strip tiles", colorHex: "CDC6B6"),
+        .init(id: "floe.polyhaven.square_tiled_wall", version: "1", nameZH: "条纹马赛克墙砖", nameEN: "Striped mosaic wall tiles", colorHex: "7E6E60"),
+        .init(id: "floe.polyhaven.interior_tiles", version: "1", nameZH: "斜铺地砖", nameEN: "Diagonal floor tiles", colorHex: "AA9884"),
+        .init(id: "floe.polyhaven.terrazzo_tiles", version: "1", nameZH: "水磨石砖", nameEN: "Terrazzo tiles", colorHex: "896D57"),
+        .init(id: "floe.polyhaven.granite_tile_02", version: "1", nameZH: "拼花花岗岩砖", nameEN: "Patterned granite tiles", colorHex: "624F41"),
+        .init(id: "floe.polyhaven.marble_01", version: "1", nameZH: "米黄大理石", nameEN: "Beige marble", colorHex: "B19D7A"),
+        .init(id: "floe.polyhaven.painted_plaster_wall", version: "1", nameZH: "灰色涂漆抹灰墙", nameEN: "Grey painted plaster", colorHex: "ABA3A0"),
+        .init(id: "floe.polyhaven.rough_linen", version: "1", nameZH: "浅蓝粗亚麻", nameEN: "Light blue linen", colorHex: "91ABCD"),
+        .init(id: "floe.polyhaven.wooden_floor_02", version: "1", nameZH: "拼板木地板", nameEN: "Wood plank flooring", colorHex: "B88862"),
+        .init(id: "floe.polyhaven.herringbone_parquet", version: "1", nameZH: "人字拼木地板", nameEN: "Herringbone parquet", colorHex: "93704D")
     ]
 
     public static func isSupported(id: String) -> Bool {

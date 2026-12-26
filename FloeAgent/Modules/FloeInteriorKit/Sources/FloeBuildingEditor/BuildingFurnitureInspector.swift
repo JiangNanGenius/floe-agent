@@ -91,6 +91,7 @@ struct BuildingFurnitureInspector: View {
     let project: BuildingEditorProjectSession
     let selection: BuildingFurnitureSelection
     let completed: () -> Void
+    let duplicate: (() -> Void)?
     @Environment(\.locale) private var locale
     @Environment(\.dismiss) private var dismiss
     @State private var draft: BuildingFurnitureDraft
@@ -98,7 +99,9 @@ struct BuildingFurnitureInspector: View {
     @State private var confirmingRemoval = false
     @FocusState private var typing: Bool
 
-    init(project: BuildingEditorProjectSession, selection: BuildingFurnitureSelection, completed: @escaping () -> Void) {
+    init(project: BuildingEditorProjectSession, selection: BuildingFurnitureSelection, completed: @escaping () -> Void,
+         duplicate: (() -> Void)? = nil) {
+        self.duplicate = duplicate
         self.project = project
         self.selection = selection
         self.completed = completed
@@ -156,6 +159,16 @@ struct BuildingFurnitureInspector: View {
                         : copy("从平面原点量到定位点。X 向右，Y 向上。", "Measure from the plan origin to the anchor. X runs right, Y runs up."))
                 }
                 Section {
+                    if let duplicate {
+                        Button {
+                            typing = false
+                            duplicate()
+                            dismiss()
+                        } label: {
+                            Label(copy("复制已放置的家具", "Duplicate placed item"), systemImage: "plus.square.on.square")
+                        }
+                        .accessibilityIdentifier("building.furniture.duplicate")
+                    }
                     Button(role: .destructive) {
                         typing = false
                         confirmingRemoval = true

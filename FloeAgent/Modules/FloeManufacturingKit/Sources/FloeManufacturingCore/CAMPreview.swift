@@ -89,6 +89,8 @@ public struct CAMPreviewFrame:Sendable {
     public var materialResolutionMM:Double? = nil
     public var collisions:[ManufacturingResult.Collision] = []
     public var progressiveMaterial = false
+    /// Display hint only. Never changes the replay cursor or the stock mesh.
+    public var livePlayback = false
 }
 
 /// Source-bound viewing data. A timeable source uses its actual CuttingTimeline;
@@ -123,6 +125,7 @@ public struct CAMPreviewProgram:Sendable {
     private struct DistanceSegment:Sendable {
         var pathIndex:Int;var pointIndex:Int;var start:Double;var length:Double
     }
+    private let motionStops:[Double]
     private let jobs:[Job]
     private let replay:VirtualCellReplay?
 
@@ -219,6 +222,17 @@ public struct CAMPreviewProgram:Sendable {
         self.jobs = jobs;self.replay = replay;self.paths = paths
         self.chapters = chapters.sorted { ($0.start ?? .infinity,$0.jobID,$0.id) < ($1.start ?? .infinity,$1.jobID,$1.id) }
         self.boundaries = Array(Set(boundaries+[extent])).filter { $0 >= 0 && $0 <= extent }.sorted()
+        // Keep short approaches/retracts visible at high playback speeds.
+        // Do not treat each tessellation point as a separate clock tick.
+        var stops = [Double]()
+        for path in paths {
+            guard let a = path.start, let b = path.end, b > a else { continue }
+            stops.append(a)
+            if ["cam-rapid", "cam-plunge", "cam-retract"].contains(path.kind) {
+                stops.append(a + (b - a) / 2)
+            }
+        }
+        motionStops = Array(Set(stops)).sorted()
         resolutionMM = jobs.map { $0.study.stock.resolutionMM }.min() ?? 1
         self.warnings = warnings+["Material is replayed from the supplied path prefix using the execution stock/profile kernels. Resolution and sampled collision coverage remain explicit.",
             "Paths show supplied TCP geometry. Missing traverses, tool-change movements and general machine IK are not synthesized.",
@@ -229,6 +243,39 @@ public struct CAMPreviewProgram:Sendable {
         if forward { return boundaries.first { $0 > position+1e-8 && r.contains($0) } ?? r.upperBound }
         return boundaries.last { $0 < position-1e-8 && r.contains($0) } ?? r.lowerBound
     }
+    /// Render latency must not become additional machining travel. The clock
+    /// can slow down when the device is busy, but never skips a short retract.
+    public func playbackPosition(from position: Double, elapsed: Double, speed: Double,
+                                 within range: ClosedRange<Double>) -> Double {
+        let current = min(range.upperBound, max(range.lowerBound, position))
+        guard elapsed.isFinite, elapsed > 0, speed.isFinite, speed > 0 else { return current }
+        let rate = metric == .seconds ? 1 : max(extent / 30, 0.001)
+        let requested = min(range.upperBound, current + min(elapsed, 0.05) * speed * rate)
+        var lo = 0, hi = motionStops.count
+        while lo < hi {
+            let mid = (lo + hi) / 2
+            if motionStops[mid] <= current { lo = mid + 1 } else { hi = mid }
+        }
+        return lo < motionStops.count ? min(requested, motionStops[lo]) : requested
+    }
+
+    /// At the end of a selected operation the default right-continuous
+    /// cursor would show the next tool. Sample the entire scene on the left,
+    /// including stock, collision rows, machine joints and tool assembly.
+    public func frame(at position: Double, endingChapterID: String?,
+                      control: ComputationControl = .init()) throws -> CAMPreviewFrame {
+        guard let id = endingChapterID,
+              let chapter = chapters.first(where: { $0.id == id }),
+              chapter.kind != "machine", chapter.end == position, position < extent,
+              let start = chapter.start, start < position else {
+            return try frame(at: position, control: control)
+        }
+        var frame = try frame(at: max(start, position.nextDown), control: control)
+        frame.position = position
+        frame.scene.seconds = position
+        return frame
+    }
+
     public func frame(at position:Double,control:ComputationControl = .init()) throws -> CAMPreviewFrame {
         try control.check()
         guard position.isFinite else { throw ManufacturingError.invalid("CAM preview position") }
@@ -258,7 +305,11 @@ public struct CAMPreviewProgram:Sendable {
             } else if metric == .distance,let span = job.distanceSegments.last(where:{ $0.start <= t }) ?? job.distanceSegments.first {
                 let path = job.displayPaths[span.pathIndex],f = span.length > 0 ? max(0,min(1,(t-span.start)/span.length)) : 0
                 let a = path.points[span.pointIndex],b = path.points[span.pointIndex+1]
-                sample = .init(pointMM:zip(a,b).map { $0+($1-$0)*f },pathIndex:span.pathIndex,segmentIndex:0,rpm:nil,feedMMPerMinute:path.feedMMPerMinute ?? 0)
+                // AC removal is discrete in the native kernel. Keep its
+                // material, TCP, spindle axis and rotary joints on the same
+                // supplied pose (including the exact final endpoint).
+                let point = path.kind == "ac" ? (t >= span.start + span.length ? b : a) : zip(a,b).map { $0+($1-$0)*f }
+                sample = .init(pointMM:point,pathIndex:span.pathIndex,segmentIndex:0,rpm:nil,feedMMPerMinute:path.feedMMPerMinute ?? 0)
                 pointIndex = span.pointIndex
             } else { sample = nil;pointIndex = 0 }
             guard let sample,job.displayPaths.indices.contains(sample.pathIndex) else { continue }
@@ -309,7 +360,8 @@ public struct CAMPreviewProgram:Sendable {
             if let joints = path.joints ?? ac?.map(\.joints),joints.indices.contains(pointIndex) {
                 var value = joints[pointIndex]
                 if joints.indices.contains(pointIndex+1),joints[pointIndex+1].count == value.count {
-                    value = zip(value,joints[pointIndex+1]).map { $0+($1-$0)*interpolationFraction }
+                    value = interpolationFraction == 1 ? joints[pointIndex+1]
+                        : zip(value,joints[pointIndex+1]).map { $0+($1-$0)*interpolationFraction }
                 }
                 tools[tools.count-1].joints = value
             }
@@ -330,7 +382,7 @@ public struct CAMPreviewProgram:Sendable {
             else if let material,let workpieceID = job.workpieceID,
                     let index = scene.bodies.firstIndex(where:{ $0.id == "workpiece:"+workpieceID }) {
                 scene.bodies[index].shape = .init(type:.mesh,vertices:material.vertices,triangles:material.triangles)
-                scene.bodies[index].geometryKey = job.id+":material:\(t)"
+                scene.bodies[index].geometryKey = job.id+":material:"+material.geometryID.uuidString
                 scene.bodies[index].geometryClass = .triangleSurface
             }
             if sample.pathIndex > 0,pointIndex == 0 {
@@ -402,7 +454,7 @@ public struct CAMPreviewProgram:Sendable {
         let phase = tool.turning ? (tool.phaseDegrees ?? 0)*Double.pi/180 : 0,c = cos(phase),s = sin(phase)
         let stockFrame = CellRigidTransform(rotation:[c,-s,0,s,c,0,0,0,1],translationMM:[0,0,0])
         var bodies = [VirtualSceneBody](),warnings = [String]()
-        if !triangles.isEmpty { bodies.append(.init(id:"stock",role:"stock",groupID:"stock",geometryKey:material == nil ? "study:\(frame?.name ?? "final")" : "study:material:\(position)",frame:stockFrame,
+        if !triangles.isEmpty { bodies.append(.init(id:"stock",role:"stock",groupID:"stock",geometryKey:material == nil ? "study:\(frame?.name ?? "final")" : "study:material:"+(material?.geometryID.uuidString ?? ""),frame:stockFrame,
             shape:.init(type:.mesh,vertices:vertices,triangles:triangles),geometryClass:.triangleSurface)) }
         for fixture in study.fixtures {
             let half = zip(fixture.minMM,fixture.maxMM).map { ($1-$0)/2 },center = zip(fixture.minMM,fixture.maxMM).map { ($0+$1)/2 }

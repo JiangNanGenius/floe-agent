@@ -14,7 +14,12 @@ extension BuildingEditorProjectSession {
             guard let id, let finish = InteriorWallFinishCatalog.finish(id: id) else { return nil }
             return UInt32(finish.colorHex, radix: 16)
         }
+        let sizes = Dictionary(uniqueKeysWithValues: BuildingOpenAsset.allCases.filter { !$0.isModel }.map {
+            ($0.assetID, SIMD2($0.dimensions.x, $0.dimensions.y))
+        })
         for row in state.wallFinishes {
+            palette.leftRepeatMM[row.wallID] = row.left.flatMap { sizes[$0] }
+            palette.rightRepeatMM[row.wallID] = row.right.flatMap { sizes[$0] }
             if let id = row.left { palette.leftTiles[row.wallID] = furniture?.surfaceTiles[id] }
             if let id = row.right { palette.rightTiles[row.wallID] = furniture?.surfaceTiles[id] }
             palette.left[row.wallID] = rgb(row.left)
@@ -24,7 +29,9 @@ extension BuildingEditorProjectSession {
             if let id = UUID(uuidString: key) { palette.openings[id] = CADBuildingPalette.Opening(rawValue: value) }
         }
         for (key, value) in state.floorFinishes ?? [:] {
-            if let id = UUID(uuidString: key), BuildingFloorChoices.ids.contains(value) {
+            if let id = UUID(uuidString: key), BuildingFloorChoices.supports(value) {
+                palette.floorTiles[id] = furniture?.surfaceTiles[value]
+                palette.floorRepeatMM[id] = sizes[value]
                 palette.floors[id] = rgb(value)
             }
         }
@@ -34,6 +41,9 @@ extension BuildingEditorProjectSession {
 
 enum BuildingFloorChoices {
     static let ids = ["wood-oak", "wood-walnut", "tile-porcelain", "stone-marble"]
+    static func supports(_ key: String) -> Bool {
+        ids.contains(key) || BuildingOpenAsset.allCases.contains { !$0.isModel && $0.assetID == key }
+    }
     static func title(_ key: String?, zh: Bool) -> String {
         guard let key else { return zh ? "无饰面" : "No finish" }
         guard let choice = InteriorWallFinishCatalog.finish(id: key) else { return zh ? "已有饰面" : "Existing finish" }
@@ -45,6 +55,7 @@ struct BuildingFloorMenu: View {
     @Environment(\.locale) private var locale
     let surfaces: [CADBuildingElement]
     let values: [String:String]
+    var chooseTexture: ((CADBuildingElement) -> Void)? = nil
     let apply: (CADBuildingElement, String?) -> Void
     private var zh: Bool { locale.language.languageCode?.identifier == "zh" }
 
@@ -71,11 +82,19 @@ struct BuildingFloorMenu: View {
         .accessibilityIdentifier("building.floor.finish")
     }
 
-    private func choices(_ surface: CADBuildingElement) -> some View {
+    @ViewBuilder private func choices(_ surface: CADBuildingElement) -> some View {
+        if let chooseTexture {
+            Button { chooseTexture(surface) } label: {
+                Label(zh ? "选地面贴图" : "Choose floor texture", systemImage: "square.grid.3x3")
+            }.accessibilityIdentifier("building.floor.texture")
+        }
         Picker(zh ? "地面饰面" : "Floor finish", selection: Binding(
             get: { values[surface.id.uuidString] ?? "" },
             set: { apply(surface, $0.isEmpty ? nil : $0) }
         )) {
+            if let current = values[surface.id.uuidString], !BuildingFloorChoices.ids.contains(current) {
+                Text(BuildingFloorChoices.title(current, zh: zh)).tag(current)
+            }
             Text(zh ? "无饰面" : "No finish").tag("")
             ForEach(BuildingFloorChoices.ids, id: \.self) { id in
                 Text(BuildingFloorChoices.title(id, zh: zh)).tag(id)
@@ -198,7 +217,7 @@ private struct BuildingRoomLinkSheet:View {
                                 Text(native.storeyName+" · "+native.name).font(.caption).foregroundStyle(.secondary)
                                 if let space = available.first(where: { $0.kind == .space && $0.id == native.id }) {
                                     let mount = project.mountID
-                                    BuildingFloorMenu(surfaces: [space], values: project.state.floorFinishes ?? [:]) { target, value in
+                                    BuildingFloorMenu(surfaces: [space], values: project.state.floorFinishes ?? [:], chooseTexture: nil) { target, value in
                                         run {
                                             try await project.applyFloorFinish(value, to: target, mount: mount,
                                                                                snapshot: project.wallSnapshot())

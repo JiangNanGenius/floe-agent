@@ -518,6 +518,7 @@ public final class BuildingEditorProjectSession {
             let frozenResources=captureRoot.appendingPathComponent("Resources",isDirectory:true)
             _=try await Task.detached{try BuildingProjectRepository.captureDirectorySnapshot(source:sourceResources,to:frozenResources,cancellation:cancel)}.value
             let finishes = Set(capture.wallFinishes.flatMap { [$0.left, $0.right].compactMap { $0 } })
+                .union((capture.floorFinishes ?? [:]).values)
             if BuildingOpenAsset.allCases.contains(where: { !$0.isModel && finishes.contains($0.assetID) }) {
                 let store = furniture?.openAssets ?? BuildingOpenAssetStore.shared
                 let missing = try await store.includeSurfaces(ids: finishes, in: frozenResources,
@@ -568,8 +569,8 @@ public final class BuildingEditorProjectSession {
     private struct MissingWallTexture: LocalizedError {
         var errorDescription: String? {
             Locale.current.language.languageCode?.identifier == "zh"
-                ? "墙面贴图缺失。请重新选择贴图或改用纯色后再保存。"
-                : "A wall texture is missing. Select the texture again or choose a solid finish before saving."
+                ? "贴图缺失。请重新选择贴图或改用纯色后再保存。"
+                : "A texture is missing. Select the texture again or choose a solid finish before saving."
         }
     }
 
@@ -592,6 +593,9 @@ public final class BuildingEditorProjectSession {
             guard SHA256.hash(data: bytes).map({ String(format: "%02x", $0) }).joined()
                     == previous.record.editorStateSHA256 else { return false }
             let baseline = try BuildingEditorProjectState.decode(bytes, projectID: capture.projectID)
+            for (id, value) in capture.floorFinishes ?? [:] where missing.contains(value) {
+                guard baseline.floorFinishes?[id] == value else { return false }
+            }
             return BuildingOpenAssetStore.allowsFallback(missing, for: capture.wallFinishes,
                                                         from: baseline.wallFinishes)
         }.value
@@ -608,6 +612,11 @@ public final class BuildingEditorProjectSession {
         furniture=BuildingFurnitureWorkspace(library:assetLibrary,resourcesDirectory:workingCopy.assetResourcesDirectoryURL) { [weak self] url,input,pin in
             guard let self else{throw BuildingEditorProjectError.closed}
             try await self.placeFurniture(url:url,input:input,pin:pin)
+        }
+        let mounted = mountID
+        furniture?.projectPins = { [weak self] in
+            guard let self, !self.closed, self.mountID == mounted else { return [] }
+            return self.state.assetPins
         }
         furniture?.capturePlacement = { [weak self] in
             let mount = self?.mountID, revision = self?.state.wallRevision
@@ -657,7 +666,7 @@ public final class BuildingEditorProjectSession {
         let mount = mountID
         let building = try cad.building()
         let rooms = cad.manifest.building?.rooms ?? []
-        guard state.wallRevision < Int.max, furniture?.roomID == input.roomID,
+        guard state.wallRevision < Int.max, furniture?.acceptsPlacement(input) == true,
               input.roomID.map({ id in rooms.contains { $0.roomID == id } }) ?? true else {
             throw BuildingEditorProjectError.staleBuilding
         }
@@ -666,7 +675,7 @@ public final class BuildingEditorProjectSession {
             maximumSizingErrorMM: 0.05, expectedChange: snapshot.changeCount,
             didRestore: { self.lastObservedWallChangeCount = self.cad.document.buildingChangeCount },
             accept: { binding in
-                guard !self.closed, self.mountID == mount, self.furniture?.roomID == input.roomID,
+                guard !self.closed, self.mountID == mount, self.furniture?.acceptsPlacement(input) == true,
                       self.state.wallRevision == snapshot.wallRevision, self.state.wallRevision < Int.max,
                       self.cad.manifest.furniture.last == binding else { throw BuildingEditorProjectError.staleBuilding }
                 let prior = self.state, dirty = self.stateChanged

@@ -164,7 +164,8 @@ struct VirtualMachineViewport:UIViewRepresentable {
             let node:SCNNode
             if let existing = c.nodes[body.id] { node = existing }
             else { node = SCNNode();c.nodes[body.id] = node;c.root.addChildNode(node) }
-            let key = body.geometryKey+":"+String(smooth && body.role == "stock")+":"+String(vertical)
+            let live = body.role == "stock" && preview?.livePlayback == true
+            let key = body.geometryKey + ":" + String(smooth && body.role == "stock") + ":" + String(vertical) + ":" + String(live)
             if c.geometryKeys[body.id] != key {
                 node.childNodes.forEach { $0.removeFromParentNode() };node.geometry = nil
                 let geometryNode = geometry(body)
@@ -354,7 +355,7 @@ struct VirtualMachineViewport:UIViewRepresentable {
         case .capsule:
             node.geometry = SCNCapsule(capRadius:shape.radiusMM!,height:shape.lengthMM!+2*shape.radiusMM!);if !vertical { node.eulerAngles.z = -.pi/2 }
         case .mesh:
-            node.geometry = CAMSurfaceGeometry.make(shape.vertices!,triangles:shape.triangles!,smooth:smooth && body.role == "stock",cellSize:cellSize,coordinate:coordinate)
+            node.geometry = CAMSurfaceGeometry.make(shape.vertices!,triangles:shape.triangles!,smooth:smooth && body.role == "stock",cellSize:cellSize,live:body.role == "stock" && preview?.livePlayback == true,coordinate:coordinate)
         }
         let material = CAMPreviewMaterials.make(role:body.role)
         if preview?.latheStock == true,body.role == "fixture",shape.type == .box { material.lightingModel = .constant;material.diffuse.contents = UIColor.gray;material.transparency = 0.6 }

@@ -22,6 +22,12 @@ final class CAMMaterialReplay: @unchecked Sendable {
         var collisions: [ManufacturingResult.Collision]
         var warnings: [String]
         var sampledPoses: Int
+        // Not part of the wire format. Assigned under the replay lock.
+        var geometryID: UUID = UUID()
+        enum CodingKeys: String, CodingKey {
+            case ok, vertices, triangles, stockState, checkpointState
+            case checkpointCollisions, collisions, warnings, sampledPoses
+        }
     }
     private struct Path: Encodable, Sendable {
         var kind: String
@@ -48,6 +54,8 @@ final class CAMMaterialReplay: @unchecked Sendable {
     private let initialStock: ManufacturingStockState?
     private let expectedFinal: ManufacturingStockState?
     private let lock = NSLock()
+    private var displayedCells: [Int]?
+    private var geometryID = UUID()
     private var checkpointPath = 0
     private var checkpoint: ManufacturingStockState?
     private var checkpointCollisions: [ManufacturingResult.Collision] = []
@@ -85,16 +93,19 @@ final class CAMMaterialReplay: @unchecked Sendable {
                 defer { fm_core_free(output) }
                 // The C API returns a bounded, NUL-terminated JSON object.
                 let data = Data(bytes:output,count:strlen(output))
-                struct Failure:Decodable { var ok:Bool;var error:String? }
-                let result = try JSONDecoder().decode(Failure.self,from:data)
-                guard result.ok else {
-                    if result.error == "cancelled" { throw ManufacturingError.cancelled }
-                    throw ManufacturingError.native(result.error ?? "material replay failed")
-                }
                 return data
             }
             try control.check()
-            var value = try JSONDecoder().decode(Reply.self,from:reply)
+            var value: Reply
+            do {
+                value = try JSONDecoder().decode(Reply.self, from: reply)
+            } catch {
+                struct Failure: Decodable { var ok: Bool; var error: String? }
+                guard let failure = try? JSONDecoder().decode(Failure.self, from: reply), !failure.ok else { throw error }
+                if failure.error == "cancelled" { throw ManufacturingError.cancelled }
+                throw ManufacturingError.native(failure.error ?? "material replay failed")
+            }
+            guard value.ok else { throw ManufacturingError.native("material replay failed") }
             try value.stockState.validate(for:study)
             try value.checkpointState.validate(for:study)
             if cursor.pathIndex == paths.count-1,cursor.pointIndex == paths[cursor.pathIndex].points.count-1,
@@ -102,6 +113,11 @@ final class CAMMaterialReplay: @unchecked Sendable {
                 throw ManufacturingError.native("Material replay differs from the saved execution. Regenerate the toolpaths before using this simulation for inspection.")
             }
             try control.check()
+            if displayedCells != value.stockState.occupiedIndices {
+                displayedCells = value.stockState.occupiedIndices
+                geometryID = UUID()
+            }
+            value.geometryID = geometryID
             checkpointPath = cursor.pathIndex;checkpoint = value.checkpointState
             checkpointCollisions = previousCollisions + value.checkpointCollisions
             value.collisions = previousCollisions + value.collisions

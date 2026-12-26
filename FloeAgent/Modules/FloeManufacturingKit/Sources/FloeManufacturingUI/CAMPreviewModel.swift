@@ -8,7 +8,12 @@ import FloeManufacturingCore
     let source:CAMPreviewSource
     let directory:URL
     private(set) var program:CAMPreviewProgram?
-    private(set) var frame:CAMPreviewFrame?
+    private var committedFrame: CAMPreviewFrame?
+    var frame: CAMPreviewFrame? {
+        guard var value = committedFrame else { return nil }
+        value.livePlayback = playing
+        return value
+    }
     private(set) var preparing = false
     private(set) var playing = false
     private(set) var rendering = false
@@ -26,6 +31,27 @@ import FloeManufacturingCore
     private var renderControl:ComputationControl?
     private var pendingFrame:(id:UUID,position:Double)?
     private var requestedFrame = UUID()
+    private var advancing = false
+    private var queuedPosition: Double?
+    private var inlineRequest: (fraction: Double, play: Bool)?
+    var willPlay: Bool { playing || inlineRequest?.play == true }
+    var normalizedPosition: Double {
+        guard let program, program.extent > 0, let committedFrame else { return 1 }
+        return committedFrame.position / program.extent
+    }
+    func requestInline(position: Double, play: Bool, speed: Double) {
+        guard position.isFinite else { return }
+        stop()
+        settings.speed = speed
+        let fraction = min(1, max(0, position))
+        guard let program else {
+            inlineRequest = (fraction, play)
+            prepare()
+            return
+        }
+        if play { self.play() }
+        else { seek(fraction * program.extent) }
+    }
     private var collisionPaused = false
     init(source:CAMPreviewSource,directory:URL) { self.source = source;self.directory = directory }
     var range:ClosedRange<Double> {
@@ -50,19 +76,27 @@ import FloeManufacturingCore
                 } onCancel:{ control.cancel() }
                 guard let self,self.generation == token,!Task.isCancelled else { return }
                 self.program = program;self.preparing = false;self.work = nil
+                if let request = self.inlineRequest {
+                    self.inlineRequest = nil
+                    self.seek(program.extent * (request.play && request.fraction >= 1 ? 0 : request.fraction))
+                    if request.play { self.play() }
+                    return
+                }
                 do { try self.restore(viewState) } catch { self.report(error) }
                 self.seek(self.settings.position);self.cameraRevision = UUID()
                 if let initialOperationID,let chapter = program.chapters.first(where:{ $0.id.hasSuffix(":"+initialOperationID) }) { self.select(chapter.id) }
                 if autoplay { self.play() }
             } catch {
                 guard let self,self.generation == token,!Task.isCancelled else { return }
-                self.preparing = false;self.work = nil;self.report(error)
+                self.preparing = false;self.work = nil;self.inlineRequest = nil;self.report(error)
             }
         }
     }
-    func seek(_ value:Double) {
+    func seek(_ value:Double, playbackStep: Bool = false) {
         guard program != nil,value.isFinite else { return }
         let position = max(range.lowerBound,min(range.upperBound,value))
+        advancing = playbackStep
+        queuedPosition = position
         requestedFrame = UUID();pendingFrame = (requestedFrame,position)
         renderControl?.cancel()
         // One native render runs at a time. Rapid scrubbing coalesces to the
@@ -74,28 +108,20 @@ import FloeManufacturingCore
             while let request = self.pendingFrame,self.generation == token,!Task.isCancelled {
                 self.pendingFrame = nil
                 guard let program = self.program else { break }
-                let control = ComputationControl(),chapter = self.selectedChapter,selectedOnly = self.settings.selectedOnly,range = self.range
+                let control = ComputationControl()
+                let ending = self.settings.selectedOnly ? self.selectedChapter?.id : nil
                 self.renderControl = control
                 do {
                     let value = try await withTaskCancellationHandler {
                         try await Task.detached(priority:.userInitiated) {
-                            var value = try program.frame(at:request.position,control:control)
-                            if selectedOnly,let chapter,chapter.kind != "machine",request.position == range.upperBound,range.upperBound>range.lowerBound {
-                                let before = try program.frame(at:max(range.lowerBound,request.position.nextDown),control:control),group = "tool:"+chapter.jobID
-                                value.scene.bodies.removeAll { $0.groupID == group }
-                                value.scene.bodies += before.scene.bodies.filter { $0.groupID == group }
-                                value.tools.removeAll { $0.id == chapter.jobID };value.tools += before.tools.filter { $0.id == chapter.jobID }
-                                value.activeChapterIDs.removeAll { id in program.chapters.contains { $0.id == id && $0.jobID == chapter.jobID } }
-                                value.activeChapterIDs.append(chapter.id)
-                            }
-                            return value
+                            try program.frame(at:request.position, endingChapterID:ending, control:control)
                         }.value
                     } onCancel:{ control.cancel() }
                     guard self.generation == token,!Task.isCancelled else { break }
                     if request.id == self.requestedFrame {
                         let previous = Set((self.frame?.collisions ?? []).filter { ["intersecting","clearance"].contains($0.state) }.map(Self.collisionKey))
                         let newContact = value.collisions.contains { ["intersecting","clearance"].contains($0.state) && !previous.contains(Self.collisionKey($0)) }
-                        self.frame = value;self.settings.position = request.position
+                        self.committedFrame = value;self.settings.position = value.position
                         if self.playing,self.settings.stopOnCollision,newContact {
                             self.stop();self.collisionPaused = true
                             self.notice = L("检测到干涉或间隙不足，已暂停。请查看检查详情。","Paused for interference or insufficient clearance. Review the check details.")
@@ -107,7 +133,7 @@ import FloeManufacturingCore
                 }
             }
             guard self.generation == token else { return }
-            self.renderWork = nil;self.renderControl = nil;self.rendering = false
+            self.renderWork = nil;self.renderControl = nil;self.rendering = false;self.queuedPosition = nil;self.advancing = false
         }
     }
     func scrub(_ value:Double) { stop();seek(value) }
@@ -115,13 +141,14 @@ import FloeManufacturingCore
         stop();settings.selectedChapterID = id
         if let chapter = selectedChapter,let start = chapter.start { seek(start) }
         else if id == nil { settings.selectedOnly = false;seek(0) }
+        else { seek(settings.position) }
     }
     func changeScope() {
         stop();seek(max(range.lowerBound,min(range.upperBound,settings.position)))
     }
     func step(forward:Bool) {
         stop();guard let program else { return }
-        seek(program.nextBoundary(from:settings.position,forward:forward,within:range))
+        seek(program.nextBoundary(from:queuedPosition ?? settings.position,forward:forward,within:range))
     }
     func play() {
         guard let program,!playing,range.upperBound>range.lowerBound else { return }
@@ -131,29 +158,44 @@ import FloeManufacturingCore
             guard let self else { return }
             // Preparing/rewinding stock is asynchronous. Do not advance an
             // old end cursor while its replacement frame is still in flight.
-            if self.settings.position >= self.range.upperBound { self.seek(self.range.lowerBound) }
+            await self.renderWork?.value
+            guard self.playing,!Task.isCancelled else { return }
+            if self.settings.position >= self.range.upperBound { self.seek(self.range.lowerBound, playbackStep:true) }
             await self.renderWork?.value
             guard self.playing,!Task.isCancelled else { return }
             let clock = ContinuousClock();var last = clock.now
             while !Task.isCancelled {
-                do { try await clock.sleep(for:.milliseconds(40)) } catch { return }
+                do { try await clock.sleep(until:last.advanced(by:.milliseconds(40))) } catch { return }
                 guard self.playing else { return }
                 let now = clock.now,delta = last.duration(to:now).components
                 last = now
                 let elapsed = Double(delta.seconds)+Double(delta.attoseconds)*1e-18
-                // Untimed geometry traverses at a clearly marked viewing rate.
-                // It is never labelled as machining seconds or feed simulation.
-                let rate = program.metric == .seconds ? 1 : max(program.extent/30,0.001)
-                self.seek(self.settings.position+elapsed*self.settings.speed*rate)
+                let target = program.playbackPosition(from:self.settings.position, elapsed:elapsed,
+                                                      speed:self.settings.speed, within:self.range)
+                self.seek(target, playbackStep:true)
                 await self.renderWork?.value
                 guard self.playing,!Task.isCancelled else { return }
                 if self.settings.position>=self.range.upperBound { self.stop();return }
             }
         }
     }
-    func stop() { playing = false;playback?.cancel();playback = nil }
+    func stop() {
+        playing = false
+        inlineRequest?.play = false
+        playback?.cancel()
+        playback = nil
+        // An in-flight native render may return after pause. Drop that
+        // playback request, without invalidating a deliberate seek.
+        if advancing {
+            requestedFrame = UUID()
+            pendingFrame = nil
+            queuedPosition = nil
+            advancing = false
+            renderControl?.cancel()
+        }
+    }
     private static func collisionKey(_ value:ManufacturingResult.Collision)->String { [value.component,value.toolPart ?? "",value.targetKind ?? "",value.operation ?? "",value.state].joined(separator:"|") }
-    func close() { stop();persist();generation = UUID();work?.cancel();work = nil;fileWork?.cancel();fileWork = nil;renderControl?.cancel();renderWork?.cancel();renderWork = nil;pendingFrame = nil;rendering = false;fileBusy = false;preparing = false }
+    func close(persistCursor: Bool = true) { stop();if persistCursor { persist() };inlineRequest = nil;generation = UUID();work?.cancel();work = nil;fileWork?.cancel();fileWork = nil;renderControl?.cancel();renderWork?.cancel();renderWork = nil;pendingFrame = nil;rendering = false;fileBusy = false;preparing = false }
     func persist() {
         guard let program else { return }
         do {

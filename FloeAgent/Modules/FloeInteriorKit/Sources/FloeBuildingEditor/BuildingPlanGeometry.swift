@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: MPL-2.0
 #if os(iOS)
 import Foundation
+import CoreGraphics
 import FloeCAD
 import FloeBuildingCAD
+import FloeInteriorCore
 
 /// A conservative preview for an explicit command, never a model inference on load.
 /// Match the same inside-face convention as the native rectangular room bridge.
@@ -45,11 +47,12 @@ struct BuildingRoomOutline: Equatable {
         }
     }
 
+    static func mm(_ value: Double) -> String {
+        value.formatted(.number.grouping(.never).precision(.fractionLength(0...2)))
+    }
+
     var sizeText: String {
-        func mm(_ value: Double) -> String {
-            value.formatted(.number.grouping(.never).precision(.fractionLength(0...2)))
-        }
-        return "\(mm(maximum[0] - minimum[0])) × \(mm(maximum[1] - minimum[1])) mm"
+        "\(Self.mm(maximum[0] - minimum[0])) × \(Self.mm(maximum[1] - minimum[1])) mm"
     }
 
     private init?(storeyID: UUID, floor: [CADBuildingElement]) {
@@ -106,24 +109,434 @@ enum BuildingRoomLabel {
     }
 }
 
+/// Only an isolated rectangular shell or its matching recorded space defines
+/// one editable inside span. Never choose a side by wall direction or name.
+struct BuildingInsideSpan: Equatable {
+    let wall: CADBuildingElement
+    let roomID: UUID?
+    let outline: BuildingRoomOutline
+    let axis: Int
+    var millimetres: Double { outline.maximum[axis] - outline.minimum[axis] }
+
+    init?(_ wall: CADBuildingElement, in model: CADBuildingDocument, rooms: [FloeBuildingCADRoomBinding]) {
+        let floor = model.elements.filter { $0.storeyID == wall.storeyID }
+        let walls = floor.filter { $0.kind == .wall }
+        let wallIDs = Set(walls.map(\.id))
+        guard wall.kind == .wall, walls.count == 4, walls.contains(wall),
+              wallIDs.count == 4, !floor.contains(where: { $0.kind == .slab }) else { return nil }
+        let spaces = floor.filter { $0.kind == .space }
+        let links = rooms.filter { $0.storeyID == wall.storeyID || !wallIDs.isDisjoint(with: $0.wallIDs) }
+        if spaces.isEmpty, links.isEmpty {
+            guard let loop = BuildingRoomOutline(model, storeyID: wall.storeyID) else { return nil }
+            outline = loop
+            roomID = nil
+        } else {
+            guard links.count == 1, spaces.count == 1, let link = links.first,
+                  link.roomID == spaces.first?.id, link.storeyID == wall.storeyID,
+                  let loop = BuildingRoomOutline.measured(in: model, rooms: [link]).first else { return nil }
+            outline = loop
+            roomID = link.roomID
+        }
+        self.wall = wall
+        axis = wall.a[1] == wall.b[1] ? 0 : 1
+    }
+
+    func centreline(for inside: Double) -> Double { wall.lengthMM + (inside - millimetres) }
+    func inside(for centreline: Double) -> Double { millimetres + (centreline - wall.lengthMM) }
+
+    /// A centreline-valid opening may still be buried by the perpendicular
+    /// return. Test both parallel walls in world coordinates, including B → A.
+    func validateOpenings(in model: CADBuildingDocument) throws {
+        let parallel = Set(model.elements.lazy.filter {
+            self.outline.wallIDs.contains($0.id) && $0.a[1 - self.axis] == $0.b[1 - self.axis]
+        }.map(\.id))
+        for item in model.elements where item.kind == .door || item.kind == .window {
+            guard let host = item.hostID, parallel.contains(host) else { continue }
+            guard item.a.count == 2, item.b.count == 2,
+                  min(item.a[axis], item.b[axis]) >= outline.minimum[axis] - 1e-6,
+                  max(item.a[axis], item.b[axis]) <= outline.maximum[axis] + 1e-6 else {
+                throw BuildingPlanEdit.Problem.corner
+            }
+        }
+    }
+}
+
+/// Keep the user's literal draft when switching references. Converting back
+/// uses the original number, never a rounded preview.
+struct BuildingPlanLength {
+    let span: BuildingInsideSpan?
+    var fixedEnd: InteriorWallEndpoint = .start
+    private(set) var inside: Bool
+    private var sourceInside: Bool
+    private var sourceText: String
+    private var sourceValue: Double?
+
+    init(wall: CADBuildingElement, span: BuildingInsideSpan?) {
+        self.span = span
+        inside = span != nil
+        sourceInside = span != nil
+        let mm = span?.millimetres ?? wall.lengthMM
+        sourceValue = mm
+        sourceText = span == nil ? Self.exact(mm) : BuildingRoomOutline.mm(mm)
+    }
+
+    private static func exact(_ value: Double) -> String {
+        value.rounded() == value ? String(format: "%.0f", value) : String(value)
+    }
+
+    private func value(inside requested: Bool) -> Double? {
+        guard let input = sourceValue else { return nil }
+        guard let span, requested != sourceInside else { return input }
+        return requested ? span.inside(for: input) : span.centreline(for: input)
+    }
+
+    var text: String {
+        get {
+            if inside == sourceInside { return sourceText }
+            return value(inside: inside).map(Self.exact) ?? ""
+        }
+        set {
+            sourceInside = inside
+            sourceText = newValue
+            let literal = newValue.trimmingCharacters(in: .whitespacesAndNewlines)
+            let separator = Locale.current.decimalSeparator ?? "."
+            let input = Double(literal.replacingOccurrences(of: separator, with: "."))
+            sourceValue = input?.isFinite == true ? input : nil
+        }
+    }
+
+    mutating func select(inside requested: Bool) -> Bool {
+        guard span != nil, sourceValue != nil else { return false }
+        inside = requested
+        return true
+    }
+
+    var alternate: String? {
+        guard span != nil, let n = value(inside: !inside), n > 0, n <= 1_000_000 else { return nil }
+        return BuildingRoomOutline.mm(n) + " mm"
+    }
+
+    func edit(wallID: UUID) -> BuildingPlanEdit? {
+        guard let mm = value(inside: inside), span == nil || span?.wall.id == wallID else { return nil }
+        // Moving A requires the same corner and room checks in both units.
+        if inside || fixedEnd == .end {
+            guard let span, let target = value(inside: true) else { return nil }
+            return .insideLength(span, target, fixed: fixedEnd)
+        }
+        return .length(wallID, mm)
+    }
+}
+
+struct WallPlanProjection: Equatable {
+    let size: CGSize
+    let centre: [Double]
+    let mmPerPoint: Double
+
+    func screen(_ point: [Double]) -> CGPoint {
+        CGPoint(x: size.width / 2 + (point[0] - centre[0]) / mmPerPoint,
+                y: size.height / 2 - (point[1] - centre[1]) / mmPerPoint)
+    }
+
+    func plan(_ point: CGPoint) -> [Double] {
+        [centre[0] + (point.x - size.width / 2) * mmPerPoint,
+         centre[1] - (point.y - size.height / 2) * mmPerPoint]
+    }
+}
+
+/// One immutable wall edit, evaluated by the same command as commitWallEdit.
+/// A plan's Y coordinate grows upwards. Never infer A/B from screen position.
+struct BuildingWallMotion {
+    enum Side: Equatable { case left, right, top, bottom }
+    let edit: BuildingPlanEdit
+    let before: [CADBuildingElement]
+    let after: [CADBuildingElement]
+    let fixedEnd: InteriorWallEndpoint
+    let oldWall: CADBuildingElement
+    let wall: CADBuildingElement
+    let movingWall: CADBuildingElement
+    let side: Side
+    let distance: Double
+    let outward: Bool
+    let horizontal: Bool
+
+    init(_ draft: BuildingPlanLength, in model: CADBuildingDocument,
+         rooms: [FloeBuildingCADRoomBinding]) throws {
+        guard let span = draft.span,
+              BuildingInsideSpan(span.wall, in: model, rooms: rooms) == span,
+              let change = draft.edit(wallID: span.wall.id) else { throw BuildingPlanEdit.Problem.stale }
+        let target = try change.evaluated(in: model, rooms: rooms)
+        let ids = Set(span.outline.wallIDs)
+        let old = model.elements.filter { ids.contains($0.id) }
+        let new = target.elements.filter { ids.contains($0.id) }
+        guard old.count == 4, new.count == 4,
+              let selected = new.first(where: { $0.id == span.wall.id }),
+              let next = BuildingInsideSpan(selected, in: target, rooms: rooms),
+              next.roomID == span.roomID, next.outline.wallIDs == span.outline.wallIDs else {
+            throw BuildingPlanEdit.Problem.connection
+        }
+        // Centreline edits also need to clear the inside face on both returns.
+        try next.validateOpenings(in: target)
+
+        let keepA = draft.fixedEnd == .start
+        let pivot = keepA ? span.wall.a : span.wall.b
+        let from = keepA ? span.wall.b : span.wall.a
+        let to = keepA ? selected.b : selected.a
+        let axis = span.axis
+        let returns = old.filter { $0.id != span.wall.id && ($0.a == from || $0.b == from) }
+        guard pivot == (keepA ? selected.a : selected.b), from[1-axis] == to[1-axis],
+              returns.count == 1, let prior = returns.first,
+              let moved = new.first(where: { $0.id == prior.id }),
+              moved.a[axis] == to[axis], moved.b[axis] == to[axis],
+              moved.a[1-axis] == prior.a[1-axis], moved.b[1-axis] == prior.b[1-axis] else {
+            throw BuildingPlanEdit.Problem.connection
+        }
+        let positive = from[axis] > pivot[axis]
+        side = axis == 0 ? (positive ? .right : .left) : (positive ? .top : .bottom)
+        distance = abs(to[axis] - from[axis])
+        outward = selected.lengthMM > span.wall.lengthMM
+        horizontal = axis == 0
+        edit = change
+        before = old
+        after = new
+        fixedEnd = draft.fixedEnd
+        oldWall = span.wall
+        wall = selected
+        movingWall = moved
+    }
+
+    /// One transform for both sets of centre lines, with room for end labels.
+    func projection(in size: CGSize) -> WallPlanProjection? {
+        let points = (before + after).flatMap { [$0.a, $0.b] }
+        let xs = points.map { $0[0] }, ys = points.map { $0[1] }
+        guard let left = xs.min(), let right = xs.max(), let top = ys.max(), let bottom = ys.min(),
+              size.width.isFinite, size.height.isFinite, size.width > 64, size.height > 64 else { return nil }
+        let scale = max((right - left) / (size.width - 64), (top - bottom) / (size.height - 64))
+        guard scale.isFinite, scale > 0 else { return nil }
+        return WallPlanProjection(size: size, centre: [(left + right) / 2, (bottom + top) / 2],
+                                  mmPerPoint: scale)
+    }
+}
+
+/// Empty-floor preset. Width and depth are finished inside dimensions.
+/// Use the same opening solver and room outline as hand-drawn walls.
+struct BuildingRoomPreset {
+    var width = 4000.0
+    var depth = 3000.0
+    var height = 2700.0
+    var thickness = 200.0
+    var openings = true
+
+    func walls(in original: CADBuildingDocument, floor: UUID, chinese: Bool) throws -> (CADBuildingDocument, BuildingRoomOutline) {
+        guard original.elements.isEmpty, original.storeys.contains(where: { $0.id == floor }) else {
+            throw BuildingPlanEdit.Problem.stale
+        }
+        guard [width, depth, height, thickness].allSatisfy({ $0.isFinite && (1...100_000).contains($0) }),
+              !openings || (width >= 1800 && height >= 2200) else {
+            throw BuildingPlanEdit.Problem.range
+        }
+        var model = original
+        let r = thickness / 2
+        let p = [[-r, -r], [width + r, -r], [width + r, depth + r], [-r, depth + r]]
+        let walls = (0..<4).map { i in
+            CADBuildingElement(storeyID: floor, kind: .wall, name: (chinese ? "墙 " : "Wall ") + String(i + 1),
+                               a: p[i], b: p[(i + 1) % 4], thicknessMM: thickness, heightMM: height)
+        }
+        model.elements.append(contentsOf: walls)
+        try model.validate()
+        if openings {
+            model = try BuildingPlanEdit.opening(walls[0].id, id: nil, kind: .door, offset: r + 150, width: 900,
+                                                 height: 2100, sill: 0).evaluated(in: model, rooms: [])
+            model = try BuildingPlanEdit.opening(walls[2].id, id: nil, kind: .window, offset: (width + thickness - 1500) / 2,
+                                                 width: 1500, height: 1200, sill: 900).evaluated(in: model, rooms: [])
+        }
+        guard let outline = BuildingRoomOutline(model, storeyID: floor) else { throw BuildingPlanEdit.Problem.inside }
+        return (model, outline)
+    }
+}
+
 /// Edits are evaluated on a value copy for the inspector and again behind the
 /// live session's revision fence. No second drawing or persistent object IDs.
+/// Test only the changed part of a rectangular resize. A wall-face furniture
+/// move stores a pose, not an attachment. Never edit or infer an attachment.
+struct BuildingWallSweep {
+    enum Effect { case clear, separates, crosses }
+    private let axis: Int
+    private let origin: Double
+    private let sign: Double
+    private let travel: Double
+    private let half: Double
+    private let tangent: ClosedRange<Double>
+    private let base: Double
+    private let top: Double
+    private let growing: Bool
+    private let epsilon = 1e-6 // mm, same as the inside-length readback
+
+    init?(_ edit: BuildingPlanEdit, in model: CADBuildingDocument,
+          after: [CADBuildingElement], rooms: [FloeBuildingCADRoomBinding]) throws {
+        switch edit {
+        case .length, .insideLength: break
+        case .opening, .remove: return nil
+        }
+        guard let wall = model.elements.first(where: { $0.id == edit.wallID }),
+              let span = BuildingInsideSpan(wall, in: model, rooms: rooms) else { return nil }
+        guard let next = after.first(where: { $0.id == wall.id }),
+              let floor = model.storeys.first(where: { $0.id == wall.storeyID }) else {
+            throw BuildingPlanEdit.Problem.stale
+        }
+        let keepA = next.a == wall.a
+        guard keepA || next.b == wall.b else { throw BuildingPlanEdit.Problem.connection }
+        let from = keepA ? wall.b : wall.a, to = keepA ? next.b : next.a
+        let i = span.axis, j = 1 - i, delta = to[i] - from[i]
+        guard abs(delta) > epsilon else { return nil }
+        axis = i
+        origin = from[i]
+        sign = delta > 0 ? 1 : -1
+        travel = abs(delta)
+        let radius = span.outline.thickness / 2
+        half = radius
+        tangent = (span.outline.minimum[j] - radius)...(span.outline.maximum[j] + radius)
+        base = floor.elevationMM + wall.baseOffsetMM
+        top = base + span.outline.height
+        growing = next.lengthMM > wall.lengthMM
+    }
+
+    /// Cull unaffected assemblies before asking CAD to revalidate their
+    /// bindings. Bounds here are only a broad phase, never the collision test.
+    func nearby(minimum a: [Double], maximum b: [Double]) throws -> Bool {
+        guard a.count == 3, b.count == 3,
+              zip(a, b).allSatisfy({ $0.isFinite && $1.isFinite && $0 <= $1 }) else {
+            throw BuildingPlanEdit.Problem.unknownClearance
+        }
+        guard b[1] > base + epsilon, a[1] < top - epsilon else { return false }
+        let low = [a[0], -b[2]], high = [b[0], -a[2]]
+        let target = origin + sign * travel
+        return high[axis] >= min(origin, target) - half - epsilon &&
+            low[axis] <= max(origin, target) + half + epsilon &&
+            high[1 - axis] >= tangent.lowerBound - half - epsilon &&
+            low[1 - axis] <= tangent.upperBound + half + epsilon
+    }
+
+    /// Each projected box is checked separately. Clip to the wall's actual
+    /// span before measuring depth, so a rotated box's empty AABB corners
+    /// cannot stop an edit. The projected vertices need no winding order.
+    func effect(of points: ArraySlice<SIMD2<Double>>, bottom: Double, top upper: Double) throws -> Effect {
+        guard bottom.isFinite, upper.isFinite, bottom <= upper, !points.isEmpty,
+              points.count <= 8, points.allSatisfy({ $0.x.isFinite && $0.y.isFinite }) else {
+            throw BuildingPlanEdit.Problem.unknownClearance
+        }
+        guard upper > base + epsilon, bottom < top - epsilon else { return .clear }
+        let j = 1 - axis
+        func clipped(_ range: ClosedRange<Double>) -> ClosedRange<Double>? {
+            let lo = range.lowerBound, hi = range.upperBound
+            guard points.contains(where: { $0[j] > lo + epsilon }),
+                  points.contains(where: { $0[j] < hi - epsilon }) else { return nil }
+            var low = Double.infinity, high = -Double.infinity
+            func include(_ coordinate: Double) {
+                let depth = sign * (coordinate - origin)
+                low = min(low, depth)
+                high = max(high, depth)
+            }
+            for p in points {
+                if range.contains(p[j]) { include(p[axis]) }
+                // All box edges are among these pairs. Diagonals are inside
+                // the convex projection and cannot enlarge its clipped extent.
+                for edge in [lo, hi] where p[j] < edge {
+                    for q in points where q[j] > edge {
+                        let t = (edge - p[j]) / (q[j] - p[j])
+                        include(p[axis] + t * (q[axis] - p[axis]))
+                    }
+                }
+            }
+            return low <= high ? low...high : nil
+        }
+        // The exposed half-ends of the parallel walls grow up to the new centreline.
+        if growing {
+            for cap in [(tangent.lowerBound - half)...tangent.lowerBound,
+                        tangent.upperBound...(tangent.upperBound + half)] {
+                if let end = clipped(cap),
+                   end.lowerBound >= -epsilon, end.lowerBound < travel - epsilon,
+                   end.upperBound > epsilon { return .crosses }
+            }
+        }
+        guard let box = clipped(tangent) else { return .clear }
+        // The leading face may come flush, but cannot enter or jump over
+        // a previously clear box. A pre-existing overlap alone is not a hit.
+        let near = box.lowerBound, far = box.upperBound
+        if near >= half - epsilon, near < half + travel - epsilon { return .crosses }
+        // A prior overlap is different from newly losing the entire
+        // portion that still lay ahead of the leading face.
+        if far > half + epsilon, far < travel + half - epsilon { return .crosses }
+        if abs(far + half) <= epsilon { return .separates }
+        return .clear
+    }
+
+    /// A high shelf and a low support can have different footprints.
+    /// Only compare each footprint at its own elevation.
+    func furniture(_ corners: [[Double]], bodies: Int) throws -> Effect {
+        guard bodies > 0, corners.count.isMultiple(of: 8), corners.count / 8 == bodies else {
+            throw BuildingPlanEdit.Problem.unknownClearance
+        }
+        var result = Effect.clear
+        var footprint: [SIMD2<Double>] = []
+        footprint.reserveCapacity(8)
+        for start in stride(from: 0, to: corners.count, by: 8) {
+            footprint.removeAll(keepingCapacity: true)
+            var lower = Double.infinity
+            var upper = -Double.infinity
+            for p in corners[start..<(start + 8)] {
+                guard p.count == 3, p.allSatisfy(\.isFinite) else {
+                    throw BuildingPlanEdit.Problem.unknownClearance
+                }
+                lower = min(lower, p[1])
+                upper = max(upper, p[1])
+                footprint.append(SIMD2(p[0], -p[2]))
+            }
+            switch try effect(of: footprint[...], bottom: lower, top: upper) {
+            case .crosses: return .crosses
+            case .separates: result = .separates
+            case .clear: break
+            }
+        }
+        return result
+    }
+
+    func panel(minimum a: [Double], maximum b: [Double]) throws -> Effect {
+        guard try nearby(minimum: a, maximum: b) else { return .clear }
+        let points = [SIMD2(a[0], -a[2]), SIMD2(b[0], -a[2]), SIMD2(b[0], -b[2]), SIMD2(a[0], -b[2])]
+        return try effect(of: points[...], bottom: a[1], top: b[1])
+    }
+}
+
 enum BuildingPlanEdit {
     case length(UUID, Double)
+    case insideLength(BuildingInsideSpan, Double, fixed: InteriorWallEndpoint = .start)
     case opening(UUID, id: UUID?, kind: CADBuildingElement.Kind, offset: Double,
                  width: Double, height: Double, sill: Double)
     case remove(UUID, id: UUID)
 
     var wallID: UUID {
         switch self {
+        case let .insideLength(span, _, _): span.wall.id
         case let .length(id, _), let .opening(id, _, _, _, _, _, _), let .remove(id, _): id
         }
     }
 
     enum Problem: Error {
-        case wall, range, height, overlap, connection, stale, linkedRoom
+        case inside, corner, wall, range, height, overlap, connection, stale, linkedRoom
+        case furnitureClearance, panelClearance, unknownClearance
         func message(chinese: Bool) -> String {
             switch self {
+            case .inside: chinese ? "净尺寸须大于 0.1 毫米，换算后的中心线长度不能超过 1,000,000 毫米。" : "Enter more than 0.1 mm and keep the centreline within 1,000,000 mm."
+            case .furnitureClearance:
+                chinese ? "墙会移入或越过家具占地。请调整尺寸、改固定端或先移开家具。"
+                        : "The wall would cross a furniture footprint. Change the length or fixed end, or move the furniture first."
+            case .panelClearance:
+                chinese ? "墙会移入或越过柜板范围。请调整尺寸或改固定端。"
+                        : "The wall would cross a cabinet panel. Change the length or fixed end."
+            case .unknownClearance:
+                chinese ? "无法核实家具或柜板位置，请检查后再改墙。"
+                        : "Check furniture and cabinet panel positions before resizing the wall."
+            case .corner: chinese ? "门窗会伸入墙角。请增加净尺寸或先调整门窗位置。" : "An opening would extend into a corner. Increase the inside length or move the opening first."
             case .wall: chinese ? "墙长须为 1 至 1,000,000 毫米。" : "Use a length from 1 to 1,000,000 mm."
             case .range: chinese ? "洞口宽度须大于 1 毫米，且起点和末端都要在墙内。" : "The opening must be wider than 1 mm and fit entirely on the wall."
             case .height: chinese ? "底距不能为负，高度至少 1 毫米，顶部不能超过墙高。" : "Use a nonnegative sill and at least 1 mm of height. Keep the top within the wall."
@@ -147,6 +560,18 @@ enum BuildingPlanEdit {
         guard let wall = original.elements.first(where: { $0.id == wallID && $0.kind == .wall }) else { throw Problem.stale }
         var model = original
         switch self {
+        case let .insideLength(span, mm, fixed):
+            guard let current = BuildingInsideSpan(wall, in: original, rooms: rooms),
+                  current == span else { throw Problem.stale }
+            let length = current.centreline(for: mm)
+            guard mm.isFinite, mm > 0.1, (1...1_000_000).contains(length) else { throw Problem.inside }
+            if abs(mm - current.millimetres) < 1e-8 { return original }
+            try Self.resize(&model, wall: wall, to: length, rooms: rooms, fixed: fixed)
+            guard let changed = model.elements.first(where: { $0.id == wall.id }),
+                  let next = BuildingInsideSpan(changed, in: model, rooms: rooms),
+                  next.roomID == current.roomID, next.outline.wallIDs == current.outline.wallIDs,
+                  abs(next.millimetres - mm) < 1e-6 else { throw Problem.connection }
+            try next.validateOpenings(in: model)
         case let .length(_, mm):
             guard (1...1_000_000).contains(mm) else { throw Problem.wall }
             if abs(mm - wall.lengthMM) < 1e-8 { return original }
@@ -189,17 +614,20 @@ enum BuildingPlanEdit {
         return model
     }
 
-    /// Keep A fixed. At B move the connected perpendicular run as a unit,
+    /// Move the perpendicular run at the free end as a unit,
     /// stretching only parallel returns. Never infer a joint from room names.
     private static func resize(_ model: inout CADBuildingDocument, wall: CADBuildingElement,
-                               to mm: Double, rooms: [FloeBuildingCADRoomBinding]) throws {
+                               to mm: Double, rooms: [FloeBuildingCADRoomBinding],
+                               fixed: InteriorWallEndpoint = .start) throws {
         let walls = model.elements.filter { $0.kind == .wall && $0.storeyID == wall.storeyID }
-        let ux = (wall.b[0] - wall.a[0]) / wall.lengthMM
-        let uy = (wall.b[1] - wall.a[1]) / wall.lengthMM
+        let anchor = fixed == .start ? wall.a : wall.b
+        let moving = fixed == .start ? wall.b : wall.a
+        let ux = (moving[0] - anchor[0]) / wall.lengthMM
+        let uy = (moving[1] - anchor[1]) / wall.lengthMM
         let delta = mm - wall.lengthMM
         func shifted(_ p: [Double]) -> [Double] { [p[0] + ux * delta, p[1] + uy * delta] }
-        var vertices: Set<[Double]> = [wall.b]
-        var queue = [wall.b]
+        var vertices: Set<[Double]> = [moving]
+        var queue = [moving]
         let ends = Dictionary(grouping: walls.flatMap { [($0.a, $0.b), ($0.b, $0.a)] }, by: { $0.0 })
         while let p = queue.popLast() {
             for (_, q) in ends[p] ?? [] {
@@ -209,6 +637,7 @@ enum BuildingPlanEdit {
                 } else if abs(x * uy - y * ux) > 1e-7 { throw Problem.connection }
             }
         }
+        guard !vertices.contains(anchor) else { throw Problem.connection }
         var moved: [UUID: CADBuildingElement] = [:]
         for i in model.elements.indices {
             var item = model.elements[i]
@@ -241,7 +670,16 @@ enum BuildingPlanEdit {
             let item = model.elements[i]
             if let host = item.hostID, let parent = moved[host],
                let offset = item.offsetMM, let width = item.widthMM {
-                let (a, b) = try span(parent, offset: offset, width: width)
+                // Offsets are always stored from authored A. When B is fixed,
+                // keep openings on parallel walls at their world positions.
+                // Translated returns retain their offsets and move as a unit.
+                var start = offset
+                if fixed == .end, let old = walls.first(where: { $0.id == host }),
+                   vertices.contains(old.a), !vertices.contains(old.b) {
+                    start += parent.lengthMM - old.lengthMM
+                }
+                let (a, b) = try span(parent, offset: start, width: width)
+                model.elements[i].offsetMM = start
                 model.elements[i].a = a
                 model.elements[i].b = b
             } else if item.kind == .space, let binding = rooms.first(where: { $0.roomID == item.id }),

@@ -76,6 +76,13 @@ public extension FloeBuildingCADFurnitureBinding {
     }
 }
 
+extension FloeBuildingCADFurnitureBinding {
+    /// Eight world-space corners per imported body, in binding order.
+    package var placedBodyCorners: [[Double]]? {
+        placedCorners(using: instanceTransform)
+    }
+}
+
 public extension FloeBuildingCADSession {
     /// The editor owns the paired native/manifest checkpoint and persists
     /// the new references before accepting this edit into its history.

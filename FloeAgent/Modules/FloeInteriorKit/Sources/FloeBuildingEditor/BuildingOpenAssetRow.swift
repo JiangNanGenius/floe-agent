@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 #if os(iOS)
 import SwiftUI
+import FloeCAD
 import FloeBuildingProject
 import FloeBuildingResources
 import FloeInteriorCore
@@ -34,18 +35,47 @@ struct BuildingOpenAssetRow: View {
                         .font(.caption2)
                 }
             } else {
-                Image(systemName: "paintroller")
+                Image(systemName: item.isModel ? "checkmark.circle" : "paintroller")
             }
         }.contentShape(Rectangle())
     }
 }
 
 struct BuildingWallTextureTarget: Identifiable {
-    let wall: BuildingWallSnapshot.Wall
-    let side: InteriorWallSide
+    enum Destination {
+        case wall(BuildingWallSnapshot.Wall, InteriorWallSide)
+        case floor(CADBuildingElement)
+    }
+    let destination: Destination
     let snapshot: BuildingWallSnapshot
     let mount: UUID
-    var id: UUID { wall.id }
+    var id: UUID {
+        switch destination {
+        case .wall(let wall, _): wall.id
+        case .floor(let surface): surface.id
+        }
+    }
+    var isFloor: Bool {
+        if case .floor = destination { return true }
+        return false
+    }
+    func title(_ chinese: Bool) -> String {
+        switch destination {
+        case .floor(let surface): surface.name + (chinese ? " · 地面" : " · Floor")
+        case .wall(let wall, let side):
+            wall.name + " · " + (side == .left ? (chinese ? "左饰面" : "Left face") : (chinese ? "右饰面" : "Right face"))
+        }
+    }
+    init(wall: BuildingWallSnapshot.Wall, side: InteriorWallSide, snapshot: BuildingWallSnapshot, mount: UUID) {
+        self.destination = .wall(wall, side)
+        self.snapshot = snapshot
+        self.mount = mount
+    }
+    init(floor: CADBuildingElement, snapshot: BuildingWallSnapshot, mount: UUID) {
+        self.destination = .floor(floor)
+        self.snapshot = snapshot
+        self.mount = mount
+    }
 
     @MainActor
     func apply(_ item: BuildingOpenAsset, to project: BuildingEditorProjectSession,
@@ -56,10 +86,14 @@ struct BuildingWallTextureTarget: Identifiable {
             guard let project, let workspace, project.mountID == mount, project.furniture === workspace,
                   !project.closed else { throw BuildingEditorProjectError.closed }
             try Task.checkCancellation()
-            try await project.applyWallCommand(
-                .setFinish(wallID: id, side: side, finishID: item.assetID),
-                expectedChangeCount: snapshot.changeCount,
-                expectedWallRevision: snapshot.wallRevision)
+            switch destination {
+            case .wall(_, let side):
+                try await project.applyWallCommand(
+                    .setFinish(wallID: id, side: side, finishID: item.assetID),
+                    expectedChangeCount: snapshot.changeCount, expectedWallRevision: snapshot.wallRevision)
+            case .floor(let floor):
+                try await project.applyFloorTile(item, to: floor, mount: mount, snapshot: snapshot, workspace: workspace)
+            }
             // Reselecting the same swatch can restore an older project's missing image.
             if project.published?.record.files.contains(where: {
                 $0.section == .assetResources && $0.relativePath == item.tileFile && $0.sha256 == item.pin.hash
@@ -95,18 +129,18 @@ struct BuildingWallTexturePicker: View {
                         .accessibilityIdentifier("building.surface." + item.id)
                     }
                 } header: {
-                    Text(target.wall.name + " · " + (target.side == .left ? text("左饰面","Left face") : text("右饰面","Right face")))
+                    Text(target.title(locale.language.languageCode?.identifier == "zh"))
                 } footer: {
                     Text(text("Poly Haven · CC0。点按应用，首次使用自动下载。", "Poly Haven · CC0. Tap to apply. Downloads on first use."))
                 }
                 if waiting && workspace.busy {
-                    ProgressView(text("正在获取贴图…", "Getting texture…"))
+                    ProgressView(text("正在获取贴图…", "Getting texture…"), value: workspace.surfaceProgress)
                 } else if waiting, let error = workspace.errorDetails {
-                    Text(text("未应用。可重试，或重新选择墙面。", "Not applied. Retry or select the wall again."))
+                    Text(text("未应用。请重试或重新选择表面。", "Not applied. Retry or select the surface again."))
                     DisclosureGroup(text("详细信息", "Details")) { Text(error) }
                 }
             }
-            .navigationTitle(text("墙面贴图", "Wall textures"))
+            .navigationTitle(target.isFloor ? text("地面贴图", "Floor textures") : text("墙面贴图", "Wall textures"))
             .searchable(text: $search, prompt: text("搜索贴图", "Search textures"))
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {

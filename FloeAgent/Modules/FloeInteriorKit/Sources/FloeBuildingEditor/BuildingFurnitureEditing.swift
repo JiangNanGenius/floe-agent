@@ -319,7 +319,9 @@ enum BuildingFurnitureHistory: Equatable {
     }
 
     func clearPlacementNotice(_ record: BuildingWallHistoryEntry) {
-        if case let .placement(item, _, _)? = record.furniture, furniture?.completedPlacementID == item.instanceID {
+        guard case let .placement(item, pin, addedPin)? = record.furniture else { return }
+        if addedPin { furniture?.clearRetiredProjectSelection(pin) }
+        if furniture?.completedPlacementID == item.instanceID {
             furniture?.completedPlacementID = nil
         }
     }

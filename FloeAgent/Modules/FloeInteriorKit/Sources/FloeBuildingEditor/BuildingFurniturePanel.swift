@@ -18,7 +18,7 @@ struct BuildingFurniturePanel: View {
 
     private var availableModels: [BuildingOpenAsset] {
         BuildingOpenAsset.allCases.filter { item in
-            item.isModel && item.matches(workspace.search) &&
+            item.isModel && !workspace.hasProjectCopy(item) && item.matches(workspace.search) &&
             !workspace.rows.contains { $0.assetID == item.assetID && $0.version == item.version }
         }
     }
@@ -28,9 +28,36 @@ struct BuildingFurniturePanel: View {
             Section(copy("家具库","Furniture library")) {
                 TextField(copy("搜索名称或分类","Search names or categories"),text:$workspace.search)
                     .accessibilityIdentifier("building.furniture.search")
-                if workspace.rows.isEmpty {
-                    Text(copy("导入家具模型包，或添加一把基础扶手椅开始布置。","Import a furniture package, or add the starter armchair."))
+                ForEach(workspace.visibleProjectModels) { item in
+                    Button { workspace.selectProjectModel(item) } label: {
+                        HStack {
+                            Image(systemName: "cube")
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(item.name(chinese: locale.language.languageCode?.identifier == "zh"))
+                                Text(copy("本工程 · ", "In this project · ") + item.version)
+                                    .font(.caption).foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            if workspace.selectedBundle?.manifest.assetID == item.assetID,
+                               workspace.selectedBundle?.manifest.version == item.version {
+                                Image(systemName: "checkmark")
+                            }
+                        }
+                    }
+                    .disabled(workspace.busy)
+                    .accessibilityIdentifier("building.furniture.project." + item.id)
+                }
+                if workspace.projectCopyUnavailable {
+                    Label(copy("无法核验家具副本。请恢复工程附件后重新选择。",
+                               "Couldn’t verify this furniture. Restore the project files and select it again."),
+                          systemImage: "exclamationmark.circle")
                         .foregroundStyle(.secondary)
+                }
+                if !workspace.rows.contains(where: { $0.assetID == "floe.starter.absfrm.armchair" && $0.version == "1.9.3" }) {
+                    if workspace.projectModels.isEmpty && workspace.rows.isEmpty {
+                        Text(copy("导入家具模型包，或添加一把基础扶手椅开始布置。","Import a furniture package, or add the starter armchair."))
+                            .foregroundStyle(.secondary)
+                    }
                     Button(copy("添加基础扶手椅","Add starter armchair")){workspace.importStarter()}
                         .disabled(workspace.busy).accessibilityIdentifier("building.furniture.starter")
                 }

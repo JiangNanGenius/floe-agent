@@ -356,6 +356,80 @@ final class BuildingEditorProjectIntegrationTests:XCTestCase {
         }
     }
 
+    func testReturnWallRejectsCabinetCrossingWithoutChangingDrawingBindings() async throws {
+        try await fixture { session, project, library in
+            let recipe = InteriorResearchSamples.cabinet(bayCount: 3, shelvesPerBay: 3, includeFronts: true)
+            let note = CabinetManualSheetNote(text: "Verify site dimensions", positionMM: .init(30, 25))
+            let design = BuildingCabinetDesign(recipe: recipe, manualNotes: [note])
+            _ = try await session.workspace.saveComponent(.cabinet, payload: JSONEncoder().encode(design),
+                projectID: session.projectID, expectedRevision: session.recordsRevision)
+            _ = try await session.recordsSnapshot()
+            try await session.applyCabinet(.init(projectID: session.projectID, recordsRevision: session.recordsRevision,
+                                                 cabinetRecipe: recipe, cabinetNotes: [note]))
+            try await session.makeSheets(cabinetID: recipe.id)
+            let cabinet = try XCTUnwrap(session.cad.manifest.cabinet(id: recipe.id))
+            let sheet = try XCTUnwrap(session.cad.manifest.sheet(cabinetID: recipe.id))
+            XCTAssertEqual(sheet.manualNotes, [note])
+            XCTAssertFalse(sheet.annotationBindings.isEmpty)
+            XCTAssertFalse(sheet.dimensionBindings.isEmpty)
+            let panels = cabinet.panelBindings
+            let x0 = try XCTUnwrap(panels.map { $0.worldBoundsMin[0] }.min()) - 800
+            let x1 = try XCTUnwrap(panels.map { $0.worldBoundsMax[0] }.max()) + 100
+            let y0 = try XCTUnwrap(panels.map { -$0.worldBoundsMax[2] }.min()) - 400
+            let y1 = try XCTUnwrap(panels.map { -$0.worldBoundsMin[2] }.max()) + 400
+            let p = [[x0,y0], [x1,y0], [x1,y1], [x0,y1]]
+            let floor = try XCTUnwrap(session.wallSnapshot().storeys.first?.id)
+            for i in 0..<4 {
+                let s = try session.wallSnapshot()
+                _ = try await session.applyWallCommand(.addWall(storeyID: floor, a: p[i], b: p[(i+1)%4],
+                    thicknessMM: 200, heightMM: 2700, name: nil), expectedChangeCount: s.changeCount,
+                    expectedWallRevision: s.wallRevision)
+            }
+            let model = try XCTUnwrap(session.nativeDocument.building())
+            let wall = try XCTUnwrap(model.elements.first { $0.a == p[0] && $0.b == p[1] })
+            let span = try XCTUnwrap(BuildingInsideSpan(wall, in: model, rooms: []))
+            let token = try session.wallSnapshot()
+            let panel = BuildingPlanSelection(wall: wall, openings: [], snapshot: token, selected: nil,
+                                              insideSpan: span, mountID: session.mountID, model: model, rooms: [])
+            var draft = BuildingPlanLength(wall: wall, span: span)
+            draft.text = String(span.millimetres - 10)
+            let undo = session.wallUndoRecords.count
+            do {
+                _ = try panel.preview(draft, in: session)
+                XCTFail("Moving ten millimetres into a panel must fail")
+            } catch BuildingPlanEdit.Problem.panelClearance {}
+            do {
+                try await session.applyPlanEdit(try XCTUnwrap(draft.edit(wallID: wall.id)), snapshot: token)
+                XCTFail("No command path through a cabinet")
+            } catch BuildingPlanEdit.Problem.panelClearance {}
+            XCTAssertEqual(try session.wallSnapshot(), token)
+            XCTAssertEqual(session.wallUndoRecords.count, undo)
+            @MainActor func verifyDrawing(_ owner: BuildingEditorProjectSession) throws {
+                let restored = try XCTUnwrap(owner.cad.manifest.sheet(cabinetID: recipe.id))
+                XCTAssertEqual(restored.pageID, sheet.pageID)
+                XCTAssertEqual(restored.viewIDs, sheet.viewIDs)
+                XCTAssertEqual(restored.dimensionBindings, sheet.dimensionBindings)
+                XCTAssertEqual(restored.annotationBindings, sheet.annotationBindings)
+                XCTAssertEqual(restored.manualNotes, [note])
+                XCTAssertEqual(owner.cad.manifest.cabinet(id: recipe.id), cabinet)
+                try owner.cad.validateCabinetBinding(cabinet)
+            }
+            try verifyDrawing(session)
+            draft.text = String(span.millimetres + 100)
+            let preview = try panel.preview(draft, in: session)
+            XCTAssertTrue(preview.separates)
+            try await session.applyPlanEdit(preview.motion.edit, snapshot: token)
+            try verifyDrawing(session)
+            try await session.checkpoint()
+            try await session.close()
+            let reopened = try await BuildingEditorProjectSession.open(at: project, assetLibraryDirectory: library)
+            do {
+                try verifyDrawing(reopened)
+                try await reopened.close()
+            } catch { try? await reopened.close(discardWorkingCopy: false); throw error }
+        }
+    }
+
     func testGeneratedFilesAndManualNoteSurviveWholeProjectReopen() async throws {
         try await fixture {session,project,library in
             let recipe=InteriorResearchSamples.cabinet(bayCount:3,shelvesPerBay:3,includeFronts:true)

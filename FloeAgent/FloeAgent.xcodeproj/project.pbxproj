@@ -16,9 +16,9 @@
 		008526EB8FA9B95A7261551C /* FloeToolboxUSB in Frameworks */ = {isa = PBXBuildFile; productRef = 3E9A62BAA048F311AC60C05A /* FloeToolboxUSB */; };
 		009511A9EC0BAA9A684F762A /* ToolboxLANHistoryTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = FA1E027683B4CA470B7EF6E4 /* ToolboxLANHistoryTests.swift */; };
 		009FB7D0517026C869DD43D9 /* BackgroundChildCancelTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F5A9F4B643B93F2EBB5EEC22 /* BackgroundChildCancelTests.swift */; };
-		00A97A92E2B0F7F5C84A2628 /* FloeCore in Frameworks */ = {isa = PBXBuildFile; productRef = A49F5331098F030ADB7100EA /* FloeCore */; };
+		00A97A92E2B0F7F5C84A2628 /* FloeSimulationAnimation in Frameworks */ = {isa = PBXBuildFile; productRef = 19671E5E8128360851563B35 /* FloeSimulationAnimation */; };
 		00B13446441BAA0E95CA32EA /* PersonalContentPreviewLibrary.swift in Sources */ = {isa = PBXBuildFile; fileRef = 69E4E561D0BB32B3D630E988 /* PersonalContentPreviewLibrary.swift */; };
-		00CAE9946A9589DBC3257EDB /* FloeSimulationGeometry in Frameworks */ = {isa = PBXBuildFile; productRef = 76B202572E92FBF1C0F7A0F3 /* FloeSimulationGeometry */; };
+		00CAE9946A9589DBC3257EDB /* FloeBuildingResources in Frameworks */ = {isa = PBXBuildFile; productRef = 8846A4C3382E3CBAE22F3D91 /* FloeBuildingResources */; };
 		00D36F86084F1651934DAB00 /* BrowserSessionCenter.swift in Sources */ = {isa = PBXBuildFile; fileRef = E9C72C2A24D117C574C0444C /* BrowserSessionCenter.swift */; };
 		00DEDDB56CF4808E07BA7B2C /* ChildToolDiscoveryTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 99CFF4252734BBEEE4706FC4 /* ChildToolDiscoveryTests.swift */; };
 		00F1C8D1596A8201B2B2A607 /* CanvasFrameworkReferenceActions.swift in Sources */ = {isa = PBXBuildFile; fileRef = 328B58F3A2C301396B95C970 /* CanvasFrameworkReferenceActions.swift */; };
@@ -29,6 +29,7 @@
 		01D7A5BDE3CA67A4EFE6D7E3 /* ThreadTimelineTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = FF07847A2353D846B363915C /* ThreadTimelineTests.swift */; };
 		01EDCFE8477A3C001E3C17F7 /* FloeGameDeveloperCore in Frameworks */ = {isa = PBXBuildFile; productRef = AF58B8C65BB29B55A3411111 /* FloeGameDeveloperCore */; };
 		021B106881366CB5D863819A /* SetupGuideLaunchRegressionTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = D78EBC43F9DDB8F91D889A04 /* SetupGuideLaunchRegressionTests.swift */; };
+		022309BBE825FEDDB54C47CA /* FloeInteractiveContentCore in Frameworks */ = {isa = PBXBuildFile; productRef = A3EE6A51AF1D7AC48924C1F2 /* FloeInteractiveContentCore */; };
 		0224FD5CB06F79531065275F /* PhoneSensitiveInputSanitizerTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0E6EA548B6F456BDC30DF698 /* PhoneSensitiveInputSanitizerTests.swift */; };
 		0228CFD13DB129922ECBF22A /* CADVoxelRemeshTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4EBAA8A551C3491F340DE774 /* CADVoxelRemeshTests.swift */; };
 		022DCFD99F85967EC9162972 /* NotesSession.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6C6C6EF70E9F50E66B502984 /* NotesSession.swift */; };
@@ -182,7 +183,7 @@
 		0ED735966AC8A1FA4CFD4027 /* ShareIntakeTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9976C91B54482FAD8BF69462 /* ShareIntakeTests.swift */; };
 		0F099A65A0DF6857CFA5AF12 /* NativeToolDiagnosticProgressView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9277A5D75B6D97C88705CEEE /* NativeToolDiagnosticProgressView.swift */; };
 		0F1C7B7F861DC76B9B119C05 /* AuxiliarySettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6856FC02F7D3AA8406FFAE9D /* AuxiliarySettingsView.swift */; };
-		0F1D43EDB37B56903937B196 /* FloeScoreKit in Frameworks */ = {isa = PBXBuildFile; productRef = 49C449FB8E83E8089840177A /* FloeScoreKit */; };
+		0F1D43EDB37B56903937B196 /* FloeToolboxUSB in Frameworks */ = {isa = PBXBuildFile; productRef = 0489B73EF015CB30C94D0227 /* FloeToolboxUSB */; };
 		0F20BA06247FBFBC0FF37C4C /* ApplicationSettingsSyncCoordinatorTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AFCB2E5B313793A99A1FF760 /* ApplicationSettingsSyncCoordinatorTests.swift */; };
 		0F303F4875B02B64A9475FBC /* TaskInspectorViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = CC3A70A09C1A7E292DB36A43 /* TaskInspectorViews.swift */; };
 		0F39B9C17550E728C97D76A2 /* ToolCaptureCleanupRequestStoreTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4725696185DFD160DF2B0AFB /* ToolCaptureCleanupRequestStoreTests.swift */; };
@@ -190,7 +191,7 @@
 		0F7132B49FB8C555793E1132 /* EDLibraryEditingTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6A8841978AC0D0D39C883331 /* EDLibraryEditingTests.swift */; };
 		0FC797D1A81F3651D0D3BFBF /* DocumentPickerView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A6361867E119C80F4DB74A23 /* DocumentPickerView.swift */; };
 		0FD6A3E16E539505B5E17540 /* MusicWorkbenchView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 393DF3BAD498D64B4C3B09C4 /* MusicWorkbenchView.swift */; };
-		0FFD7515680578E5D5DD04F8 /* FloeMeetings in Frameworks */ = {isa = PBXBuildFile; productRef = 44CEBA29E3B42BC3D7A6B316 /* FloeMeetings */; };
+		0FFD7515680578E5D5DD04F8 /* FloeSimulationPhysics in Frameworks */ = {isa = PBXBuildFile; productRef = 2A53F3EB9E516B3A63DAA7A7 /* FloeSimulationPhysics */; };
 		1003F59DCF2B9F72C6831484 /* IDEWorkspaceTabs.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2CA3163CD02BDC8D4255197F /* IDEWorkspaceTabs.swift */; };
 		1017244E3D626B85D2F7AF36 /* MusicMicrophoneTransportTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C19B501809F53B978CE9F314 /* MusicMicrophoneTransportTests.swift */; };
 		101DB06766C2D650188B5374 /* SourceControlRemotePanels.swift in Sources */ = {isa = PBXBuildFile; fileRef = A60A66F6350D203278984EC9 /* SourceControlRemotePanels.swift */; };
@@ -202,7 +203,7 @@
 		108B2AB067E26680B33DC7CC /* OfficeWorkspaceAttachmentPicker.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4CEE00648E38D86422DF1B1F /* OfficeWorkspaceAttachmentPicker.swift */; };
 		10918C24F93B51BA632CFE8C /* CADSimulationSessions.swift in Sources */ = {isa = PBXBuildFile; fileRef = 912CD1F414F471AA9916359E /* CADSimulationSessions.swift */; };
 		1098A73F53044368ECA57577 /* LaTeXOriginalRegistry.swift in Sources */ = {isa = PBXBuildFile; fileRef = E156045DF847BFFE31094CC6 /* LaTeXOriginalRegistry.swift */; };
-		10B3FDABECD2E0BC78CB8AB2 /* FloeBiologyCore in Frameworks */ = {isa = PBXBuildFile; productRef = C66F7D057BC1FE19E1ED8890 /* FloeBiologyCore */; };
+		10B3FDABECD2E0BC78CB8AB2 /* FloeExecution in Frameworks */ = {isa = PBXBuildFile; productRef = 06128D4CFDB40B4E16047740 /* FloeExecution */; };
 		10ED290A297E254E74A15B11 /* CADAssociativeAxisPointServiceTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A548E40867F8128A1D20039 /* CADAssociativeAxisPointServiceTests.swift */; };
 		1108F93F3CEE73E9893D390B /* DiffView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 05CD3FCDF6CC1F08B06B9119 /* DiffView.swift */; };
 		113909FA859E11085847DD02 /* QRCodeGenerateToolTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B64D756CEF992ADD05D56AF4 /* QRCodeGenerateToolTests.swift */; };
@@ -222,7 +223,7 @@
 		12C8F787F0039966DC2EFFE1 /* ToolboxTimerReminders.swift in Sources */ = {isa = PBXBuildFile; fileRef = 66B82FD12CF6743C5802187B /* ToolboxTimerReminders.swift */; };
 		12D17BC078C517766DA5C7BE /* CADOfflineRenderCommands.swift in Sources */ = {isa = PBXBuildFile; fileRef = AAB9192370FA8796A5D410FD /* CADOfflineRenderCommands.swift */; };
 		12D1B8672C30F207ADCC6FCF /* WorkbenchAIReviewTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8CB790C64F8C073F710D9710 /* WorkbenchAIReviewTests.swift */; };
-		130B8105F1F5D227E1CD7D05 /* FloeToolboxCore in Frameworks */ = {isa = PBXBuildFile; productRef = B19684EF487793E88D021493 /* FloeToolboxCore */; };
+		130B8105F1F5D227E1CD7D05 /* FloeCore in Frameworks */ = {isa = PBXBuildFile; productRef = A49F5331098F030ADB7100EA /* FloeCore */; };
 		131883EF576FB38898339EF9 /* BackgroundWorkNotificationRouteTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8FFA3A3475A213FE9530542F /* BackgroundWorkNotificationRouteTests.swift */; };
 		132595EBE06B3EF4B0FF19B9 /* NotesConflictReviewView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7DE381238D15F160207D2422 /* NotesConflictReviewView.swift */; };
 		1326143658CFD9E45CB0DAFD /* ToolboxLANWorkbenchTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A8F9E33BFDF7706B213AAA07 /* ToolboxLANWorkbenchTests.swift */; };
@@ -270,7 +271,7 @@
 		165BDAE8808594F15971C5F1 /* EDBusInspectorTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 94493410627953857F9A261A /* EDBusInspectorTests.swift */; };
 		166A8531721438453EC3F28A /* CADLoftSurfaceWorkflowTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 55246C613D480AC3D207710E /* CADLoftSurfaceWorkflowTests.swift */; };
 		16803A444C43C3B228DB9373 /* EnvironmentManagerView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 708D6B2D7B29C76527311E41 /* EnvironmentManagerView.swift */; };
-		168144DA3CB6642ED2848375 /* FloeBiologyHostAdapter in Frameworks */ = {isa = PBXBuildFile; productRef = F9E9309136D3B494A35AC7A3 /* FloeBiologyHostAdapter */; };
+		168144DA3CB6642ED2848375 /* FloeMedia in Frameworks */ = {isa = PBXBuildFile; productRef = 78E89C7EDAB9C092AA82968C /* FloeMedia */; };
 		16959A29D983E165C02AE9DF /* CADImportSchedulingUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 014CD0938CDFBDAD829E4799 /* CADImportSchedulingUITests.swift */; };
 		16E0CE0161E57946DD43D297 /* FloeGameIDEBridge in Frameworks */ = {isa = PBXBuildFile; productRef = 3BCCF377084F537631DA8E01 /* FloeGameIDEBridge */; };
 		16E3C7E207BEC9538A2C613A /* Studio19PCBTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = D4A2C63928873C4E0B252559 /* Studio19PCBTests.swift */; };
@@ -417,7 +418,7 @@
 		22FE8E2431C3D39796C6BA22 /* AgentProviderChangeViewModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 378AD73241FDDCE490039E53 /* AgentProviderChangeViewModel.swift */; };
 		22FF9F41661EE0EB04627871 /* CADBasicMachiningVerification.swift in Sources */ = {isa = PBXBuildFile; fileRef = 385DCA8196BD87026226301F /* CADBasicMachiningVerification.swift */; };
 		231450C31B4BABA097EDE191 /* PDFium.xcframework in Embed Frameworks */ = {isa = PBXBuildFile; fileRef = 276A4BD225189F342404A19B /* PDFium.xcframework */; settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
-		232BCAE12F6A7E627AFD2065 /* FloeGISKit in Frameworks */ = {isa = PBXBuildFile; productRef = FA888CDB413A6522E3E7B48F /* FloeGISKit */; };
+		232BCAE12F6A7E627AFD2065 /* FloeToolboxWorkbenches in Frameworks */ = {isa = PBXBuildFile; productRef = 096BCBD34D859AAD3ADD7482 /* FloeToolboxWorkbenches */; };
 		236CB517B681EFDC1BA4235D /* PiPAudioPreferencesTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7B0A26F4078FD87102346033 /* PiPAudioPreferencesTests.swift */; };
 		23771CAD3892F627D62038C4 /* Studio434EditorTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = CDCC8B227A2082BD154A24F9 /* Studio434EditorTests.swift */; };
 		23ACDD5E1E831463174DFE6F /* NextRoundTaskStatusTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 702FF01838F78E409AFF6554 /* NextRoundTaskStatusTests.swift */; };
@@ -507,6 +508,7 @@
 		2C71C6120C5CAFFB4F866CCE /* CADAssociativeFormatTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0E19E5ED26D99BCA31DD9EDE /* CADAssociativeFormatTests.swift */; };
 		2C7211846AAB9B3ECB04AF89 /* ElectronicsSavedSnapshot.swift in Sources */ = {isa = PBXBuildFile; fileRef = C02AF655967191E1E8CD20CF /* ElectronicsSavedSnapshot.swift */; };
 		2CB8FA53B6F4AD62E834E572 /* FloeCAD in Frameworks */ = {isa = PBXBuildFile; productRef = 8D223E0FA46D8617D4E2D784 /* FloeCAD */; };
+		2CB9A394F78164D0478071C8 /* GRDB in Frameworks */ = {isa = PBXBuildFile; productRef = E7ECE6EC5A3757F94ED90CED /* GRDB */; };
 		2CC8C0BE3BB4319F4F70242E /* CellSavedResultPresentationTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 90C52E24F2735C9E81931E19 /* CellSavedResultPresentationTests.swift */; };
 		2CF2F3B9F79F4CAE6FC69576 /* NativeAnswerUITestFixture.swift in Sources */ = {isa = PBXBuildFile; fileRef = A490F05B36C4D961C6307A45 /* NativeAnswerUITestFixture.swift */; };
 		2D0C9D1F7314EEC2E5C03A27 /* NativeAuthoringGuidanceTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2F98876D77FC4EFBAC27FFA8 /* NativeAuthoringGuidanceTests.swift */; };
@@ -522,7 +524,7 @@
 		2E61EFA6A3712036EF95047A /* CADSpherePhysicsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 74ECF0364CDCD07023E52358 /* CADSpherePhysicsTests.swift */; };
 		2E82728971E7904B19968875 /* FloeMedia in Frameworks */ = {isa = PBXBuildFile; productRef = 99123BAA56849843BF717395 /* FloeMedia */; };
 		2E84FF3262B3BDA006FFA867 /* PersonalFileAssistantLifecycle.swift in Sources */ = {isa = PBXBuildFile; fileRef = C978301AF44D8AC514E778ED /* PersonalFileAssistantLifecycle.swift */; };
-		2E8603C442ABAA7B00002CC3 /* FloeSimulationFields in Frameworks */ = {isa = PBXBuildFile; productRef = 4D8DB61D08DFF82042D622B6 /* FloeSimulationFields */; };
+		2E8603C442ABAA7B00002CC3 /* FloeBuildingProject in Frameworks */ = {isa = PBXBuildFile; productRef = 115D7C1C61CB2C488AE94D28 /* FloeBuildingProject */; };
 		2EB4F0026F6D3C7036234EB2 /* NetworkStatusMonitor.swift in Sources */ = {isa = PBXBuildFile; fileRef = 760ECB0E6B01EA7AC99B8744 /* NetworkStatusMonitor.swift */; };
 		2EB825D7DE88E9A7D6E62DD5 /* HelpSettingsCatalog.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0AF256D8D099AC1DEC6AFF8F /* HelpSettingsCatalog.swift */; };
 		2EDE28250D1308B8F85CA363 /* NotesRepository.swift in Sources */ = {isa = PBXBuildFile; fileRef = 51E3758CCEC79AE4FCA6D6B4 /* NotesRepository.swift */; };
@@ -558,6 +560,7 @@
 		31D1CB25AEB317B2B59DE0D7 /* CADAnimationCurveFrameWitnessTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 409C9619EEACFD8BFDE21D53 /* CADAnimationCurveFrameWitnessTests.swift */; };
 		32180DBBC109A9CEFC4C00A5 /* AgentPermissionsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 105C43DC4C517D5A6A445B8B /* AgentPermissionsView.swift */; };
 		326698472DCA8270CB544022 /* CADAssemblyTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6D07EC996174F14A42C5BD38 /* CADAssemblyTests.swift */; };
+		326BCE2A1C2059B0D6281CC1 /* FloeLaTeXHostAdapter in Frameworks */ = {isa = PBXBuildFile; productRef = 125A33FABC3897D62B6DE829 /* FloeLaTeXHostAdapter */; };
 		327811E113E87A2E73C18B29 /* AssistantChildTasks.swift in Sources */ = {isa = PBXBuildFile; fileRef = A19BF8787F1FB3BC644A14AF /* AssistantChildTasks.swift */; };
 		32805F007665F453CABEC963 /* floe-acceleration-tools.deb in Resources */ = {isa = PBXBuildFile; fileRef = DD0AF17BBC05775EE5E143B4 /* floe-acceleration-tools.deb */; };
 		328E93399AE2A291CF0DAEA7 /* ChildRunResumeTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 94E85B49344D2CF8C81020AE /* ChildRunResumeTests.swift */; };
@@ -660,7 +663,7 @@
 		3B95CF55CCD1D8F7279E619B /* EDWorkbenchLayoutTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 698E114C4283FF697724E057 /* EDWorkbenchLayoutTests.swift */; };
 		3B9C61151DBDF65A67B112C4 /* FileInspectorView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B411EDF873B55072F23B97F0 /* FileInspectorView.swift */; };
 		3BB151BDD199C8680AE4C110 /* MeetingRecordingMaterials.swift in Sources */ = {isa = PBXBuildFile; fileRef = B9ECFC53537F58FC19CC1FEE /* MeetingRecordingMaterials.swift */; };
-		3BB325BB5DE041A9559F7F34 /* FloeInteractiveContentCore in Frameworks */ = {isa = PBXBuildFile; productRef = A3EE6A51AF1D7AC48924C1F2 /* FloeInteractiveContentCore */; };
+		3BB325BB5DE041A9559F7F34 /* FloeBiologyHostAdapter in Frameworks */ = {isa = PBXBuildFile; productRef = F9E9309136D3B494A35AC7A3 /* FloeBiologyHostAdapter */; };
 		3BC1B79F32C6D694A8D94538 /* SourceControlOperationLease.swift in Sources */ = {isa = PBXBuildFile; fileRef = E230DA5637EA5523A3B512CF /* SourceControlOperationLease.swift */; };
 		3C26D599FBAE207E82170750 /* FloeProviders in Frameworks */ = {isa = PBXBuildFile; productRef = B6555425212C5867CBB75D36 /* FloeProviders */; };
 		3C49818CC0422F6C4B047C11 /* NotesDocumentEditor.swift in Sources */ = {isa = PBXBuildFile; fileRef = A4896739DCF1CC3D7F68DFA4 /* NotesDocumentEditor.swift */; };
@@ -699,7 +702,7 @@
 		3FAA363308262A4ECE10D421 /* LinuxResidentImageResolverTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6748BE325820A126113D51AE /* LinuxResidentImageResolverTests.swift */; };
 		3FADA9F94EB81D909B31ED8C /* FloeShortcutRunEntities.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8229059F6B1398D6F1824F24 /* FloeShortcutRunEntities.swift */; };
 		3FC69AB81E76A725754E5542 /* CreativeConversationEntryUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1860D95B0121CC444CD3125B /* CreativeConversationEntryUITests.swift */; };
-		3FC8B2FD4AE95D5034A17128 /* FloeSimulationCore in Frameworks */ = {isa = PBXBuildFile; productRef = B17C41B152D84591A46D5CEF /* FloeSimulationCore */; };
+		3FC8B2FD4AE95D5034A17128 /* FloeBuildingEditor in Frameworks */ = {isa = PBXBuildFile; productRef = D997ABDCDFDC0E3DC87A4FEF /* FloeBuildingEditor */; };
 		3FD0C2D739801050A82C2AE7 /* ProviderFormSpecAppTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1FAA6A7F5928478C4C2820E /* ProviderFormSpecAppTests.swift */; };
 		3FD6C531670C0B719F4C8DEB /* GISProjectEditor.swift in Sources */ = {isa = PBXBuildFile; fileRef = E53A6827C244DC905E2A250A /* GISProjectEditor.swift */; };
 		3FF905CB88D82D2EC9F4F067 /* MediaV2AudioDerivationCommands.swift in Sources */ = {isa = PBXBuildFile; fileRef = 718386CAC2A5709773EB14B2 /* MediaV2AudioDerivationCommands.swift */; };
@@ -774,6 +777,7 @@
 		471465A5CB39A136D92ECF8E /* MeetingSpeakerIntegrationTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5201E9431736120FB1F93542 /* MeetingSpeakerIntegrationTests.swift */; };
 		471EFCA739FAE48703A330CC /* OfficePrintCopyTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2BCB2AF610435402F4FD408B /* OfficePrintCopyTests.swift */; };
 		472534210F52FCB8425D6BF8 /* IDENativeTextPane.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5AA8760896151B342A625F67 /* IDENativeTextPane.swift */; };
+		472D0B121983F8FDD5A371F7 /* FloeGISKit in Frameworks */ = {isa = PBXBuildFile; productRef = FA888CDB413A6522E3E7B48F /* FloeGISKit */; };
 		47371C3BEB9696AE8FDDBAED /* MediaExchangeClipper in Frameworks */ = {isa = PBXBuildFile; productRef = D59DB79DDD61CDD5D0E9A3DA /* MediaExchangeClipper */; };
 		473BC8D7DDBD28B21CE8C911 /* EnvironmentPersistenceTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F9C8613918B4A049C34A8640 /* EnvironmentPersistenceTests.swift */; };
 		473BE45152AA44900B2EA808 /* NativeFileDiffLayoutHostTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8D5DA8B9D47AABC7AFC1A1F6 /* NativeFileDiffLayoutHostTests.swift */; };
@@ -818,7 +822,7 @@
 		4AD53B1C17B662C69AB49EDE /* TaskScheduleCapsule.swift in Sources */ = {isa = PBXBuildFile; fileRef = 09B2D6D0AFA36BC051A7DEAA /* TaskScheduleCapsule.swift */; };
 		4ADD4F72F382289B6D7101CB /* SSHSessionOwner.swift in Sources */ = {isa = PBXBuildFile; fileRef = 605587D767C978B8023F0DE2 /* SSHSessionOwner.swift */; };
 		4AE92806EB84F312CBBFA351 /* CloudASRPreloadIntegrationTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = DA12CCF5A0F2B1DD13CED21D /* CloudASRPreloadIntegrationTests.swift */; };
-		4AEB8CEEF54B0137446B83B3 /* FloeBiologyEngine in Frameworks */ = {isa = PBXBuildFile; productRef = 8F4EE11FAA3CBD1859594952 /* FloeBiologyEngine */; };
+		4AEB8CEEF54B0137446B83B3 /* FloeToolboxHost in Frameworks */ = {isa = PBXBuildFile; productRef = 25F17424D482D84FE5D13B73 /* FloeToolboxHost */; };
 		4B0D20489D8A74101CADC6DF /* CADMultiAxisPreviewTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A794699F0B9949134E0DE98A /* CADMultiAxisPreviewTests.swift */; };
 		4B55BC63C7A4A2142EB1F350 /* FontDesignCoordinator.swift in Sources */ = {isa = PBXBuildFile; fileRef = 343000D79D01C70FA3FAD0A9 /* FontDesignCoordinator.swift */; };
 		4B66FE258B3380EFCECF6366 /* ThreadSearchModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3392195C7FB423983ABBAD9D /* ThreadSearchModel.swift */; };
@@ -894,7 +898,7 @@
 		52A003892BC9D9C8B374C17E /* CADStillRenderTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 66FF2C318A5101818F607CA8 /* CADStillRenderTests.swift */; };
 		52A8476FF309A8252EB8AEC2 /* IDEGitHubActionsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = EEE385662E04046A5263BBC8 /* IDEGitHubActionsTests.swift */; };
 		52AB57DE98648865D128106E /* ToolboxDiagnosticsCenter.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5F69D041E72C97CA47EE9462 /* ToolboxDiagnosticsCenter.swift */; };
-		52BD3D6C142988C27393D0CD /* FloeMusicNative in Frameworks */ = {isa = PBXBuildFile; productRef = D7680EA8745E52BFE524DD5A /* FloeMusicNative */; };
+		52BD3D6C142988C27393D0CD /* FloeSimulationFields in Frameworks */ = {isa = PBXBuildFile; productRef = 4D8DB61D08DFF82042D622B6 /* FloeSimulationFields */; };
 		52BDB00D313C9CB82B260168 /* SVGRenderToolTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 598177926A43E50859C62F4E /* SVGRenderToolTests.swift */; };
 		52DB5D75C8E863BD3E78F2EB /* Studio19CarPlayTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 506074EF07AB716B86CB9418 /* Studio19CarPlayTests.swift */; };
 		5301E81A5D48D010CD3C0527 /* LinuxResidentGenerationReceiptTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5C258505256BA3073C94B52C /* LinuxResidentGenerationReceiptTests.swift */; };
@@ -946,7 +950,7 @@
 		565EC2EA71D896B57E00D849 /* CADShellOpeningTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = ECB54AC8459EF8B6491B184D /* CADShellOpeningTests.swift */; };
 		56620614768A23FB324CCE25 /* SkillAuthoringInputSnapshot.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7A2AB939793E51B7521EB646 /* SkillAuthoringInputSnapshot.swift */; };
 		568049E7E6725F81FEA9DD25 /* ToolboxUSBSetupView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 779BE3B410D17BC39DCDF655 /* ToolboxUSBSetupView.swift */; };
-		5685FB0EBD5483F97390B10A /* FloeToolboxUI in Frameworks */ = {isa = PBXBuildFile; productRef = DCD6A3C19A9DEDC92B03D62C /* FloeToolboxUI */; };
+		5685FB0EBD5483F97390B10A /* FloeAgentRuntime in Frameworks */ = {isa = PBXBuildFile; productRef = 517FDFA0CA4931204CBA16B3 /* FloeAgentRuntime */; };
 		56F5AA91FFAD95237BFBB5BC /* ContentUpdateCenter.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A1B5474D9142A1965EB742E /* ContentUpdateCenter.swift */; };
 		56F921AD71B4BBC40D1F183E /* CADMechanicalHoleKernelProbeTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F02DF224ED715607F6FDC6A3 /* CADMechanicalHoleKernelProbeTests.swift */; };
 		5715A8FE85F10A61ACE59EF9 /* ChemistryEnvironmentRoutingTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 92F8D0FCA8F0A6FCF664D9B4 /* ChemistryEnvironmentRoutingTests.swift */; };
@@ -1135,7 +1139,7 @@
 		67B44D5B63D546314C91A67A /* MeetingSpeakerIntegrationTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5201E9431736120FB1F93542 /* MeetingSpeakerIntegrationTests.swift */; };
 		67DA6383780092741110AC89 /* StudioDeliveryCenter.swift in Sources */ = {isa = PBXBuildFile; fileRef = CC0338BEDDFB147B0F4D0327 /* StudioDeliveryCenter.swift */; };
 		67E0B11F77FD1726248D939B /* ArchiveCompressedBridge.swift in Sources */ = {isa = PBXBuildFile; fileRef = F760D84DCB71D5B59F7EAB6A /* ArchiveCompressedBridge.swift */; };
-		67E8AC812E0B5C91958B0D50 /* FloeTools in Frameworks */ = {isa = PBXBuildFile; productRef = DA39FBBE9B7B5FB723997842 /* FloeTools */; };
+		67E8AC812E0B5C91958B0D50 /* FloeMeetings in Frameworks */ = {isa = PBXBuildFile; productRef = 44CEBA29E3B42BC3D7A6B316 /* FloeMeetings */; };
 		67F1D0D0343006AA4E9F17AB /* floe-install-acceleration.sh in Resources */ = {isa = PBXBuildFile; fileRef = 969DD9FAE012A9D14E092F40 /* floe-install-acceleration.sh */; };
 		680DC12E29D8E446AF23684C /* NextRoundLaTeXPreparationTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0A238A56FA3708FD3CB755BB /* NextRoundLaTeXPreparationTests.swift */; };
 		684221C8793A221A3FE798C2 /* MossSpeechPreparation.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7C046FEF00B89577EA3122A6 /* MossSpeechPreparation.swift */; };
@@ -1202,7 +1206,7 @@
 		6D5BEF5D0EB9C1BBD6BCD45E /* ChemistryDeletionLifecycleTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = DB1274CE73C18F4D2BF4C2E4 /* ChemistryDeletionLifecycleTests.swift */; };
 		6D60261DD81324EE2C540808 /* StudioResultPresentationTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4FAE106847F18C1E0CD0E1E4 /* StudioResultPresentationTests.swift */; };
 		6D73096640452D83064E8A99 /* CADSketchTransferTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 14AD8ECE0542E6C9D0E0FCC1 /* CADSketchTransferTests.swift */; };
-		6D826DAD2A8F7695301AC28B /* FloeSimulationAnimation in Frameworks */ = {isa = PBXBuildFile; productRef = 19671E5E8128360851563B35 /* FloeSimulationAnimation */; };
+		6D826DAD2A8F7695301AC28B /* FloeBuildingRecords in Frameworks */ = {isa = PBXBuildFile; productRef = 566C4C16105AA40C076D54E2 /* FloeBuildingRecords */; };
 		6D8D3A4B316D24919184AE3B /* TTSSettingsServiceTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 14280797DF191ECFA0C679D2 /* TTSSettingsServiceTests.swift */; };
 		6DA4BA47C8B0F53200AEF77C /* MediaV2ProviderAdapter.swift in Sources */ = {isa = PBXBuildFile; fileRef = FABCA410D5C974FC17755EB6 /* MediaV2ProviderAdapter.swift */; };
 		6DB79CA87203E4D06C35252B /* FloeIOSAutomation in Frameworks */ = {isa = PBXBuildFile; productRef = 844BE3DEE9D7BED3FA129BFE /* FloeIOSAutomation */; };
@@ -1341,7 +1345,7 @@
 		7B745B3B6E143F1D8A825165 /* NextRoundTrashTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = CC835B24DBDFF2C2787360C2 /* NextRoundTrashTests.swift */; };
 		7B87A7BCD60F806FD9251570 /* MediaV2OutpaintInspector.swift in Sources */ = {isa = PBXBuildFile; fileRef = 498D80EBC10B8819D7DE22A4 /* MediaV2OutpaintInspector.swift */; };
 		7BAB337A76807A36907EFB56 /* CADBasicMachiningCenter.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0BF1260F46B66FF7317A8CD9 /* CADBasicMachiningCenter.swift */; };
-		7BD0448A32DFDADE26B440B8 /* FloePrintCore in Frameworks */ = {isa = PBXBuildFile; productRef = 620148BA252E6853EA2C93FE /* FloePrintCore */; };
+		7BD0448A32DFDADE26B440B8 /* FloeSimulationCore in Frameworks */ = {isa = PBXBuildFile; productRef = B17C41B152D84591A46D5CEF /* FloeSimulationCore */; };
 		7C0705F98F068AA6206A7610 /* ConversationPinningStoreTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = DDA939E3191C24211B369E20 /* ConversationPinningStoreTests.swift */; };
 		7C2EF25195E6C5C8949A7A2A /* CapabilityStoreAdapters.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8496EE48316FEA0DF993901A /* CapabilityStoreAdapters.swift */; };
 		7C3F44DF9C6BC55C31A97E6D /* ImageGenerationBatchTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F6C9C48B5E27AC2B5846AE59 /* ImageGenerationBatchTests.swift */; };
@@ -1363,6 +1367,7 @@
 		7E506852655F81136B87F4D6 /* ThreadTranscriptViewport.swift in Sources */ = {isa = PBXBuildFile; fileRef = 10BED50D5394A3FE91CCA6B9 /* ThreadTranscriptViewport.swift */; };
 		7E68D5161A58FBD3F6C55FAF /* ErrorEventView.swift in Sources */ = {isa = PBXBuildFile; fileRef = EBF4EA91353CD8A801DCA98A /* ErrorEventView.swift */; };
 		7E6B37B65BA25487779DDB62 /* BiologyNativeApproval.swift in Sources */ = {isa = PBXBuildFile; fileRef = C14BF7B9C545E95CEF9F645F /* BiologyNativeApproval.swift */; };
+		7EA64F0B383A06C54BBAA78A /* FloeHeavyEditorSupport in Frameworks */ = {isa = PBXBuildFile; productRef = 1701D2A24BCC2C5A43AA5F0F /* FloeHeavyEditorSupport */; };
 		7EB6831C6349923738302310 /* NotesStoreTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 130AB88B89DA3F1CE974F39C /* NotesStoreTests.swift */; };
 		7EBE71CCFDAF5FD14FEFB517 /* ToolboxAnalysisLifecycleTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8DA38524A7813885F77C1B72 /* ToolboxAnalysisLifecycleTests.swift */; };
 		7EC0A264B26877F87E3EB019 /* EDRemoteLibraryControllerTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 661AFE23938DF5CC891CB962 /* EDRemoteLibraryControllerTests.swift */; };
@@ -1413,7 +1418,7 @@
 		835359859DC257DAB86473BF /* VerifiedToolImageArtifactTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 27C6846D1C8C37F9544DC1A9 /* VerifiedToolImageArtifactTests.swift */; };
 		83548658F9D0D7514FF3F7BA /* MusicTimelineSurfaceGeometryTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 92E6BFE7DCA9A2906E7F519F /* MusicTimelineSurfaceGeometryTests.swift */; };
 		83578E4825D8F79092702AE1 /* SkillHubMediaUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B5D7584010CA98EE88953AE6 /* SkillHubMediaUITests.swift */; };
-		83760766DB863FE0C07D9C8D /* FloeElectronicsUI in Frameworks */ = {isa = PBXBuildFile; productRef = 765BB26A3BDB2E0EE208B588 /* FloeElectronicsUI */; };
+		83760766DB863FE0C07D9C8D /* FloeToolboxUI in Frameworks */ = {isa = PBXBuildFile; productRef = DCD6A3C19A9DEDC92B03D62C /* FloeToolboxUI */; };
 		837EB4F05E2B479604B9801E /* LocalModelToolPolicyTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 92171DF4BE19E003A0CED04E /* LocalModelToolPolicyTests.swift */; };
 		838DB45A141231DF802D96CC /* RequestContractTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = CD8E09FE5BCF0B89DB87B558 /* RequestContractTests.swift */; };
 		838F505F97F64C79BD07A67A /* MediaV2AssetRemoval.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2C4091E40C0DAA9C8F96B0C1 /* MediaV2AssetRemoval.swift */; };
@@ -1463,6 +1468,7 @@
 		875483B34EB0A4B81D4D46D6 /* BrowserTaskSessionStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6A13B095E4AD105E9BC9AEA5 /* BrowserTaskSessionStore.swift */; };
 		87B726D1724B85915430F456 /* TaskScheduleCleanupPopup.swift in Sources */ = {isa = PBXBuildFile; fileRef = E99DECE12141467F4FBED231 /* TaskScheduleCleanupPopup.swift */; };
 		87EB94770778C1EFA7EAF3D9 /* MusicWorkbenchPanelLayoutTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0CC6FF695E5B993F16AEBAE2 /* MusicWorkbenchPanelLayoutTests.swift */; };
+		8835660A9F0CB65435BF0BEC /* CAMPreviewTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6936C37A69550D32F5D96F2E /* CAMPreviewTests.swift */; };
 		8841F80A85D661A516DAEF8B /* ActiveParentTestFixture.swift in Sources */ = {isa = PBXBuildFile; fileRef = FF952DC7A8DC95E36ED7B9B3 /* ActiveParentTestFixture.swift */; };
 		8843C97894912976FEB52C4A /* CADAssociativeAngleThreePointValueTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB120E567E0B35581E9E7C10 /* CADAssociativeAngleThreePointValueTests.swift */; };
 		885C53407839E66354226672 /* FloeGameAppIntegration in Frameworks */ = {isa = PBXBuildFile; productRef = 38A9F89DE65823497770DE75 /* FloeGameAppIntegration */; };
@@ -1476,7 +1482,7 @@
 		890A37744721FE2123521BE8 /* StudioPDFTools.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8F16E8A38C3E40C0F96D706E /* StudioPDFTools.swift */; };
 		8912EB6169EA3F4287C3F535 /* MediaV2CompoundInspector.swift in Sources */ = {isa = PBXBuildFile; fileRef = F29FCC2B67387071760CF5B2 /* MediaV2CompoundInspector.swift */; };
 		8926C5A5ADFF912D91E22B0E /* SkillHubInstallService.swift in Sources */ = {isa = PBXBuildFile; fileRef = B46FEF7A1F2D0B57C904F716 /* SkillHubInstallService.swift */; };
-		894E86FBD8D8438FE679E502 /* FloeDiagramUI in Frameworks */ = {isa = PBXBuildFile; productRef = C7CF840F12710593253AE682 /* FloeDiagramUI */; };
+		894E86FBD8D8438FE679E502 /* FloeBuildingCAD in Frameworks */ = {isa = PBXBuildFile; productRef = 52DC1958CA9B0ADCFD55957A /* FloeBuildingCAD */; };
 		896228729C07DED7D28B1630 /* IDELanguageRunView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6B4C5A9025E3F2EFAD8D1CE6 /* IDELanguageRunView.swift */; };
 		8969C79ADF8D5015FE806675 /* CADExternalSketchProjectionTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = CB72E4F6E417E383D2DE0E85 /* CADExternalSketchProjectionTests.swift */; };
 		8999BB7893F5D1483E8EDDC2 /* HelpLibraryTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C7ED87442975297FDCB7AAAA /* HelpLibraryTests.swift */; };
@@ -1520,7 +1526,7 @@
 		8DAE941533ADE1211894E404 /* AppUserQuestionIntegration.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2CCDA3AFFA21976E7FF4EA9A /* AppUserQuestionIntegration.swift */; };
 		8DD249DA0BB30B4343A72714 /* ProviderCapabilityMetadataTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = EF46DB0450F986F1229B466F /* ProviderCapabilityMetadataTests.swift */; };
 		8E1A4C2C4003488894F9CEF6 /* MacBridgeRoutingPreferences.swift in Sources */ = {isa = PBXBuildFile; fileRef = 93E370FB1E39D4F428BC1C16 /* MacBridgeRoutingPreferences.swift */; };
-		8E4DE09F01DEF429EDF2FBBA /* FloeToolboxWorkbenches in Frameworks */ = {isa = PBXBuildFile; productRef = 096BCBD34D859AAD3ADD7482 /* FloeToolboxWorkbenches */; };
+		8E4DE09F01DEF429EDF2FBBA /* FloeTestSupport in Frameworks */ = {isa = PBXBuildFile; productRef = BE6DC6E052617468586C3596 /* FloeTestSupport */; };
 		8E59BB1BBDF92421FB8F02C3 /* PiPAudioServiceTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = CA7800A8B680A1FE4A85EC00 /* PiPAudioServiceTests.swift */; };
 		8E7756561D6378946EAEB05B /* LibArchiveLicenses in Resources */ = {isa = PBXBuildFile; fileRef = 213BDC1E4C8F7172D210CA91 /* LibArchiveLicenses */; };
 		8E8DD47AE2D4BFE5408125CD /* TaskScheduleDetailView.swift in Sources */ = {isa = PBXBuildFile; fileRef = DF13C78E7841E6D58D7EF3C1 /* TaskScheduleDetailView.swift */; };
@@ -1540,7 +1546,7 @@
 		8F780614E53DE7A29A7014B5 /* EDABackAnnotationTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 56B6343D8FC67AAB852CD5E0 /* EDABackAnnotationTests.swift */; };
 		8FA0251F4FDCA30F000C163F /* Studio19AssistantTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = CD5C46B0676A5DA06801AC54 /* Studio19AssistantTests.swift */; };
 		8FA0811D4528780F03BC3BE1 /* DeepSeekSpeechTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 14E2C3DD137EB3E0F5C9E01E /* DeepSeekSpeechTests.swift */; };
-		8FA35BB7959DFBADB54D01C4 /* FloeSimulationRuntime in Frameworks */ = {isa = PBXBuildFile; productRef = 0078BFABE05850A409FAE66C /* FloeSimulationRuntime */; };
+		8FA35BB7959DFBADB54D01C4 /* FloeBuildingAssets in Frameworks */ = {isa = PBXBuildFile; productRef = 8A9F87EA508223D04621640A /* FloeBuildingAssets */; };
 		8FDFE87344A6AA91A5EAE649 /* StudioMediaSourceContracts.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6ACA2CD067584B9276FE1627 /* StudioMediaSourceContracts.swift */; };
 		8FEBEEEAECE8404E81B4513C /* MusicNotationRestore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3904148561A36EF178AC7D4F /* MusicNotationRestore.swift */; };
 		90171B128313AFCFF4858CDF /* ToolboxHistory.swift in Sources */ = {isa = PBXBuildFile; fileRef = 66346872DEC3728E55AC85F4 /* ToolboxHistory.swift */; };
@@ -1571,7 +1577,7 @@
 		92B24B94472F24426637372F /* dashB.xcframework in Embed Frameworks */ = {isa = PBXBuildFile; fileRef = 35B5A41ABFA2589E38D1E784 /* dashB.xcframework */; settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
 		92BC2D7A9D4B31133374D105 /* PersonalFileAssistantLifecycleTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C36B806DDD69782316BF7041 /* PersonalFileAssistantLifecycleTests.swift */; };
 		93042D77E64A8F20E78A8263 /* ToolboxCenter.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9051DA18D5CE4766E980B4A1 /* ToolboxCenter.swift */; };
-		930D33A021440C786418CB22 /* FloeExecution in Frameworks */ = {isa = PBXBuildFile; productRef = 06128D4CFDB40B4E16047740 /* FloeExecution */; };
+		930D33A021440C786418CB22 /* FloeManufacturingUI in Frameworks */ = {isa = PBXBuildFile; productRef = 2B2D2D2BF305A9AF3D3DC9F8 /* FloeManufacturingUI */; };
 		935C6709A049B4DA6209AC16 /* CreativeDestinationTools.swift in Sources */ = {isa = PBXBuildFile; fileRef = 97C9B6D82F2F337A76498E1D /* CreativeDestinationTools.swift */; };
 		937207F79BE308F54C23FDB9 /* CADSculptPressureRouteTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 55EF2B7C4486FF9DEA7564CD /* CADSculptPressureRouteTests.swift */; };
 		93880221A939C8ADEF489925 /* LinuxCacheCleanupFallbackRunner.swift in Sources */ = {isa = PBXBuildFile; fileRef = 087B222029DB5843CF52EAD9 /* LinuxCacheCleanupFallbackRunner.swift */; };
@@ -1597,10 +1603,11 @@
 		95894233EB369EB89661E2A3 /* StudioDocumentAccess.swift in Sources */ = {isa = PBXBuildFile; fileRef = BD1B70AA4EBD14804C2F4B55 /* StudioDocumentAccess.swift */; };
 		95B765AB7D576E537741E28A /* StorageAvailabilityNoticeTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 79EA00677E71CB1DDDD74EDC /* StorageAvailabilityNoticeTests.swift */; };
 		95B848FE5B7A90CEFD53C21C /* SetupGuideState.swift in Sources */ = {isa = PBXBuildFile; fileRef = 19B7A4BBC8535C5EC796CD8E /* SetupGuideState.swift */; };
-		95C6A26C045AF3B84B66B2FC /* FloeLaTeXHostAdapter in Frameworks */ = {isa = PBXBuildFile; productRef = 125A33FABC3897D62B6DE829 /* FloeLaTeXHostAdapter */; };
+		95C6A26C045AF3B84B66B2FC /* FloeToolboxCore in Frameworks */ = {isa = PBXBuildFile; productRef = B19684EF487793E88D021493 /* FloeToolboxCore */; };
 		95C7EE2314494636553D9598 /* FileSpeechTranscriber.swift in Sources */ = {isa = PBXBuildFile; fileRef = 13C9AD3FD971F1CDA6F5EBF4 /* FileSpeechTranscriber.swift */; };
 		95DC88EB00256F31C1BE7FFB /* MeetingSpeakerRecognition.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5B789B10CBCA771AE59A876C /* MeetingSpeakerRecognition.swift */; };
 		960C005D1D12C05FA8EE4FC4 /* BiologyLibraryCoordinator.swift in Sources */ = {isa = PBXBuildFile; fileRef = 43E20F13445F9F33C774FBCB /* BiologyLibraryCoordinator.swift */; };
+		9611598539DE03109C2614FC /* CAMMaterialReplayTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = DA6227B1ED1EF5255543A4EA /* CAMMaterialReplayTests.swift */; };
 		96317788F0D2F2A34FA035FB /* MediaToolInputGuideTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 91479365F632273FC4738E55 /* MediaToolInputGuideTests.swift */; };
 		967695332B9F848F92B213BF /* EngineeringNavigationRecovery.swift in Sources */ = {isa = PBXBuildFile; fileRef = 41B6D4666AF686D918579F33 /* EngineeringNavigationRecovery.swift */; };
 		969E2E0B2506BF1A1752EADC /* IDERunSourceStagingTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = E6C9A70E7268FDFF23034963 /* IDERunSourceStagingTests.swift */; };
@@ -1621,7 +1628,7 @@
 		97D3E78758C847D8E6B7F1BB /* RARArchiveService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 98F7FF2A3CFA32D12C9C5B83 /* RARArchiveService.swift */; };
 		98053531FDB03661B1B642BC /* ActionClaimGateTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A627BE092777EC4161CDADD /* ActionClaimGateTests.swift */; };
 		9829A39BC9E725E5137AC9F6 /* MediaCompoundSessionTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 13DE94865C0F5B5F15BE6A4B /* MediaCompoundSessionTests.swift */; };
-		9853E324049AA538E23BB5C2 /* FloeElectronicsCore in Frameworks */ = {isa = PBXBuildFile; productRef = 84F0FE54F9A8B27F17A58898 /* FloeElectronicsCore */; };
+		9853E324049AA538E23BB5C2 /* FloeToolboxDiagnostics in Frameworks */ = {isa = PBXBuildFile; productRef = A60CE76E2802F293E60650A6 /* FloeToolboxDiagnostics */; };
 		986B663558304D55FEB07816 /* ShellExecutionDeadlinePolicyTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C77E44933245EB5AA1228BEB /* ShellExecutionDeadlinePolicyTests.swift */; };
 		987008BDA358446DBB572E81 /* TaskExecutionBindingStoreTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 717503ACA69F648CC5360152 /* TaskExecutionBindingStoreTests.swift */; };
 		987CEBC56B6B819D8AEFB280 /* FoldableLayoutTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B059791171B82A3139340721 /* FoldableLayoutTests.swift */; };
@@ -1633,7 +1640,7 @@
 		9904F64FD66490B7BF15EBD8 /* StorageSnapshotTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2F9EEB3D7C567223FAD5E68B /* StorageSnapshotTests.swift */; };
 		991E371D5E9F23D55D95D477 /* ChemistryResultWorkflowTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = FB4923E1D9110194A534670F /* ChemistryResultWorkflowTests.swift */; };
 		995516EDC5E2F4D83CD1B9F3 /* CADReadOnlyServiceTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 004F3638C6FB8763AF7ADF67 /* CADReadOnlyServiceTests.swift */; };
-		997612DB4069F004DE50E32E /* FloeMusicCore in Frameworks */ = {isa = PBXBuildFile; productRef = 861AAC52B740638F31D395CD /* FloeMusicCore */; };
+		997612DB4069F004DE50E32E /* FloeSimulationEngineering in Frameworks */ = {isa = PBXBuildFile; productRef = 784727DD6BED370950AE7238 /* FloeSimulationEngineering */; };
 		998E63C454A40E582165A54A /* AppleImagePlaygroundContract.swift in Sources */ = {isa = PBXBuildFile; fileRef = A5AD07E74174196A282D6362 /* AppleImagePlaygroundContract.swift */; };
 		999715D94CD5A3DFA1265E49 /* SearchProviderCatalog.json in Resources */ = {isa = PBXBuildFile; fileRef = C47F2FEDD3D8B3671BD29D2B /* SearchProviderCatalog.json */; };
 		99B41C9604C1828D191AE3F9 /* FileToolsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 30770602D80EDC397ADB1358 /* FileToolsTests.swift */; };
@@ -1736,10 +1743,11 @@
 		A192AE0B7F561B8FC830864D /* NativeCADImportParityTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9D1EE0CDAD53AFD37695C173 /* NativeCADImportParityTests.swift */; };
 		A1BECF26D5F7E6417F711974 /* EDATechnicalManufacturingUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6F45653645CE2424F4E943AB /* EDATechnicalManufacturingUITests.swift */; };
 		A1E44D42DF3F67C1F1C5F3FB /* PersonalContentReadOnlyLibrarySources.swift in Sources */ = {isa = PBXBuildFile; fileRef = 545E120007F86892BAA73847 /* PersonalContentReadOnlyLibrarySources.swift */; };
+		A1E7827782C2834E330AC7C7 /* FloeHeavyEditorsHostAdapter in Frameworks */ = {isa = PBXBuildFile; productRef = 1F063D2D4BC9692A05A03A55 /* FloeHeavyEditorsHostAdapter */; };
 		A1F1DB251A92A399488AC5F8 /* CADTextureImportUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B8830CA4BF6B12D7FE30195A /* CADTextureImportUITests.swift */; };
 		A2489FADD4E00F41A7DB5CE9 /* ExternalOAuthPolicy.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8D6FA53FBD72A5E768E4D515 /* ExternalOAuthPolicy.swift */; };
 		A27631E6A0AAC082CE7C93CE /* FinalAnswerSpeech.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4DA47896CB3CB6F16C203FFF /* FinalAnswerSpeech.swift */; };
-		A2AEFB32ABA5DC222535D3A5 /* FloeLaTeXKit in Frameworks */ = {isa = PBXBuildFile; productRef = 2AC5EF3D642795099FB080E2 /* FloeLaTeXKit */; };
+		A2AEFB32ABA5DC222535D3A5 /* FloeTools in Frameworks */ = {isa = PBXBuildFile; productRef = DA39FBBE9B7B5FB723997842 /* FloeTools */; };
 		A2B3EF36B1DAB450B85DE1AE /* ZIPFoundation in Frameworks */ = {isa = PBXBuildFile; productRef = 1056BCC717D138D80173BA80 /* ZIPFoundation */; };
 		A2B8CA2178E9712084A774CC /* RuntimeV2OfficialTemplateWiringTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0DC9DE04B768AAFBFBF32592 /* RuntimeV2OfficialTemplateWiringTests.swift */; };
 		A2E2E469EF602717C5DE7A3D /* CADPresentationSelectionTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F1FBE3C7D159412E64C0938B /* CADPresentationSelectionTests.swift */; };
@@ -1752,7 +1760,7 @@
 		A3DE06AC05C62EBD718BE468 /* StorageExtentAccountingTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0EC6030B1067CF8F897FB937 /* StorageExtentAccountingTests.swift */; };
 		A3E69D4EB94F1F287E62057A /* MediaV2ProviderAuthority.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0F0D268D1371017AA0DFDFFF /* MediaV2ProviderAuthority.swift */; };
 		A3F0445011B1ABAC7C71B1E1 /* OfficeCommandCenter.swift in Sources */ = {isa = PBXBuildFile; fileRef = FB9641DA51B4B98FEFC0C988 /* OfficeCommandCenter.swift */; };
-		A3F3ACFB160D7BC4B17F09FC /* FloeToolboxUSB in Frameworks */ = {isa = PBXBuildFile; productRef = 0489B73EF015CB30C94D0227 /* FloeToolboxUSB */; };
+		A3F3ACFB160D7BC4B17F09FC /* FloeWorkspace in Frameworks */ = {isa = PBXBuildFile; productRef = E14734AD6687542DFC6CA339 /* FloeWorkspace */; };
 		A42BCDD6449BF7F731671437 /* MediaV2ContentFillCommands.swift in Sources */ = {isa = PBXBuildFile; fileRef = AE1B55EF5057F790A10BD799 /* MediaV2ContentFillCommands.swift */; };
 		A4495A40A71694C04A838077 /* SpeechRecognitionRuntime.swift in Sources */ = {isa = PBXBuildFile; fileRef = D4B0AD5E41E938408FE5BECF /* SpeechRecognitionRuntime.swift */; };
 		A44E46E8A6C91368A8979D7F /* VoicePlaybackReceiptTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = EE967A359B85F5BC9D3C53FF /* VoicePlaybackReceiptTests.swift */; };
@@ -1806,7 +1814,7 @@
 		A876709D26A2C82867CBF9F1 /* NativeDrawingInputPolicy.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1DF15D49477B49CE8E9AB42F /* NativeDrawingInputPolicy.swift */; };
 		A8AAAAFA1A46ABFB51C7700A /* FloeShortcutRunProductionWiringTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = EAECAFA2A15A2899E57B6C1D /* FloeShortcutRunProductionWiringTests.swift */; };
 		A8D4904791F0A2125B3DEA78 /* NativeCADCapabilityDiscoveryTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 29B390998CDD144091270138 /* NativeCADCapabilityDiscoveryTests.swift */; };
-		A9029355BB7DAB5BEEC6EEAF /* FloeToolboxHost in Frameworks */ = {isa = PBXBuildFile; productRef = 25F17424D482D84FE5D13B73 /* FloeToolboxHost */; };
+		A9029355BB7DAB5BEEC6EEAF /* FloeMusicCore in Frameworks */ = {isa = PBXBuildFile; productRef = 861AAC52B740638F31D395CD /* FloeMusicCore */; };
 		A953E2932728768C47BB3FF6 /* PiPAudioBackendAppTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0F5362F9CDAEE9FF1E699C22 /* PiPAudioBackendAppTests.swift */; };
 		A9554781C2D2E14AE6548ABD /* WorkbenchAIBridge.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0FE1E78A15DDB575190FEE9B /* WorkbenchAIBridge.swift */; };
 		A9567502FC6749DD3E69CF14 /* ShareIntakeCenter.swift in Sources */ = {isa = PBXBuildFile; fileRef = F3CCD67C30536BD99F824F2C /* ShareIntakeCenter.swift */; };
@@ -1858,13 +1866,13 @@
 		ADD15579702B276D09E37986 /* GitHubTransportMirrorManifestTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F0239FB7E5DBAFFA8F4A8C3A /* GitHubTransportMirrorManifestTests.swift */; };
 		ADD34623DB47EADB42E9C6DC /* CADDrawingBOMTableExportTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 24599D0E050039F0864F5653 /* CADDrawingBOMTableExportTests.swift */; };
 		ADD9EB487D13BEE37E5855EF /* LinuxGuestUpgradePromptTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 598BC2A4EE039CED97166D44 /* LinuxGuestUpgradePromptTests.swift */; };
-		AE01C0743E3D62CEF50139F1 /* FloeManufacturingCore in Frameworks */ = {isa = PBXBuildFile; productRef = BCE971D7E1E4C56713EAED7A /* FloeManufacturingCore */; };
+		AE01C0743E3D62CEF50139F1 /* FloeDiagramUI in Frameworks */ = {isa = PBXBuildFile; productRef = C7CF840F12710593253AE682 /* FloeDiagramUI */; };
 		AE074B3C7F204C5EDF97BA6A /* MusicDJWorkbench.swift in Sources */ = {isa = PBXBuildFile; fileRef = 661CD6849793634C0447170D /* MusicDJWorkbench.swift */; };
 		AE35391E9D1071055E45B361 /* FloeGameRGSS in Frameworks */ = {isa = PBXBuildFile; productRef = 1524556B3BD236B4BE728BE5 /* FloeGameRGSS */; };
 		AE62B83850265049A67A47F4 /* FilePreviewView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A421102C6F73CB0DCC678535 /* FilePreviewView.swift */; };
 		AE93721710E156F7B57D613C /* CADUnifiedDrawingBridgeTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F4E8D9FFA9F4395FAE8CA13A /* CADUnifiedDrawingBridgeTests.swift */; };
 		AE98709DE6073AECFB50F3B2 /* BiologyArchiveOrganization.swift in Sources */ = {isa = PBXBuildFile; fileRef = C07091A26E2760379E383D58 /* BiologyArchiveOrganization.swift */; };
-		AEB152D8DB045FBB49EE6BF9 /* FloeTestSupport in Frameworks */ = {isa = PBXBuildFile; productRef = BE6DC6E052617468586C3596 /* FloeTestSupport */; };
+		AEB152D8DB045FBB49EE6BF9 /* FloeManufacturingCore in Frameworks */ = {isa = PBXBuildFile; productRef = BCE971D7E1E4C56713EAED7A /* FloeManufacturingCore */; };
 		AECD7DC7E8D774BD10F71607 /* SampleHandler.swift in Sources */ = {isa = PBXBuildFile; fileRef = 35C112647BD8DF8C99E18D89 /* SampleHandler.swift */; };
 		AEF2C4F5CEB66461FE509219 /* ChatInlineAudioCatalogTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4B7D2C6EEEF70F0F03489701 /* ChatInlineAudioCatalogTests.swift */; };
 		AF0A8E07A04D482CF1799DB6 /* LinuxGuestUpgradeResidueTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = CCC8D8683198F96E46D19536 /* LinuxGuestUpgradeResidueTests.swift */; };
@@ -1874,7 +1882,7 @@
 		AF43C43ABBE6FF50CC621949 /* Studio435DeliveryTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = CF87D8871B21CFB0DD530BE9 /* Studio435DeliveryTests.swift */; };
 		AF4C9DB9144D8F32FAAE6198 /* NativeMailOAuthConsumerTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 908C43D9E4DBBFAD1BAD3512 /* NativeMailOAuthConsumerTests.swift */; };
 		AF53EE11D22D781D99451122 /* InteractiveHostCenter.swift in Sources */ = {isa = PBXBuildFile; fileRef = 71246D2FFEDF19C903724B41 /* InteractiveHostCenter.swift */; };
-		AF754E270D212A04983461C9 /* FloeNotes in Frameworks */ = {isa = PBXBuildFile; productRef = 6B76D458CE6DFC5E9D5E5DB1 /* FloeNotes */; };
+		AF754E270D212A04983461C9 /* FloeSimulationUI in Frameworks */ = {isa = PBXBuildFile; productRef = 4E2862C4A5339A99DE59C633 /* FloeSimulationUI */; };
 		AF790906898107BF9A5B2C1C /* ProviderCatalog.json in Resources */ = {isa = PBXBuildFile; fileRef = 160825165F4817AEA236C1B9 /* ProviderCatalog.json */; };
 		AFADE063BC378DBFFBD7B6E4 /* LocalServicesView.swift in Sources */ = {isa = PBXBuildFile; fileRef = E1214F31DA36238B1F417DBC /* LocalServicesView.swift */; };
 		AFE96891A5FE84DCDD075FA0 /* DeepSeekSpeechRoutingTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7BBBB2F135D5A91F964BFB12 /* DeepSeekSpeechRoutingTests.swift */; };
@@ -1889,7 +1897,7 @@
 		B087051AB870562326223474 /* SkillOriginTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 931CDDB861F7EFCF1D74858E /* SkillOriginTests.swift */; };
 		B08B9E091C0399A93D3D93B9 /* AudioWaveformModelVisibilityTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 77A43E0B33DBCBBD51210E99 /* AudioWaveformModelVisibilityTests.swift */; };
 		B08F990675BEEDC9257EBEAA /* HealthKitService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9B3859A6FDC29C39C3ED5029 /* HealthKitService.swift */; };
-		B0992DEEB36190E331D6EE1E /* FloeSimulationEngineering in Frameworks */ = {isa = PBXBuildFile; productRef = 784727DD6BED370950AE7238 /* FloeSimulationEngineering */; };
+		B0992DEEB36190E331D6EE1E /* FloeInteriorCore in Frameworks */ = {isa = PBXBuildFile; productRef = F36A44F8345F742A7120F107 /* FloeInteriorCore */; };
 		B0BDB3CA122FB2E3DB12EBC9 /* office-native-real-budget.xlsx in Resources */ = {isa = PBXBuildFile; fileRef = 3140A589CB280EA648135829 /* office-native-real-budget.xlsx */; };
 		B0C46A6DB316C27F84EE9314 /* NotesAssistantHistory.swift in Sources */ = {isa = PBXBuildFile; fileRef = F999123422CCC295977900B1 /* NotesAssistantHistory.swift */; };
 		B0C541323D12DF6F6C35A204 /* CADDirectModelImportTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1DB2BE4B3AD64D2CF7F8A7F8 /* CADDirectModelImportTests.swift */; };
@@ -1976,7 +1984,7 @@
 		B8558423FFAEBC3CBA0916FA /* VoiceInputControllerTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 18C94A3850D88CA96343408E /* VoiceInputControllerTests.swift */; };
 		B8618D730BCA49B8D6F7474C /* AssistantAudioService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 333CAD3AA4D847C6149D8F38 /* AssistantAudioService.swift */; };
 		B86AAC03B1179D138386CC60 /* SystemMediaModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2BC2FFFFCAA9F0344CD097C /* SystemMediaModels.swift */; };
-		B87211D5C9B188AE18B1B2B4 /* FloeHeavyEditorSupport in Frameworks */ = {isa = PBXBuildFile; productRef = 1701D2A24BCC2C5A43AA5F0F /* FloeHeavyEditorSupport */; };
+		B87211D5C9B188AE18B1B2B4 /* FloeBiologyCore in Frameworks */ = {isa = PBXBuildFile; productRef = C66F7D057BC1FE19E1ED8890 /* FloeBiologyCore */; };
 		B87AFC9111F821DF9ACCD33D /* StudioMusicChemistryContractTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 14877C3BD0D58DC41A6CF799 /* StudioMusicChemistryContractTests.swift */; };
 		B8896BC3F85FFA5CA1A6768E /* T6CreativeMaterialLinkTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = CB2CACBBB118CABE1DB7DC89 /* T6CreativeMaterialLinkTests.swift */; };
 		B8A9DB63B5600D40CBB9A64E /* BuildingProjectWorkspaceView.swift in Sources */ = {isa = PBXBuildFile; fileRef = FDEA39089D0F5E8DB3568F31 /* BuildingProjectWorkspaceView.swift */; };
@@ -2048,7 +2056,7 @@
 		BE3C6E177C8B0010918C0EDA /* EnvironmentLanguagePackageTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = DBD2CFD611878BC20AF443EB /* EnvironmentLanguagePackageTests.swift */; };
 		BE534C8C1F5C827155E0256E /* HomeLaunchpadViewModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = C3B3B3E433B5BD9B6C5B1835 /* HomeLaunchpadViewModel.swift */; };
 		BE5CB66DA908A3B298C56829 /* MusicMIDIExpressionLane.swift in Sources */ = {isa = PBXBuildFile; fileRef = E849C4FDA72C8A0BB07305DE /* MusicMIDIExpressionLane.swift */; };
-		BE60E5DBF942186E060EC894 /* FloeMedia in Frameworks */ = {isa = PBXBuildFile; productRef = 78E89C7EDAB9C092AA82968C /* FloeMedia */; };
+		BE60E5DBF942186E060EC894 /* FloeMusicNative in Frameworks */ = {isa = PBXBuildFile; productRef = D7680EA8745E52BFE524DD5A /* FloeMusicNative */; };
 		BE6FEA02346576DB25034E11 /* NextRoundMeetingTranscriptTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 90DB1D1CED479E64129F8C14 /* NextRoundMeetingTranscriptTests.swift */; };
 		BE751E278FD0C0F034C547D7 /* NativeExternalOAuthConnections.swift in Sources */ = {isa = PBXBuildFile; fileRef = B0F73EFCA1277581F7B8A9DA /* NativeExternalOAuthConnections.swift */; };
 		BE7C1897DD6373D17F860623 /* ToolboxRemoteFilesOwner.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0D9A30881D26AACB965B826F /* ToolboxRemoteFilesOwner.swift */; };
@@ -2132,6 +2140,7 @@
 		C4EDD65CBBEC00789224F434 /* StudioChangeFocus.swift in Sources */ = {isa = PBXBuildFile; fileRef = 29AB9728D94B4792B8D0DED2 /* StudioChangeFocus.swift */; };
 		C522D04F2D4E0F1EA6C1B3BC /* CADAssociativeAxisPointValueTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AEA84F3BBF7AE050BBA76DD2 /* CADAssociativeAxisPointValueTests.swift */; };
 		C53AEB637175B6ACD6428E7D /* StudioCADNativeOperations.swift in Sources */ = {isa = PBXBuildFile; fileRef = 14E6AD16FBB88927EF2D661F /* StudioCADNativeOperations.swift */; };
+		C5574E9736E9492EE5737568 /* FloeElectronicsUI in Frameworks */ = {isa = PBXBuildFile; productRef = 765BB26A3BDB2E0EE208B588 /* FloeElectronicsUI */; };
 		C5732CA52094B1FB8DBC4F65 /* ConversationVoiceTurnDriver.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7717DA306D84D0D348202E29 /* ConversationVoiceTurnDriver.swift */; };
 		C5B30B52BFF607FBA80FDC37 /* ShareIntakeCard.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7D61F4D750999BDA225997EA /* ShareIntakeCard.swift */; };
 		C5BCA4D53959F1B96E82F8B1 /* ExecutionEnvironmentView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1C801E16B941B45C62C279A9 /* ExecutionEnvironmentView.swift */; };
@@ -2200,6 +2209,7 @@
 		CCA96059F6E1A7ABF48EF366 /* NativeMoleculePreviewIntegrationTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = DD6B93D86D7F0E96DAD1869D /* NativeMoleculePreviewIntegrationTests.swift */; };
 		CCB2A7C4C315F26C47DF3A32 /* TaskChecklistTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 879FCF1E170F73D853012E70 /* TaskChecklistTests.swift */; };
 		CCCDAF293FB9806156F44A8F /* SkillOriginResolverTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 487109D6D2AAA96BEBCA128F /* SkillOriginResolverTests.swift */; };
+		CCE50C74CC50E732B9A4CFCE /* FloeScoreKit in Frameworks */ = {isa = PBXBuildFile; productRef = 49C449FB8E83E8089840177A /* FloeScoreKit */; };
 		CD0AE98759BF39FFC5DB951F /* EDABusEntryTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0C1B997D97DB0AA8761D6526 /* EDABusEntryTests.swift */; };
 		CD1194126440A9ED929AC910 /* OfficeAttachmentListView.swift in Sources */ = {isa = PBXBuildFile; fileRef = DC3E986891CA3776E2C72939 /* OfficeAttachmentListView.swift */; };
 		CD1BA4EE4AF9AE3527A1F610 /* MediaV2AudioEffectsInspector.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6E4DC0B57CE5D328EE88AA50 /* MediaV2AudioEffectsInspector.swift */; };
@@ -2231,7 +2241,7 @@
 		CF631D048CBF81E02ACDC052 /* GoalCompletionReceiptTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A8D702C4E05C03D69F2481B7 /* GoalCompletionReceiptTests.swift */; };
 		CF9D292475983B834201BEAB /* BackgroundExecutionOptionsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 462A0FA6B124D564FB44297B /* BackgroundExecutionOptionsTests.swift */; };
 		CFC934870E87DFAD2C29A848 /* NativeCADImportLimitsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 23CFACC8C96280476E0DD2B1 /* NativeCADImportLimitsTests.swift */; };
-		CFCEB561DB7D0655DEA8B906 /* FloeSimulationUI in Frameworks */ = {isa = PBXBuildFile; productRef = 4E2862C4A5339A99DE59C633 /* FloeSimulationUI */; };
+		CFCEB561DB7D0655DEA8B906 /* FloeBuildingUI in Frameworks */ = {isa = PBXBuildFile; productRef = D6AFD0BE0EBA6054F3703A6F /* FloeBuildingUI */; };
 		CFDFA46BD586771C15C03388 /* WhisperStreamingTranscriber.swift in Sources */ = {isa = PBXBuildFile; fileRef = FB4679E77F7EF6B2EA20794E /* WhisperStreamingTranscriber.swift */; };
 		CFE078AA12810B51E88FEC33 /* CADUnifiedModelImport.swift in Sources */ = {isa = PBXBuildFile; fileRef = 91D2FD82D51C540D2D6E8509 /* CADUnifiedModelImport.swift */; };
 		CFF32A0AFE3BB93A289F30EE /* TaskRuntimePreparationOwnershipTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B6BDA9E5DE0FBD750873EA5D /* TaskRuntimePreparationOwnershipTests.swift */; };
@@ -2318,7 +2328,7 @@
 		D8943DDE9F4921E391A365FA /* CADPlacedAssemblyExportCallerTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0C8E0B1A7C2A77D5A2B9E913 /* CADPlacedAssemblyExportCallerTests.swift */; };
 		D8D14270A1DF91A38E5C8A9A /* NativeMeetingIntegrationTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = D895B2BA64010E19B803E65F /* NativeMeetingIntegrationTests.swift */; };
 		D8D3D4CF42233E23886AE109 /* ChatAutomaticReadController.swift in Sources */ = {isa = PBXBuildFile; fileRef = A996D38EE5391954CD21A90E /* ChatAutomaticReadController.swift */; };
-		D8EE5D965BA82777FB81B5B7 /* FloeToolboxDiagnostics in Frameworks */ = {isa = PBXBuildFile; productRef = A60CE76E2802F293E60650A6 /* FloeToolboxDiagnostics */; };
+		D8EE5D965BA82777FB81B5B7 /* FloeNotes in Frameworks */ = {isa = PBXBuildFile; productRef = 6B76D458CE6DFC5E9D5E5DB1 /* FloeNotes */; };
 		D9041B4685C0CC02853BA855 /* BrowserStagedExportService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 288A6B8AB8FCD6A3B84D07C6 /* BrowserStagedExportService.swift */; };
 		D91D8101528F77E2C1698C86 /* CADAssemblyJointClosureTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8380A989C593773236C35A1C /* CADAssemblyJointClosureTests.swift */; };
 		D940A535577FE25640F5F5E5 /* InlinePDFReader.swift in Sources */ = {isa = PBXBuildFile; fileRef = 50D138AAA4EB06E0A19CE9B5 /* InlinePDFReader.swift */; };
@@ -2364,6 +2374,7 @@
 		DD51D215C90C442BF1BB916B /* CADExactnessPreservationTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = DAAFB417BD938CD8A478D346 /* CADExactnessPreservationTests.swift */; };
 		DD5D03D44C6513401A680E2E /* MemoryForgettingMaintenanceTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2280A09F27382F27AC03D0A4 /* MemoryForgettingMaintenanceTests.swift */; };
 		DD8A175AF1018A7E4D4674F2 /* FloeFontKit in Frameworks */ = {isa = PBXBuildFile; productRef = 1FBA3A7E08E59E4F157908F7 /* FloeFontKit */; };
+		DD8AA4D56E9C26DD81035BBB /* FloeElectronicsCore in Frameworks */ = {isa = PBXBuildFile; productRef = 84F0FE54F9A8B27F17A58898 /* FloeElectronicsCore */; };
 		DD9180E895AEADEE419B3A22 /* WidgetTaskSnapshotCodecTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 94887B9B21A13FC868134B1E /* WidgetTaskSnapshotCodecTests.swift */; };
 		DD9358A0818033EA8CAE47CA /* CADViewportHandoffTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3A22339D9DF9B765C547CE9E /* CADViewportHandoffTests.swift */; };
 		DDC35030D6BFC2C296FFB4D2 /* SettingsRootView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 50BA473C0A70CA3815EF338B /* SettingsRootView.swift */; };
@@ -2391,7 +2402,7 @@
 		E0501EC43AE51E50610983B1 /* MarkdownBlockParseCacheTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = CEBABE2654FD4C70A9F9760D /* MarkdownBlockParseCacheTests.swift */; };
 		E052C73276368EF5145F4BB2 /* MCPTemplates in Resources */ = {isa = PBXBuildFile; fileRef = 78BAA80E880AA728276C822A /* MCPTemplates */; };
 		E0826B58D20CD9DB5820BC35 /* GlobalSavedMediaText.swift in Sources */ = {isa = PBXBuildFile; fileRef = C6BA3371B51C00A6C7763EFF /* GlobalSavedMediaText.swift */; };
-		E0A920AF8863D2672407C1E7 /* FloeManufacturingUI in Frameworks */ = {isa = PBXBuildFile; productRef = 2B2D2D2BF305A9AF3D3DC9F8 /* FloeManufacturingUI */; };
+		E0A920AF8863D2672407C1E7 /* FloeSimulationGeometry in Frameworks */ = {isa = PBXBuildFile; productRef = 76B202572E92FBF1C0F7A0F3 /* FloeSimulationGeometry */; };
 		E0B37BBDCC93DD6493271EE0 /* APNsTransport.swift in Sources */ = {isa = PBXBuildFile; fileRef = B2E06AB922C6F81891606172 /* APNsTransport.swift */; };
 		E10BDB5B0BC666160D4FA1B7 /* SaveImageToPhotosButton.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1372E5EDA8A4E4CFAC4C06AE /* SaveImageToPhotosButton.swift */; };
 		E11239ECA4A085CFD74D31B0 /* FloeSimulationGeometry in Frameworks */ = {isa = PBXBuildFile; productRef = 28BE716508756E78E350F849 /* FloeSimulationGeometry */; };
@@ -2399,7 +2410,7 @@
 		E191A7C8EB1354CD5A9BCD75 /* FloeShortcutsInitializationTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7CB5FF8ADE2A5CCD3D40B809 /* FloeShortcutsInitializationTests.swift */; };
 		E1B6475F54A3D25C1B8E36D3 /* APNsSettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7646F0BA274785067992C457 /* APNsSettingsView.swift */; };
 		E23C0A15BC22ED2F14D573E7 /* GitHubCollaborationNativeUIHostTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8AA999764827857519B18857 /* GitHubCollaborationNativeUIHostTests.swift */; };
-		E260A8C94DB67D1607B5E4A9 /* FloeEngineeringCore in Frameworks */ = {isa = PBXBuildFile; productRef = AFA3CE1BAC28C45D134BE3D3 /* FloeEngineeringCore */; };
+		E260A8C94DB67D1607B5E4A9 /* FloeSimulationRuntime in Frameworks */ = {isa = PBXBuildFile; productRef = 0078BFABE05850A409FAE66C /* FloeSimulationRuntime */; };
 		E265A571C1D59164FE486335 /* RemoteSharedSkillsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5F51A9C6F9B16BF1EBEC57B3 /* RemoteSharedSkillsView.swift */; };
 		E2667D676B12957E2787BD59 /* FilesViewModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 00969624B0A954308417634B /* FilesViewModel.swift */; };
 		E26C77FB5ACCFD2F5EAF036B /* SkillHubDiscoveryUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = ED2554D39A48C77A22DEE46D /* SkillHubDiscoveryUITests.swift */; };
@@ -2476,7 +2487,7 @@
 		E909392034753E376B586C19 /* SubscriptionRouteTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 702F99410257915BF11B5475 /* SubscriptionRouteTests.swift */; };
 		E93B0041D41F2CFA9057F482 /* GitHubCollaborationDrafts.swift in Sources */ = {isa = PBXBuildFile; fileRef = C6D3904CB65630A84BE868FE /* GitHubCollaborationDrafts.swift */; };
 		E947100032EDA1AA075473D5 /* NotesDocumentTabs.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5369FD272644A35E60E42386 /* NotesDocumentTabs.swift */; };
-		E948B6AE3CAEDAD8791DAF4F /* FloeWorkspace in Frameworks */ = {isa = PBXBuildFile; productRef = E14734AD6687542DFC6CA339 /* FloeWorkspace */; };
+		E948B6AE3CAEDAD8791DAF4F /* FloeEngineeringCore in Frameworks */ = {isa = PBXBuildFile; productRef = AFA3CE1BAC28C45D134BE3D3 /* FloeEngineeringCore */; };
 		E965D6263B44B64B84421548 /* NativeMeshImportBudgetTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = D2E64197253461082586BADF /* NativeMeshImportBudgetTests.swift */; };
 		E9672D64A729A03CBEAEA1BB /* WhisperSettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 02D251245A1790D84521F016 /* WhisperSettingsView.swift */; };
 		E9E31F6E33B8B0EA398D33A9 /* DiagnosticsExporter.swift in Sources */ = {isa = PBXBuildFile; fileRef = CB4807D41A6BD7259F8D0356 /* DiagnosticsExporter.swift */; };
@@ -2499,7 +2510,7 @@
 		EBACC4845F33689C5ABD0D0F /* InlineTimerCard.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0F71AA21E4C2C595ECCB663F /* InlineTimerCard.swift */; };
 		EBE7FB91B42C3219324ADAF7 /* LaTeXNativeRuntime.swift in Sources */ = {isa = PBXBuildFile; fileRef = BDB1FDC6411DC0A8CE96C5D2 /* LaTeXNativeRuntime.swift */; };
 		EBFFAFAB07EC80539629B254 /* BiologyEditorSurface.swift in Sources */ = {isa = PBXBuildFile; fileRef = 26ADBF59624A035D4999C010 /* BiologyEditorSurface.swift */; };
-		EC1B0E7D074F45B9EB9AEC18 /* GRDB in Frameworks */ = {isa = PBXBuildFile; productRef = E7ECE6EC5A3757F94ED90CED /* GRDB */; };
+		EC1B0E7D074F45B9EB9AEC18 /* FloeLaTeXKit in Frameworks */ = {isa = PBXBuildFile; productRef = 2AC5EF3D642795099FB080E2 /* FloeLaTeXKit */; };
 		EC4C05F21B0CF7A49545650B /* DocumentConversionRouteContractTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = BA3A9BCA089DB1AE6175C315 /* DocumentConversionRouteContractTests.swift */; };
 		EC58CDD5ED3A20941FFB1E97 /* LongRunDurationReminderTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0A0351E8715688F89F545F /* LongRunDurationReminderTests.swift */; };
 		EC895B8CCE64F446C1797162 /* VoiceInputController.swift in Sources */ = {isa = PBXBuildFile; fileRef = D6980E6E2001E2C4508A503A /* VoiceInputController.swift */; };
@@ -2525,7 +2536,7 @@
 		EE511BA313BE1FC56BEF63AB /* AssistantDailyBrief.swift in Sources */ = {isa = PBXBuildFile; fileRef = E0602D0273376AD25A14976E /* AssistantDailyBrief.swift */; };
 		EE58317FCCB073E59FFF98CB /* LinuxAccelerationCheckTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A3E2E2ED006205ECBA00B9C0 /* LinuxAccelerationCheckTests.swift */; };
 		EE5A95943503379C2DA37627 /* NativeSavedFilePreviewCard.swift in Sources */ = {isa = PBXBuildFile; fileRef = 924EEB41838F339A01122FEF /* NativeSavedFilePreviewCard.swift */; };
-		EE8661E313B2AC57F119610D /* FloeSimulationPhysics in Frameworks */ = {isa = PBXBuildFile; productRef = 2A53F3EB9E516B3A63DAA7A7 /* FloeSimulationPhysics */; };
+		EE8661E313B2AC57F119610D /* FloeBuildingWorkspace in Frameworks */ = {isa = PBXBuildFile; productRef = 379438EAD3DEF88EC46D87A7 /* FloeBuildingWorkspace */; };
 		EEBC9B4DD5AAF3C58ECA78FD /* CADDeleteFaceHistoryTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B9DF4E9E35F90D6F8F932596 /* CADDeleteFaceHistoryTests.swift */; };
 		EEBE415F9BBF5AFA9C72CCA3 /* ChatAutomaticReadControllerTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 94F011DCFAB5ED310BF8AD02 /* ChatAutomaticReadControllerTests.swift */; };
 		EEC64513A4FC12ACA3BC8832 /* PersonalCADSessions.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9C8084E56797E3A50D5E31B0 /* PersonalCADSessions.swift */; };
@@ -2590,7 +2601,7 @@
 		F4CAA296193BC5383D3A1921 /* GitHubDirectoryUpdateTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C9C2DBB71F2F4D60ED70EBCF /* GitHubDirectoryUpdateTests.swift */; };
 		F4F3B40A00F0B5D6B2AEC76C /* MusicDJStorageTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = CEB7BD178A227C8679D1586E /* MusicDJStorageTests.swift */; };
 		F508437F7B934EB1A82293FC /* MacBridgeAbsoluteFileTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6B34D128A9C5D2DA5422EB1F /* MacBridgeAbsoluteFileTests.swift */; };
-		F51AFC28C61D39041D0F2615 /* FloeAgentRuntime in Frameworks */ = {isa = PBXBuildFile; productRef = 517FDFA0CA4931204CBA16B3 /* FloeAgentRuntime */; };
+		F51AFC28C61D39041D0F2615 /* FloePrintCore in Frameworks */ = {isa = PBXBuildFile; productRef = 620148BA252E6853EA2C93FE /* FloePrintCore */; };
 		F568073156447868236FFDA5 /* MCPServiceCreationTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5EBCC30B2A12094ABB072FE1 /* MCPServiceCreationTests.swift */; };
 		F56B32C53BDF3710B72294D0 /* APNsCenter.swift in Sources */ = {isa = PBXBuildFile; fileRef = 65E8968DE9CD5D3E4732FF98 /* APNsCenter.swift */; };
 		F58A8DB984DA1FD9F6ECE342 /* Studio435MediaTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8BEE0E17BD4965629DBF3FF0 /* Studio435MediaTests.swift */; };
@@ -2620,7 +2631,7 @@
 		F89132504695586DF8CCF3CA /* ChatReasoningTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C32A0C8B4F11083AF054DBC3 /* ChatReasoningTests.swift */; };
 		F894602C22BFE2D927865E5E /* Printing in Resources */ = {isa = PBXBuildFile; fileRef = 9BC43502D8717E29E561B233 /* Printing */; };
 		F8DBE0266A9870E3784913D7 /* CreativeAssetIngestionTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A4C045D240779DF5FC64D438 /* CreativeAssetIngestionTests.swift */; };
-		F8EDE2048C3C8BF04F7F12B5 /* FloeHeavyEditorsHostAdapter in Frameworks */ = {isa = PBXBuildFile; productRef = 1F063D2D4BC9692A05A03A55 /* FloeHeavyEditorsHostAdapter */; };
+		F8EDE2048C3C8BF04F7F12B5 /* FloeBiologyEngine in Frameworks */ = {isa = PBXBuildFile; productRef = 8F4EE11FAA3CBD1859594952 /* FloeBiologyEngine */; };
 		F8FD196635A38378EDD6FD90 /* ChatAnswerNoteWriter.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9CA4237A12FFF71BC6B692EB /* ChatAnswerNoteWriter.swift */; };
 		F932391CC9FF2CE5869ED220 /* CADSculptTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = E2DC103123D7D6072D2B312F /* CADSculptTests.swift */; };
 		F93947D8285D3535CD609E06 /* RunningInputModePolicy.swift in Sources */ = {isa = PBXBuildFile; fileRef = B7C18CC15942BC65D7A61954 /* RunningInputModePolicy.swift */; };
@@ -3795,6 +3806,7 @@
 		68A9000BA8680DB6E18592A2 /* LinkedScheduleUIFixture.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LinkedScheduleUIFixture.swift; sourceTree = "<group>"; };
 		68EDB899269AF70BC36BC9F2 /* TestServices.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TestServices.swift; sourceTree = "<group>"; };
 		6916D54651E5F69017D04207 /* ChemistryProjectSession.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChemistryProjectSession.swift; sourceTree = "<group>"; };
+		6936C37A69550D32F5D96F2E /* CAMPreviewTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CAMPreviewTests.swift; sourceTree = "<group>"; };
 		694A362244AC37CAD578A91B /* NextRoundGitCredentialTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NextRoundGitCredentialTests.swift; sourceTree = "<group>"; };
 		69880290D99C046B4A662F90 /* OpenAIRealtimeTranscriptionTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OpenAIRealtimeTranscriptionTests.swift; sourceTree = "<group>"; };
 		698E114C4283FF697724E057 /* EDWorkbenchLayoutTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EDWorkbenchLayoutTests.swift; sourceTree = "<group>"; };
@@ -4860,6 +4872,7 @@
 		DA165A2C7BD607DB6F26AD7B /* ConversationListView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ConversationListView.swift; sourceTree = "<group>"; };
 		DA248874070622DB6EAD9F30 /* LocalSettingsRouting.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LocalSettingsRouting.swift; sourceTree = "<group>"; };
 		DA4AC804693E64FD06ACB1D9 /* APNsNotificationIntake.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = APNsNotificationIntake.swift; sourceTree = "<group>"; };
+		DA6227B1ED1EF5255543A4EA /* CAMMaterialReplayTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CAMMaterialReplayTests.swift; sourceTree = "<group>"; };
 		DA63D3CA6125D07AF3EFE2DC /* HelpAgentToolsRegistration.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HelpAgentToolsRegistration.swift; sourceTree = "<group>"; };
 		DAA17EC4D3FE7BA84AE83612 /* ShellFailureComparisonTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShellFailureComparisonTests.swift; sourceTree = "<group>"; };
 		DAA464C5AB08130B407B2DE3 /* MailBodyPagingTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MailBodyPagingTests.swift; sourceTree = "<group>"; };
@@ -5255,49 +5268,58 @@
 				0C1E6C7B957EAE2244D98182 /* FloeSyncCore in Frameworks */,
 				28C31A418AC22B3D5C7170F3 /* FloeWorkbench in Frameworks */,
 				343C7500D8BD4583F198DECA /* FloeCAD in Frameworks */,
-				3FC8B2FD4AE95D5034A17128 /* FloeSimulationCore in Frameworks */,
-				894E86FBD8D8438FE679E502 /* FloeDiagramUI in Frameworks */,
-				8FA35BB7959DFBADB54D01C4 /* FloeSimulationRuntime in Frameworks */,
-				00CAE9946A9589DBC3257EDB /* FloeSimulationGeometry in Frameworks */,
-				B0992DEEB36190E331D6EE1E /* FloeSimulationEngineering in Frameworks */,
-				2E8603C442ABAA7B00002CC3 /* FloeSimulationFields in Frameworks */,
-				EE8661E313B2AC57F119610D /* FloeSimulationPhysics in Frameworks */,
-				6D826DAD2A8F7695301AC28B /* FloeSimulationAnimation in Frameworks */,
-				CFCEB561DB7D0655DEA8B906 /* FloeSimulationUI in Frameworks */,
-				7BD0448A32DFDADE26B440B8 /* FloePrintCore in Frameworks */,
-				AE01C0743E3D62CEF50139F1 /* FloeManufacturingCore in Frameworks */,
-				E260A8C94DB67D1607B5E4A9 /* FloeEngineeringCore in Frameworks */,
-				E0A920AF8863D2672407C1E7 /* FloeManufacturingUI in Frameworks */,
-				997612DB4069F004DE50E32E /* FloeMusicCore in Frameworks */,
-				52BD3D6C142988C27393D0CD /* FloeMusicNative in Frameworks */,
-				0FFD7515680578E5D5DD04F8 /* FloeMeetings in Frameworks */,
-				00A97A92E2B0F7F5C84A2628 /* FloeCore in Frameworks */,
-				AF754E270D212A04983461C9 /* FloeNotes in Frameworks */,
-				F51AFC28C61D39041D0F2615 /* FloeAgentRuntime in Frameworks */,
-				AEB152D8DB045FBB49EE6BF9 /* FloeTestSupport in Frameworks */,
-				E948B6AE3CAEDAD8791DAF4F /* FloeWorkspace in Frameworks */,
-				930D33A021440C786418CB22 /* FloeExecution in Frameworks */,
-				A9029355BB7DAB5BEEC6EEAF /* FloeToolboxHost in Frameworks */,
-				BE60E5DBF942186E060EC894 /* FloeMedia in Frameworks */,
-				67E8AC812E0B5C91958B0D50 /* FloeTools in Frameworks */,
-				130B8105F1F5D227E1CD7D05 /* FloeToolboxCore in Frameworks */,
-				D8EE5D965BA82777FB81B5B7 /* FloeToolboxDiagnostics in Frameworks */,
-				5685FB0EBD5483F97390B10A /* FloeToolboxUI in Frameworks */,
-				8E4DE09F01DEF429EDF2FBBA /* FloeToolboxWorkbenches in Frameworks */,
-				A3F3ACFB160D7BC4B17F09FC /* FloeToolboxUSB in Frameworks */,
-				10B3FDABECD2E0BC78CB8AB2 /* FloeBiologyCore in Frameworks */,
-				4AEB8CEEF54B0137446B83B3 /* FloeBiologyEngine in Frameworks */,
-				168144DA3CB6642ED2848375 /* FloeBiologyHostAdapter in Frameworks */,
-				A2AEFB32ABA5DC222535D3A5 /* FloeLaTeXKit in Frameworks */,
-				95C6A26C045AF3B84B66B2FC /* FloeLaTeXHostAdapter in Frameworks */,
-				9853E324049AA538E23BB5C2 /* FloeElectronicsCore in Frameworks */,
-				83760766DB863FE0C07D9C8D /* FloeElectronicsUI in Frameworks */,
-				232BCAE12F6A7E627AFD2065 /* FloeGISKit in Frameworks */,
-				0F1D43EDB37B56903937B196 /* FloeScoreKit in Frameworks */,
-				B87211D5C9B188AE18B1B2B4 /* FloeHeavyEditorSupport in Frameworks */,
-				F8EDE2048C3C8BF04F7F12B5 /* FloeHeavyEditorsHostAdapter in Frameworks */,
-				3BB325BB5DE041A9559F7F34 /* FloeInteractiveContentCore in Frameworks */,
-				EC1B0E7D074F45B9EB9AEC18 /* GRDB in Frameworks */,
+				3FC8B2FD4AE95D5034A17128 /* FloeBuildingEditor in Frameworks */,
+				894E86FBD8D8438FE679E502 /* FloeBuildingCAD in Frameworks */,
+				8FA35BB7959DFBADB54D01C4 /* FloeBuildingAssets in Frameworks */,
+				00CAE9946A9589DBC3257EDB /* FloeBuildingResources in Frameworks */,
+				B0992DEEB36190E331D6EE1E /* FloeInteriorCore in Frameworks */,
+				2E8603C442ABAA7B00002CC3 /* FloeBuildingProject in Frameworks */,
+				EE8661E313B2AC57F119610D /* FloeBuildingWorkspace in Frameworks */,
+				6D826DAD2A8F7695301AC28B /* FloeBuildingRecords in Frameworks */,
+				CFCEB561DB7D0655DEA8B906 /* FloeBuildingUI in Frameworks */,
+				7BD0448A32DFDADE26B440B8 /* FloeSimulationCore in Frameworks */,
+				AE01C0743E3D62CEF50139F1 /* FloeDiagramUI in Frameworks */,
+				E260A8C94DB67D1607B5E4A9 /* FloeSimulationRuntime in Frameworks */,
+				E0A920AF8863D2672407C1E7 /* FloeSimulationGeometry in Frameworks */,
+				997612DB4069F004DE50E32E /* FloeSimulationEngineering in Frameworks */,
+				52BD3D6C142988C27393D0CD /* FloeSimulationFields in Frameworks */,
+				0FFD7515680578E5D5DD04F8 /* FloeSimulationPhysics in Frameworks */,
+				00A97A92E2B0F7F5C84A2628 /* FloeSimulationAnimation in Frameworks */,
+				AF754E270D212A04983461C9 /* FloeSimulationUI in Frameworks */,
+				F51AFC28C61D39041D0F2615 /* FloePrintCore in Frameworks */,
+				AEB152D8DB045FBB49EE6BF9 /* FloeManufacturingCore in Frameworks */,
+				E948B6AE3CAEDAD8791DAF4F /* FloeEngineeringCore in Frameworks */,
+				930D33A021440C786418CB22 /* FloeManufacturingUI in Frameworks */,
+				A9029355BB7DAB5BEEC6EEAF /* FloeMusicCore in Frameworks */,
+				BE60E5DBF942186E060EC894 /* FloeMusicNative in Frameworks */,
+				67E8AC812E0B5C91958B0D50 /* FloeMeetings in Frameworks */,
+				130B8105F1F5D227E1CD7D05 /* FloeCore in Frameworks */,
+				D8EE5D965BA82777FB81B5B7 /* FloeNotes in Frameworks */,
+				5685FB0EBD5483F97390B10A /* FloeAgentRuntime in Frameworks */,
+				8E4DE09F01DEF429EDF2FBBA /* FloeTestSupport in Frameworks */,
+				A3F3ACFB160D7BC4B17F09FC /* FloeWorkspace in Frameworks */,
+				10B3FDABECD2E0BC78CB8AB2 /* FloeExecution in Frameworks */,
+				4AEB8CEEF54B0137446B83B3 /* FloeToolboxHost in Frameworks */,
+				168144DA3CB6642ED2848375 /* FloeMedia in Frameworks */,
+				A2AEFB32ABA5DC222535D3A5 /* FloeTools in Frameworks */,
+				95C6A26C045AF3B84B66B2FC /* FloeToolboxCore in Frameworks */,
+				9853E324049AA538E23BB5C2 /* FloeToolboxDiagnostics in Frameworks */,
+				83760766DB863FE0C07D9C8D /* FloeToolboxUI in Frameworks */,
+				232BCAE12F6A7E627AFD2065 /* FloeToolboxWorkbenches in Frameworks */,
+				0F1D43EDB37B56903937B196 /* FloeToolboxUSB in Frameworks */,
+				B87211D5C9B188AE18B1B2B4 /* FloeBiologyCore in Frameworks */,
+				F8EDE2048C3C8BF04F7F12B5 /* FloeBiologyEngine in Frameworks */,
+				3BB325BB5DE041A9559F7F34 /* FloeBiologyHostAdapter in Frameworks */,
+				EC1B0E7D074F45B9EB9AEC18 /* FloeLaTeXKit in Frameworks */,
+				326BCE2A1C2059B0D6281CC1 /* FloeLaTeXHostAdapter in Frameworks */,
+				DD8AA4D56E9C26DD81035BBB /* FloeElectronicsCore in Frameworks */,
+				C5574E9736E9492EE5737568 /* FloeElectronicsUI in Frameworks */,
+				472D0B121983F8FDD5A371F7 /* FloeGISKit in Frameworks */,
+				CCE50C74CC50E732B9A4CFCE /* FloeScoreKit in Frameworks */,
+				7EA64F0B383A06C54BBAA78A /* FloeHeavyEditorSupport in Frameworks */,
+				A1E7827782C2834E330AC7C7 /* FloeHeavyEditorsHostAdapter in Frameworks */,
+				022309BBE825FEDDB54C47CA /* FloeInteractiveContentCore in Frameworks */,
+				2CB9A394F78164D0478071C8 /* GRDB in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -7679,6 +7701,14 @@
 			path = FloeNotesTests;
 			sourceTree = "<group>";
 		};
+		6C2002BAFDF8CD38896E70CF /* Tests */ = {
+			isa = PBXGroup;
+			children = (
+				D3B1B9541F27ABCB92D99F09 /* FloeManufacturingTests */,
+			);
+			path = Tests;
+			sourceTree = "<group>";
+		};
 		704170657E838009BB2DC880 /* FloeMeetings */ = {
 			isa = PBXGroup;
 			children = (
@@ -8771,6 +8801,15 @@
 			name = Packages;
 			sourceTree = "<group>";
 		};
+		D3B1B9541F27ABCB92D99F09 /* FloeManufacturingTests */ = {
+			isa = PBXGroup;
+			children = (
+				DA6227B1ED1EF5255543A4EA /* CAMMaterialReplayTests.swift */,
+				6936C37A69550D32F5D96F2E /* CAMPreviewTests.swift */,
+			);
+			path = FloeManufacturingTests;
+			sourceTree = "<group>";
+		};
 		D44D170E93AF3680EA8D0C9C /* APNs */ = {
 			isa = PBXGroup;
 			children = (
@@ -8984,6 +9023,14 @@
 			path = Audio;
 			sourceTree = "<group>";
 		};
+		DD4C96F122D87A9D707F39C8 /* FloeManufacturingKit */ = {
+			isa = PBXGroup;
+			children = (
+				6C2002BAFDF8CD38896E70CF /* Tests */,
+			);
+			path = FloeManufacturingKit;
+			sourceTree = "<group>";
+		};
 		DDF8935D25A2392DAA0C22B2 /* Chemistry */ = {
 			isa = PBXGroup;
 			children = (
@@ -9153,6 +9200,7 @@
 				889934E41779276ECAD5CAD4 /* FloeElectronicsKit */,
 				F2496339AE116727B48912DB /* FloeInteriorKit */,
 				E7788C5906D77C25F2CAE4CB /* FloeLaTeXKit */,
+				DD4C96F122D87A9D707F39C8 /* FloeManufacturingKit */,
 				704170657E838009BB2DC880 /* FloeMeetings */,
 				993199313CEB123A3983FE95 /* FloePrintKit */,
 				3F1797431E06139C23BD3B97 /* FloeSimulationKit */,
@@ -9628,6 +9676,15 @@
 				25B6BAAE1415F1B35DB60232 /* FloeSyncCore */,
 				BC4A90F6C171F625AFC4EC3E /* FloeWorkbench */,
 				73BF00AF15FB839B508E25D4 /* FloeCAD */,
+				D997ABDCDFDC0E3DC87A4FEF /* FloeBuildingEditor */,
+				52DC1958CA9B0ADCFD55957A /* FloeBuildingCAD */,
+				8A9F87EA508223D04621640A /* FloeBuildingAssets */,
+				8846A4C3382E3CBAE22F3D91 /* FloeBuildingResources */,
+				F36A44F8345F742A7120F107 /* FloeInteriorCore */,
+				115D7C1C61CB2C488AE94D28 /* FloeBuildingProject */,
+				379438EAD3DEF88EC46D87A7 /* FloeBuildingWorkspace */,
+				566C4C16105AA40C076D54E2 /* FloeBuildingRecords */,
+				D6AFD0BE0EBA6054F3703A6F /* FloeBuildingUI */,
 				B17C41B152D84591A46D5CEF /* FloeSimulationCore */,
 				C7CF840F12710593253AE682 /* FloeDiagramUI */,
 				0078BFABE05850A409FAE66C /* FloeSimulationRuntime */,
@@ -9850,14 +9907,14 @@
 			projectRoot = "";
 			targets = (
 				3AFAF3B3CB6F0777A7C6B07F /* FloeAgent */,
-				3ED33BFEA83AA76546E45B16 /* FloeAgentUITests */,
-				458E437A8986E52E30A7C124 /* FloeAppTests */,
-				D47074F5052F2C48475767A9 /* FloeFileProvider */,
-				A9B31FD74B8E326A7A47C888 /* FloePredevelopmentTests */,
-				3C54C2908AB7488450A4ECDD /* FloePredevelopmentUITests */,
 				8F327C58DC86EB9106C0A5D0 /* FloeScreenShare */,
 				5D78E554CC4EDB47A4B55C63 /* FloeShare */,
 				B3B990708840105A68864073 /* FloeWidgets */,
+				D47074F5052F2C48475767A9 /* FloeFileProvider */,
+				3ED33BFEA83AA76546E45B16 /* FloeAgentUITests */,
+				458E437A8986E52E30A7C124 /* FloeAppTests */,
+				A9B31FD74B8E326A7A47C888 /* FloePredevelopmentTests */,
+				3C54C2908AB7488450A4ECDD /* FloePredevelopmentUITests */,
 			);
 		};
 /* End PBXProject section */
@@ -11349,6 +11406,8 @@
 				6D73096640452D83064E8A99 /* CADSketchTransferTests.swift in Sources */,
 				55EC4A9D20CE5A3D1E4707FE /* CADTapDrawingInputTests.swift in Sources */,
 				D65062D67E45F32A4E64C6C5 /* CADTextureDrawingInputTests.swift in Sources */,
+				9611598539DE03109C2614FC /* CAMMaterialReplayTests.swift in Sources */,
+				8835660A9F0CB65435BF0BEC /* CAMPreviewTests.swift in Sources */,
 				B039ECEAB88B1ED6E5662477 /* CadDocumentToolTests.swift in Sources */,
 				29EC8F2B922F3FC9174D0D41 /* CadNativeObservationTests.swift in Sources */,
 				8D1C2B2B3B5C51942FE0FB25 /* CancelTerminalStateTests.swift in Sources */,
@@ -12627,7 +12686,7 @@
 				CODE_SIGN_ENTITLEMENTS = FloeApp/Entitlements/Floe.entitlements;
 				CODE_SIGN_IDENTITY = "Apple Distribution";
 				CODE_SIGN_STYLE = Manual;
-				CURRENT_PROJECT_VERSION = 447;
+				CURRENT_PROJECT_VERSION = 448;
 				DEVELOPMENT_TEAM = QYL72C43K6;
 				ENABLE_DEBUG_DYLIB = NO;
 				ENABLE_USER_SCRIPT_SANDBOXING = NO;
@@ -12655,7 +12714,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 1.9.19;
+				MARKETING_VERSION = 1.9.20;
 				"OTHER_LDFLAGS[sdk=iphoneos*]" = (
 					"-framework",
 					CPDFium,
@@ -12726,7 +12785,7 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				CODE_SIGN_ENTITLEMENTS = FloeWidgets/FloeWidgets.entitlements;
-				CURRENT_PROJECT_VERSION = 447;
+				CURRENT_PROJECT_VERSION = 448;
 				DEVELOPMENT_TEAM = QYL72C43K6;
 				ENABLE_USER_SCRIPT_SANDBOXING = YES;
 				GENERATE_INFOPLIST_FILE = NO;
@@ -12737,7 +12796,7 @@
 					"@executable_path/Frameworks",
 					"@executable_path/../../Frameworks",
 				);
-				MARKETING_VERSION = 1.9.19;
+				MARKETING_VERSION = 1.9.20;
 				PRODUCT_BUNDLE_IDENTIFIER = org.floeagent.ios.widgets;
 				PRODUCT_MODULE_NAME = FloeWidgets;
 				PRODUCT_NAME = "Floe Widgets";
@@ -12782,7 +12841,7 @@
 				CODE_SIGN_ENTITLEMENTS = FloeFileProvider/FloeFileProvider.entitlements;
 				CODE_SIGN_IDENTITY = "Apple Distribution";
 				CODE_SIGN_STYLE = Manual;
-				CURRENT_PROJECT_VERSION = 447;
+				CURRENT_PROJECT_VERSION = 448;
 				DEVELOPMENT_TEAM = QYL72C43K6;
 				ENABLE_USER_SCRIPT_SANDBOXING = YES;
 				GENERATE_INFOPLIST_FILE = NO;
@@ -12793,7 +12852,7 @@
 					"@executable_path/Frameworks",
 					"@executable_path/../../Frameworks",
 				);
-				MARKETING_VERSION = 1.9.19;
+				MARKETING_VERSION = 1.9.20;
 				PRODUCT_BUNDLE_IDENTIFIER = org.floeagent.ios.fileprovider;
 				PRODUCT_MODULE_NAME = FloeFileProvider;
 				PRODUCT_NAME = FloeFileProvider;
@@ -12867,7 +12926,7 @@
 				CODE_SIGN_ENTITLEMENTS = FloeShare/FloeShare.entitlements;
 				CODE_SIGN_IDENTITY = "Apple Distribution";
 				CODE_SIGN_STYLE = Manual;
-				CURRENT_PROJECT_VERSION = 447;
+				CURRENT_PROJECT_VERSION = 448;
 				DEVELOPMENT_TEAM = QYL72C43K6;
 				ENABLE_USER_SCRIPT_SANDBOXING = YES;
 				GENERATE_INFOPLIST_FILE = NO;
@@ -12878,7 +12937,7 @@
 					"@executable_path/Frameworks",
 					"@executable_path/../../Frameworks",
 				);
-				MARKETING_VERSION = 1.9.19;
+				MARKETING_VERSION = 1.9.20;
 				PRODUCT_BUNDLE_IDENTIFIER = org.floeagent.ios.share;
 				PRODUCT_MODULE_NAME = FloeShare;
 				PRODUCT_NAME = "Floe Share";
@@ -12913,7 +12972,7 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				CODE_SIGN_ENTITLEMENTS = FloeScreenShare/FloeScreenShare.entitlements;
-				CURRENT_PROJECT_VERSION = 447;
+				CURRENT_PROJECT_VERSION = 448;
 				DEVELOPMENT_TEAM = QYL72C43K6;
 				ENABLE_USER_SCRIPT_SANDBOXING = YES;
 				GENERATE_INFOPLIST_FILE = NO;
@@ -12924,7 +12983,7 @@
 					"@executable_path/Frameworks",
 					"@executable_path/../../Frameworks",
 				);
-				MARKETING_VERSION = 1.9.19;
+				MARKETING_VERSION = 1.9.20;
 				PRODUCT_BUNDLE_IDENTIFIER = org.floeagent.ios.screenshare;
 				PRODUCT_MODULE_NAME = FloeScreenShare;
 				PRODUCT_NAME = "Floe Screen Share";
@@ -13024,7 +13083,7 @@
 				CODE_SIGN_ENTITLEMENTS = FloeWidgets/FloeWidgets.entitlements;
 				CODE_SIGN_IDENTITY = "Apple Distribution";
 				CODE_SIGN_STYLE = Manual;
-				CURRENT_PROJECT_VERSION = 447;
+				CURRENT_PROJECT_VERSION = 448;
 				DEVELOPMENT_TEAM = QYL72C43K6;
 				ENABLE_USER_SCRIPT_SANDBOXING = YES;
 				GENERATE_INFOPLIST_FILE = NO;
@@ -13035,7 +13094,7 @@
 					"@executable_path/Frameworks",
 					"@executable_path/../../Frameworks",
 				);
-				MARKETING_VERSION = 1.9.19;
+				MARKETING_VERSION = 1.9.20;
 				PRODUCT_BUNDLE_IDENTIFIER = org.floeagent.ios.widgets;
 				PRODUCT_MODULE_NAME = FloeWidgets;
 				PRODUCT_NAME = "Floe Widgets";
@@ -13083,7 +13142,7 @@
 				ASSETCATALOG_COMPILER_GENERATE_SWIFT_ASSET_SYMBOL_EXTENSIONS = YES;
 				CODE_SIGN_ENTITLEMENTS = FloeApp/Entitlements/Floe.entitlements;
 				CODE_SIGN_IDENTITY = "iPhone Developer";
-				CURRENT_PROJECT_VERSION = 447;
+				CURRENT_PROJECT_VERSION = 448;
 				DEVELOPMENT_TEAM = QYL72C43K6;
 				ENABLE_DEBUG_DYLIB = NO;
 				ENABLE_USER_SCRIPT_SANDBOXING = NO;
@@ -13111,7 +13170,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 1.9.19;
+				MARKETING_VERSION = 1.9.20;
 				"OTHER_LDFLAGS[sdk=iphoneos*]" = (
 					"-framework",
 					CPDFium,
@@ -13141,7 +13200,7 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				CODE_SIGN_ENTITLEMENTS = FloeFileProvider/FloeFileProvider.entitlements;
-				CURRENT_PROJECT_VERSION = 447;
+				CURRENT_PROJECT_VERSION = 448;
 				DEVELOPMENT_TEAM = QYL72C43K6;
 				ENABLE_USER_SCRIPT_SANDBOXING = YES;
 				GENERATE_INFOPLIST_FILE = NO;
@@ -13152,7 +13211,7 @@
 					"@executable_path/Frameworks",
 					"@executable_path/../../Frameworks",
 				);
-				MARKETING_VERSION = 1.9.19;
+				MARKETING_VERSION = 1.9.20;
 				PRODUCT_BUNDLE_IDENTIFIER = org.floeagent.ios.fileprovider;
 				PRODUCT_MODULE_NAME = FloeFileProvider;
 				PRODUCT_NAME = FloeFileProvider;
@@ -13168,7 +13227,7 @@
 				CODE_SIGN_ENTITLEMENTS = FloeScreenShare/FloeScreenShare.entitlements;
 				CODE_SIGN_IDENTITY = "Apple Distribution";
 				CODE_SIGN_STYLE = Manual;
-				CURRENT_PROJECT_VERSION = 447;
+				CURRENT_PROJECT_VERSION = 448;
 				DEVELOPMENT_TEAM = QYL72C43K6;
 				ENABLE_USER_SCRIPT_SANDBOXING = YES;
 				GENERATE_INFOPLIST_FILE = NO;
@@ -13179,7 +13238,7 @@
 					"@executable_path/Frameworks",
 					"@executable_path/../../Frameworks",
 				);
-				MARKETING_VERSION = 1.9.19;
+				MARKETING_VERSION = 1.9.20;
 				PRODUCT_BUNDLE_IDENTIFIER = org.floeagent.ios.screenshare;
 				PRODUCT_MODULE_NAME = FloeScreenShare;
 				PRODUCT_NAME = "Floe Screen Share";
@@ -13223,7 +13282,7 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				CODE_SIGN_ENTITLEMENTS = FloeShare/FloeShare.entitlements;
-				CURRENT_PROJECT_VERSION = 447;
+				CURRENT_PROJECT_VERSION = 448;
 				DEVELOPMENT_TEAM = QYL72C43K6;
 				ENABLE_USER_SCRIPT_SANDBOXING = YES;
 				GENERATE_INFOPLIST_FILE = NO;
@@ -13234,7 +13293,7 @@
 					"@executable_path/Frameworks",
 					"@executable_path/../../Frameworks",
 				);
-				MARKETING_VERSION = 1.9.19;
+				MARKETING_VERSION = 1.9.20;
 				PRODUCT_BUNDLE_IDENTIFIER = org.floeagent.ios.share;
 				PRODUCT_MODULE_NAME = FloeShare;
 				PRODUCT_NAME = "Floe Share";
@@ -13683,6 +13742,10 @@
 			package = 2E5F1BA7D33A3E4B65F98CD4 /* XCRemoteSwiftPackageReference "ZIPFoundation" */;
 			productName = ZIPFoundation;
 		};
+		115D7C1C61CB2C488AE94D28 /* FloeBuildingProject */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = FloeBuildingProject;
+		};
 		1171BFE9BA67F75A6A80DBF3 /* FloeLaTeXKit */ = {
 			isa = XCSwiftPackageProductDependency;
 			productName = FloeLaTeXKit;
@@ -13789,6 +13852,10 @@
 			package = 9098A8EFD52D6CAF3DD83F20 /* XCRemoteSwiftPackageReference "WhisperKit" */;
 			productName = WhisperKit;
 		};
+		379438EAD3DEF88EC46D87A7 /* FloeBuildingWorkspace */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = FloeBuildingWorkspace;
+		};
 		381E3D20217E211625D79ED9 /* FloeCanvasIntegration */ = {
 			isa = XCSwiftPackageProductDependency;
 			productName = FloeCanvasIntegration;
@@ -13890,6 +13957,14 @@
 			isa = XCSwiftPackageProductDependency;
 			package = B338DFA97AA7377F37C3EEEB /* XCRemoteSwiftPackageReference "Euclid" */;
 			productName = Euclid;
+		};
+		52DC1958CA9B0ADCFD55957A /* FloeBuildingCAD */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = FloeBuildingCAD;
+		};
+		566C4C16105AA40C076D54E2 /* FloeBuildingRecords */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = FloeBuildingRecords;
 		};
 		57B6ED73343263F15D0D53E4 /* MediaExchangeBridge */ = {
 			isa = XCSwiftPackageProductDependency;
@@ -14043,9 +14118,17 @@
 			isa = XCSwiftPackageProductDependency;
 			productName = FloeSecurity;
 		};
+		8846A4C3382E3CBAE22F3D91 /* FloeBuildingResources */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = FloeBuildingResources;
+		};
 		88998EEAC884C7033D8C41A8 /* FloeWorkspace */ = {
 			isa = XCSwiftPackageProductDependency;
 			productName = FloeWorkspace;
+		};
+		8A9F87EA508223D04621640A /* FloeBuildingAssets */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = FloeBuildingAssets;
 		};
 		8BCDB93BAC3FDC725BD5503B /* FloeGameRGSSHostCore */ = {
 			isa = XCSwiftPackageProductDependency;
@@ -14291,6 +14374,10 @@
 			isa = XCSwiftPackageProductDependency;
 			productName = MediaExchangeClipper;
 		};
+		D6AFD0BE0EBA6054F3703A6F /* FloeBuildingUI */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = FloeBuildingUI;
+		};
 		D7680EA8745E52BFE524DD5A /* FloeMusicNative */ = {
 			isa = XCSwiftPackageProductDependency;
 			productName = FloeMusicNative;
@@ -14298,6 +14385,10 @@
 		D7AD5A29963409120F34F0B2 /* FloeBiologyCore */ = {
 			isa = XCSwiftPackageProductDependency;
 			productName = FloeBiologyCore;
+		};
+		D997ABDCDFDC0E3DC87A4FEF /* FloeBuildingEditor */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = FloeBuildingEditor;
 		};
 		DA39FBBE9B7B5FB723997842 /* FloeTools */ = {
 			isa = XCSwiftPackageProductDependency;
@@ -14404,6 +14495,10 @@
 		F083763A8E3CC5FC0CCEEF1A /* FloeCore */ = {
 			isa = XCSwiftPackageProductDependency;
 			productName = FloeCore;
+		};
+		F36A44F8345F742A7120F107 /* FloeInteriorCore */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = FloeInteriorCore;
 		};
 		F7E27FBDE70B9E68C29F2C6A /* FloeGameEditingUI */ = {
 			isa = XCSwiftPackageProductDependency;

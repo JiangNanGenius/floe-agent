@@ -1,0 +1,4 @@
+{
+  "zh-Hans": "请用新工程创建带门窗的 4000 × 3000 毫米房间，将净宽改为 4200。检查固定端、预览和门窗位置，试试撤销与重做。\n\n在平面图点选家具落位，复制一把椅子，只旋转第二把。选择一个在线模型和材质，保存后离线重开，尝试再放同款。也请测试取消下载。\n\n在 CAM 仿真切换 1× 和 20×，检查快移、切削及暂停拖动后的余料。请保留原工程副本，避免在多台设备同时编辑和删除同一模型配置。",
+  "en-US": "Create a new 4000 × 3000 mm room with openings. Change its inside width to 4200 mm and check the fixed end, preview, door and window positions, undo and redo.\n\nTap to place furniture, copy a chair and rotate only the second one. Pick an online model and finish, save, then reopen offline and place another copy. Try cancelling a download too.\n\nIn CAM, compare 1× and 20× playback during rapids, cuts, pauses and scrubbing. Keep a backup and avoid editing and deleting the same model configuration across devices."
+}

@@ -165,15 +165,69 @@ public extension BuildingEditorProjectSession {
         try await commitWallEdit(.wall(command), expectedChangeCount, expectedWallRevision)
     }
 
+    /// Shared by the inspector and the command path. A true result is
+    /// informational only. All poses, sheet references and IDs stay intact.
+    internal func separatesPlanContents(_ edit: BuildingPlanEdit, in before: CADBuildingDocument,
+                                       after: [CADBuildingElement], verifyNative: Bool) throws -> Bool {
+        let manifest = cad.manifest
+        guard let sweep = try BuildingWallSweep(edit, in: before, after: after,
+                                               rooms: manifest.building?.rooms ?? []) else { return false }
+        var separates = false
+        for item in manifest.furniture {
+            let low = item.nativeEnvelopeMinimum, high = item.nativeEnvelopeMaximum
+            guard try sweep.nearby(minimum: low, maximum: high) else { continue }
+            if verifyNative {
+                do { try cad.validateFurnitureBinding(item) }
+                catch { throw BuildingPlanEdit.Problem.unknownClearance }
+            }
+            guard let corners = item.placedBodyCorners else {
+                throw BuildingPlanEdit.Problem.unknownClearance
+            }
+            switch try sweep.furniture(corners, bodies: item.bodyIDs.count) {
+            case .crosses: throw BuildingPlanEdit.Problem.furnitureClearance
+            case .separates: separates = true
+            case .clear: break
+            }
+        }
+        for cabinet in manifest.cabinets {
+            var verified = false
+            for panel in cabinet.panelBindings {
+                guard try sweep.nearby(minimum: panel.worldBoundsMin, maximum: panel.worldBoundsMax) else { continue }
+                if verifyNative && !verified {
+                    do { try cad.validateCabinetBinding(cabinet) }
+                    catch { throw BuildingPlanEdit.Problem.unknownClearance }
+                    verified = true
+                }
+                switch try sweep.panel(minimum: panel.worldBoundsMin, maximum: panel.worldBoundsMax) {
+                case .crosses: throw BuildingPlanEdit.Problem.panelClearance
+                case .separates: separates = true
+                case .clear: break
+                }
+            }
+        }
+        return separates
+    }
+
     internal func applyPlanEdit(_ edit: BuildingPlanEdit, snapshot: BuildingWallSnapshot,
                                 openingFinish: String? = nil) async throws {
         guard snapshot.recordsProjectID == projectID else { throw BuildingEditorProjectError.staleBuilding }
         _ = try await commitWallEdit(.plan(edit), snapshot.changeCount, snapshot.wallRevision, openingFinish: openingFinish)
     }
 
+    internal func applyFloorTile(_ tile: BuildingOpenAsset, to element: CADBuildingElement, mount: UUID,
+                        snapshot: BuildingWallSnapshot, workspace: BuildingFurnitureWorkspace) async throws {
+        try Task.checkCancellation()
+        guard !tile.isModel, mount == mountID, snapshot.recordsProjectID == projectID,
+              furniture === workspace, workspace.operation == .importing else {
+            throw BuildingEditorProjectError.staleBuilding
+        }
+        _ = try await commitWallEdit(.floor(element, tile.assetID), snapshot.changeCount, snapshot.wallRevision)
+    }
+
     internal func applyFloorFinish(_ finish: String?, to element: CADBuildingElement, mount: UUID,
                                    snapshot: BuildingWallSnapshot) async throws {
-        guard mount == mountID, snapshot.recordsProjectID == projectID, furniture?.busy != true else {
+        guard mount == mountID, snapshot.recordsProjectID == projectID, furniture?.busy != true,
+              finish.map({ BuildingFloorChoices.ids.contains($0) }) ?? true else {
             throw BuildingEditorProjectError.staleBuilding
         }
         _ = try await commitWallEdit(.floor(element, finish), snapshot.changeCount, snapshot.wallRevision)
@@ -184,11 +238,26 @@ public extension BuildingEditorProjectSession {
         guard mount == mountID, snapshot.recordsProjectID == projectID, furniture?.busy != true else {
             throw BuildingEditorProjectError.staleBuilding
         }
-        _ = try await commitWallEdit(.room(outline, name, finish), snapshot.changeCount, snapshot.wallRevision)
+        _ = try await commitWallEdit(.room(.existing(outline), name, finish), snapshot.changeCount, snapshot.wallRevision)
+    }
+
+    internal func createPresetRoom(_ preset: BuildingRoomPreset, floor: UUID, name: String, finish: String,
+                          chinese: Bool, mount: UUID, snapshot: BuildingWallSnapshot) async throws {
+        try Task.checkCancellation()
+        guard mount == mountID, snapshot.recordsProjectID == projectID, furniture?.busy != true else {
+            throw BuildingEditorProjectError.staleBuilding
+        }
+        _ = try await commitWallEdit(.room(.preset(preset, floor, chinese), name, finish),
+                                     snapshot.changeCount, snapshot.wallRevision)
+    }
+
+    private enum RoomSource {
+        case existing(BuildingRoomOutline)
+        case preset(BuildingRoomPreset, UUID, Bool)
     }
 
     private enum Edit {
-        case room(BuildingRoomOutline, String, String)
+        case room(RoomSource, String, String)
         case floor(CADBuildingElement, String?)
         case wall(BuildingWallCommand)
         case plan(BuildingPlanEdit)
@@ -226,7 +295,19 @@ public extension BuildingEditorProjectSession {
         let beforeRooms = cad.manifest.building?.rooms ?? []
         var rooms = beforeRooms
         switch edit {
-        case let .room(outline, name, finish):
+        case let .room(source, name, finish):
+            let outline: BuildingRoomOutline
+            switch source {
+            case .existing(let walls): outline = walls
+            case let .preset(preset, floor, chinese):
+                try Task.checkCancellation()
+                guard rooms.isEmpty, cad.manifest.furniture.isEmpty, cad.manifest.cabinets.isEmpty else {
+                    throw BuildingEditorProjectError.staleBuilding
+                }
+                let built = try preset.walls(in: model, floor: floor, chinese: chinese)
+                model = built.0
+                outline = built.1
+            }
             guard BuildingRoomOutline(model, storeyID: outline.storeyID) == outline,
                   let validName = Self.validName(name), BuildingFloorChoices.ids.contains(finish) else {
                 throw BuildingEditorProjectError.staleBuilding
@@ -241,7 +322,7 @@ public extension BuildingEditorProjectSession {
             changedGeometry = true
         case let .floor(element, finish):
             guard CADBuildingPalette.floorSurfaces(in: model).contains(element),
-                  finish.map({ BuildingFloorChoices.ids.contains($0) }) ?? true else {
+                  finish.map({ BuildingFloorChoices.supports($0) }) ?? true else {
                 throw BuildingEditorProjectError.staleBuilding
             }
             floors[element.id.uuidString] = finish
@@ -249,6 +330,7 @@ public extension BuildingEditorProjectSession {
         case .plan(let plan):
             resultWallID = plan.wallID
             model = try plan.evaluated(in: beforeBuilding, rooms: beforeRooms)
+            _ = try separatesPlanContents(plan, in: beforeBuilding, after: model.elements, verifyNative: true)
             if case .opening(_, nil, _, _, _, _, _) = plan, let added = model.elements.last {
                 for index in rooms.indices where rooms[index].wallIDs.contains(plan.wallID) {
                     rooms[index].openingIDs.append(added.id)

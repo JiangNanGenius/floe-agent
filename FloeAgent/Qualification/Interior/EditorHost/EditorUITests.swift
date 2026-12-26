@@ -92,6 +92,44 @@ final class InteriorEditorUITests:XCTestCase {
         XCTAssertTrue(app.descendants(matching:.any)["CAD2DDraftingBar"].waitForExistence(timeout:30))
         capture("Editor-floor-drafting-return",app:app)
     }
+    func testQuickRoomDropCancelPlaceAndReopen() {
+        let app = application()
+        ready(app.buttons["building.design.save"])
+        choose("model", app: app)
+        func press(_ id: String) {
+            let button = app.buttons[id].firstMatch
+            ready(button)
+            button.tap()
+        }
+        let plan = app.descendants(matching: .any)["building.walls.plan"].firstMatch
+        func expect(_ value: String) {
+            let match = NSPredicate(format: "value CONTAINS %@", value)
+            XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: match, object: plan)], timeout: 30), .completed)
+        }
+        press("building.preset.open")
+        press("building.preset.create")
+        expect("4 面墙")
+        expect("1 扇门")
+        expect("1 扇窗")
+        for commit in [false, true] {
+            press("building.plan.furniture")
+            press("building.plan.basic.chair")
+            ready(plan)
+            plan.coordinate(withNormalizedOffset: CGVector(dx: 0.45, dy: 0.54)).tap()
+            press("building.plan.rotate")
+            ready(app.buttons["building.plan.confirm"])
+            capture(commit ? "Furniture-placement" : "Furniture-cancel", app: app)
+            press(commit ? "building.plan.confirm" : "building.plan.cancel")
+            expect(commit ? "1 件家具" : "0 件家具")
+        }
+        press("building.design.save")
+        press("building.close")
+        press("building.closed.reopen")
+        ready(app.buttons["building.design.save"])
+        choose("model", app: app)
+        expect("1 件家具")
+        capture("Furniture-reopened", app: app)
+    }
     func testSavedProjectClosesAndReopensWithoutRelaunchingApp() {
         let app=application();let save=app.buttons["building.design.save"];ready(save);save.tap()
         let close=app.buttons["building.close"];ready(close);close.tap()

@@ -2,6 +2,8 @@
 #if os(iOS)
 import SwiftUI
 import FloeCAD
+import FloeBuildingCAD
+import FloeInteriorCore
 
 extension CADBuildingPalette.Opening {
     static func options(door: Bool) -> [Self] { door ? [.lightOak, .walnut, .ivory] : [.silver, .graphite, .champagne] }
@@ -23,6 +25,29 @@ struct BuildingPlanSelection: Identifiable {
     let openings: [CADBuildingElement]
     let snapshot: BuildingWallSnapshot
     let selected: CADBuildingElement?
+    let insideSpan: BuildingInsideSpan?
+    let mountID: UUID
+    let model: CADBuildingDocument
+    let rooms: [FloeBuildingCADRoomBinding]
+
+    @MainActor func preview(_ draft: BuildingPlanLength, in project: BuildingEditorProjectSession) throws
+        -> (motion: BuildingWallMotion, separates: Bool) {
+        guard isCurrent(in: project), draft.span == insideSpan, insideSpan?.wall == wall else {
+            throw BuildingPlanEdit.Problem.stale
+        }
+        let motion = try BuildingWallMotion(draft, in: model, rooms: rooms)
+        let separates = try project.separatesPlanContents(motion.edit, in: model, after: motion.after,
+                                                          verifyNative: false)
+        return (motion, separates)
+    }
+
+    @MainActor func isCurrent(in project: BuildingEditorProjectSession) -> Bool {
+        return !project.closed && project.mountID == mountID &&
+            project.projectID == snapshot.recordsProjectID &&
+            project.nativeDocument.buildingChangeCount == snapshot.changeCount &&
+            project.state.wallRevision == snapshot.wallRevision &&
+            (project.cad.manifest.building?.rooms ?? []) == rooms
+    }
 }
 
 @MainActor
@@ -33,6 +58,15 @@ struct BuildingPlanInspector: View {
     @Environment(\.locale) private var locale
     @Environment(\.dismiss) private var dismiss
     @State private var fields = Fields()
+    @State private var length: BuildingPlanLength
+
+    init(project: BuildingEditorProjectSession, selection: BuildingPlanSelection, completed: @escaping () -> Void) {
+        self.project = project
+        self.selection = selection
+        self.completed = completed
+        _length = State(initialValue: BuildingPlanLength(wall: selection.wall, span: selection.insideSpan))
+    }
+
     @State private var saving = false
     @State private var confirmRemoval = false
     @State private var issue: String?
@@ -43,7 +77,6 @@ struct BuildingPlanInspector: View {
     private struct Fields {
         var kind: CADBuildingElement.Kind = .wall
         var id: UUID?
-        var length = ""
         var offset = ""
         var width = ""
         var height = ""
@@ -62,18 +95,38 @@ struct BuildingPlanInspector: View {
     }
 
     var body: some View {
+        let preview = lengthPreview
         NavigationStack {
             Form {
                 Section {
                     if fields.kind == .wall {
-                        field(copy("中心线长度", "Centreline length"), $fields.length, "length")
-                        Text(copy("固定 A 点，沿原方向移动 B 点和相连的直角墙。门窗距各自墙起点不变。",
-                                  "A stays fixed. B moves along the wall with connected perpendicular walls. Opening offsets stay measured from each wall’s start."))
-                            .font(.footnote).foregroundStyle(.secondary)
+                        wallLengthFields(preview)
+                        switch preview {
+                        case .invalid(let reason):
+                            Label(reason, systemImage: "exclamationmark.triangle")
+                                .foregroundStyle(.secondary).accessibilityIdentifier("building.plan.previewIssue")
+                        case .ready(let motion, let separates):
+                            diagram(motion)
+                            if separates {
+                                Label(copy("家具和柜板会留在原位，与墙之间会出现间隙。确认后点“应用”。",
+                                           "Furniture and cabinet panels stay in place. A gap will open at the wall. Tap Apply to continue."),
+                                      systemImage: "info.circle")
+                                    .font(.footnote).accessibilityIdentifier("building.plan.separation")
+                            }
+                            Text(length.fixedEnd == .start
+                                 ? copy("门窗距各自墙起点不变。", "Openings keep their distance from each wall’s start.")
+                                 : copy("平行墙的门窗留在原位，直角墙上的门窗随墙移动。",
+                                        "Openings on parallel walls stay in place. The others follow their walls."))
+                                .font(.footnote).foregroundStyle(.secondary)
+                        case .unavailable:
+                            Text(copy("固定 A，移动 B 和相连的直角墙。门窗距各自墙起点不变。",
+                                      "A stays fixed. B moves with its return wall. Opening offsets from each wall’s start stay unchanged."))
+                                .font(.footnote).foregroundStyle(.secondary)
+                        }
                     } else {
                         openingFields
                     }
-                    if let issue {
+                    if let issue, !preview.blocked {
                         Label(issue, systemImage: "exclamationmark.circle")
                             .foregroundStyle(.red).accessibilityIdentifier("building.plan.issue")
                     }
@@ -114,16 +167,167 @@ struct BuildingPlanInspector: View {
                     Button(copy("取消", "Cancel")) { dismiss() }
                 }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button(copy("应用", "Apply")) { apply() }.accessibilityIdentifier("building.plan.apply")
+                    Button(copy("应用", "Apply")) { apply(preview) }
+                        .disabled(preview.blocked)
+                        .accessibilityIdentifier("building.plan.apply")
                 }
             }
         }
         .disabled(saving).interactiveDismissDisabled(saving)
         .onAppear {
-            if fields.length.isEmpty {
-                fields.length = Fields.text(wall.lengthMM)
-                if let item = selection.selected { edit(item) }
+            if fields.id == nil, let item = selection.selected { edit(item) }
+        }
+    }
+
+    private enum LengthPreview {
+        case unavailable
+        case invalid(String)
+        case ready(BuildingWallMotion, separates: Bool)
+
+        var blocked: Bool {
+            if case .invalid = self { return true }
+            return false
+        }
+    }
+
+    private var lengthPreview: LengthPreview {
+        guard fields.kind == .wall, length.span != nil else { return .unavailable }
+        guard selection.isCurrent(in: project) else { return .invalid(BuildingPlanEdit.Problem.stale.message(chinese: chinese)) }
+        guard length.edit(wallID: wall.id) != nil else {
+            return .invalid(copy("请填完墙长。", "Finish entering the length."))
+        }
+        do {
+            let result = try selection.preview(length, in: project)
+            return .ready(result.motion, separates: result.separates)
+        } catch let problem as BuildingPlanEdit.Problem {
+            return .invalid(problem.message(chinese: chinese))
+        } catch {
+            return .invalid(copy("无法安全调整这面墙。请检查房间和门窗。", "Check the room and its openings before resizing."))
+        }
+    }
+
+    private func movement(_ motion: BuildingWallMotion) -> String {
+        let side: String
+        switch motion.side {
+        case .left: side = copy("左墙", "Left wall")
+        case .right: side = copy("右墙", "Right wall")
+        case .top: side = copy("上墙", "Top wall")
+        case .bottom: side = copy("下墙", "Bottom wall")
+        }
+        let fixed = motion.fixedEnd == .start ? "A" : "B"
+        let prefix = copy("固定 \(fixed) · \(side)", "\(fixed) fixed · \(side)")
+        if motion.distance == 0 { return prefix + copy("未移动", " unchanged") }
+        let amount = motion.distance < 0.01 ? "< 0.01" : BuildingRoomOutline.mm(motion.distance)
+        let direction = motion.outward ? copy("向外移", " moves out") : copy("向内移", " moves in")
+        return "\(prefix)\(direction) \(amount) mm"
+    }
+
+    private func drawMotion(_ motion: BuildingWallMotion, context: inout GraphicsContext, size: CGSize) {
+        guard let p = motion.projection(in: size) else { return }
+        func segment(_ a: CGPoint, _ b: CGPoint) -> Path {
+            var line = Path()
+            line.move(to: a)
+            line.addLine(to: b)
+            return line
+        }
+        if motion.distance > 0 {
+            for edge in motion.before {
+                let old = segment(p.screen(edge.a), p.screen(edge.b))
+                context.stroke(old, with: .color(.secondary), style: StrokeStyle(lineWidth: 2, dash: [4, 4]))
             }
+        }
+        for edge in motion.after {
+            let line = segment(p.screen(edge.a), p.screen(edge.b))
+            let moving = edge.id == motion.movingWall.id
+            let width: CGFloat = moving ? 5 : (edge.id == motion.wall.id ? 3 : 1.5)
+            context.stroke(line, with: .color(moving ? .accentColor : .primary), lineWidth: width)
+        }
+        let a = p.screen(motion.wall.a), b = p.screen(motion.wall.b)
+        let keepA = motion.fixedEnd == .start
+        let anchor = keepA ? a : b
+        let start = p.screen(keepA ? motion.oldWall.b : motion.oldWall.a)
+        let finish = keepA ? b : a
+        let vector = CGVector(dx: finish.x - start.x, dy: finish.y - start.y)
+        let length = hypot(vector.dx, vector.dy)
+        if length >= 12 {
+            let dx = vector.dx / length, dy = vector.dy / length
+            let offset = motion.horizontal ? CGVector(dx: 0, dy: -12) : CGVector(dx: -12, dy: 0)
+            let tail = CGPoint(x: start.x + offset.dx, y: start.y + offset.dy)
+            let tip = CGPoint(x: finish.x + offset.dx, y: finish.y + offset.dy)
+            var arrow = segment(tail, tip)
+            for sign in [CGFloat(-1), CGFloat(1)] {
+                arrow.move(to: tip)
+                arrow.addLine(to: CGPoint(x: tip.x - dx * 6 + sign * dy * 4,
+                                          y: tip.y - dy * 6 - sign * dx * 4))
+            }
+            context.stroke(arrow, with: .color(.primary), lineWidth: 1.5)
+        }
+        for (label, point, other) in [("A", a, b), ("B", b, a)] {
+            let dx: CGFloat = motion.horizontal ? (point.x < other.x ? -17 : 17) : 0
+            let dy: CGFloat = motion.horizontal ? 0 : (point.y < other.y ? -17 : 17)
+            let centre = CGPoint(x: point.x + dx, y: point.y + dy)
+            if point == anchor {
+                let box = CGRect(x: centre.x - 10, y: centre.y - 10, width: 20, height: 20)
+                context.stroke(Path(ellipseIn: box), with: .color(.primary), lineWidth: 1.5)
+            }
+            context.draw(Text(verbatim: label).font(.system(size: 13, weight: .bold)), at: centre)
+        }
+    }
+
+    private func diagram(_ motion: BuildingWallMotion) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Label(movement(motion), systemImage: "lock.fill")
+                .font(.subheadline.weight(.medium)).monospacedDigit()
+            Canvas { context, size in
+                drawMotion(motion, context: &context, size: size)
+            }
+            .frame(height: 164)
+            .accessibilityHidden(true)
+            Text(motion.distance == 0
+                 ? copy("圆圈标出固定端，粗线标出随动墙。", "The circle marks the fixed end. The thick line marks the wall that will move.")
+                 : copy("圆圈为固定端，虚线为原位，粗实线为随动墙的新位置。", "The circle marks the fixed end. The dashed line shows the original position and the thick line shows the new one."))
+                .font(.footnote).foregroundStyle(.secondary)
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("building.plan.motion")
+    }
+
+    @ViewBuilder private func wallLengthFields(_ preview: LengthPreview) -> some View {
+        if length.span != nil {
+            Picker(copy("长度基准", "Measure between"), selection: Binding(
+                get: { length.inside },
+                set: { inside in
+                    if length.select(inside: inside) { issue = nil }
+                    else { issue = copy("请先填完当前长度。", "Finish entering the length first.") }
+                }
+            )) {
+                Text(copy("室内净尺寸", "Inside faces")).tag(true)
+                Text(copy("中心线", "Centrelines")).tag(false)
+            }
+            .pickerStyle(.segmented)
+            .accessibilityIdentifier("building.plan.reference")
+            Picker(copy("固定端", "Fixed end"), selection: $length.fixedEnd) {
+                Text(copy("固定 A", "Fix A")).tag(InteriorWallEndpoint.start)
+                Text(copy("固定 B", "Fix B")).tag(InteriorWallEndpoint.end)
+            }
+            .pickerStyle(.segmented)
+            .accessibilityIdentifier("building.plan.fixedEnd")
+            .onChange(of: length.fixedEnd) { _, _ in issue = nil }
+        }
+        if length.inside {
+            field(copy("室内净尺寸", "Inside length"), $length.text, "inside")
+        } else {
+            field(copy("中心线长度", "Centreline length"), $length.text, "length")
+        }
+        if !preview.blocked, let other = length.alternate {
+            Text(length.inside ? copy("中心线长度 \(other)", "Centreline length \(other)")
+                               : copy("室内净尺寸 \(other)", "Inside length \(other)"))
+                .font(.footnote).foregroundStyle(.secondary)
+                .accessibilityIdentifier("building.plan.equivalent")
+        } else if length.span == nil {
+            Text(copy("无法确定唯一可调整的室内边界。请用中心线修改墙长。",
+                      "No single inside span can be adjusted here. Use the centreline length."))
+                .font(.footnote).foregroundStyle(.secondary)
         }
     }
 
@@ -197,11 +401,16 @@ struct BuildingPlanInspector: View {
         fields.sill = kind == .door ? "0" : "900"
     }
 
-    private func apply() {
+    private func apply(_ preview: LengthPreview) {
         let invalid = copy("请填写完整的毫米数。", "Enter a number in millimetres for each field.")
         if fields.kind == .wall {
-            guard let n = Fields.number(fields.length) else { issue = invalid; return }
-            submit(.length(wall.id, n))
+            switch preview {
+            case .invalid: return
+            case .ready(let motion, _): submit(motion.edit)
+            case .unavailable:
+                guard let change = length.edit(wallID: wall.id) else { issue = invalid; return }
+                submit(change)
+            }
         } else {
             guard let d = Fields.number(fields.offset), let w = Fields.number(fields.width),
                   let h = Fields.number(fields.height), let s = Fields.number(fields.sill) else { issue = invalid; return }
@@ -215,6 +424,7 @@ struct BuildingPlanInspector: View {
         Task { @MainActor in
             defer { saving = false }
             do {
+                guard selection.isCurrent(in: project) else { throw BuildingPlanEdit.Problem.stale }
                 try await project.applyPlanEdit(edit, snapshot: selection.snapshot,
                                                 openingFinish: fields.changedFinish ? fields.finish : nil)
                 completed()

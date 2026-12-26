@@ -111,7 +111,7 @@ public struct CAMSimulationWorkbenchView:View {
                         Text(currentOperation).font(.subheadline.weight(.semibold)).accessibilityIdentifier("cam.preview.active-operation")
                         if !model.timed { Text(L("几何回放 · 未提供加工时间","Geometric playback · no machining time")).font(.caption).foregroundStyle(.secondary) }
                         Text(model.settings.displayScope == .machining ? L("加工区域","Machining area") : L("整机检查","Machine inspection")).font(.caption).foregroundStyle(.secondary)
-                        if model.rendering { ProgressView(L("更新剩余材料…","Updating remaining stock…")).font(.caption) }
+                        if model.rendering && !model.playing { ProgressView(L("更新剩余材料…","Updating remaining stock…")).font(.caption) }
                     }.padding(10).background(.regularMaterial,in:RoundedRectangle(cornerRadius:10)).padding(12).allowsHitTesting(false)
                     VStack { Spacer();legend }.padding(12).frame(maxWidth:.infinity,alignment:.leading).allowsHitTesting(false)
                 }.frame(minHeight:240).layoutPriority(1)

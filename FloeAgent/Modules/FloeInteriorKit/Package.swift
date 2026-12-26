@@ -49,7 +49,7 @@ let package = Package(
         .testTarget(name: "FloeBuildingCADTests", dependencies: ["FloeBuildingCAD", "FloeInteriorCore", "FloeBuildingResources",
             .product(name: "FloeCAD", package: "FloeCADKit", condition: .when(platforms: [.iOS]))]),
         .testTarget(name: "FloeBuildingEditorTests", dependencies: ["FloeBuildingEditor", "FloeBuildingCAD", "FloeBuildingProject", "FloeBuildingRecords",
-            "FloeBuildingWorkspace", "FloeBuildingUI", "FloeBuildingAssets", "FloeInteriorCore",
+            "FloeBuildingWorkspace", "FloeBuildingUI", "FloeBuildingAssets", "FloeInteriorCore", "FloeBuildingResources",
             .product(name: "FloeCAD", package: "FloeCADKit", condition: .when(platforms: [.iOS]))])
     ]
 )
