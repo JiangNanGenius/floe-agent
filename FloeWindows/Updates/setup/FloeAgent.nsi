@@ -5,7 +5,7 @@
 ; the signed updater can switch versions atomically.
 ;
 ; Build (see tools/build_installer.ps1):
-;   makensis /DAPP_VERSION=1.0.0 /DAPP_BUILD=9 ^
+;   makensis /DAPP_VERSION=1.0.1 /DAPP_BUILD=10 ^
 ;            /DPUBLISH_DIR=<dotnet publish output> /DOUT_DIR=<output dir> ^
 ;            FloeAgent.nsi
 ;
@@ -20,10 +20,10 @@
 ;     recurses through the current junction.
 
 !ifndef APP_VERSION
-  !define APP_VERSION "1.0.0"
+  !define APP_VERSION "1.0.1"
 !endif
 !ifndef APP_BUILD
-  !define APP_BUILD "9"
+  !define APP_BUILD "10"
 !endif
 !ifndef PUBLISH_DIR
   !define PUBLISH_DIR "publish"
@@ -54,8 +54,8 @@ Name "${APP_NAME} ${APP_VERSION}"
 OutFile "${OUT_DIR}\Floe-Agent-Setup-${APP_VERSION}-x64.exe"
 InstallDir "$LOCALAPPDATA\${APP_NAME}"
 
-VIProductVersion "1.0.0.9"
-VIFileVersion "1.0.0.9"
+VIProductVersion "${APP_VERSION}.${APP_BUILD}"
+VIFileVersion "${APP_VERSION}.${APP_BUILD}"
 VIAddVersionKey "ProductName" "Floe Agent"
 VIAddVersionKey "FileDescription" "Floe Agent for Windows"
 VIAddVersionKey "FileVersion" "${APP_VERSION}"
@@ -121,7 +121,7 @@ Section "Floe Agent" SecApp
   owned:
     DetailPrint "Existing Floe Agent installation found; adding ${VERSION_DIR} alongside previous versions."
 
-    ; FloeAgent.dll carries 1.0.0.Build. Check the active junction, not a
+    ; FloeAgent.dll carries major.minor.patch.build. Check the active junction, not a
     ; stale registry entry. A larger build may not lower the version.
     ClearErrors
     GetDLLVersion "$INSTDIR\current\FloeAgent.dll" $0 $1
@@ -129,11 +129,18 @@ Section "Floe Agent" SecApp
     IntOp $2 $1 & 0xFFFF
     IntCmpU $2 ${APP_BUILD} refuse_version compare_version refuse_version
   compare_version:
-    ; Major and minor occupy the high DWORD. Patch is zero for 1.0.0.
-    IntCmpU $0 0x00010000 compare_patch check_target refuse_version
+    ; Compare against the actual setup version, including future patch releases.
+    ClearErrors
+    GetDLLVersion "$EXEPATH" $3 $4
+    IfErrors refuse_version
+    IntOp $5 $4 & 0xFFFF
+    IntCmpU $5 ${APP_BUILD} compare_major_minor refuse_version refuse_version
+  compare_major_minor:
+    IntCmpU $0 $3 compare_patch check_target refuse_version
   compare_patch:
-    IntOp $2 $1 >> 16
-    StrCmp $2 0 check_target
+    IntOp $2 $1 & 0xFFFF0000
+    IntOp $5 $4 & 0xFFFF0000
+    IntCmpU $2 $5 check_target check_target refuse_version
   refuse_version:
     Abort "Cannot verify a strictly older Floe Agent installation."
   check_target:

@@ -102,8 +102,27 @@ static class UpdateRoutes
             !InstallLayout.IsVersionDirectoryName(InstallLayout.VersionDirectoryName(next)))
             throw new InvalidDataException("Windows version ordering");
 
+        const string patchVersion = "1.0.1";
+        var patch = next with { Version = patchVersion, Build = 10 };
+        var upgraded = current with { Manifest = current.Manifest with { Version = patchVersion, Build = 10 } };
+        if (!VersionComparer.IsUpgrade(patch, current) || !VersionComparer.IsUpgrade(patch, previous) ||
+            VersionComparer.IsUpgrade(patch, upgraded) || VersionComparer.IsUpgrade(next, upgraded) ||
+            VersionComparer.IsUpgrade(next with { Build = 11 }, upgraded) ||
+            VersionComparer.IsUpgrade(patch with { Build = 9 }, current) ||
+            InstallLayout.VersionDirectoryName(patch) != "1.0.1+10" ||
+            !InstallLayout.IsVersionDirectoryName(InstallLayout.VersionDirectoryName(patch)))
+            throw new InvalidDataException("Stable patch upgrade ordering");
+        var successor = patch with { Version = "1.0.2", Build = 11 };
+        var future = upgraded with { Manifest = upgraded.Manifest with { Version = "1.0.2", Build = 11 } };
+        if (!VersionComparer.IsUpgrade(successor, upgraded) ||
+            VersionComparer.IsUpgrade(patch, future) ||
+            VersionComparer.IsUpgrade(patch with { Build = 12 }, future) ||
+            VersionComparer.IsUpgrade(successor with { Build = 10 }, upgraded))
+            throw new InvalidDataException("Next patch ordering");
+        Console.WriteLine("PASS 1.0.0 to 1.0.1 to 1.0.2 and monotonic patch/build checks");
+
         var originalPayload = payload;
-        foreach (var version in new[] { old, stable })
+        foreach (var version in new[] { old, stable, patchVersion })
         {
             tag = "floe-windows-v" + version;
             string name = $"Floe-Agent-{version}-win-x64.zip";

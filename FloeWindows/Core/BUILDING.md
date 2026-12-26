@@ -1,6 +1,6 @@
 # Building FloeCoreHost (Windows 11 x64)
 
-Candidate `1.0.0`. Swift 6.4 (Swift 6.4.4 x64 in CI).
+Candidate `1.0.1`. Swift 6.4 (Swift 6.4.4 x64 in CI).
 
 ## Prerequisites
 

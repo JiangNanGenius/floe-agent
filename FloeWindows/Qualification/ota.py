@@ -52,7 +52,7 @@ def check(work):
 
     # Synthetic signed migration, with the same channel before and after P8.
     def label(n):
-        return {9: "1.0.0", 10: "1.0.1"}.get(n, f"1.0.0-preview.{n}")
+        return {9: "1.0.0", 10: "1.0.1", 11: "1.0.2"}.get(n, f"1.0.0-preview.{n}")
 
     def build(n, broken=False):
         tree = work / f"fixture-{n}"
@@ -160,7 +160,8 @@ def check(work):
                 require((data / "starts.log").is_file(), "No healthy application launches")
 
                 eight = build(8)[1]
-                for n, archive in [(8, eight), (9, build(9)[1])]:
+                nine = build(9)[1]
+                for n, archive in [(8, eight), (9, nine), (10, build(10)[1])]:
                     publish(n, archive)
                     invoke("check", "UPDATE:" + label(n))
                     invoke("install", "INSTALL_STAGED")
@@ -171,13 +172,16 @@ def check(work):
                     require((current / "Core/data").read_text() == f"build-{n}", "Migration content")
                 publish(8, eight)
                 invoke("check", "CURRENT")
-                publish(10, build(10, broken=True)[1])
+                publish(9, nine)
+                invoke("check", "CURRENT")
+                publish(11, build(11, broken=True)[1])
+                invoke("check", "UPDATE:1.0.2")
                 invoke("install", "INSTALL_STAGED")
                 wait_for(target, "RolledBack")
-                invoke("version", "1.0.0 9")
+                invoke("version", "1.0.1 10")
                 invoke("run", "READY")
-                require((current / "Core/data").read_text() == "build-9", "Recovery changed payload")
-                print("Verified signed preview-to-stable migration, downgrade refusal and rollback")
+                require((current / "Core/data").read_text() == "build-10", "Recovery changed payload")
+                print("Verified signed preview-to-stable and stable-to-stable migration, downgrade refusal and rollback")
             require(sentinel.read_text() == "keep", "User data changed")
         finally:
             server.shutdown()
