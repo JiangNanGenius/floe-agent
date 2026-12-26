@@ -6,6 +6,8 @@ from pathlib import Path
 from threading import Event
 
 import floe_tools as tools
+import toolbox_wifi
+import toolbox_serial
 
 EDIT_LIMIT = 256 * 1024
 PREVIEW = 16384
@@ -133,7 +135,7 @@ class Output:
 
 class Toolbox:
     def __init__(self, window, ui, dialog=None, *, timer=None, photo=None, scanner=None, checksum=None,
-                 qr_read=None):
+                 qr_read=None, serial=None):
         self.ui = ui
         self.window = window
         self.index = 0
@@ -167,6 +169,10 @@ class Toolbox:
             names.append(tr("QR code", "二维码"))
             icons.append("image-x-generic")
         self.optional = {}
+        if toolbox_wifi.available(ui):
+            self.optional["wifi"] = len(names)
+            names.append(tr("Wi-Fi diagnostics", "Wi-Fi 诊断"))
+            icons.append("network-wireless")
         if photo:
             self.optional["photoMeasure"] = len(names)
             names.append(tr("Photo measure", "图片比例测量"))
@@ -179,6 +185,10 @@ class Toolbox:
             self.optional["timer"] = len(names)
             names.append(tr("Stopwatch and timers", "秒表与倒计时"))
             icons.append("alarm")
+        if serial is not None:
+            self.optional["serial"] = len(names)
+            names.append(tr("Serial tools", "串口工具"))
+            icons.append("applications-utilities")
         self.selector = dropdown(ui, tr("Tool", "工具"), names)
         self.selector.set_visible(False)
         main.append(ui.margins(self.selector, 10))
@@ -245,6 +255,8 @@ class Toolbox:
         )[0]
         from toolbox_calculator import Calculator
         self.math = Calculator(self)
+        if "wifi" in self.optional:
+            toolbox_wifi.WiFiPage(self, self.optional["wifi"])
         self.photo = None
         if photo:
             from toolbox_photo import PhotoPage
@@ -257,6 +269,9 @@ class Toolbox:
         if timer:
             from toolbox_timer import TimerPage
             self.timer = TimerPage(self, self.panels[self.optional["timer"]], timer)
+
+        if serial is not None:
+            toolbox_serial.SerialPage(self, self.optional["serial"], serial)
 
         self.hash_page = None
         if checksum:
@@ -631,8 +646,13 @@ class Catalog:
         if tools.has_qr():
             self.items.append((tr("QR code","二维码"),tr("Generate and save PNG","生成并保存 PNG"),"image-x-generic"))
         self.active = self.timer = self.photo = self.scanner = self.checksum = self.qr_read = None
+        self.serial = self.serial_request = None
         self.optional = {}
         self.has_qr = len(self.items) == 6
+        if toolbox_wifi.available(ui):
+            self.optional["wifi"] = len(self.items)
+            self.items.append((tr("Wi-Fi diagnostics", "Wi-Fi 诊断"),
+                               tr("Wireless status and link rate", "无线状态和链路速率"), "network-wireless"))
         self.layout=ui.margins(ui.box(True,12),14)
         self.search=gtk.SearchEntry(placeholder_text=tr("Find tools","查找工具"),halign=gtk.Align.START,width_request=300)
         self.layout.append(self.search)
@@ -666,7 +686,9 @@ class Catalog:
             if self.qr_read:
                 hint = (tr("Read and generate QR codes", "识别与生成二维码") if self.has_qr
                         else tr("Read QR codes in images", "识别图片中的二维码"))
-                self.items[5:6] = [(tr("QR code", "二维码"), hint, "image-x-generic")]
+                if not self.has_qr:
+                    self.optional = {key: value + 1 for key, value in self.optional.items()}
+                self.items[5:5 + int(self.has_qr)] = [(tr("QR code", "二维码"), hint, "image-x-generic")]
                 self.has_qr = True
             if self.checksum:
                 self.items[4] = (self.items[4][0], tr("File or text · SHA-256 and more", "文件或文本 · SHA-256 等"),
@@ -687,7 +709,38 @@ class Catalog:
             if self.optional or self.checksum or self.qr_read:
                 self.populate()
 
+        self.layout.connect("map", self.check_serial)
+        self.layout.connect("unmap", self.leave)
         window.async_call(probe, ready)
+
+    def leave(self, *_):
+        self.serial_request = None
+        if self.serial is not None:
+            self.serial = None
+            old = self.optional.pop("serial")
+            self.items.pop(old)
+            self.optional = {k: i - int(i > old) for k, i in self.optional.items()}
+            self.populate()
+
+    def check_serial(self, *_):
+        request = self.serial_request = object()
+
+        def checked(program):
+            if (request is not self.serial_request or self.window.closed
+                    or not self.layout.get_mapped()):
+                return
+            self.serial_request = None
+            if program is None or self.serial is not None:
+                return
+            self.serial = program
+            tr = self.ui.tr
+            self.optional["serial"] = len(self.items)
+            self.items.append((tr("Serial tools", "串口工具"),
+                               tr("Configure a serial connection in PuTTY", "在 PuTTY 中设置串口连接"),
+                               "applications-utilities"))
+            self.populate()
+
+        self.window.async_call(toolbox_serial.probe, checked)
 
     def defer_close(self):
         if self.active and self.active.scanner and self.active.scanner.defer_close(self.window.win.close):
@@ -705,7 +758,8 @@ class Catalog:
             self.populate()
             return
         tool = self.active = Toolbox(self.window, self.ui, timer=self.timer, photo=self.photo,
-                                     scanner=self.scanner, checksum=self.checksum, qr_read=self.qr_read)
+                                     scanner=self.scanner, checksum=self.checksum, qr_read=self.qr_read,
+                                     serial=self.serial)
         tool.dialog.connect("unrealize", lambda *_: self.dismiss(tool))
         index_in_tool = next((tool.optional[key] for key, value in self.optional.items()
                               if index == value), index)
@@ -732,10 +786,16 @@ class Catalog:
         if self.has_qr:
             entries.append((5, "qr read qr code 识别 读码" if self.qr_read else "qr"))
         entries.append((0, "calculator"))
+        if "wifi" in self.optional:
+            aliases = " ".join(f"{name} diagnostics {name} 诊断 {name}诊断"
+                               for name in ("wifi", "wi-fi", "wi‐fi", "wi‑fi", "wi–fi", "wi－fi"))
+            entries.append((self.optional["wifi"], "wifi wi-fi wi‑fi wireless diagnostics 无线 诊断 链路速率 " + aliases))
         if self.scanner:
             entries.append((self.optional["scanner"], "scanner scan document pages png pdf 扫描 文档 图片 页序"))
         if self.timer:
             entries.append((self.optional["timer"], "timer stopwatch countdown 秒表 计时器 倒计时"))
+        if "serial" in self.optional:
+            entries.append((self.optional["serial"], "serial tools serial port putty 串口工具 串口助手"))
         if self.photo:
             entries.insert(0, (photo, "photoMeasure photo measure image length area angle 图片测量 标定 长度 面积 角度".casefold()))
         for i, key in entries:
@@ -749,7 +809,20 @@ class Catalog:
 
         def item(i,quick=False):
             name,hint,icon=self.items[i]
-            b=ui.button(name,lambda:self.launch(i))
+            # Optional pages can move when QR support changes or checks finish out of order.
+            key = next((k for k, pos in self.optional.items() if pos == i), None)
+            approval = self.serial
+
+            def show():
+                if key == "serial" and (approval is not self.serial or not self.layout.get_mapped()):
+                    return
+                if key is not None:
+                    if key in self.optional:
+                        self.launch(self.optional[key])
+                elif i != 5 or self.has_qr:
+                    self.launch(i)
+
+            b=ui.button(name,show)
             row=ui.box(quick,8)
             row.append(ui.gtk.Image(icon_name=icon+"-symbolic",halign=ui.gtk.Align.START))
             words=ui.box(True,4,hexpand=True)

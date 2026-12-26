@@ -185,6 +185,7 @@ def titlebar(window, row, main=False):
 class Window:
     copy_guard = None
     draft_source = None
+    accepted_refresh = None
     center_position = None
     center_rows = ()
     pending_project = None
@@ -865,6 +866,26 @@ class Window:
     def ordinary(self):
         return self.project is None and self.scope_available(self.state or {}, None)
 
+    def accepted_here(self):
+        # Keep only the acknowledged operation and its owner. The current run
+        # may already be finished, and access may have changed since the reply.
+        key, owner, operation = self.accepted_refresh
+        if (self.page != "task" or self.temp or self.closed or owner != self.draft_source
+                or key[:2] != (self.project, self.task) or key[-1] != self.generation):
+            return False
+        try:
+            store = Store(self.root)
+            if owner != self.draft_owner(store):
+                return False
+            with store.tx(timeout=0.025) as db:
+                if task_inspector.current(store, db, key).get("nextTask"):
+                    return False
+                receipt = db.execute("SELECT 1 FROM local_ops WHERE id=? AND receipt=?",
+                                     (operation, encode(dict(task=self.task)))).fetchone()
+            return bool(receipt) and owner == self.draft_owner(store)
+        except task_inspector.ERRORS:
+            return False
+
     def refresh(self, *, invalidate=False):
         if self.closed:
             return False
@@ -910,6 +931,7 @@ class Window:
             retained = self.edit if self.state is None else None
             save_error = None
             if value:
+                self.accepted_refresh = None
                 state, detail, model, valid = value
                 if retained:
                     try:
@@ -1239,6 +1261,7 @@ class Window:
         if page != "temporary" and self.temp:
             self.temp.discard()
         if page != self.page:
+            self.accepted_refresh = None
             self.pending_return.request = None
             self.running.cancel()
             self.search_back = self.center_return = self.center_pending = self.draft_focus = None
@@ -2266,6 +2289,7 @@ class Window:
         self.center = False
         if task or self.task or project is None:
             self.goals.creating = False
+        self.accepted_refresh = None
         self.project, self.task, self.snapshot = project, task, None
         self.reading_history = history
         if project:
@@ -2360,11 +2384,18 @@ class Window:
         scope = next((p for p in (self.state or {}).get("projects", []) if p["id"] == self.center_scope), None)
         self.find_tasks.set_visible(bool(self.page=="task" and t and not self.compact_detail))
         self.all_tasks.set_visible(bool(self.center and self.center_scope))
+        accepted = False
+        if self.state is None and self.accepted_refresh:
+            accepted = self.accepted_here()
+            if not accepted:
+                self.accepted_refresh = None
         self.title.set_text(
             (self.center_name + (" · " + self.project_name(scope) if scope else ""))
             if self.center
             else " ".join(t["title"].split())
             if t
+            else tr("Message accepted", "消息已受理")
+            if accepted
             else tr("New task", "新建任务")
         )
         self.prompt_row.set_visible(bool(t and t["prompt"]))
@@ -2385,6 +2416,8 @@ class Window:
         self.banner.set_text(
             self.state.get("notice", "")
             if self.state
+            else tr("Message accepted. Progress is temporarily unavailable.", "消息已受理，暂时无法刷新进度。")
+            if accepted
             else tr("Service offline. Start Device Link on this computer.", "服务未连接，请在本机启动设备服务。")
         )
         setup = bool(self.state and self.state.get("setup"))
@@ -3056,6 +3089,8 @@ class Window:
             self.mutate(cancel)
 
     def mutate(self, work, sent=None):
+        self.accepted_refresh = None
+        source = self.draft_source if sent and (not self.task or (self.snapshot or {}).get("follow")) else None
         self.busy = True
         self.generation += 1
         generation = self.generation
@@ -3101,6 +3136,13 @@ class Window:
                         self.snapshot = t
                         if self.edit is None:
                             self.load_draft()
+                        # Only a confirmed start or follow that actually selected the
+                        # returned turn. A new home draft stays on its own route.
+                        if (source and not save_error and self.task != sent.get("task")
+                                and source[:2] == (self.project, t.get("previousTask"))
+                                and self.draft_source == (self.project, self.task, *source[2:])):
+                            key = self.project, self.task, t["run"], t["thread"], generation
+                            self.accepted_refresh = key, self.draft_source, sent["operationID"]
                     else:
                         self.snapshot = None
                 else:

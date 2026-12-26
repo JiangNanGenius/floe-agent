@@ -42,10 +42,16 @@ class Selection:
         row.append(self.status)
         self.count = ui.label("", "small", hexpand=True)
         row.append(self.count)
-        from schedule_panel import show_center
+        from schedule_panel import show_center, show_followups
         self.schedules = ui.button(tr("Scheduled Tasks", "定时任务"), lambda: show_center(window, ui),
                                    "appointment-new")
         row.append(self.schedules)
+        self.follow_owner = None
+        self.follow_route = object()
+        self.followups = ui.button(tr("Project Follow-ups", "项目跟进"), lambda: show_followups(window, ui),
+                                   "folder")
+        self.followups.set_visible(False)
+        row.append(self.followups)
         self.enter = ui.button(tr("Select", "选择"), self.toggle)
         self.done = ui.button(tr("Done", "完成"), self.toggle)
         self.all = ui.button(tr("Select all", "全选"), self.toggle_all)
@@ -65,6 +71,7 @@ class Selection:
         self.notice.set_visible(bool(value))
 
     def reset(self):
+        self.follow_route = object()
         self.editing = False
         self.chosen.clear()
         self.tell()
@@ -83,6 +90,9 @@ class Selection:
         scope = self.current_scope()
         self.key = scope[2]
         self.enabled = (w.state or {}).get("bulkArchive") is True
+        from schedule_runs import follow_owner
+        self.follow_owner = (follow_owner(w) if (w.state or {}).get("platform") == "linux"
+                             and w.center and w.center_scope is None and not w.archived and not w.temp else None)
         if scope != self.scope or not self.enabled:
             self.reset()
         self.scope = scope
@@ -147,6 +157,7 @@ class Selection:
         self.enter.set_visible(self.enabled and not edit)
         self.enter.set_sensitive(bool(self.rows))
         self.schedules.set_visible(not edit and bool((self.w.state or {}).get("taskSchedules")))
+        self.followups.set_visible(not edit and self.follow_owner is not None)
         self.done.set_visible(edit)
         self.all.set_visible(edit and not full)
         self.none.set_visible(bool(edit and full))

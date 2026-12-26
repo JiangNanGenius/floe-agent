@@ -32,11 +32,12 @@ def limit(path):
     return docs.MAX_OFFICE if PurePosixPath(path).suffix.lower() in (".docx", ".xlsx", ".pptx") else docs.MAX_TEXT
 
 
-def source(db, grant, path):
+def source(db, grant, path, *, for_open=False):
     excluded(db, grant, text(path, 1024))
     with parent(grant, path) as (fd, _):
         location = identity(fd)
-        raw, version = read_file(grant, path, limit(path), versioned=True)
+        maximum = docs.MAX_OFFICE if for_open else limit(path)
+        raw, version = read_file(grant, path, maximum, versioned=True)
         with parent(grant, path) as (again, _):
             check(location == identity(again))
     return raw, (location, version, digest(raw))
@@ -282,14 +283,14 @@ def publish(db, grant, target, directory, data, active, *, office_project=None):
     return target
 
 
-def duplicate_document(root, project, path, snapshot, suffix, active):
+def duplicate_document(root, project, path, snapshot, suffix, active, *, for_open=False):
     """Publish an exact copy of the previewed bytes next to the original."""
     check(suffix in ("副本", "copy") and active())
     src = PurePosixPath(path)
     store = Store(root)
     with store.tx(timeout=0.1) as db:
         grant = binding(store, db, project)
-        data, stamp = source(db, grant, path)
+        data, stamp = source(db, grant, path, for_open=for_open)
         check(stamp == snapshot["stamp"] and data == snapshot["data"], "conflict")
         with parent(grant, path) as (fd, _):
             check(identity(fd) == stamp[0] and os.fstat(fd).st_uid == os.geteuid(), "notShared")

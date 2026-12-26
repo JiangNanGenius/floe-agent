@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MPL-2.0
-"""Read existing native dispatch receipts. Never submit a follow-up or consume a draft."""
+"""Inspect native dispatch receipts and saved executor follow-ups."""
 
 from typing import NamedTuple, Optional
 
@@ -171,3 +171,146 @@ def current_entry(root, item):
             return _entry(store, db, item.thread, grant) == item
     except task_schedule.ERRORS:
         return False
+
+
+# Executor-owned Device Link follow-ups are independent of workbench thread schedules.
+# This is a view of the existing C1 records, never an additional queue or receipt.
+class FollowRow(NamedTuple):
+    peer: str
+    epoch: str
+    project: str
+    grant: str
+    root: tuple
+    directory: tuple
+    plan: str
+    revision: int
+    seq: int
+    version: str
+    name: str
+    folder: str
+    kind: str
+    state: str
+    once: bool
+    due: Optional[int]
+    outcome: Optional[str]
+
+    def same_plan(self, other):
+        # Only for returning focus. Detail reads always compare the full row.
+        return (self.peer, self.epoch, self.project, self.grant, self.root, self.directory, self.plan) == (
+            other.peer, other.epoch, other.project, other.grant, other.root, other.directory, other.plan
+        )
+
+
+def _follow_owner(w, store):
+    from host import LOCAL
+    from store import verify_root
+    import os
+    import stat
+
+    # Fence a changed service or private root. The socket does not establish
+    # that the listening process supports or is polling follow-ups.
+    owner = w.draft_owner(store)
+    identity = (store.root / "identity").lstat()
+    node = (store.root / LOCAL).lstat()
+    check(verify_root(store.root, True) == store.identity, "notShared")
+    check(stat.S_ISREG(identity.st_mode) and stat.S_IMODE(identity.st_mode) == 0o600
+          and identity.st_nlink == 1 and identity.st_size == 32
+          and owner[-1] == (identity.st_dev, identity.st_ino, identity.st_mtime_ns)
+          and identity.st_uid == node.st_uid == os.geteuid() and stat.S_ISSOCK(node.st_mode), "unavailable")
+    return owner, node.st_dev, node.st_ino, node.st_ctime_ns
+
+
+def _follow_ready(store, db):
+    # Local desktop/status have no live follow-up capability. These checks
+    # authorize reads only. Never probe with follow.local/tables (creates schema).
+    db.execute("PRAGMA query_only=ON")
+    check(store.config(db)["executor"] is True, "notShared")
+    check(db.execute(
+        "SELECT count(*) FROM sqlite_master WHERE type='trigger' AND tbl_name='grants' "
+        "AND name IN ('follow_revoke','follow_replace')"
+    ).fetchone()[0] == 2, "unavailable")
+    db.execute("SELECT peer,id,project,grantID,folder,kind,dev,ino,state,due,seq,body,seen FROM follow_plans LIMIT 0")
+    db.execute("SELECT id,epoch FROM peers LIMIT 0")
+    db.execute("SELECT peer,project,grantID,name,root,dev,ino,files FROM grants LIMIT 0")
+
+
+def follow_owner(w):
+    try:
+        store = Store(w.root)
+        with store.tx(timeout=0.025) as db:
+            _follow_ready(store, db)
+            return _follow_owner(w, store)
+    except task_schedule.ERRORS:
+        return None
+
+
+def _follow_row(store, db, peer, plan_id):
+    import follow
+    from store import digest, text
+    from tasks import fields
+
+    row = follow.get(db, peer, plan_id)
+    epoch = uid(store.peer(db, peer)["epoch"])
+    grant = store.access(db, peer, uid(row["project"]), uid(row["grantID"]))
+    check(grant["files"] == 1 and follow.scope(db, grant, row["folder"]) == (row["dev"], row["ino"]), "notShared")
+    p = task_schedule.record(row["body"])
+    fields(p, "planID folder kind state revision checks", "nextAt once")
+    check(p["planID"] == row["id"] and p["folder"] == row["folder"] and p["kind"] == row["kind"]
+          and p["kind"] in ("quote", "brief") and p["state"] == row["state"]
+          and p["state"] in ("active", "paused", "stopped"))
+    check(type(row["seq"]) is int and type(p["revision"]) is int and 1 <= p["revision"] <= row["seq"] + 1)
+    once = p.get("once", False)
+    check(type(once) is bool and not (once and p["state"] == "paused"))
+    due = p.get("nextAt")
+    check(due == row["due"] and (type(due) is int and 0 < due < 253402214400
+                                 if p["state"] == "active" else due is None))
+    reports = p["checks"]
+    check(type(reports) is list and len(reports) <= 7)
+    for report in reports:
+        fields(report, "at outcome", "draft")
+        check(type(report["at"]) is int and 0 < report["at"] < 253402214400)
+        check(report["outcome"] in ("draft", "empty", "unchanged", "failed")
+              and ("draft" in report) == (report["outcome"] == "draft"))
+        if "draft" in report:
+            text(report["draft"], 8192)
+    name = local_reading.visible(text(grant["name"], 1024))
+    check(name and name.isprintable() and row["folder"].isprintable() and local_reading.visible(row["folder"]))
+    item = FollowRow(peer, epoch, row["project"], row["grantID"], (grant["dev"], grant["ino"]),
+                     (row["dev"], row["ino"]), row["id"], p["revision"], row["seq"],
+                     digest(row["body"]), name, row["folder"], row["kind"], row["state"], once, due,
+                     reports[-1]["outcome"] if reports else None)
+    return item, reports, row
+
+
+def follow_page(w, owner, offset):
+    # Use the host's follow-list order and cap. No draft payload leaves this worker.
+    store = Store(w.root)
+    with store.tx(timeout=0.1) as db:
+        check(owner == _follow_owner(w, store) and 0 <= offset < 200)
+        _follow_ready(store, db)
+        rows = db.execute(
+            "SELECT peer,id FROM follow_plans ORDER BY (state='stopped'),rowid DESC LIMIT ? OFFSET ?",
+            (min(LIMIT + 1, 200 - offset), offset),
+        ).fetchall()
+        entries = []
+        for row in rows[:LIMIT]:
+            try:
+                entries.append(_follow_row(store, db, row["peer"], row["id"])[0])
+            except task_schedule.ERRORS:
+                continue
+        check(owner == _follow_owner(w, store))
+        return tuple(entries), len(rows) > LIMIT
+
+
+def follow_detail(w, owner, item, action=None):
+    """Reject stale control callbacks before accessing the store, even on a current row."""
+    check(action is None, "unsupportedVersion")
+    store = Store(w.root)
+    with store.tx(timeout=0.025) as db:
+        check(owner == _follow_owner(w, store), "conflict")
+        _follow_ready(store, db)
+        current, reports, _ = _follow_row(store, db, item.peer, item.plan)
+        check(current == item, "conflict")
+        check(owner == _follow_owner(w, store), "conflict")
+        return current, tuple((r["at"], r["outcome"], local_reading.visible(r["draft"]) if "draft" in r else None)
+                              for r in reversed(reports))

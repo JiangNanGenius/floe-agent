@@ -1,4 +1,4 @@
-# Floe Linux 1.1.1
+# Floe Linux 1.1.2
 
 在 Linux 终端执行本地任务、连续对话和查询历史。此版本以操作系统账户为信任边界。普通 CLI 不启动监听，也不依赖桌面环境。
 
@@ -13,12 +13,22 @@ The standalone CLI needs no GUI or listener. The device bundle adds an optional 
 Choose one archive for your system and architecture and its matching .sha256 file. Desktop includes the CLI. Start in an empty directory and keep all bundled libraries together. The example uses the x86_64 CLI archive. For Desktop, replace cli with desktop.
 
 ```bash
-bundle=floe-linux-cli-1.1.1-x86_64
+bundle=floe-linux-cli-1.1.2-x86_64
 sha256sum -c "$bundle.tar.gz.sha256" &&
 tar -xzf "$bundle.tar.gz" &&
 export PATH="$PWD/$bundle:$PATH" &&
 "$bundle/floe-linux" --help
 ```
+
+## 桌面文件和任务 / Desktop files and tasks
+
+在有文件权限的本机项目中，使用「打开方式…」选择已安装的应用。完成编辑并保存后回到原任务，手动刷新文件。若提示文件有变化，请先保留未保存的编辑，再决定是否重读。选择外部应用会将文件路径交给它，后续访问由该应用和系统管理。只读或远程原件不能直接交接，请先按权限另存本地副本。
+
+In an authorized local project, use **Open With…** to choose an installed app. Save your changes there, return to the task and refresh the file manually. If the file changed, keep a copy of any unsaved edits before reloading. The selected app receives the file path and uses its own system access. For remote or read-only originals, save an authorized local copy first.
+
+在任务中心的全部任务下，可只读查看已授权的项目跟进。已受理的请求若暂时无法刷新，请先查看原任务的进度，避免重复提交。
+
+In Task Center, open **Project Follow-ups** under All Tasks to review authorized follow-ups in read-only mode. If progress cannot refresh after acceptance, check the original task before submitting again.
 
 ## 手动升级 / Manual upgrade
 

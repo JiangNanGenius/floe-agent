@@ -69,7 +69,7 @@ class Files:
             # With no query, remember only the viewport. Keep the filter hidden.
             return self.directory_key, ("", 0, 0), file, position
 
-    def navigate(self, generation, folder, file=None, *, keep_filter=False, position=0):
+    def navigate(self, generation, folder, file=None, *, keep_filter=False, position=0, refresh_row=None):
         if not self.can_navigate(generation):
             return False
         # Reload and preview/back keep the query. A project-root click never does.
@@ -81,9 +81,14 @@ class Files:
         elif folder == self.folder:
             if (file or keep_filter) and self.directory_key and not self.file:
                 saved = self.listing_bookmark(file, position)
+                if not saved and keep_filter and not file and position > 0:
+                    # A plain list has no preview path. Carry only the viewport, never an actionable row.
+                    saved = self.directory_key, ("", 0, 0), None, position
             elif keep_filter:
                 saved = self.preview_filter
-        if saved:
+        if saved and refresh_row is not None:
+            self.open(self.project, folder, file, preview_filter=saved, refresh_row=refresh_row)
+        elif saved:
             self.open(self.project, folder, file, preview_filter=saved)
         else:
             self.open(self.project, folder, file)
@@ -466,10 +471,18 @@ class Files:
         reply = w.call(action="compose", projectID=pid, mode="files", folder=folder)
         if snapshot and reply:
             reply["newFolder"] = snapshot
-        return attachments.listing(w.root, pid, folder, reply) if scoped else reply
+        if scoped:
+            return attachments.listing(w.root, pid, folder, reply)
+        if reply and any(not e["folder"] and workspace_reveal.supported(e["name"]) for e in reply["entries"]):
+            # Only capture names and versions. Do not read a document until the user asks.
+            try:
+                return attachments.listing(w.root, pid, folder, reply)
+            except (OSError, Reject, sqlite3.Error, ValueError):
+                pass  # Preserve ordinary browsing when this optional snapshot is unavailable.
+        return reply
 
     def open(self, pid, folder="", file=None, *, saved_copy=None, preview_filter=None,
-             prepared_root=None):
+             prepared_root=None, previous_view=None, refresh_row=None):
         ui, w, tr = self.ui, self.window, self.ui.tr
         if pid not in self.permitted() or (self.fixed and pid != w.project):
             self.projects = self.permitted()
@@ -514,10 +527,37 @@ class Files:
             self.page.append(location)
         else:
             row.append(location)
-        self.reload = ui.button(
-            tr("Reload", "重新加载"), lambda: self.navigate(generation, folder, file, keep_filter=True),
-            "view-refresh", only=True,
-        )
+        displayed_stamp = None
+        visible_files = {}
+
+        def refresh_view():
+            # Explicit reload only. Do not let an old button replace a live editor or another task.
+            if (not self.can_navigate(generation) or source != self.filter_source()
+                    or w.copy_guard is not None or (self.batch and self.batch.selecting)):
+                return False
+            position = listing.get_vadjustment().get_value()
+            if file and displayed_stamp is not None:
+                self.open(pid, folder, file, preview_filter=self.preview_filter,
+                          previous_view=(displayed_stamp, position))
+                if self.reload:
+                    self.reload.grab_focus()
+                return True
+            # An external editor can add a sibling before the visible row.
+            # Carry coordinates only, never the old widget or an actionable selection.
+            anchor = None
+            if not file and visible_files and position > 0:
+                bottom = position + listing.get_vadjustment().get_page_size()
+                for key, entry in visible_files.items():
+                    if not entry.get_mapped():
+                        continue
+                    point = entry.translate_coordinates(content, 0, 0)
+                    if point and point[1] < bottom and point[1] + entry.get_height() > position:
+                        anchor = key, position - point[1]
+                        break
+            return self.navigate(generation, folder, file, keep_filter=True, position=position,
+                                 refresh_row=anchor)
+
+        self.reload = ui.button(tr("Reload", "重新加载"), refresh_view, "view-refresh", only=True)
         row.append(self.reload)
         if self.fixed:
             def close_files():
@@ -576,7 +616,9 @@ class Files:
         scoped = self.owner == (pid, w.task) and attachments.allowed(w, pid)
 
         def show(reply):
-            if not current():
+            nonlocal displayed_stamp
+            if not current() or (previous_view is not None and
+                                 (not same_file() or source != self.filter_source())):
                 return
             if not reply:
                 status.set_text(
@@ -612,6 +654,16 @@ class Files:
                             w, ui, self.projects[pid], saved_copy, status, same_preview))
                     else:
                         status.set_text(tr("The saved copy changed.", "另存的副本已变更。"))
+                elif (not saved_copy and opening == (w.page, *owner)
+                      and workspace_reveal.preview_supported(file, view.get("kind"))):
+                    # Reopening a refreshed preview is a new explicit choice, not a saved-copy receipt.
+                    def current_document():
+                        return (same_preview() and source == self.filter_source()
+                                and not w.composing and w.copy_guard is None)
+
+                    content.prepend(workspace_reveal.open_with(
+                        w, ui, self.projects[pid], None, status, current_document,
+                        path=file, preview_stamp=reply["stamp"]))
 
                 def duplicate():
                     if not same_file() or not copy.get_sensitive() or not w.inspector.allowed():
@@ -650,6 +702,18 @@ class Files:
                 preview = ui.label(value or tr("Empty file", "空文件"), "answer", True, selectable=True)
                 content.append(preview)
                 self.insert_actions(pid, file, reply, preview, status, current)
+                displayed_stamp = reply["stamp"]
+                if previous_view is not None:
+                    original, offset = previous_view
+                    if original != displayed_stamp:
+                        status.set_text(tr("The file changed. Review the new preview.",
+                                           "文件已变更，请重新核对预览。"))
+                    elif offset > 0 and w.win.get_focus() == self.reload:
+                        def active_preview():
+                            return (same_file() and source == self.filter_source()
+                                    and w.win.get_focus() == self.reload and self.can_navigate(generation))
+
+                        ui.history_panel.ScrollRestore(ui, listing).schedule(listing, active_preview, offset)
                 if value:
                     row.append(
                         ui.button(
@@ -664,6 +728,27 @@ class Files:
             elif not reply["entries"]:
                 status.set_text(tr("No accessible files", "暂无可访问文件"))
             batch = None
+            actions = []
+            if (self.fixed and w.task and self.owner == (pid, w.task) and not w.temp
+                    and opening == (w.page, w.project, w.task, w.generation)
+                    and (w.state or {}).get("platform") == "linux"):
+                captured = reply.get("newFolder")
+                if captured and captured[:2] == (pid, folder):
+                    def terminal_current():
+                        return (current() and w.page == "task" and w.inspector_open and not self.preedit
+                                and not w.composing and not self.file and self.owner == (pid, w.task)
+                                and source == self.filter_source() and not (batch and batch.selecting))
+
+                    terminal = ui.box(True, 10)
+                    feedback = ui.label("", "small", True, visible=False)
+                    terminal.append(workspace_reveal.terminal_button(
+                        w, ui, self.projects[pid], feedback, directory=captured, current=terminal_current))
+                    terminal.append(feedback)
+                    self.page.append(terminal)
+                    actions.append(terminal)
+                else:
+                    self.page.append(ui.label(tr("Terminal unavailable. Reload to verify this folder.",
+                                                 "终端不可用，请刷新后核对目录。"), "small", True))
             if scoped and attachments.allowed(w, pid) and reply.get("selection") and reply["selection"][3]:
                 def live():
                     return (current() and self.owner == (pid, w.task) and w.inspector.allowed()
@@ -689,10 +774,19 @@ class Files:
                 self.new_folder = button = ui.button(title, create, "folder-new", only=True)
                 button.set_tooltip_text(title + "  Ctrl+Shift+N")
                 row.insert_child_after(button, self.reload.get_prev_sibling())
-                if batch:
-                    batch.toggle = lambda selecting: button.set_sensitive(not selecting)
             entries = []
             adjustment = listing.get_vadjustment()
+            index = reply.get("selection")
+            before = reply.get("newFolder")
+            if index and before and before[2][:2] != index[2]:
+                index = None
+
+            def live_listing():
+                return (current() and not w.temp and not self.preedit and not w.composing and not self.file
+                        and not (batch and batch.selecting) and source == self.filter_source()
+                        and (w.page == "task" and w.inspector_open and w.project == pid
+                             and self.owner == (pid, w.task) if self.fixed else w.page == "files"))
+
             for item in reply["entries"]:
                 path = str(PurePosixPath(folder) / item["name"])
                 go = (
@@ -705,7 +799,30 @@ class Files:
                 else:
                     entry = ui.button(item["name"], go, "folder" if item["folder"] else "text-x-generic")
                 entries.append((item["name"].casefold(), entry))
-                content.append(entry)
+                if not item["folder"] and index and index[:2] == (pid, folder) and path in index[3]:
+                    visible_files[(path, *index[3][path][:2])] = entry
+                if not item["folder"] and index and path in index[3] and workspace_reveal.supported(path):
+                    action = workspace_reveal.open_with(
+                        w, ui, self.projects[pid], None, status, live_listing, path=path, listing=index)
+                    actions.append(action)
+                    # Keep the original filter target and attachment gesture subtree intact.
+                    line = ui.box(spacing=4)
+                    entry.set_hexpand(True)
+                    entry.bind_property("visible", line, "visible", 0)
+                    line.append(entry)
+                    line.append(action)
+                    content.append(line)
+                else:
+                    content.append(entry)
+
+            if batch and (self.new_folder or actions):
+                def toggle(selecting, new_folder=self.new_folder):
+                    if new_folder:
+                        new_folder.set_sensitive(not selecting)
+                    for action in actions:
+                        action.set_visible(not selecting)
+
+                batch.toggle = toggle
 
             def filter_rows(search):
                 key = search.get_text().strip().casefold()
@@ -753,7 +870,18 @@ class Files:
 
                         restore = ui.history_panel.ScrollRestore(ui, listing)
                         self.filter.connect("changed", restore.cancel)
-                        restore.schedule(listing, active, position)
+
+                        def offset():
+                            if refresh_row is not None and path is None:
+                                key, delta = refresh_row
+                                entry = visible_files.get(key)
+                                if entry is not None and entry.get_mapped():
+                                    point = entry.translate_coordinates(content, 0, 0)
+                                    if point:
+                                        return point[1] + delta
+                            return position
+
+                        restore.schedule(listing, active, offset)
 
         if file:
             w.async_call(lambda: local_reading.read_document(w.root, pid, file, current), show)
@@ -993,6 +1121,12 @@ class Library:
                 status = ui.label("", "small", True, visible=False)
                 options.append(workspace_reveal.button(w, ui, project, status, dismiss=popup.popdown))
                 options.append(status)
+                if not w.temp and (w.state or {}).get("platform") == "linux":
+                    feedback = ui.label("", "small", True, visible=False)
+                    options.append(workspace_reveal.terminal_button(
+                        w, ui, project, feedback, dismiss=popup.popdown,
+                        current=lambda: self.popup is popup and same_view() and current_project()))
+                    options.append(feedback)
             action(tr("New task", "新建任务"), lambda: w.recovery.new(pid), "list-add")
             options.append(ui.gtk.Separator())
         else:

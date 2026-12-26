@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MPL-2.0
-"""Owner-only schedules from the current conversation inspector."""
+"""Owner-only schedules and local executor follow-ups."""
 
 from datetime import datetime, timedelta
 import re
@@ -567,6 +567,199 @@ def show_center(w, ui):
             listing.set_sensitive(True)
 
         w.async_call(lambda: schedule_runs.schedules(w.root, labels, page), finish)
+        return True
+
+    refresh()
+    ui.glib.timeout_add(1200, refresh)
+
+
+def show_followups(w, ui):
+    """Show authorized follow-up records without assuming a compatible running service."""
+    tr = ui.tr
+    owner = w.selection.follow_owner
+    origin = w.generation, w.selection.scope, w.selection.follow_route
+
+    def current():
+        return (owner is not None and owner == w.selection.follow_owner and w.center
+                and w.center_scope is None and not w.temp and not w.archived
+                and not w.selection.editing and not w.selection.applying
+                and origin == (w.generation, w.selection.scope, w.selection.follow_route)
+                and w.selection.current_scope() == w.selection.scope
+                and (w.state or {}).get("platform") == "linux")
+
+    if not current() or not w.inspector.allowed() or not w.flush(timeout=0.025):
+        return
+    if schedule_runs.follow_owner(w) != owner:
+        w.selection.tell(tr("Follow-ups unavailable. Refresh the task center.",
+                            "暂时无法查看跟进，请刷新任务中心。"))
+        return
+
+    offset = 0
+    rendered = pending = selected = ticket = anchor = None
+    read_only = tr("View only. This computer’s follow-up service could not be verified.",
+                   "仅可查看。暂时无法确认本机服务是否支持项目跟进。")
+    stack = ui.gtk.Stack(hhomogeneous=False, vhomogeneous=False)
+    listing, detail = ui.box(True, 10), ui.box(True, 10)
+    notice = ui.label(tr("Loading…", "正在读取…"), "small", True)
+    notice.connect("notify::label", lambda label, *_: label.set_visible(bool(label.get_text())))
+    page = ui.margins(ui.box(True, 10), 16)
+    page.append(ui.label(read_only, "small", True))
+    warning = ui.label(tr("Follow-up changed or unavailable. Check the list again.",
+                          "跟进已变化或不可用，请重新核对列表。"), "small", True, visible=False)
+    page.append(warning)
+    page.append(notice)
+    page.append(ui.scroll(listing))
+    stack.add_named(page, "list")
+    stack.add_named(ui.margins(detail, 16), "detail")
+
+    def escape():
+        if selected is None:
+            return True
+        back()
+        return False
+
+    dialog, _ = w.modal(tr("Project Follow-ups", "项目跟进"), width=570, height=580,
+                        panel=stack, can_escape=escape)
+    active = watch(w, ui, dialog, current)
+    dialog.connect("unrealize", lambda *_: ui.clear(detail))
+    outcomes = {
+        "draft": tr("Draft ready", "已生成草稿"),
+        "failed": tr("Check failed", "检查失败"),
+        "empty": tr("No documents found", "未找到文档"),
+        "unchanged": tr("No changes", "暂无变化"),
+    }
+    states = {"active": tr("Enabled", "已启用"), "paused": tr("Paused", "已暂停"),
+              "stopped": tr("Stopped", "已停止")}
+
+    def summary(item):
+        kind = tr("Quote", "报价") if item.kind == "quote" else tr("Project brief", "项目简报")
+        interval = tr("Once", "单次") if item.once else tr("Daily", "每天")
+        folder = tr("Project root", "项目根目录") if item.folder == "." else item.folder
+        source = tr("Device", "设备") + " " + item.peer[-8:] + " · " + tr("Project", "项目") + " " + item.project[-8:]
+        lines = [folder, " · ".join((kind, interval, states[item.state])), source]
+        if item.due:
+            lines.append(tr("Scheduled time", "计划时间") + " " + date(item.due))
+        if item.outcome:
+            lines.append(tr("Last check", "上次检查") + " · " + outcomes[item.outcome])
+        return "\n".join(lines)
+
+    def back(error=False):
+        nonlocal selected, ticket, pending, rendered, anchor
+        selected = ticket = pending = None
+        ui.clear(detail)
+        listing.set_sensitive(False)
+        listing.set_opacity(0)
+        if error:
+            rendered = anchor = None
+            ui.clear(listing)
+            warning.set_visible(True)
+        stack.set_visible_child_name("list")
+        refresh()
+
+    def choose(item, token, button):
+        nonlocal pending, selected, ticket, anchor
+        if (not active() or w.busy or selected is not None or token is not rendered
+                or not listing.get_sensitive() or button.get_root() != dialog):
+            return
+        pending = None
+        try:
+            row, reports = schedule_runs.follow_detail(w, owner, item)
+        except task_schedule.ERRORS:
+            back(error=True)
+            return
+        if not active():
+            dialog.close()
+            return
+        selected, anchor = row, (item, button)
+        warning.set_visible(False)
+        ticket = key = object()
+        ui.clear(detail)
+        head = ui.box(spacing=8)
+        previous = ui.button(tr("Back", "返回"), lambda: back() if active() and key is ticket else None,
+                             "go-previous")
+        head.append(previous)
+        head.append(ui.label(row.name, "title", hexpand=True))
+        detail.append(head)
+        detail.append(ui.label(read_only, "small", True))
+        content = ui.box(True, 10)
+        content.append(ui.label(row.name + "\n" + summary(row), "small", True))
+        content.append(ui.label(tr("Drafts are for review only. Nothing is sent automatically.",
+                                   "草稿仅供查看，不会自动发送。"), "small", True))
+        if not reports:
+            content.append(ui.label(tr("No checks yet", "暂无检查记录"), "small"))
+        for at, outcome, draft in reports:
+            content.append(ui.label(date(at) + " · " + outcomes[outcome], "section", True))
+            if draft is not None:
+                content.append(ui.label(draft or tr("Draft hidden for privacy.", "已隐藏敏感草稿。"), wrap=True))
+        detail.append(ui.scroll(content))
+        stack.set_visible_child_name("detail")
+        previous.grab_focus()
+
+    def turn(delta, token):
+        nonlocal offset, pending, rendered
+        if active() and selected is None and token is rendered and listing.get_sensitive():
+            offset += delta * schedule_runs.LIMIT
+            warning.set_visible(False)
+            pending = rendered = None
+            ui.clear(listing)
+            refresh()
+
+    def draw(rows, more, token):
+        nonlocal anchor
+        ui.clear(listing)
+        for item in rows:
+            card = ui.box(True, 4)
+            card.add_css_class("card")
+            button = ui.button(item.name, None, "folder")
+            if anchor and item.same_plan(anchor[0]):
+                anchor = item, button
+            button.connect("clicked", lambda b, r=item: choose(r, token, b))
+            card.append(button)
+            card.append(ui.label(summary(item), "small", True))
+            listing.append(card)
+        nav = ui.box(spacing=6)
+        if offset:
+            nav.append(ui.button(tr("Previous", "上一页"), lambda: turn(-1, token), "go-previous"))
+        if more:
+            nav.append(ui.button(tr("Next", "下一页"), lambda: turn(1, token), "go-next"))
+        listing.append(nav)
+
+    def refresh():
+        nonlocal pending
+        if not active():
+            return False
+        if selected is not None:
+            try:
+                schedule_runs.follow_detail(w, owner, selected)
+            except task_schedule.ERRORS:
+                back(error=True)
+            return True
+        if pending is not None:
+            return True
+        pending = request = object()
+        start = offset
+
+        def finish(value):
+            nonlocal pending, rendered, anchor
+            if pending is not request or not active() or selected is not None:
+                return
+            pending = None
+            if value is None or schedule_runs.follow_owner(w) != owner:
+                rendered = anchor = None
+                ui.clear(listing)
+                notice.set_text(tr("Follow-ups unavailable.", "暂时无法读取项目跟进。"))
+                return
+            listing.set_sensitive(True)
+            listing.set_opacity(1)
+            if value != rendered:
+                rendered = value
+                draw(*value, rendered)
+            if anchor and anchor[1].get_root() == dialog:
+                anchor[1].grab_focus()
+            anchor = None
+            notice.set_text("" if value[0] else tr("No available follow-ups on this page.", "本页暂无可查看的跟进。"))
+
+        w.async_call(lambda: schedule_runs.follow_page(w, owner, start), finish)
         return True
 
     refresh()

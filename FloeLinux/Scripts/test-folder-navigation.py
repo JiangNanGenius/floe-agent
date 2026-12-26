@@ -355,6 +355,89 @@ class Navigation(unittest.TestCase):
         w.generation += 1
         return p, current
 
+    def office_preview(self, name="draft.docx", *, fixed=False, saved=None):
+        w, ui = self.w, self.ui
+        w.state["projects"][0]["folder"] = "/alpha"
+        w.task, w.snapshot, w.generation, w.edit = "task-a", {"run": "first"}, 7, None
+        w.page, w.inspector_open = ("task", True) if fixed else ("files", False)
+        w.busy, w.composing, w.copy_guard = False, False, None
+        w.modal.return_value = Mock(), Mock()
+        w.project_name = lambda row: row["name"]
+        ui.tr = lambda en, zh: en
+        ui.button.side_effect = lambda *a, **kw: Mock()
+        ui.gio.Cancellable.return_value.is_cancelled.return_value = False
+        p = Files(w, ui, fixed=fixed)
+        p.projects, p.owner = p.permitted(), (w.project, w.task)
+        p.insert_actions = Mock()
+        p.open("a", "docs", "docs/" + name, saved_copy=saved)
+
+        self.reload_office = next(c.args[1] for c in reversed(ui.button.call_args_list) if c.args[0] == "Reload")
+
+        def show(stamp):
+            ui.button.reset_mock()
+            view = dict(kind=Path(name).suffix[1:].lower(), notice="", truncated=True)
+            deliver = w.async_call.call_args.args[1]
+            w.async_call.reset_mock()
+            deliver(dict(content="synthetic preview", view=view, stamp=stamp))
+            w.async_call.assert_not_called()
+            return [c.args[1] for c in ui.button.call_args_list if c.args[0] == "Open With…"]
+
+        return p, show
+
+    def test_office_preview_explicit_handoff_after_reload(self):
+        from unittest.mock import patch
+        import workspace_reveal as actions
+
+        for fixed, name in ((False, "draft.docx"), (True, "draft.XLSX"), (True, "draft.pptx")):
+            with self.subTest(name=name):
+                w, ui = self.w, self.ui
+                _, show = self.office_preview(name, fixed=fixed)
+                stamp = ((4, 8), [4, 12, 13, 14], "old")
+                old, = show(stamp)
+                # No automatic launch. Invoke the actual Reload callback captured before show.
+                w.copy_guard = Mock()
+                self.assertFalse(self.reload_office())
+                w.async_call.assert_not_called()
+                w.copy_guard = None
+                self.assertTrue(self.reload_office())
+                new = ((4, 8), [4, 19, 20, 21], "new")
+                choose, = show(new)
+                w.modal.reset_mock()
+                old()
+                w.modal.assert_not_called()
+                w.copy_guard = Mock()
+                choose()
+                w.modal.assert_not_called()
+                w.copy_guard = None
+                choose()
+                w.modal.assert_called_once()
+                work, loaded = w.async_call.call_args.args
+                with patch.object(actions, "_inspect", return_value=(new, None)) as inspect, \
+                        patch.object(actions, "applications", return_value=[]) as apps:
+                    self.assertEqual(work(), (new, False, []))
+                    self.assertEqual(inspect.call_args.args[4], ("a", "docs", new[0], {"docs/" + name: new[1]}))
+                    inspect.return_value = ((*new[:2], "different"), None)
+                    with self.assertRaises(actions.Reject):
+                        work()
+                    apps.assert_called_once()
+                    w.snapshot["run"] = "second"
+                    self.assertFalse(inspect.call_args.args[-1]())
+                    loaded((new, False, [(Mock(), False)]))
+                    self.assertEqual(w.async_call.call_count, 1)
+                    w.modal.return_value[0].close.assert_called_once()
+
+    def test_preview_never_promotes_a_stale_copy_or_plain_text(self):
+        import workspace_reveal as actions
+
+        stamp = ((4, 8), [4, 12, 13, 14], "old")
+        saved = actions.OfficeCopy("a", "docs/draft.docx", stamp)
+        _, show = self.office_preview(saved=saved)
+        self.assertEqual(show((stamp[0], [4, 22, 13, 14], "old")), [])
+        _, show = self.office_preview(saved=saved)
+        self.assertEqual(len(show(stamp)), 1)
+        _, show = self.office_preview("note.txt")
+        self.assertEqual(show(stamp), [])
+
     def test_independent_preview_still_allows_duplicate(self):
         p, duplicate = self.preview_after_revoke("memo.txt")
         duplicate()
@@ -391,7 +474,8 @@ class Navigation(unittest.TestCase):
         self.p.open.assert_not_called()
 
 
-    def filtered_preview(self, fixed=False, *, refresh=False, tools=False, create=False, filtered=True):
+    def filtered_preview(self, fixed=False, *, refresh=False, tools=False, create=False, filtered=True,
+                         reload_y=0, anchor_entry=None):
         w, ui = self.w, self.ui
         w.state["projects"][0] = dict(id="a", files=True, name="Lab", folder="/alpha")
         w.state["projects"][1] = dict(id="b", files=True, name="Lab", folder="/beta")
@@ -410,6 +494,9 @@ class Navigation(unittest.TestCase):
         p.filter.get_text.return_value = ""
         self.reply = dict(entries=[dict(name="file.txt", folder=False)], limited=False,
                           newFolder=("a", "", (4, 9, 20)))
+        if anchor_entry is not None:
+            self.reply["selection"] = ("a", "", (4, 9), {"file.txt": [4, 12, 32, 35]})
+            ui.button.side_effect = lambda *a, **kw: anchor_entry if a[0] == "file.txt" else Mock()
         w.async_call.call_args.args[1](self.reply)
         p.filter.get_visible.return_value = filtered
         if filtered:
@@ -419,6 +506,8 @@ class Navigation(unittest.TestCase):
             field.get_property.return_value = 3
             field.get_position.return_value = 1
         if refresh:
+            w.copy_guard = None
+            ui.scroll.return_value.get_vadjustment.return_value.get_value.return_value = reload_y
             self.assertTrue(self.reload_folder())
         else:
             ui.scroll.return_value.get_vadjustment.return_value.get_value.return_value = 274.5
@@ -655,6 +744,80 @@ class Navigation(unittest.TestCase):
                     continue
                 self.assertFalse(view.add_tick_callback.call_args.args[0](view, None))
                 view.get_vadjustment().set_value.assert_not_called()
+
+    def test_reload_list_position_after_external_edit(self):
+        for fixed in (False, True):
+            for filtered in (False, True):
+                with self.subTest(fixed=fixed, filtered=filtered):
+                    _, search, show = self.filtered_preview(fixed, refresh=True, filtered=filtered, reload_y=274.5)
+                    view = self.ui.scroll.return_value
+                    adj = view.get_vadjustment()
+                    adj.get_upper.return_value, adj.get_page_size.return_value = 1200, 500
+                    view.add_tick_callback.reset_mock()
+                    adj.set_value.reset_mock()
+                    reply = dict(self.reply, entries=[dict(name="file.docx", folder=False)],
+                                 newFolder=("a", "", (4, 9, 21)))
+                    show(reply)
+                    if filtered:
+                        search.get_delegate().select_region.assert_called_once_with(3, 1)
+                    else:
+                        search.set_text.assert_not_called()
+                        self.assertFalse(search.get_visible())
+                    tick = view.add_tick_callback.call_args.args[0]
+                    self.assertTrue(tick(view, None))
+                    self.assertFalse(tick(view, None))
+                    adj.set_value.assert_called_once_with(274.5)
+
+    def test_reload_position_after_sibling_insert(self):
+        for fixed in (False, True):
+            for change in ("insert", "replace", "remove", "renamed", "missing-index"):
+                with self.subTest(fixed=fixed, change=change):
+                    old, fresh = Mock(), Mock()
+                    old.translate_coordinates.return_value = (0, 260)
+                    old.get_height.return_value = 38
+                    old.get_mapped.return_value = True
+                    view = self.ui.scroll.return_value
+                    adj = view.get_vadjustment()
+                    adj.get_upper.return_value, adj.get_page_size.return_value = 1200, 500
+                    _, search, show = self.filtered_preview(
+                        fixed, refresh=True, filtered=fixed, reload_y=274.5, anchor_entry=old)
+                    self.ui.button.side_effect = lambda *a, **kw: fresh if a[0] == "file.txt" else Mock()
+                    fresh.get_mapped.return_value = True
+                    fresh.translate_coordinates.return_value = (0, 307)
+                    entries = [dict(name="a-file.txt", folder=False)]
+                    stamps = {"a-file.txt": [4, 99, 2, 2]}
+                    if change != "remove":
+                        name = "File.txt" if change == "renamed" else "file.txt"
+                        entries.append(dict(name=name, folder=False))
+                        stamps[name] = [4, 15 if change == "replace" else 12, 55, 55]
+                    reply = dict(self.reply, entries=entries, selection=("a", "", (4, 9), stamps))
+                    if change == "missing-index":
+                        del reply["selection"]
+                    view.add_tick_callback.reset_mock()
+                    adj.set_value.reset_mock()
+                    show(reply)
+                    tick = view.add_tick_callback.call_args.args[0]
+                    self.assertTrue(tick(view, None))
+                    self.assertFalse(tick(view, None))
+                    adj.set_value.assert_called_once_with(321.5 if change == "insert" else 274.5)
+                    if fixed:
+                        search.get_delegate().select_region.assert_called_once_with(3, 1)
+                    fresh.grab_focus.assert_not_called()
+                    old.grab_focus.assert_not_called()
+
+    def test_reload_respects_active_editor_and_current_run(self):
+        p, _, show = self.filtered_preview(True, refresh=True, filtered=False, reload_y=80)
+        show(self.reply)
+        generation = p.generation
+        self.w.async_call.reset_mock()
+        self.w.copy_guard = Mock()
+        self.assertFalse(self.reload_folder())
+        self.w.copy_guard.assert_not_called()
+        self.w.copy_guard = None
+        self.w.snapshot["run"] = "next"
+        self.assertFalse(self.reload_folder())
+        self.assertEqual(p.generation, generation)
+        self.w.async_call.assert_not_called()
 
     def test_reload_filters_new_listing_not_old_rows(self):
         for fixed in (False, True):
