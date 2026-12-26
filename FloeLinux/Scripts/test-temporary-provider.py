@@ -6,8 +6,8 @@ import contextlib
 import io
 import os
 import secrets
-import selectors
-import subprocess
+import socket
+import tempfile
 import sys
 import threading
 import unittest
@@ -19,6 +19,13 @@ DEVICE = Path(__file__).resolve().parents[1] / "Device"
 sys.path.insert(0, str(DEVICE))
 import temporary_provider as provider
 from store import Reject, decode, encode
+
+ENGINE = Path(os.environ.get("FLOE_TEST_CORE_HOST", DEVICE.parent / "FloeCoreHost")).resolve()
+
+
+def stream(cfg, key, messages, emit, poll=lambda: None):
+    return provider.stream(cfg, key, messages, emit, engine=ENGINE, poll=poll, verify=lambda: None)
+
 
 KEY = secrets.token_hex(24)
 SECRET = secrets.token_hex(24)
@@ -126,23 +133,26 @@ class Turns(unittest.TestCase):
         return dict(baseUrl=self.server.url + ("/" if kind == "anthropic" else "/v1/"),
                     provider=kind, model="synthetic")
 
-    def child(self):
-        return subprocess.Popen([sys.executable, "-IB", str(DEVICE / "temporary.py")], cwd="/",
-                                env={"HOME": "/nonexistent", "LANG": "C.UTF-8", "PATH": "/usr/bin:/bin"},
-                                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    def setUp(self):
+        if not ENGINE.is_file() and self._testMethodName not in {
+            "test_invalid_request_never_connects", "test_legacy_host_gets_no_input"
+        }:
+            self.skipTest("Set FLOE_TEST_CORE_HOST to the staged FloeCoreHost")
 
     def run_child(self, cfg):
-        with self.child() as sub:
-            out, err = sub.communicate(encode(dict(cfg=cfg, key=KEY, messages=DIALOG)) + b"\n", timeout=8)
-            self.assertTrue(not err and SECRET.encode() not in out and KEY.encode() not in out)
-            return sub.returncode, [decode(line) for line in out.splitlines()]
+        output = []
+        try:
+            stream(cfg, KEY, DIALOG, output.append)
+        except Reject:
+            return False, "".join(output)
+        return True, "".join(output)
 
     def test_three_child_protocols(self):
         for kind, path, chunks in examples():
             with self.subTest(kind=kind):
                 cfg = self.setup_turn(chunks, kind, chunked=True)
-                code, packets = self.run_child(cfg)
-                self.assertTrue(code == 0 and packets == [{"text": "你"}, {"text": "好"}, {"done": True}])
+                done, answer = self.run_child(cfg)
+                self.assertTrue(done and answer == "你好")
                 self.assertEqual(len(self.server.calls), 1)
                 route, auth, _, body = self.server.calls[0]
                 self.assertTrue(route == path and auth and body["model"] == cfg["model"] and body["stream"])
@@ -155,33 +165,32 @@ class Turns(unittest.TestCase):
     def test_before_completion_and_cancellation(self):
         gate = threading.Event()
         cfg = self.setup_turn([chat("你"), chat("好"), DONE], gate=gate)
-        with self.child() as sub, selectors.DefaultSelector() as selector:
-            try:
-                sub.stdin.write(encode(dict(cfg=cfg, key=KEY, messages=DIALOG)) + b"\n")
-                sub.stdin.close()
-                selector.register(sub.stdout, selectors.EVENT_READ)
-                self.assertTrue(bool(selector.select(2)))
-                self.assertTrue(os.read(sub.stdout.fileno(), 2048) == encode(dict(text="你")) + b"\n")
-                self.assertIsNone(sub.poll())
-            finally:
-                sub.kill()
-                gate.set()
-                sub.wait(timeout=3)
-            self.assertTrue(not sub.stderr.read() and not sub.stdout.read())
+        partial = []
+
+        def poll():
+            if partial:
+                raise Reject("cancelled")
+
+        try:
+            with self.assertRaises(Reject):
+                stream(cfg, KEY, DIALOG, partial.append, poll)
+            self.assertTrue(partial == ["你"])
+        finally:
+            gate.set()
         self.assertEqual(len(self.server.calls), 1)
 
     def test_interrupted_child(self):
         for kind, _, chunks in examples():
             cfg = self.setup_turn(chunks[:-1], kind)
-            code, packets = self.run_child(cfg)
-            self.assertTrue(code != 0 and packets == [{"text": "你"}, {"text": "好"}])
+            done, answer = self.run_child(cfg)
+            self.assertTrue(not done and answer == "你好")
             self.assertEqual(len(self.server.calls), 1)
 
     def reject(self, cfg, messages=DIALOG, key=KEY, reason=None, emit=lambda _: None):
         buf = io.StringIO()
         with contextlib.redirect_stderr(buf), contextlib.redirect_stdout(buf):
             with self.assertRaises(Reject) as caught:
-                provider.stream(cfg, key, messages, emit)
+                stream(cfg, key, messages, emit)
         self.assertTrue(not buf.getvalue() and caught.exception.__context__ is None)
         self.assertTrue(str(caught.exception) in ("disconnected", "tooLarge", "providerFailure", "timeout", "cancelled"))
         if reason:
@@ -213,7 +222,7 @@ class Turns(unittest.TestCase):
     def test_keyless_and_multiline(self):
         cfg = self.setup_turn([b'data: {"choices":[\r\ndata: {"delta":{"content":"ok"}}]}\r\n\r\n', DONE])
         output = []
-        self.assertIsNone(provider.stream(cfg, "", DIALOG, output.append))
+        self.assertIsNone(stream(cfg, "", DIALOG, output.append))
         self.assertTrue(self.server.calls[0][2] and output == ["ok"])
 
     def test_invalid_request_never_connects(self):
@@ -235,34 +244,59 @@ class Turns(unittest.TestCase):
         self.assertEqual(len(self.server.calls), 1)
 
     def test_limits_and_expired_stream(self):
-        cfg = self.setup_turn([chat("x"), DONE])
-        with patch.object(provider, "_WIRE", 30):
-            self.reject(cfg, reason="tooLarge")
-        self.assertEqual(len(self.server.calls), 1)
-        events = provider._events(io.BytesIO(DONE), -1)
-        with self.assertRaisesRegex(Reject, "^timeout$"):
-            next(events)
         output = []
-        self.reject(self.setup_turn([chat("你"*43691), DONE]), reason="tooLarge", emit=output.append)
+        self.reject(self.setup_turn([chat("你"*43691), DONE]), emit=output.append)
         self.assertFalse(output)
+        self.assertEqual(len(self.server.calls), 1)
 
-    def test_tls_policy_without_network(self):
-        import ssl
-        cfg = dict(provider="responses", baseUrl="https://example.invalid/api/v1", model="synthetic")
-        with patch.object(provider.http.client, "HTTPSConnection") as transport:
-            transport.return_value.request.side_effect = ssl.SSLError(SECRET)
-            self.reject(cfg)
-            self.assertEqual(transport.call_count, 1)
-            context = transport.call_args.kwargs["context"]
-            self.assertTrue(context.check_hostname and context.verify_mode == ssl.CERT_REQUIRED)
-            self.assertFalse(getattr(context, "keylog_filename", None))
-            transport.return_value.close.assert_called_once()
+    def test_no_retry_on_malformed_wire(self):
+        for chunks in ([chat("ok"), b"data: {bad}\n\n", DONE], [chat("ok"), chat(reason="length"), DONE]):
+            self.reject(self.setup_turn(chunks))
+            self.assertEqual(len(self.server.calls), 1)
+
+    def test_legacy_host_gets_no_input(self):
+        cfg = self.setup_turn([])
+        with tempfile.TemporaryDirectory() as folder:
+            old = Path(folder).resolve() / "old-host"
+            old.write_text("#!/bin/sh\nprintf '{}\\n'\nread -r unused\n")
+            old.chmod(0o700)
+            with patch.object(provider.os, "write", wraps=os.write) as write:
+                with self.assertRaises(Reject):
+                    provider.stream(cfg, KEY, DIALOG, lambda _: None, engine=old,
+                                    poll=lambda: None, verify=lambda: None)
+                self.assertEqual(write.call_count, 0)
+        self.assertFalse(self.server.calls)
+
+    def test_tls_failure_never_sends_cleartext(self):
+        cfg = self.setup_turn([])
+        received = []
+        with socket.socket() as listener:
+            listener.bind(("127.0.0.1", 0))
+            listener.listen()
+            listener.settimeout(3)
+
+            def refuse():
+                conn, _ = listener.accept()
+                listener.close()
+                with conn:
+                    conn.settimeout(2)
+                    received.append(conn.recv(16384))
+                    conn.sendall(b"HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n")
+
+            endpoint = "https://127.0.0.1:%d/v1" % listener.getsockname()[1]
+            worker = threading.Thread(target=refuse, daemon=True)
+            worker.start()
+            self.reject(dict(cfg, baseUrl=endpoint))
+            worker.join(4)
+        self.assertTrue(len(received) == 1 and received[0].startswith(b"\x16\x03"))
+        self.assertTrue(KEY.encode() not in received[0] and SECRET.encode() not in received[0])
+        self.assertFalse(self.server.calls)
 
     def test_deadline_and_read_timeout(self):
         gate = threading.Event()
         cfg = self.setup_turn([chat("ok"), DONE], gate=gate)
         try:
-            with patch.object(provider, "_IDLE", 0.1):
+            with patch.object(provider, "_IDLE", 0.5):
                 self.reject(cfg, reason="timeout")
         finally:
             gate.set()

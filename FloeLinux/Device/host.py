@@ -15,6 +15,7 @@ import desktop_ops
 import follow
 import models
 import temporary
+import temporary_provider
 import task_schedule
 import workbench
 import web_scope
@@ -142,12 +143,15 @@ class Host:
                     if op == "temporary":
                         check(self.temporary_slots.acquire(False), "busy")
                         try:
-                            temporary.respond(self.store, conn, req, self.stop, self.temporary_epoch)
+                            temporary.respond(self.store, conn, req, self.stop, self.temporary_epoch, engine=self.engine)
                         finally:
                             self.temporary_slots.release()
                         return
                     if op == "web":
                         reply = self.browser.status(req["mode"])
+                    elif op == "skills":
+                        import local_skills
+                        reply = local_skills.request(self.store, req)
                     elif op == "web-scope":
                         reply = web_scope.request(self.store, req)
                     elif op == "provider":
@@ -166,6 +170,9 @@ class Host:
                     elif op == "compose":
                         reply = desktop_ops.request(self.store, req)
                     elif op == "desktop":
+                        if not hasattr(self, "temporary_ready"):
+                            engine = getattr(self, "engine", None)
+                            self.temporary_ready = bool(engine and temporary_provider.available(engine))
                         catalog = getattr(self.store, "reasoning", None)
                         if catalog:
                             with self.store.tx() as db:
@@ -176,7 +183,8 @@ class Host:
                             if getattr(self, "worker", None) and not self.stop.is_set():
                                 workbench.mark_active(self.store, db, reply["tasks"], self.worker.claimed)
                             reply["taskSchedules"] = True
-                            reply["temporaryChat"] = Path(__file__).with_name("temporary_provider.py").is_file()
+                            reply["localSkills"] = True
+                            reply["temporaryChat"] = self.temporary_ready
                             reply["temporaryBinding"] = temporary.channel(models.current(db), self.temporary_epoch)
                     elif op == "resolve":
                         reply = workbench.resolve(self.store, req["args"], req.get("answer"))

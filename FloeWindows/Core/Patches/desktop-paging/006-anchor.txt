@@ -1,0 +1,5 @@
+        return ToolExecutionOutput(
+            digesting: text,
+            exitStatus: exitStatus,
+            maximumSummaryCharacters: maximumRenderedBytes
+        )

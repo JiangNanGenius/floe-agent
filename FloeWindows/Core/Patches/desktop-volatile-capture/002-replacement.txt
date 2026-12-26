@@ -1,0 +1,8 @@
+            durability: .durable
+        )
+        #else
+        return nil
+        #endif
+    }
+
+    /// Deletes exactly the generated record

@@ -4,12 +4,15 @@
 import os
 import re
 import stat
+import unicodedata
+import weakref
 from pathlib import PurePosixPath
 from dataclasses import dataclass
 
 import conversation_mode as modes
 import document_preview as docs
 import goal
+import reasoning
 import transcript_text as transcript
 from desktop_ops import _PRIVATE, binding, details, read_attachment
 from files import parent, read_file
@@ -37,6 +40,63 @@ def source(db, grant, path):
         with parent(grant, path) as (again, _):
             check(location == identity(again))
     return raw, (location, version, digest(raw))
+
+
+PICTURE_TYPES = {".png": "PNG", ".jpg": "JPEG", ".jpeg": "JPEG"}
+
+
+def picture_type(path):
+    return PICTURE_TYPES.get(PurePosixPath(path).suffix.lower())
+
+
+def picture_identity(db, grant, path):
+    excluded(db, grant, text(path, 1024))
+    with parent(grant, path) as (fd, leaf):
+        st = os.stat(leaf, dir_fd=fd, follow_symlinks=False)
+        check(stat.S_ISREG(st.st_mode) and st.st_nlink == 1 and st.st_uid == os.geteuid()
+              and st.st_dev == grant["dev"], "notShared")
+        return identity(fd), (st.st_dev, st.st_ino, st.st_ctime_ns, st.st_mtime_ns)
+
+
+class _PictureStamp:
+    """Keep the original inode allocated until the last preview check is gone."""
+
+    def __init__(self, grant, path, version):
+        self.version = version
+        with parent(grant, path) as (folder, leaf):
+            check(identity(folder) == version[0], "conflict")
+            flags = getattr(os, "O_PATH", os.O_RDONLY | os.O_NONBLOCK)
+            handle = os.open(leaf, flags | os.O_NOFOLLOW, dir_fd=folder)
+            weakref.finalize(self, os.close, handle)
+            check(identity(handle) == version[1][:2], "conflict")
+
+
+def check_picture(root, project, path, stamp):
+    store = Store(root)
+    with store.tx(timeout=0.025) as db:
+        check(picture_identity(db, binding(store, db, project), path) == stamp.version, "conflict")
+
+
+def read_picture(root, project, path, active):
+    """Use the canvas decoder off the UI thread. Return only bounded, orientation-corrected pixels."""
+    import creative_store
+
+    expected = picture_type(path)
+    check(expected and active())
+    store = Store(root)
+    with store.tx(timeout=0.1) as db:
+        grant = binding(store, db, project)
+        stamp = _PictureStamp(grant, path, picture_identity(db, grant, path))
+    raw, version = read_file(grant, path, 12 * creative_store.MIB, versioned=True)
+    check(stamp.version[1] == tuple(version) and active(), "conflict")
+    kind, image = creative_store.image(raw)
+    check(kind == expected and active())
+    size = image.size
+    image.thumbnail((1600, 1600))
+    pixels = image.tobytes()
+    check(active())
+    check_picture(root, project, path, stamp)
+    return stamp, size, image.size, pixels
 
 
 def read_document(root, project, path, active):
@@ -106,13 +166,43 @@ def text_quote(path, view, span):
 def quote_change(path, view, saved, span=None):
     quote = office_quote(path, view) if span is None else text_quote(path, view, span)
     content = saved["content"]
+    return append_change(saved, content + ("\n\n" if content else "") + quote)
+
+
+def append_change(saved, result):
     cursor, anchor = saved["cursor"], saved["anchor"]
-    check(0 <= cursor <= len(content) and 0 <= anchor <= len(content))
-    result = content + ("\n\n" if content else "") + quote
+    end = len(saved["content"])
+    check(0 <= cursor <= end and 0 <= anchor <= end)
     check(len(result.encode()) <= 16384, "tooLarge")
-    if cursor == anchor:
+    # Follow the end only when already there. Do not move a working caret or selection.
+    if cursor == anchor and (cursor == end or not saved.get("task")):
         cursor = anchor = len(result)
     return dict(saved, content=result, cursor=cursor, anchor=anchor, operationID=uid())
+
+
+def check_pending_edit(store, db, owner, item):
+    project, task, run, thread = owner
+    origin = get_task(store, db, task)
+    modes.require_project(origin, project)
+    check(reasoning.local(origin) and origin["id"] == task and origin["run"] == run
+          and origin.get("thread", task) == thread and not origin.get("stop")
+          and not origin.get("nextTask") and not origin.get("answerJob"), "conflict")
+    info = details(store, db, origin)
+    check(not info["archived"] and (info.get("pendingActions") or info["follow"]), "conflict")
+    check(not any(row["id"] == item for key in ("backlog", "queue") for row in origin.get(key, [])), "conflict")
+
+
+def restore_pending_edit(store, owner, item, saved, value):
+    """Only the failed edit returns. Never recreate or change a queue row."""
+    project, task, run, _ = owner
+    text(value, 16384)
+    prefix = saved["content"]
+    change = append_change(dict(saved, task=task), prefix + ("\n\n" if prefix else "") + value)
+    with store.tx(timeout=0.05) as db:
+        check_pending_edit(store, db, owner, item)
+        if project:
+            check((saved["project"], saved["task"], saved["run"]) == (project, task, run), "conflict")
+        return draft(store, project, task, change, db=db)
 
 
 def verify_source(db, grant, path, snapshot):
@@ -133,26 +223,7 @@ def append_office(root, project, task, run, path, snapshot, saved):
 def append_quote(root, project, task, run, path, snapshot, saved, span):
     check(project and bool(task) == bool(run))
     change = quote_change(path, snapshot["view"], saved, span)
-    store = Store(root)
-    with store.tx(timeout=0.025) as db:
-        grant = binding(store, db, project)
-        persisted = draft(store, project, task, db=db)
-        check(all(saved[k] == persisted[k] for k in ("revision", "content", "cursor", "anchor")), "conflict")
-        if saved["revision"] is not None:
-            check(saved["operationID"] == persisted["operationID"] and saved["taskMode"] == persisted["taskMode"],
-                  "conflict")
-        if task:
-            origin = get_task(store, db, task)
-            check(origin["grant"] == project and origin["run"] == run and "webOrigin" not in origin)
-            info = details(store, db, origin)
-            check(not info["archived"] and not info.get("goal") and not info.get("modelChanged")
-                  and not info.get("nextTask") and not info.get("recoveringAnswer")
-                  and (info["follow"] or info["canStop"]))
-        else:
-            check(saved["project"] == project == persisted["project"] and saved["legacy"] == persisted["legacy"])
-            check(persisted["files"] == saved["files"])
-        verify_source(db, grant, path, snapshot)
-        return draft(store, project, task, change, db=db)
+    return _commit_insert(root, project, task, run, path, snapshot, saved, change)
 
 
 def append_preview(root, project, task, path, snapshot, span, saved):
@@ -162,17 +233,32 @@ def append_preview(root, project, task, path, snapshot, span, saved):
     start, end = span
     check(0 <= start < end <= len(value) and value[start:end].strip())
     result = appended(saved["content"], value[start:end])
-    check(len(result.encode()) <= 16384, "tooLarge")
+    change = append_change(saved, result)
+    return _commit_insert(root, project, task, saved.get("run"), path, snapshot, saved, change)
 
+
+def _commit_insert(root, project, task, run, path, snapshot, saved, change):
     store = Store(root)
-
-    def verify(db, origin, grant):
-        info = details(store, db, origin)
-        check(not info["archived"] and not info.get("modelChanged") and (info["follow"] or info["canStop"]))
+    with store.tx(timeout=0.025) as db:
+        grant = binding(store, db, project)
+        persisted = draft(store, project, task, db=db)
+        check(all(saved[k] == persisted[k] for k in ("revision", "content", "cursor", "anchor", "files")), "conflict")
+        if saved["revision"] is not None:
+            check(saved["operationID"] == persisted["operationID"] and saved["taskMode"] == persisted["taskMode"],
+                  "conflict")
+        if task:
+            check(saved.get("project") == project and saved.get("task") == task and saved.get("run") == run,
+                  "conflict")
+            origin = get_task(store, db, task)
+            check(origin["grant"] == project and origin["run"] == run and "webOrigin" not in origin)
+            info = details(store, db, origin)
+            check(not info["archived"] and not info.get("goal") and not info.get("modelChanged")
+                  and not info.get("nextTask") and not info.get("recoveringAnswer")
+                  and (info["follow"] or info["canStop"]))
+        else:
+            check(saved["project"] == project == persisted["project"] and saved["legacy"] == persisted["legacy"])
         verify_source(db, grant, path, snapshot)
-
-    change = dict(saved, content=result, anchor=len(result), cursor=len(result), operationID=uid())
-    return draft(store, project, task, change, verify=verify)
+        return draft(store, project, task, change, db=db)
 
 
 @dataclass(frozen=True)
@@ -336,7 +422,10 @@ def search(root, project, task, query, active, *, center=None):
     store = Store(root)
     with store.tx() as db:
         turns, stamp = thread(db, store, project, task, active, center=center)
-    hits = transcript.find(turns, query)
+    if center and center.get("searchQuery") == query:
+        hits = _message_hits(turns, _terms(query), active)
+    else:
+        hits = transcript.find(turns, query)
     with store.tx() as db:
         check(thread(db, store, project, task, active, center=center)[1] == stamp)
     return turns, stamp, hits
@@ -359,7 +448,7 @@ def _snippet(value, start, end):
     return ("…" if left else "") + " ".join(value[left:right].split()) + ("…" if right < len(value) else "")
 
 
-def _match(store, item, query, project_name, active):
+def _read_head(store, item, active):
     with store.tx() as db:
         turns, versions = thread(db, store, item["projectID"], item["id"], active, center=item)
         if not turns[0]["prompt"]:
@@ -367,6 +456,26 @@ def _match(store, item, query, project_name, active):
             name = db.execute("SELECT name FROM desktop_threads WHERE grantID=? AND thread=?",
                               (item["projectID"] or modes.ORDINARY, item["thread"])).fetchone()
             item["title"] = visible(name[0]) if name and name[0] else ""
+    return turns, versions
+
+
+def search_scope(projects, names, query=""):
+    """Labels affect paging only when a project starts or stops matching."""
+    grants = frozenset((p["id"], p.get("folder"), p.get("files")) for p in projects if p["id"] in names)
+    matching = frozenset()
+    if query:
+        try:
+            matching = frozenset(pid for pid, name in names.items()
+                                 if transcript.find([dict(id="", prompt="", answer=name, status="")], query))
+        except ValueError:
+            # Leave invalid input handling to the actual search. Never reuse
+            # a cursor across ambiguous changes to these labels.
+            matching = frozenset(names.items())
+    return grants, None in names, matching
+
+
+def _match(store, item, query, project_name, active):
+    turns, versions = _read_head(store, item, active)
     # Use exactly the same character offsets and message order as the inline reader.
     hits = transcript.find(turns, query)
     if hits:
@@ -377,12 +486,103 @@ def _match(store, item, query, project_name, active):
     return bool(transcript.find([dict(id="", prompt=item["title"], answer=project_name, status="")], query))
 
 
-def center_page(root, names, archived, status, query, cursor, active):
+def _terms(query):
+    parts = re.findall(r'["“”]([^"“”]*)(?:["“”]|$)|([^"“”\s]+)', query)
+    return list(dict.fromkeys((phrase or word).strip()[:128 if phrase else 64].casefold()
+                              for phrase, word in parts if (phrase or word).strip()))[:8]
+
+
+def _fold(text):
+    if text.isascii():
+        return text.lower()
+    return "".join(c for c in unicodedata.normalize("NFKD", text.casefold()) if not unicodedata.combining(c))
+
+
+def _message_hits(turns, terms, active):
+    """All terms must occur within one visible message. Map to original GTK character offsets."""
+    needles = [_fold(t) for t in terms]
+    if not needles or not all(needles):
+        return []
+    hits = []
+    for index, turn in enumerate(turns):
+        for field in ("prompt", "answer"):
+            check(active())
+            source = turn[field]
+            folded = _fold(source)
+            if not all(term in folded for term in needles):
+                continue
+            ranges = []
+            for term in needles:
+                pos = 0
+                while (start := folded.find(term, pos)) != -1:
+                    if len(ranges) + len(hits) >= transcript.MAX_HITS:
+                        raise ValueError()
+                    pos = start + len(term)
+                    ranges.append((start, pos))
+            # Map only needed boundaries, not a Python list the size of the entire message.
+            spans = []
+            for start, end in sorted(ranges):
+                if spans and spans[-1][1] >= start:
+                    spans[-1] = (spans[-1][0], max(end, spans[-1][1]))
+                else:
+                    spans.append((start, end))
+            if not source.isascii():
+                starts, ends = {}, {}
+                offset = i = 0
+                for j, char in enumerate(source):
+                    if j % 4096 == 0:
+                        check(active())
+                    width = len(_fold(char))
+                    if not width:
+                        if i and spans[i - 1][1] == offset:
+                            ends[spans[i - 1][1]] = j + 1
+                        continue
+                    while i < len(spans) and spans[i][0] < offset + width:
+                        left, right = spans[i]
+                        starts.setdefault(left, j)
+                        if right > offset + width:
+                            break
+                        ends[right] = j + 1
+                        i += 1
+                    offset += width
+                spans = [(starts[a], ends[b]) for a, b in spans]
+            hits.extend((index, field, a, b) for a, b in spans)
+    return hits
+
+
+def _message_rows(store, row, query, terms, active):
+    turns, versions = _read_head(store, row, active)
+    found = {}
+    for i, field, a, b in _message_hits(turns, terms, active):
+        found.setdefault((i, field), (a, b))
+    if not found and _message_hits([dict(prompt=row["title"], answer="")], terms, active):
+        yield row
+    for (i, field), span in reversed(found.items()):
+        yield dict(row, match=turns[i]["id"], matchVersion=versions[i], searchField=field,
+                   searchQuery=query, excerpt=_snippet(turns[i][field], *span))
+
+
+def task_search(root, names, query, cursor, active):
+    """Global search excludes archives and never treats project names as messages."""
+    check(len(query) <= transcript.MAX_QUERY and active())
+    terms = _terms(query)
+    if not terms:
+        return dict(hits=[], following=None, skipped=False)
+    return center_page(root, names, False, "", query, cursor, active, terms=terms)
+
+
+def center_page(root, names, archived, status, query, cursor, active, *, terms=None):
     """Return only heads and short excerpts. Release SQLite between conversations."""
     check(len(query) <= transcript.MAX_QUERY and active())
     store = Store(root)
     grants = {modes.ORDINARY if pid is None else pid for pid in names}
     scope = (tuple(sorted(grants)), archived, status, query)
+    resume = None
+    if terms:
+        scope += ("messages",)
+        if cursor:
+            prior, cursor, resume = cursor
+            check(prior == scope, "conflict")
     offset, previous = 0, None
     if cursor:
         prior, offset, previous = cursor
@@ -396,6 +596,7 @@ def center_page(root, names, archived, status, query, cursor, active):
         if offset:
             check(rows and rows.pop(0)["id"] == previous, "conflict")
         if not rows:
+            check(not resume, "conflict")
             following = None
             break
         for row in rows:
@@ -403,6 +604,9 @@ def center_page(root, names, archived, status, query, cursor, active):
             if len(hits) == CENTER_PAGE or scanned == CENTER_SCAN:
                 following = (scope, offset, previous)
                 break
+            before = (scope, offset, previous) if offset else None
+            key = (row["id"], row["version"], row["metadata"])
+            check(not resume or resume[0] == key, "conflict")
             previous = row["id"]
             offset += 1
             scanned += 1
@@ -411,7 +615,20 @@ def center_page(root, names, archived, status, query, cursor, active):
                 continue
             row["title"] = visible(row["title"])
             try:
-                if not query or _match(store, row, query, names[pid], active):
+                if terms:
+                    skip = resume[1] if resume else 0
+                    resume = None
+                    for i, item in enumerate(_message_rows(store, row, query, terms, active)):
+                        if i < skip:
+                            continue
+                        if len(hits) == CENTER_PAGE:
+                            following = before
+                            resume = (key, i)
+                            break
+                        hits.append(item)
+                    if resume:
+                        break
+                elif not query or _match(store, row, query, names[pid], active):
                     hits.append(row)
             except (ValueError, Reject, OSError):
                 check(active())
@@ -426,6 +643,8 @@ def center_page(root, names, archived, status, query, cursor, active):
         for item in hits:
             check(active())
             check_head(store, db, item)
+    if terms and (following or resume):
+        following = (scope, following, resume)
     return dict(hits=hits, following=following, skipped=skipped)
 
 

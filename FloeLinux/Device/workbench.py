@@ -126,7 +126,71 @@ def draft_table(db):
     )
 
 
-def draft(store, project, task, change=None, *, restore=None, verify=None, db=None, timeout=3):
+def accepts_files(db, task):
+    """A new file may only enter a current local project follow-up."""
+    if (not reasoning.local(task) or modes.is_ordinary(task) or task["phase"] != "completed"
+            or task.get("nextTask") or task.get("backlog") or task.get("stop") or task.get("answerJob")
+            or not models.matches(models.current(db), task)):
+        return False
+    record = dict(thread=task.get("thread", task["id"]), title="")
+    return not library.decorate(db, task, record)["archived"]
+
+
+def advance_draft(db, parent, child):
+    """Only automatic queue delivery can carry an unsent text draft."""
+    if not reasoning.local(parent) or modes.mode(parent) not in ("agent", "chat"):
+        return
+    if not db.execute("SELECT 1 FROM sqlite_master WHERE name='desktop_drafts' AND type='table'").fetchone():
+        return
+    key = parent["grant"], parent["id"]
+    try:
+        row = _read(db, *key)
+        if not row or row.get("files") or "run" in row:
+            return  # Attachments stay accessible on their original turn.
+        fields(row, "revision content anchor cursor operationID", "taskMode mode files chatChoice")
+        modes.inherited(parent, row)
+    except (Reject, ValueError, TypeError, AttributeError, RecursionError):
+        return  # An unreadable draft must not block queue delivery.
+    # Preserve the revision for editors still showing the preceding turn.
+    # A destination collision keeps both drafts at their original positions.
+    db.execute("UPDATE OR IGNORE desktop_drafts SET task=? WHERE grantID=? AND task=?", (child["id"], *key))
+
+
+def queued_draft_key(store, db, origin, change, snapshot):
+    """Resolve a delayed autosave after the worker committed one or more turns."""
+    key = origin["grant"], origin["id"]
+    if not origin.get("nextTask") or change.get("files") or not reasoning.local(origin):
+        return key
+    if modes.mode(origin) not in ("agent", "chat") or _read(db, *key):
+        return key
+    # An unsaved first edit has no revision. Only follow the queue the
+    # composer actually saw, never a manual follow-up or another run.
+    check(snapshot.get("id") == origin["id"] and snapshot.get("run") == origin["run"], "conflict")
+    revision = change["revision"]
+    seen = set()
+    if not revision:
+        if not snapshot.get("pendingActions"):
+            return key
+        seen = {item["id"] for item in snapshot["backlog"]}
+        if origin["nextTask"] not in seen:
+            return key
+    current = origin
+    for _ in range(20):
+        nxt = current["nextTask"]
+        check(revision or nxt in seen, "conflict")
+        child = get_task(store, db, nxt)
+        check(child["id"] == nxt and reasoning.local(child) and child.get("previousTask") == current["id"]
+              and child.get("thread") == origin.get("thread", origin["id"])
+              and child["grant"] == origin["grant"] and child["project"] == origin["project"]
+              and modes.mode(child) == modes.mode(origin), "conflict")
+        key = child["grant"], child["id"]
+        if not child.get("nextTask") or _read(db, *key):
+            return key  # draft() still compares the exact revision under this lock.
+        current = child
+    raise Reject("conflict")
+
+
+def draft(store, project, task, change=None, *, restore=None, verify=None, db=None, timeout=3, snapshot=None):
     """One home text and selection. Only the selected grant supplies files."""
     with store.tx(timeout=timeout) if db is None else nullcontext(db) as db:
         if project:
@@ -142,6 +206,8 @@ def draft(store, project, task, change=None, *, restore=None, verify=None, db=No
                 check(change.get("files", []) == [], "notShared")
         draft_table(db)
         key = (origin["grant"], task) if task else ("", "")
+        if origin and change is not None and snapshot is not None:
+            key = queued_draft_key(store, db, origin, change, snapshot)
         legacy = _read(db, project, "") if project and not task else None
         if legacy and not (legacy["content"] or legacy.get("files")):
             legacy = None
@@ -157,6 +223,9 @@ def draft(store, project, task, change=None, *, restore=None, verify=None, db=No
                 )
             else:
                 data.setdefault("files", [])
+                if project:
+                    data.update(project=project, task=task)
+                    data.setdefault("run", origin["run"])
             return data
 
         saved = load()
@@ -179,6 +248,19 @@ def draft(store, project, task, change=None, *, restore=None, verify=None, db=No
             body["chatChoice"] = reasoning.validate_draft(change["chatChoice"])
         if task:
             body["mode"] = change.get("mode", "enqueue")
+            files = change.get("files", [])
+            if saved["files"] or files:
+                check("files" in change and project and change.get("project") == project and change.get("task") == task
+                      and change.get("run") == saved["run"], "conflict")
+                if files:
+                    check(grant["files"] and type(files) is list and len(files) <= 4, "notShared")
+                    if any(item not in saved["files"] for item in files):
+                        check(saved["run"] == origin["run"] and accepts_files(db, origin), "conflict")
+                        from desktop_ops import verify_attachments
+                        for item in files:
+                            library.excluded(db, grant, item["path"])
+                        verify_attachments(grant, files)
+                    body.update(files=files, run=saved["run"])
         else:
             check(change["project"] == project, "notShared")
             files = change.get("files", [])
@@ -212,12 +294,14 @@ def consume_home(db, grant, revision, operation, prompt, attachments, task_mode)
     _remove(db, grant, FILES)
 
 
-def sent(db, grant, task, operation):
+def sent(db, grant, task, operation, *, files=None):
     # Consume only the exact draft sent. Later edits and unrelated slots must survive.
     if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='desktop_drafts'").fetchone():
         key = (grant, task)
         row = db.execute("SELECT body FROM desktop_drafts WHERE grantID=? AND task=?", key).fetchone()
-        if row and decode(row[0])["operationID"] == operation:
+        saved = decode(row[0]) if row else None
+        if saved and saved["operationID"] == operation:
+            check(saved.get("files", []) == (files or []), "conflict")
             db.execute("DELETE FROM desktop_drafts WHERE grantID=? AND task=?", key)
 
 

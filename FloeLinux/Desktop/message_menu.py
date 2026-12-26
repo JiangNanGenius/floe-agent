@@ -32,7 +32,7 @@ def code_blocks(text):
     return blocks
 
 
-def menu(ui, target, actions, name, recovery=None):
+def menu(ui, target, actions, name, recovery=None, *, excerpt=None):
     gtk, tr = ui.gtk, ui.tr
     trigger = gtk.MenuButton(icon_name="view-more-symbolic", valign=gtk.Align.START, has_frame=False)
     trigger.set_tooltip_text(name)
@@ -112,6 +112,11 @@ def menu(ui, target, actions, name, recovery=None):
             message_links.offer(ui, codes, options, visit, lambda: run is action and pop.get_visible())
         codes.set_visible(bool(codes.get_first_child()))
         point = None
+        if excerpt:
+            title = tr("Copy excerpt", "复制节选") if excerpt() else tr("Copy", "复制")
+            copy.get_child().get_last_child().set_text(title)
+            copy.update_property([gtk.AccessibleProperty.LABEL], [title])
+            copy.set_tooltip_text(title)
         copy.set_sensitive(bool(action))
         title = tr("Append to draft", "追加到草稿") if existing else tr("Reuse in draft", "复用到草稿")
         add.get_child().get_last_child().set_text(title)
@@ -154,11 +159,11 @@ def menu(ui, target, actions, name, recovery=None):
     return trigger
 
 
-def message(ui, label, field, actions, recovery=None):
+def message(ui, label, field, actions, recovery=None, **menu_options):
     prompt = field == "prompt"
     name = ui.tr("Message actions", "消息操作") if prompt else ui.tr("Answer actions", "回答操作")
     row = ui.box(spacing=4)
-    control = menu(ui, label, actions, name, recovery)
+    control = menu(ui, label, actions, name, recovery, **menu_options)
     if prompt:
         row.set_halign(ui.gtk.Align.END)
         row.append(control)
@@ -168,7 +173,7 @@ def message(ui, label, field, actions, recovery=None):
     return row
 
 
-def regular(w, ui, label, field, cid=None):
+def regular(w, ui, label, field, cid=None, **menu_options):
     def actions(_point):
         if not w.snapshot or w.page != "task":
             return None, False, False
@@ -195,6 +200,8 @@ def regular(w, ui, label, field, cid=None):
                 w.edit
                 and w.input.get_editable()
                 and not w.composing
+                and not w.draft_editor
+                and w.snapshot.get("run") == run
                 and (
                     (field == "prompt" and not cid and w.snapshot.get("canStop"))
                     or (w.snapshot.get("follow") and (cid or not w.snapshot.get("notice")))
@@ -213,7 +220,7 @@ def regular(w, ui, label, field, cid=None):
                     )
                 )
 
-            if not current():
+            if not current() or (reuse and not can_add()):
                 return
 
             def finish(value):
@@ -252,13 +259,20 @@ def regular(w, ui, label, field, cid=None):
             return (*result, (options, launch))
         return result
 
+    def focused(widget, *_):
+        # GTK may select a focused label and clear the draft via X11 PRIMARY
+        # before Shift+F10 opens the menu. Keep the range with its draft.
+        if widget.has_focus() and w.page == "task" and w.task:
+            w.remember_draft_selection()
+
     if hasattr(ui, "gtk"):
+        label.connect("notify::has-focus", focused)
         message_links.attach(w, ui, label, cid, field)
     def recovery():
         if cid is None and w.snapshot and (field == "prompt") == (not w.snapshot.get("answer")):
             return w.answer_action()
 
-    return message(ui, label, field, actions, recovery)
+    return message(ui, label, field, actions, recovery, **menu_options)
 
 
 def private(chat, label, index):

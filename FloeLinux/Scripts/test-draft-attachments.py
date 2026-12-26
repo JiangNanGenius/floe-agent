@@ -61,6 +61,101 @@ class Preview(unittest.TestCase):
         with self.assertRaises(Reject):
             self.clear_all()
 
+    def snapshot(self):
+        return item.local_reading.read_document(self.store.root, self.grant, self.meta["path"], lambda: True)
+
+    def change(self, before, snapshot, remove, *, project=None):
+        return item.change_preview(self.store.root, project or self.grant, before,
+                                   self.meta["path"], snapshot, remove=remove)
+
+    def test_preview_round_trip(self):
+        workbench.draft(self.store, self.second, None, dict(self.get(self.second), files=[self.second_file]))
+        other = self.get(self.grant)
+        snap = self.snapshot()
+        current = dict(other, content="新的一行 🧊", cursor=5, anchor=1)
+        removed = self.change(current, snap, True)
+        self.assertEqual(removed["files"], [self.first_file])
+        self.assertNotEqual(removed["operationID"], current["operationID"])
+        self.assertEqual(removed, workbench.draft(Store(self.store.root), self.grant, None))
+        with self.assertRaises(Reject):
+            self.change(current, snap, True)
+        added = self.change(removed, snap, False)
+        self.assertEqual(added["files"], other["files"])
+        for field in ("content", "cursor", "anchor", "taskMode", "project"):
+            self.assertEqual(removed[field], current[field])
+            self.assertEqual(added[field], current[field])
+        with self.assertRaises(Reject):
+            self.change(added, snap, False)
+        self.assertEqual(self.get(self.second)["files"], [self.second_file])
+        self.assertEqual(self.path.read_text(), self.body)
+        with self.store.tx() as db:
+            self.assertFalse(db.execute("SELECT 1 FROM tasks").fetchone())
+
+    def test_preview_invalidated_click(self):
+        from types import SimpleNamespace as NS
+        from unittest.mock import Mock
+
+        snap = self.snapshot()
+        action = Mock(get_mapped=lambda: True, get_sensitive=lambda: True)
+        window = NS(project=self.grant, task=None, edit=self.row, temp=None, closed=False, busy=False,
+                    composing=False, files=self.row["files"].copy(), goals=NS(creating=False),
+                    state={"projects": [{"id": self.grant, "files": True}]},
+                    inspector=NS(allowed=lambda: True), root=self.store.root,
+                    draft_values=Mock(return_value=self.row), navigate=Mock())
+        ui = NS(tr=lambda en, zh: en, button=Mock(return_value=action))
+        browser = NS(window=window, ui=ui, owner=(self.grant, None), preedit=False)
+        current = Mock(return_value=True)
+        item.file_action(browser, Mock(), Mock(), self.grant, self.meta["path"], snap, current)
+        caption, invoke = ui.button.call_args.args[:2]
+        self.assertEqual(caption, "Remove Attachment")
+        current.return_value = False
+        invoke()
+        current.return_value = True
+        window.task = uid()
+        invoke()
+        window.task = None
+        window.files.pop()
+        invoke()
+        window.draft_values.assert_not_called()
+        window.navigate.assert_not_called()
+        self.assertEqual(self.get(self.grant), self.row)
+
+    def test_preview_modified_or_replaced(self):
+        snap = self.snapshot()
+        self.path.unlink()
+        self.path.write_text(self.body)
+        for preview in (snap, self.snapshot()):
+            with self.assertRaises(Reject):
+                self.change(self.row, preview, True)
+        self.assertEqual(self.get(self.grant), self.row)
+        # A stale reference can still be removed from the original chip.
+        row = self.detach()
+        with self.assertRaises(Reject):
+            self.change(row, snap, False)
+        self.assertEqual(self.get(self.grant), row)
+
+    def test_preview_scope_and_revocation(self):
+        snap = self.snapshot()
+        with self.assertRaises(Reject):
+            self.change(self.row, snap, True, project=self.second)
+        with self.store.tx() as db:
+            db.execute("UPDATE grants SET files=0 WHERE grantID=?", (self.grant,))
+        with self.assertRaises(Reject):
+            self.change(self.row, snap, True)
+        self.assertEqual(self.get(self.grant), self.row)
+
+    def test_preview_writes_are_atomic(self):
+        snap = self.snapshot()
+        newer = self.save(self.row["files"])
+        with self.assertRaises(Reject):
+            self.change(self.row, snap, True)
+        for remove in (True, False):
+            row = newer if remove else self.change(newer, snap, True)
+            with patch.object(workbench, "_put", side_effect=sqlite3.OperationalError("locked")):
+                with self.assertRaises(sqlite3.OperationalError):
+                    self.change(row, snap, remove)
+            self.assertEqual(self.get(self.grant), row)
+
     def test_clear_conflict(self):
         for grant, files in ((self.second, self.row["files"]), (self.grant, []), (self.grant, [self.meta])):
             with self.assertRaises(Reject):

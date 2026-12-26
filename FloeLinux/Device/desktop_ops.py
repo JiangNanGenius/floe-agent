@@ -198,6 +198,55 @@ def edit_failed(store, detail, source_revision):
         return dict(workbench._read(db, "", ""), files=[], project=detail["projectID"], legacy=None, mode="enqueue")
 
 
+def pending_action(store, owner, revision, source, item, action, *, value=None, draft_revision=None):
+    """Native pending rows only. Serialize with Worker.poll and advance."""
+    project, task, run, thread = owner
+    check(source in ("backlog", "queue") and type(revision) is int)
+    check(action in ("read", "edit", "remove", "recall", "copy"))
+    with store.tx(timeout=0.05) as db:
+        t = get_task(store, db, task)
+        modes.require_project(t, project)
+        check(t["id"] == task and reasoning.local(t) and t["run"] == run and t.get("thread", task) == thread, "notShared")
+        # Interrupted rows can only be copied, never made live again.
+        phases = ("interrupted",) if action == "copy" else ("running", "queued", "waiting")
+        check(t["phase"] in phases and not t.get("stop")
+              and not t.get("nextTask") and not answer_recovery.active(t)
+              and t.get("order", 0) == revision and models.matches(models.current(db), t), "conflict")
+        check(not library.decorate(db, t, dict(thread=thread, title=""))["archived"], "conflict")
+
+        # The worker can consume guidance without changing the backlog revision.
+        # Always check the exact pending ID, never its position or a display prefix.
+        items = t.get(source, [])
+        matches = [i for i, row in enumerate(items) if row["id"] == uid(item)]
+        check(len(matches) == 1, "conflict")
+        index = matches[0]
+        entry = items[index]
+        if source == "queue":
+            fields(entry, "id text isGuidance")
+            check(entry["isGuidance"] is True, "conflict")
+        else:
+            fields(entry, "id text", "reasoningEffort")
+        content = text(entry["text"], 16384)
+        if action in ("read", "copy"):
+            return content
+        result = None
+        if action == "edit":
+            entry["text"] = text(value, 16384)
+            if source == "backlog":
+                check(len(encode(items)) <= 132 * 1024, "busy")
+        else:
+            if action == "recall":
+                current = workbench.draft(store, project, task, db=db)
+                check(current["revision"] == draft_revision and current["content"] == ""
+                      and not current["files"], "conflict")
+                updated = dict(current, operationID=uid(), content=content, cursor=len(content), anchor=len(content))
+                result = workbench.draft(store, project, task, updated, db=db)
+            items.pop(index)
+        t["order"] = revision + 1
+        save(db, t)
+        return result
+
+
 def details(store, db, t):
     result = view(t)
     result.update(taskMode=modes.mode(t), plan=t.get("plan", ""))
@@ -230,6 +279,9 @@ def details(store, db, t):
     )
     library.decorate(db, t, result)
     if reasoning.local(t) and not t.get("nextTask") and not result["archived"] and not result.get("modelChanged"):
+        if (t["phase"] in ("running", "queued", "waiting") and not t.get("stop")
+                and not answer_recovery.active(t)):
+            result["pendingActions"] = True
         result["nativeEffort"] = t.get("reasoningEffort", reasoning.DEFAULT)
     if answer_recovery.active(t):
         result["recoveringAnswer"] = True
@@ -259,6 +311,9 @@ def details(store, db, t):
             result["executionTask"] = linked_task(db, t, t["executionTask"], "sourcePlan", t["id"])
     elif t.get("sourcePlan"):
         result["sourcePlan"] = linked_task(db, t, t["sourcePlan"], "executionTask", result["thread"])
+    # Local compose/read capability. An older host silently ignores files on follow.
+    if result["follow"] and workbench.accepts_files(db, t) and binding(store, db, t["grant"])["files"]:
+        result["canAttach"] = True
     return result
 
 
@@ -324,7 +379,7 @@ def execute_plan(store, db, t, req):
     return child
 
 
-def advance(db, t):
+def advance(db, t, *, attachments=None):
     """Transfer ownership exactly once in the same transaction as completion."""
     if t.get("goal") or not t.get("workbench") or not t.get("backlog"):
         return
@@ -358,6 +413,8 @@ def advance(db, t):
         effectLog=1,
         backlog=items,
     )
+    if attachments:
+        child["attachments"] = attachments
     if "reasoningEffort" in entry:
         check(reasoning.local(t) and child["modelBinding"] == t["modelBinding"], "conflict")
         child["reasoningEffort"] = entry["reasoningEffort"]
@@ -374,6 +431,8 @@ def advance(db, t):
         child["nativeInput"] = workbench.input_stamp(child)
     t["nextTask"] = child["id"]
     save(db, child)
+    if attachments is None:  # A manual follow-up consumes its own draft in follow().
+        workbench.advance_draft(db, t, child)
     return child
 
 
@@ -399,11 +458,23 @@ def follow(store, db, t, req):
     check(t["run"] == uid(req["run"]), "notShared")
     modes.require_project(t, req["projectID"])
     tier = reasoning.capture(store, db, req, modes.mode(t), t)
+    files = req.get("files", [])
+    check(type(files) is list)
+    if files or "draftRevision" in req:
+        check(workbench.accepts_files(db, t), "notShared")
+        grant = binding(store, db, t["grant"])
+        saved = workbench.draft(store, t["grant"], t["id"], db=db)
+        check(files and saved["files"] == files and saved["run"] == t["run"]
+              and saved["operationID"] == op and saved["revision"] == req.get("draftRevision")
+              and saved["content"] == req["text"], "conflict")
+        for item in files:
+            library.excluded(db, grant, item["path"])
+        verify_attachments(grant, files)
     t["backlog"] = [dict(id=uid(), text=text(req["text"], 16384), **tier)]
-    child = advance(db, t)
+    child = advance(db, t, attachments=files)
     check(child, "busy")
     save(db, t)
-    sent(db, t["grant"], t["id"], op)
+    sent(db, t["grant"], t["id"], op, files=files)
     db.execute("INSERT INTO local_ops VALUES(?,NULL,?,?)", (op, fingerprint, encode(dict(task=child["id"]))))
     return child
 
@@ -520,6 +591,8 @@ def request(store, req):
     with store.tx() as db:
         if req["mode"] == "reasoning":
             return set_effort(store, db, req)
+        if req["mode"] not in ("start", "follow"):
+            check(req.get("files", []) == [], "notShared")
         if "reasoningEffort" in req:
             check(req["mode"] in ("start", "follow", "enqueue"))
         if req["mode"] != "start":
@@ -542,9 +615,17 @@ def request(store, req):
             check(isinstance(folder, str) and len(folder) <= 1024)
             return browse(grant, folder, exclude=library.excluded(db, grant, folder))
         if req["mode"] == "browse":
-            return browse(binding(store, db, req["projectID"]), req["folder"])
+            grant = binding(store, db, req["projectID"])
+            folder = req["folder"]
+            check(isinstance(folder, str) and len(folder) <= 1024)
+            hidden = library.excluded(db, grant, folder)
+            listing = browse(grant, folder)
+            listing["entries"] = [e for e in listing["entries"] if e["name"] not in hidden]
+            return listing
         if req["mode"] == "attach":
-            return read_attachment(binding(store, db, req["projectID"]), req["path"])[0]
+            grant = binding(store, db, req["projectID"])
+            library.excluded(db, grant, text(req["path"], 1024))
+            return read_attachment(grant, req["path"])[0]
         if req["mode"] == "start":
             if req.get("ordinary") is True:
                 fields(req, "mode ordinary projectID operationID text files", "action taskMode modelBinding draftRevision reasoningEffort")

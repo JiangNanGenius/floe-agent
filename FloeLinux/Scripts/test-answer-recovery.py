@@ -5,10 +5,14 @@
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import runpy
+import sys
 import time
 import unittest
 
 base = runpy.run_path(str(Path(__file__).with_name("test-conversation-modes.py")))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'Desktop'))
+import desktop
+from library_panel import Library
 import desktop_ops
 import workbench as wb
 import tasks
@@ -96,6 +100,13 @@ class Recovery(unittest.TestCase):
         self.assertEqual(t["answerRecovery"]["action"], "resume")
         saved = wb.draft(self.store, self.grant, t["id"])
         saved = wb.draft(self.store, self.grant, t["id"], dict(saved, content="draft", cursor=3, anchor=1))
+        def stored_draft():
+            with self.store.tx() as db:
+                return wb._read(db, self.grant, t["id"])
+
+        before = stored_draft()
+        self.assertEqual(saved["run"], t["run"])
+        self.assertNotIn("run", before)
         self.store = Store(self.store.root)
         req = self.req(t)
         first = self.call(**req)
@@ -121,10 +132,66 @@ class Recovery(unittest.TestCase):
         self.assertEqual(
             (result["answer"], result["prompt"], result["status"]), ("partrest", "initial", "completed")
         )
-        self.assertEqual(wb.draft(self.store, self.grant, t["id"]), saved)
+        # Text-only drafts project the current run without rewriting the stored row.
+        self.assertNotEqual(first["run"], t["run"])
+        self.assertEqual(result["run"], first["run"])
+        self.assertEqual(stored_draft(), before)
+        self.assertEqual(wb.draft(self.store, self.grant, t["id"]), dict(saved, run=first["run"]))
         self.assertFalse(result.get("answerRecovery"))
         self.assertEqual(self.call(**req)["run"], first["run"])
         self.assertFalse(self.worker.next_task())
+
+    def stop_row(self, row):
+        """Menu command on a different visible conversation, real owner socket handler."""
+        window = object.__new__(desktop.Window)
+        window.task = uid()
+        window.snapshot = {"id": window.task, "run": uid(), "recoveringAnswer": True}
+        window.busy = window.closed = False
+        window.refresh = lambda: None
+        window.async_call = lambda job, done: done(job())
+        posts = []
+
+        def call(**request):
+            if request["action"] == "ui":
+                posts.append(request)
+            reply = base["Modes"].native(self, **request)
+            if "failure" in reply:
+                raise Reject(reply["failure"])
+            return reply
+
+        window.call = call
+        Library(window, desktop).stop(row)
+        return posts
+
+    def test_stop_recovery_from_other_row(self):
+        original = self.turn()
+        resumed = self.call(**self.req(original))
+        row = base["Modes"].native(self, action="desktop")["tasks"][0]
+        self.assertEqual(row["run"], resumed["run"])
+        posts = self.stop_row(row)
+        self.assertEqual(len(posts), 1)
+        self.assertEqual(posts[0]["body"]["run"], row["run"])
+        self.assertEqual(posts[0]["path"], "/api/tasks/" + row["id"] + "/stop")
+        self.worker.next_task()
+        self.assertEqual(self.read(resumed)["status"], "cancelled")
+        self.assertEqual(self.stop_row(row), [])
+
+    def test_stop_rejects_previous_run(self):
+        original = self.turn()
+        resumed = self.call(**self.req(original))
+        row = base["Modes"].native(self, action="desktop")["tasks"][0]
+        for change in (dict(run=original["run"]), dict(thread=uid()), dict(metadata=uid())):
+            self.assertEqual(self.stop_row(dict(row, **change)), [])
+        with self.assertRaises(Reject):
+            self.stop_row(dict(row, projectID=uid()))
+        self.assertEqual(self.read(resumed)["status"], "queued")
+
+    def test_normal_stop_payload_unchanged(self):
+        t = self.start()
+        row = base["Modes"].native(self, action="desktop")["tasks"][0]
+        self.assertEqual(set(self.stop_row(row)[0]["body"]), {"operationID"})
+        self.worker.next_task()
+        self.assertEqual(self.read(t)["status"], "cancelled")
 
     def test_no_guess(self):
         for prompt in ("legacy", "broken", "used", "empty"):

@@ -2,15 +2,15 @@
 """Owner-only schedules from the current conversation inspector."""
 
 from datetime import datetime, timedelta
+import re
 import time
 
 import conversation_mode as modes
-import desktop_ops
 import task_inspector
 import task_schedule
 import schedule_runs
 from reading_panel import watch
-from store import Store, uid
+from store import Reject, Store, uid
 
 
 def available(w, key):
@@ -53,6 +53,16 @@ def minute(value):
 
 def date(value):
     return datetime.fromtimestamp(value).astimezone().strftime("%Y-%m-%d %H:%M %Z")
+
+
+def interval_hours(text):
+    # Accept exact whole hours (including 12.0) without rounding a float.
+    match = re.fullmatch(r"0*([0-9]{1,3})(?:\.0+)?", text)
+    if match:
+        hours = int(match[1])
+        if 1 <= hours <= 168:
+            return hours
+    return None
 
 
 PHASE = {
@@ -217,7 +227,8 @@ def show(w, ui, key, *, parent=None, current_owner=None):
         editor.update_property([gtk.AccessibleProperty.LABEL], [tr("Task instructions", "任务内容")])
         form.append(editor)
         form.append(ui.label(tr("Local time", "本机时间"), "section"))
-        when = gtk.Entry(text=(datetime.now() + timedelta(minutes=5)).strftime("%Y-%m-%d %H:%M"), max_length=16)
+        # A truncated paste can parse as a different valid minute.
+        when = gtk.Entry(text=(datetime.now() + timedelta(minutes=5)).strftime("%Y-%m-%d %H:%M"))
         when.update_property([gtk.AccessibleProperty.LABEL], [tr("Local time", "本机时间")])
         form.append(when)
 
@@ -232,12 +243,28 @@ def show(w, ui, key, *, parent=None, current_owner=None):
         repeat.update_property([gtk.AccessibleProperty.LABEL], [tr("Frequency", "频率")])
         step = gtk.SpinButton.new_with_range(1, 168, 1)
         step.set_value(24)
+        step.set_numeric(False)
+        step.set_update_policy(gtk.SpinButtonUpdatePolicy.IF_VALID)
         step.update_property([gtk.AccessibleProperty.LABEL], [tr("Hours", "小时")])
         unit = ui.label(tr("hours", "小时"))
+        interval_error = tr("Enter a whole number of hours from 1 to 168.", "请输入 1 到 168 之间的整数小时。")
+
+        # GTK formats/clamps on focus loss and Return, before Schedule is clicked.
+        # Keep invalid text editable instead of replacing it with the adjustment.
+        step.connect("output", lambda spin: interval_hours(spin.get_text()) is None)
+
+        def clear_interval_error(*_):
+            if notice.get_text() == interval_error and (
+                repeat.get_selected() != 1 or interval_hours(step.get_text()) is not None
+            ):
+                clear_warning()
+
+        step.connect("changed", clear_interval_error)
 
         def changed(*_):
             step.set_visible(repeat.get_selected() == 1)
             unit.set_visible(step.get_visible())
+            clear_interval_error()
 
         repeat.connect("notify::selected", changed)
         changed()
@@ -259,11 +286,14 @@ def show(w, ui, key, *, parent=None, current_owner=None):
             if not editing or current is not expected or not active() or not form.get_sensitive():
                 return
             buf = editor.get_buffer()
-            prompt = buf.get_text(*buf.get_bounds(), False).strip()
-            if not prompt or len(prompt.encode()) > 16384 or desktop_ops._PRIVATE.search(prompt):
+            try:
+                prompt = task_schedule.instruction(buf.get_text(*buf.get_bounds(), False).strip())
+            except Reject:
                 notice.set_text(
-                    tr("Enter a short instruction without credentials.", "请输入不含凭据的简短任务内容。")
+                    tr("Enter a short instruction without credentials or hidden characters.",
+                       "请输入简短的任务内容，去掉凭据和隐藏字符。")
                 )
+                editor.grab_focus()
                 return
             try:
                 due = minute(when.get_text())
@@ -276,13 +306,18 @@ def show(w, ui, key, *, parent=None, current_owner=None):
                         "请填写 366 天内的未来本机时间 · YYYY-MM-DD HH:MM",
                     )
                 )
+                when.grab_focus()
                 return
-            step.update()
+            hours = interval_hours(step.get_text()) if repeat.get_selected() == 1 else 0
+            if hours is None:
+                notice.set_text(interval_error)
+                step.grab_focus()
+                return
             send(
                 "create",
                 due=due,
                 text=prompt,
-                hours=step.get_value_as_int() if repeat.get_selected() == 1 else 0,
+                hours=hours,
                 binding=current["binding"],
             )
 
@@ -398,6 +433,7 @@ def show(w, ui, key, *, parent=None, current_owner=None):
 
     refresh()
     ui.glib.timeout_add(1200, refresh)
+    return dialog
 
 
 def show_center(w, ui):
@@ -429,9 +465,20 @@ def show_center(w, ui):
             labels[None] = tr("No project", "无项目")
         return labels
 
+    def detail_closed(*_):
+        if not active() or getattr(w, "schedule_window", None):
+            return
+        listing.set_sensitive(False)
+        notice.set_text(tr("Updating…", "正在更新…"))
+        refresh()
+
+    def actionable(token):
+        return (active() and token is rendered and listing.get_sensitive()
+                and not getattr(w, "schedule_window", None))
+
     def choose(item, token, chat):
         nonlocal rendered, pending
-        if (not active() or w.busy or token is not rendered or getattr(w, "schedule_window", None)):
+        if not actionable(token) or w.busy:
             return
         if item.project not in names() or not schedule_runs.current_entry(w.root, item):
             pending = rendered = None
@@ -449,11 +496,16 @@ def show_center(w, ui):
                 w.header()
         else:
             key = item.project, item.task, item.run, item.thread, w.generation
-            show(w, ui, key, parent=dialog, current_owner=lambda: active() and w.scope_available(w.state, item.project))
+            child = show(w, ui, key, parent=dialog,
+                         current_owner=lambda: active() and w.scope_available(w.state, item.project))
+            if child is not None:
+                # A poll started before this detail opened can no longer update its parent.
+                pending = None
+                child.connect("unrealize", detail_closed)
 
     def turn(delta, token):
         nonlocal offset, pending, rendered
-        if active() and token is rendered and not getattr(w, "schedule_window", None):
+        if actionable(token):
             offset += delta * schedule_runs.LIMIT
             pending = rendered = None
             ui.clear(listing)
@@ -510,6 +562,9 @@ def show_center(w, ui):
             elif (value, labels) != rendered:
                 rendered = value, labels
                 draw(*value, labels, rendered)
+            elif not listing.get_sensitive():
+                notice.set_text("")
+            listing.set_sensitive(True)
 
         w.async_call(lambda: schedule_runs.schedules(w.root, labels, page), finish)
         return True

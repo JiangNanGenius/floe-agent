@@ -212,6 +212,23 @@ class DraftProtection(Project):
         self.assertEqual(restored["files"], [self.meta])
         self.blocked()
 
+    def test_replacement_is_not_the_parked_file(self):
+        unsent_drafts.exchange(self.store, self.grant, self.pending, self.grant)
+        self.note.rename(self.docs / "original.txt")
+        self.note.write_bytes(self.body)
+        self.preview = self.read()
+        self.assertNotEqual(self.preview["stamp"][1][:2], self.meta["version"][:2])
+        self.reaches_commit()
+        self.assertTrue(transfer.draft_uses([{"path": self.path}], self.path, self.preview["stamp"][1]))
+        self.assertTrue(transfer.draft_uses([self.meta], "other", self.meta["version"]))
+
+    def test_edited_same_inode_stays_protected(self):
+        unsent_drafts.exchange(self.store, self.grant, self.pending, self.grant)
+        self.body += b" changed"
+        self.note.write_bytes(self.body)
+        self.preview = self.read()
+        self.blocked()
+
     def test_legacy(self):
         with self.store.tx() as db:
             workbench._put(db, self.grant, "", dict(content="old", files=[self.meta]))
@@ -243,6 +260,21 @@ class DraftProtection(Project):
 
 
 class Native(Project):
+    def test_move_new_file_at_parked_path(self):
+        with self.store.tx() as db:
+            grant = desktop_ops.binding(self.store, db, self.grant)
+            meta = desktop_ops.read_attachment(grant, self.path)[0]
+        draft = workbench.draft(self.store, self.grant, None)
+        unsent_drafts.exchange(self.store, self.grant, dict(draft, files=[meta]), self.grant)
+        self.note.rename(self.docs / "original.txt")
+        self.note.write_bytes(b"replacement")
+        self.preview = self.read()
+        self.move()
+        self.assertEqual((self.out / "new.txt").read_bytes(), b"replacement")
+        self.assertEqual((self.docs / "original.txt").read_bytes(), self.body)
+        self.assertEqual(len(unsent_drafts.dates(self.root, self.grant)), 1)
+
+
     def test_rename_and_move(self):
         inode = self.note.stat().st_ino
         self.path = self.move("docs/renamed.txt")

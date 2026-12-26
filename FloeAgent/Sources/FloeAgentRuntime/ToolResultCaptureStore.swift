@@ -159,6 +159,8 @@ public enum ToolResultCaptureRead: Sendable, Equatable {
         public var excerpt: String
         /// More occurrences of this query exist in this capture.
         public var hasAdditionalMatches: Bool
+        public var executionReportedTruncation: Bool = false
+        public var retentionTruncated: Bool = false
     }
     public struct SearchResult: Sendable, Equatable {
         public var hits: [SearchHit]
@@ -561,19 +563,20 @@ public actor ToolResultCaptureStore {
             }
             scannedBytes += size
             scannedCaptures += 1
-            guard let match = Self.firstMatch(of: needle, in: text) else { continue }
+            let bytes = Data(text.utf8)
+            let pattern = Data(needle.utf8)
+            guard let match = bytes.range(of: pattern) else { continue }
             hits.append(.init(
                 ref: entry.capture.ref,
                 runID: entry.capture.runID,
                 callID: entry.capture.callID,
                 toolName: entry.capture.toolName,
                 totalBytes: size,
-                matchOffset: match.offset,
-                excerpt: Self.excerpt(around: match.offset, in: text),
-                hasAdditionalMatches: Self.firstMatch(
-                    of: needle,
-                    in: Self.utf8Window(text, offset: match.offset + max(1, match.length), maxBytes: size).text
-                ) != nil
+                matchOffset: match.lowerBound,
+                excerpt: Self.excerpt(around: match.lowerBound, in: text),
+                hasAdditionalMatches: bytes.range(of: pattern, in: match.upperBound..<bytes.endIndex) != nil,
+                executionReportedTruncation: entry.capture.executionReportedTruncation,
+                retentionTruncated: entry.capture.retentionTruncated
             ))
         }
         return .search(.init(
@@ -644,14 +647,14 @@ public actor ToolResultCaptureStore {
 
     private func missingReason(conversationID: UUID, exactRef: Bool) -> String {
         if let evicted = evicted[conversationID], evicted > 0 {
-            return "no retained copy exists for this task (older captures were evicted under the retention bound); re-run only if repeating side effects is safe"
+            return "no retained copy exists for this task (older captures were evicted under the retention bound). Do not repeat the operation automatically"
         }
         if durableRoot == nil {
-            return "no retained copy exists (this process does not persist tool results, so captures do not survive a restart); re-run only if repeating side effects is safe"
+            return "no retained copy exists (this process does not persist tool results, so captures do not survive a restart). Do not repeat the operation automatically"
         }
         return exactRef
-            ? "no retained capture exists for this ref in this task (it may have been evicted or never captured); re-run only if repeating side effects is safe"
-            : "no retained copy exists for this call id in this task (it may not have been captured); re-run only if repeating side effects is safe"
+            ? "no retained capture exists for this ref in this task (it may have been evicted or never captured). Do not repeat the operation automatically"
+            : "no retained copy exists for this call id in this task (it may not have been captured). Do not repeat the operation automatically"
     }
 
     /// Bounded index of what this run still retains, newest first.
@@ -701,33 +704,11 @@ public actor ToolResultCaptureStore {
     /// Validates that a ref has the exact generated shape (no free-form or
     /// path-like input is ever used as a lookup key).
     public static func isGeneratedReference(_ ref: String) -> Bool {
-        guard ref.count == 27, ref.hasPrefix("tr_") else { return false }
+        guard ref.utf8.count == 27, ref.hasPrefix("tr_") else { return false }
         let hex = ref.dropFirst(3)
         return hex.count == 24 && hex.allSatisfy {
             ($0 >= "0" && $0 <= "9") || ($0 >= "a" && $0 <= "f")
         }
-    }
-
-    static func firstMatch(of needle: String, in text: String) -> (offset: Int, length: Int)? {
-        guard !needle.isEmpty else { return nil }
-        let haystack = text.utf8
-        let needleBytes = Array(needle.utf8)
-        guard needleBytes.count <= haystack.count else { return nil }
-        var index = 0
-        let bytes = Array(haystack)
-        let last = bytes.count - needleBytes.count
-        while index <= last {
-            if bytes[index] == needleBytes[0] {
-                var matched = true
-                for offset in 1..<needleBytes.count where bytes[index + offset] != needleBytes[offset] {
-                    matched = false
-                    break
-                }
-                if matched { return (index, needleBytes.count) }
-            }
-            index += 1
-        }
-        return nil
     }
 
     /// Deterministic, bounded excerpt around one byte offset. Whole-scalar

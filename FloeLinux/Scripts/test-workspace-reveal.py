@@ -196,8 +196,11 @@ class Controls(unittest.TestCase):
         w.page = "files"
         w.state = {"projects": [self.row]}
         w.async_call.side_effect = lambda job, done: self.queue.append((job, done))
-        self.dialog = Mock()
-        w.modal.return_value = self.dialog, Mock()
+        self.anchor = Mock()
+        self.popup = ui.gtk.Popover.return_value
+        self.popup.connect.side_effect = lambda event, cb: setattr(self.popup, event, cb)
+        self.popup.popdown.side_effect = lambda: self.popup.closed()
+        w.modal.return_value = Mock(), Mock()
         self.library = library_panel.Library(w, ui)
         self.browser = library_panel.Files(w, ui)
         self.browser.projects = self.browser.permitted()
@@ -214,9 +217,57 @@ class Controls(unittest.TestCase):
         self.requests[n][3](self.manager, object())
         self.idle.pop(0)()
 
+    def test_project_menu_anchor_and_late_click(self):
+        self.harness()
+        self.library.menu(self.anchor, project=self.row)
+        self.popup.set_parent.assert_called_once_with(self.anchor)
+        self.w.modal.assert_not_called()
+        self.assertEqual(list(self.buttons), ["项目任务", "浏览文件", "在文件管理器中打开", "新建任务", "重命名"])
+        self.library.dismiss()
+        self.w.win.get_focus.return_value.grab_focus.assert_called_once()
+        self.buttons["新建任务"].click()
+        self.w.recovery.new.assert_not_called()
+
+    def test_menu_stale_after_switch_or_lost_grant(self):
+        for reason in ("generation", "revoked"):
+            self.harness()
+            self.library.menu(self.anchor, project=self.row)
+            if reason == "generation":
+                self.w.generation += 1
+            else:
+                self.w.state["projects"].clear()
+            self.buttons["新建任务"].click()
+            self.w.recovery.new.assert_not_called()
+            self.assertIsNone(self.library.popup)
+
+    def test_running_menu_stays_for_tokens_only(self):
+        self.harness("en")
+        task = dict(title="A", id=uid(), projectID=self.pid, run=uid(), version=2,
+                    canStop=True, archived=False, pinned=False, canRemove=False)
+        self.w.state["tasks"] = [task]
+        self.library.stop = Mock()
+        self.library.menu(self.anchor, task=task)
+        self.assertEqual(next(iter(self.buttons)), "Stop")
+        self.assertNotIn("Archive", self.buttons)
+        for key in ("Pin", "Rename"):
+            self.buttons[key].set_sensitive.assert_called_with(False)
+            self.buttons[key].click()
+        self.w.modal.assert_not_called()
+        self.assertEqual(self.queue, [])
+        def holds(**change):
+            return self.library.hold_rows(dict(self.w.state, tasks=[dict(task, **change)]))
+        self.assertTrue(holds(version=3))
+        self.assertFalse(holds(run=uid()))
+        self.assertFalse(holds(canStop=False))
+        self.assertFalse(self.library.hold_rows(dict(self.w.state, projects=[])))
+        self.buttons["Stop"].click()
+        self.buttons["Stop"].click()
+        self.library.stop.assert_called_once_with(task)
+        self.assertIsNone(self.library.popup)
+
     def test_menu_success_single_dispatch(self):
         self.harness()
-        self.library.menu(project=self.row)
+        self.library.menu(self.anchor, project=self.row)
         self.assertIn("浏览文件", self.buttons)
         item = self.buttons["在文件管理器中打开"]
         item.click()
@@ -225,15 +276,19 @@ class Controls(unittest.TestCase):
         self.run_job()
         self.ui.gio.AppInfo.get_default_for_type.assert_called_once_with("inode/directory", False)
         self.assertEqual(self.requests[0][0], [self.folder.as_uri()])
-        self.dialog.close.assert_not_called()
+        self.popup.popdown.assert_not_called()
         self.complete()
-        self.dialog.close.assert_called_once_with()
+        self.popup.popdown.assert_called_once_with()
         self.w.select.assert_not_called()
         self.w.call.assert_not_called()
 
     def test_text_only_project(self):
         self.harness()
-        self.library.menu(project=dict(self.row, files=False))
+        text_only = dict(self.row, files=False)
+        self.library.menu(self.anchor, project=text_only)
+        self.assertFalse(self.buttons)  # Mismatched grant snapshot.
+        self.w.state["projects"] = [text_only]
+        self.library.menu(self.anchor, project=text_only)
         self.assertNotIn("在文件管理器中打开", self.buttons)
         self.assertIn("新建任务", self.buttons)
         self.assertEqual(self.queue, [])
@@ -250,7 +305,7 @@ class Controls(unittest.TestCase):
             self.run_job()
             self.assertEqual(self.requests[0][0], [self.file.parent.as_uri()])
             self.complete()
-            self.dialog.close.assert_not_called()
+            self.popup.popdown.assert_not_called()
             self.assertEqual(self.w.page, "task" if fixed else "files")
 
     def test_stale_before_worker(self):
@@ -281,7 +336,7 @@ class Controls(unittest.TestCase):
 
     def test_late_completion_cannot_close_or_replace(self):
         self.harness()
-        self.library.menu(project=self.row)
+        self.library.menu(self.anchor, project=self.row)
         item = self.buttons["在文件管理器中打开"]
         item.click()
         self.run_job()
@@ -290,13 +345,13 @@ class Controls(unittest.TestCase):
         item.click()
         self.run_job()
         self.complete(0)
-        self.dialog.close.assert_not_called()
+        self.popup.popdown.assert_not_called()
         self.complete(1)
-        self.dialog.close.assert_called_once_with()
+        self.popup.popdown.assert_called_once_with()
 
     def test_changed_store_grant_during_lookup(self):
         self.harness()
-        self.library.menu(project=self.row)
+        self.library.menu(self.anchor, project=self.row)
         self.buttons["在文件管理器中打开"].click()
         def lookup(*_):
             self.revoke()
@@ -307,7 +362,7 @@ class Controls(unittest.TestCase):
             self.assertEqual(len(self.queue), 1)
             self.job_done(pool)
         self.assertFalse(self.requests)
-        self.dialog.close.assert_not_called()
+        self.popup.popdown.assert_not_called()
         self.assertIn("授权", self.labels[-1].set_text.call_args[0][0])
 
     def test_blanked_or_failed_preview(self):
@@ -325,7 +380,7 @@ class Controls(unittest.TestCase):
 
     def test_unmapped_after_success_before_idle(self):
         self.harness()
-        self.library.menu(project=self.row)
+        self.library.menu(self.anchor, project=self.row)
         item = self.buttons["在文件管理器中打开"]
         item.click()
         with ThreadPoolExecutor(max_workers=1) as pool:
@@ -333,32 +388,32 @@ class Controls(unittest.TestCase):
         self.requests[0][3](self.manager, object())
         item.unmap()
         self.idle.pop(0)()
-        self.dialog.close.assert_not_called()
+        self.popup.popdown.assert_not_called()
         self.assertTrue(self.requests[0][2].is_cancelled())
 
     def test_no_handler_failure_and_retry(self):
         self.harness("en")
-        self.library.menu(project=self.row)
+        self.library.menu(self.anchor, project=self.row)
         item = self.buttons["Open in File Manager"]
         factory = self.ui.gio.AppInfo.get_default_for_type
         factory.return_value = None
         item.click()
         self.run_job()
         self.assertFalse(self.requests)
-        self.dialog.close.assert_not_called()
+        self.popup.popdown.assert_not_called()
         factory.return_value = self.manager
         self.manager.launch_uris_finish.side_effect = self.ui.glib.Error("synthetic")
         item.click()
         self.run_job()
         self.complete()
-        self.dialog.close.assert_not_called()
+        self.popup.popdown.assert_not_called()
         self.labels[-1].set_text.assert_called_with("Cannot open the file manager.")
         self.manager.launch_uris_finish.side_effect = None
         item.click()
         self.run_job()
         self.w.generation += 1
         self.complete(1)
-        self.dialog.close.assert_not_called()
+        self.popup.popdown.assert_not_called()
 
 
 if __name__ == "__main__":

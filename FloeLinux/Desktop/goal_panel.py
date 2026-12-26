@@ -3,7 +3,7 @@
 import uuid
 
 import reading_panel
-from store import encode
+from store import Reject, encode
 
 
 def state_name(tr, state):
@@ -146,10 +146,13 @@ class Goals:
         dialog, col = w.modal(title, width=500, height=480 if editing else 390)
         active = reading_panel.watch(w, ui, dialog, current)
         checks = []
+        editors = []
+        locked = False
         if editing:
             def entry(name, value):
                 col.append(ui.label(name))
                 editor = ui.gtk.TextView(wrap_mode=ui.gtk.WrapMode.WORD_CHAR)
+                editors.append(editor)
                 editor.update_property([ui.gtk.AccessibleProperty.LABEL], [name])
                 editor.get_buffer().set_text(value)
                 holder = ui.scroll(editor)
@@ -188,8 +191,42 @@ class Goals:
         col.append(footer)
         footer.append(ui.button(tr("Cancel", "取消"), dialog.close))
 
+        if editing:
+            dialog.connect("close-request", lambda *_: bool(w.busy and active()))
+
+        def saving():
+            # Carry only this open form across our own generation change.
+            nonlocal generation, key, locked
+            generation, key = w.generation, self.bound
+            locked = True
+            col.set_sensitive(False)
+
+            def complete(confirmed, refusal):
+                nonlocal locked
+                if not active() or not dialog.get_visible():
+                    return False
+                if confirmed or refusal == "notShared":
+                    dialog.close()
+                    return True
+                col.set_sensitive(True)
+                if refusal in ("conflict", "unavailable"):
+                    locked = False
+                    error.set_text(tr("Not saved. Review your goal and try again.",
+                                      "未保存，请检查目标后重试。"))
+                else:
+                    # A lost reply can follow a committed start. A changed
+                    # definition would issue a new operation, not recover it.
+                    accept.set_sensitive(False)
+                    for editor in editors:
+                        editor.set_editable(False)
+                    error.set_text(tr("No confirmation. Copy your text and check Task center.",
+                                      "未收到确认，请复制文字后到任务中心核对。"))
+                return True
+
+            return complete
+
         def submit():
-            if not active() or not dialog.get_visible() or not current() or w.busy or not w.flush():
+            if locked or not active() or not dialog.get_visible() or not current() or w.busy or not w.flush():
                 return
             values = {}
             if editing:
@@ -203,8 +240,11 @@ class Goals:
                 if not checks or not all(values["checked"]):
                     return
             data = request(project, detail, change, values, binding, draft_id)
-            dialog.close()
-            self.apply(data)
+            if editing:
+                self.apply(data, saving)
+            else:
+                dialog.close()
+                self.apply(data)
 
         name = dict(edit=tr("Save","保存"), confirm=tr("Confirm completion", "确认达标")).get(change, self.names[change])
         accept = ui.button(name, submit, style="primary")
@@ -229,20 +269,35 @@ class Goals:
 
         w.async_call(stop, lambda _: w.refresh())
 
-    def apply(self, data):
+    def apply(self, data, saving=None):
         w, tr = self.w, self.ui.tr
         w.busy = True
         w.generation += 1
         generation = w.generation
         w.render()
         w.input.set_editable(False)
+        complete = saving() if saving else None
+
+        def submit():
+            try:
+                return w.call(**data)
+            except Reject as exc:
+                return exc
 
         def finish(result):
             w.busy = False
             w.render()
             if generation != w.generation or w.page != "task" or w.project != data["projectID"]:
                 return
-            if result and result.get("projectID", False) == w.project and result.get("id"):
+            confirmed = (isinstance(result, dict) and result.get("projectID", False) == w.project
+                         and bool(result.get("id")))
+            if complete:
+                if confirmed and data.get("change") == "edit":
+                    confirmed = result["id"] == data["task"] and result.get("run") == data["run"]
+                if not complete(confirmed, str(result) if isinstance(result, Reject) else None):
+                    w.refresh()
+                    return
+            if confirmed:
                 if result["id"] != w.task:
                     w.select(w.project, result["id"])
                     return
@@ -250,4 +305,4 @@ class Goals:
                 w.banner.set_text(tr("Not confirmed. Check Task center.", "尚未确认，请查看任务中心。"))
             w.refresh()
 
-        w.async_call(lambda: w.call(**data), finish)
+        w.async_call(submit, finish)

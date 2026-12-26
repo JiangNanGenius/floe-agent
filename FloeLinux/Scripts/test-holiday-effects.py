@@ -195,6 +195,44 @@ class Holidays(unittest.TestCase):
         with self.assertRaises(prefs.Reject):
             catalog.change(self.root, state, "20261224", "christmas")
 
+    def test_removing_theme_requires_current_confirmation(self):
+        import theme_panel
+        manager = theme_panel.Manager.__new__(theme_panel.Manager)
+        manager.dialog = Mock()
+        manager.ui = Mock()
+        manager.tr = lambda en, zh: en
+        manager.state = {}
+        manager.detail = Mock()
+        manager.apply = Mock()
+        theme = Mock()
+        actions = {}
+        def button(name, action, *args):
+            actions[name] = action, Mock()
+            return actions[name][1]
+
+        manager.ui.button.side_effect = button
+
+        def prompt():
+            page = Mock()
+            page.current.return_value = True
+            page.close.side_effect = lambda: setattr(page.current, "return_value", False)
+            manager.dialog.settings_flow.push.return_value = page, Mock()
+            manager.confirm_remove(theme, manager.state)
+            actions["Cancel"][1].grab_focus.assert_called_once()
+            return actions["Remove"][0]
+
+        old = prompt()
+        actions["Cancel"][0]()
+        stale = prompt()
+        old()
+        manager.state = {}
+        stale()
+        manager.apply.assert_not_called()
+        confirm = prompt()
+        confirm()
+        confirm()
+        manager.apply.assert_called_once_with(theme, remove=True)
+
     def test_import_duplicate_remove(self):
         raw = json.dumps(dict(format="floe-theme", version=1, id="q.test", name="Test",
                               light="#15546a", dark="#8DDBEC", primary="#176587", secondary="#58CFA4"))

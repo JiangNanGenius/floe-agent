@@ -78,6 +78,33 @@ class Failed(unittest.TestCase):
         self.assertEqual(self.read(t)["status"], "failed")
         self.assertEqual(len(self.native(action="desktop")["tasks"]), 2)
 
+    def test_oversize_follow_keeps_saved_draft_and_accepts_exact_limit(self):
+        completed = self.finish(self.start("chat"), "completed", output="reply")
+        w, pending = self.window(completed)
+        w.files = [self.call("attach", path="read.txt")]
+        exact = "中" * 5460 + "🌊"
+        w.buf.set_text(exact + " ")
+        w.changed()
+        self.assertTrue(w.flush())
+        saved = wb.draft(self.store, w.project, w.task)
+        self.assertEqual(saved["content"], exact + " ")
+        self.assertEqual(saved["files"], w.files)
+        w.submit()
+        w.message_size_hint.set_visible.assert_called_with(True)
+        self.assertFalse(w.send.get_sensitive())
+        self.assertFalse(pending)
+        self.assertEqual(wb.draft(self.store, w.project, w.task), saved)
+        w.buf.set_text(exact)
+        w.changed()
+        w.message_size_hint.set_visible.assert_called_with(False)
+        self.assertTrue(w.send.get_sensitive())
+        w.submit()
+        w.submit()
+        self.assertEqual(len(pending), 1)
+        pending.pop()()
+        self.assertNotEqual(w.task, completed["id"])
+        self.assertEqual(self.read(completed)["nextTask"], w.task)
+
     def test_personal_and_direct_follow(self):
         t = ops.request(
             self.store,
@@ -247,7 +274,7 @@ class Failed(unittest.TestCase):
         w.mode_names = dict(agent="Agent", chat="Chat", plan="Plan")
         w.preferences = dict(mode="agent")
         w.composing = w.closed = w.busy = False
-        w.failed_request = w.temp = w.saved_selection = None
+        w.failed_request = w.temp = w.saved_selection = w.home_selection = None
         for key in (
             "failed_button",
             "input",
@@ -259,6 +286,7 @@ class Failed(unittest.TestCase):
             "pages",
             "selection",
             "hint",
+            "message_size_hint",
             "sidebar",
             "remember",
             "refresh",

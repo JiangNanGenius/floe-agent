@@ -3,7 +3,17 @@
 # Local unpack-and-run bundle. Invoke in a trusted Linux build environment.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-[[ "$(uname -s)" == Linux && $# == 1 ]] || { echo "Usage on Linux: $0 OUTPUT_DIRECTORY" >&2; exit 2; }
+# Existing one-argument callers keep the original archive and directory names.
+prefix=floe-linux
+if [[ "${1:-}" == --release-names ]]; then
+    shift
+    if [[ -n "${FLOE_DEVICE_BIN:-}" ]]; then
+        prefix=floe-linux-desktop
+    else
+        prefix=floe-linux-cli
+    fi
+fi
+[[ "$(uname -s)" == Linux && $# == 1 ]] || { echo "Usage on Linux: $0 [--release-names] OUTPUT_DIRECTORY" >&2; exit 2; }
 command -v patchelf >/dev/null
 bash Scripts/verify-upstream.sh
 jobs=${FLOE_BUILD_JOBS:-6}
@@ -11,7 +21,7 @@ jobs=${FLOE_BUILD_JOBS:-6}
 swift build -c release --jobs "$jobs" --force-resolved-versions --product floe-linux
 bin=$(swift build -c release --show-bin-path)
 version=$("$bin/floe-linux" --version)
-name="floe-linux-$version-$(uname -m)"
+name="$prefix-$version-$(uname -m)"
 mkdir -p "$1"
 out=$(realpath "$1")
 [[ ! -e "$out/$name.tar.gz" && ! -e "$out/$name.tar.gz.sha256" ]] || { echo "Bundle already exists" >&2; exit 1; }
@@ -42,6 +52,8 @@ if [[ -n "${FLOE_DEVICE_BIN:-}" ]]; then
     install -m644 Device/*.py "$dest/Device/"
     install -m644 Scripts/floe-linux.service DEVICE.md "$dest/"
     bash Scripts/stage-workbench.sh "$dest"
+    install -m644 ../FloeWindows/Core/Licenses/ZXing-Cpp.txt "$dest/licenses/"
+    cmp ../FloeWindows/Core/Licenses/ZXing-Cpp.txt "$dest/licenses/ZXing-Cpp.txt"
     ldd "$FLOE_DEVICE_BIN/FloeCoreHost" >"$stage/engine-linkage"
     while read -r library arrow location rest; do
         if [[ "$arrow" == '=>' && "$location" == "$runtime/"* ]]; then
@@ -54,6 +66,15 @@ if [[ -n "${FLOE_DEVICE_BIN:-}" ]]; then
         ! grep -F -e 'not found' -e "$runtime/" "$stage/$file.libs" || exit 1
     done
     env -u LD_LIBRARY_PATH "$dest/floe-linux" device --help >/dev/null
+    env -u LD_LIBRARY_PATH /usr/bin/python3 -IB - "$dest" <<'PYTHON'
+import sys
+from pathlib import Path
+bundle = Path(sys.argv[1]).resolve()
+sys.path.insert(0, str(bundle / "Device"))
+import temporary_provider
+if not temporary_provider.available(bundle / "FloeCoreHost"):
+    raise SystemExit("FloeCoreHost temporary chat handshake failed")
+PYTHON
 else
     bash Scripts/stage-tools.sh "$dest"
 fi

@@ -1,0 +1,1 @@
+private static func output(_ text: String, exitStatus: Int32) -> ToolExecutionOutput {

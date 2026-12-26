@@ -5,7 +5,7 @@ import sqlite3
 
 import local_reading
 from store import Reject, Store
-from workbench import activity
+from workbench import activity, get_task
 
 
 def identity(row):
@@ -35,13 +35,21 @@ def candidates(w, state):
     return sorted(result, key=lambda t: not t.get("pending"))
 
 
-def valid(root, item):
+def valid(root, item, *, card=None):
     try:
         store = Store(root)
         with store.tx(timeout=0.025) as db:
-            return bool(item.get("activeHere")) and activity(store, db, item) == item["activeHere"]
+            marker = item.get("activeHere" if card is None else "pendingID")
+            if not marker or activity(store, db, item) != marker:
+                return False
+            return card is None or get_task(store, db, item["id"]).get("card") == card
     except (OSError, Reject, ValueError, sqlite3.Error):
         return False
+
+
+def compact_header(w):
+    return bool(w.layout_key and w.layout_key[0] < 660
+                and (w.page == "files" or (w.page == "task" and w.task)))
 
 
 class Shortcut:
@@ -70,14 +78,14 @@ class Shortcut:
         w, ui = self.w, self.ui
         rows = [] if w.compact_detail else candidates(w, w.state)
         keys = tuple(identity(t) for t in rows)
-        compact = bool(w.page == "files" and w.layout_key and w.layout_key[0] < 660)
-        if keys == self.fingerprint and compact == self.compact:
-            return
-        self.fingerprint, self.compact = keys, compact
-        if self.menu:
-            self.menu.popdown()
-        self.button.set_visible(bool(rows))
+        compact = compact_header(w)
         if not rows:
+            if self.fingerprint:
+                self.cancel()
+                self.fingerprint = ()
+                self.button.set_visible(False)
+                self.button.set_tooltip_text(None)
+                self.button.reset_property(ui.gtk.AccessibleProperty.DESCRIPTION)
             return
         if len(rows) == 1:
             title = ui.tr("Return to Running Task", "返回正在运行的任务")
@@ -85,6 +93,20 @@ class Shortcut:
         else:
             title = ui.tr("Running in Background", "后台任务")
             caption, icon = str(len(rows)), "view-list"
+        hint = ""
+        if compact and len(rows) == 1:
+            row = rows[0]
+            project = next((p for p in w.state["projects"] if p["id"] == row["projectID"]), None)
+            scope = w.project_name(project) if project else ui.tr("No project", "无项目")
+            name = " ".join(local_reading.visible(row["title"]).split()) or ui.tr("Conversation", "会话")
+            hint = " · ".join((name, scope, caption))
+        tooltip = title + "\n" + hint if hint else title
+        if keys == self.fingerprint and compact == self.compact and self.button.get_tooltip_text() == tooltip:
+            return
+        self.fingerprint, self.compact = keys, compact
+        if self.menu:
+            self.menu.popdown()
+        self.button.set_visible(True)
         line = ui.box(spacing=5)
         if icon:
             line.append(ui.gtk.Image.new_from_icon_name(icon + "-symbolic"))
@@ -93,8 +115,9 @@ class Shortcut:
         if not compact or len(rows) > 1:
             line.append(ui.label(caption, "small"))
         self.button.set_child(line)
-        self.button.set_tooltip_text(title + " · " + caption if compact and len(rows) == 1 else title)
-        self.button.update_property([ui.gtk.AccessibleProperty.LABEL], [title])
+        self.button.set_tooltip_text(tooltip)
+        prop = ui.gtk.AccessibleProperty
+        self.button.update_property([prop.LABEL, prop.DESCRIPTION], [title, hint])
 
     def allowed(self):
         w = self.w
@@ -103,6 +126,7 @@ class Shortcut:
             or w.busy
             or w.composing
             or w.temp
+            or w.recovery.menu is not None
             or w.selection.editing
             or (w.page == "creative" and w.art and (w.art.pending or w.art.drag))
             or (w.page == "task" and w.compact_detail)
@@ -135,6 +159,9 @@ class Shortcut:
         def choose(row):
             if self.menu is menu and menu.get_visible():
                 menu.popdown()
+                # GTK returns focus to the anchor as the popover closes.
+                # Do this before capturing the user's navigation intent.
+                self.button.grab_focus()
                 self.go(row)
 
         for row in rows:
@@ -167,6 +194,8 @@ class Shortcut:
                 (w.edit or {}).get("operationID"),
                 w.inspector_open,
                 w.reader.origin,
+                w.win.get_focus(),
+                w.selection.scope if w.page == "center" else None,
             )
 
         source = origin()
@@ -185,19 +214,25 @@ class Shortcut:
             if not valid(w.root, row):
                 w.refresh()
                 return
+            if w.win.get_focus() == self.button:
+                # This button can disappear when the target becomes current.
+                w.win.set_focus(None)
             w._switch(row["projectID"], row["id"], True)
-            if source[0] == "center" and w.page == "task":
+            if w.page != "task" or (w.project, w.task) != (row["projectID"], row["id"]):
+                return
+            if source[0] == "center":
                 w.center_return = True
                 w.header()
+            w.request_draft_focus(row)
 
         w.async_call(lambda: w.call(action="desktop"), finish)
 
 
 def pending_row(w, state):
-    """Only the exact live card of the open inspector's conversation."""
+    """Only the exact live card of the current conversation."""
     t = w.snapshot
     if (
-        w.closed or w.temp or w.page != "task" or not w.inspector_open
+        w.closed or w.temp or w.page != "task"
         or not state or not t or t.get("status") != "waiting" or t.get("nextTask")
         or t.get("archived") or not t.get("pendingID")
         or t.get("pending") not in ("question", "approval")
@@ -225,12 +260,27 @@ def obscured(w):
 
 
 class Pending:
-    """Present the existing modal over the inspector, keeping the reader and draft mounted."""
+    """Offer the existing review when the inline card is hidden or out of view."""
 
     def __init__(self, window, ui):
         self.w, self.ui = window, ui
         self.slot = ui.box(visible=False)
         self.key = self.request = None
+        self.drafts = {}
+        self.positions = {}
+
+    def prune(self):
+        # Positions and partial answers belong only to this window and live requests.
+        if self.drafts or self.positions:
+            live = {(t["projectID"], t["id"], t["run"], t["activeHere"]): t["pending"]
+                    for t in (self.w.state or {}).get("tasks", [])
+                    if t.get("activeHere") and t.get("pending") in ("question", "approval")
+                    and not t.get("archived") and not t.get("stopping")}
+            for key in list(self.drafts):
+                if live.get(key) != "question":
+                    del self.drafts[key]
+            for key in self.positions.keys() - live.keys():
+                del self.positions[key]
 
     def clear(self):
         if self.key:
@@ -242,7 +292,10 @@ class Pending:
         w = self.w
         row = pending_row(w, state)
         if row and obscured(w):
-            return w.generation, w.compact_detail, identity(row)
+            # Search hits replace the feed without opening the inspector.
+            # Crossing either view boundary invalidates an outstanding read.
+            return (w.generation, w.inspector_open, w.compact_detail,
+                    w.reader.origin, w.earlier.origin, compact_header(w), identity(row))
         return None
 
     def sync(self):
@@ -256,7 +309,7 @@ class Pending:
             question = w.snapshot["pending"] == "question"
             caption = ui.tr("Question", "待回答") if question else ui.tr("Approval", "待审批")
             icon = "dialog-question" if question else "document-edit"
-            button = ui.button(caption, lambda: self.open(button), icon, "primary")
+            button = ui.button(caption, lambda: self.open(button), icon, "primary", compact_header(w))
             self.slot.append(button)
             self.slot.set_visible(True)
 

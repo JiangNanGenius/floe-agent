@@ -2,6 +2,7 @@
 """Native read-only inspector. No new task, browser or device endpoints."""
 
 from collections import Counter
+from dataclasses import dataclass
 import math
 import sqlite3
 import time
@@ -69,6 +70,38 @@ def owner(w):
     return w.project, w.task, t["run"], t["thread"], w.generation
 
 
+@dataclass(frozen=True)
+class Home:
+    """A local editor route only. Never accepted as a task/run identifier."""
+    project: str | None
+    generation: int
+
+
+def route(w):
+    if w.task is not None:
+        return owner(w)
+    if (w.closed or w.page != "task" or w.temp or w.snapshot is not None or not w.state
+            or not w.edit or w.edit.get("project") != w.project or "legacy" not in w.edit
+            or not w.scope_available(w.state, w.project) or w.goals.creating):
+        return None
+    return Home(w.project, w.generation)
+
+
+def home_files(root, origin, target, saved):
+    """Validate the exact picker source and destination before using the shared home text."""
+    import desktop_ops
+    from workbench import draft
+    check(isinstance(origin, Home) and origin.project in (None, target) and target, "notShared")
+    store = Store(root)
+    with store.tx(timeout=0.05) as db:
+        grant = desktop_ops.binding(store, db, target)
+        check(grant["files"], "notShared")
+        live = draft(store, origin.project, None, db=db)
+        check(saved["project"] == origin.project and saved["revision"] == live["revision"]
+              and saved["content"] == live["content"] and saved["files"] == live["files"], "conflict")
+        return draft(store, target, None, db=db)
+
+
 def current(store, db, key):
     project, task, run, thread, _ = key
     row = get_task(store, db, task)
@@ -110,6 +143,19 @@ def timestamp(value):
     return ""
 
 
+def activity_label(tr, name, state):
+    if name is None:
+        return (tr("Guidance · Waiting to send", "指引 · 待传递") if state == "queued"
+                else tr("Guidance · Not sent", "指引 · 未发送"))
+    if state == "uncertain":
+        description = tr("Outcome unconfirmed", "结果未确认")
+    elif state == "failed_uncertain":
+        description = tr("Failed · Outcome unconfirmed", "失败 · 结果未确认")
+    else:
+        description = tr(*STATES[state])
+    return tr(*TOOLS[name]) + " · " + description
+
+
 def summary(row):
     # Never format raw model progress, call IDs, argument data, paths or errors.
     phase = row["phase"]
@@ -134,7 +180,26 @@ def summary(row):
         state = item.get("state")
         if state in ("completed", "failed"):
             counts[(name if name in TOOLS else "other", state)] += 1
-    return (phase, timestamp(row.get("started")), timestamp(row.get("updated")), tuple(counts.items()))
+    # The worker records both a failed call and its uncertain effect in one transaction.
+    # Split that count by tool, never count the same operation twice.
+    for effect in row.get("uncertain", ()):
+        name = effect.get("tool")
+        if name not in TOOLS:
+            name = "other"
+        if counts[name, "failed"]:
+            counts[name, "failed"] -= 1
+            counts[name, "failed_uncertain"] += 1
+        else:
+            counts[name, "uncertain"] += 1
+    if row.get("inFlight"):
+        name = row["inFlight"].get("tool")
+        state = "running" if row["phase"] == "running" else "uncertain"
+        counts[name if name in TOOLS else "other", state] += 1
+    # Only guidance still in the device queue is observable. Removal is not a delivery receipt.
+    pending = sum(item.get("isGuidance") is True for item in row.get("queue", ()))
+    if pending:
+        counts[None, "queued" if row["phase"] in ("queued", "running", "waiting") else "unsent"] = pending
+    return (phase, timestamp(row.get("started")), timestamp(row.get("updated")), tuple((key, n) for key, n in counts.items() if n))
 
 
 def progress(root, key, page, active):
@@ -212,7 +277,7 @@ class Inspector:
             button.set_visible(False)
             bar.append(button)
         bar.append(
-            ui.button(ui.tr("Hide Inspector", "隐藏检查器"), w.close_inspector, "window-close", only=True)
+            ui.button(ui.tr("Hide Inspector", "隐藏检查器"), w.hide_inspector, "window-close", only=True)
         )
         page.append(bar)
         self.rows = ui.box(True, 12)
@@ -254,7 +319,7 @@ class Inspector:
 
     def sync(self):
         w = self.w
-        key = owner(w)
+        key = route(w)
         self.button.set_visible(bool(key and not w.compact_detail))
         if self.menu and (self.menu_key != key or w.compact_detail):
             self.dismiss()
@@ -272,13 +337,14 @@ class Inspector:
 
     def open(self):
         w, ui = self.w, self.ui
-        key = owner(w)
+        key = route(w)
         if self.menu or not key or w.compact_detail or not self.allowed():
             return
         import task_browser
         import schedule_panel
 
         self.link_request = None
+        home = isinstance(key, Home)
         self.menu_key = key
         menu = self.menu = ui.gtk.Popover()
         menu.set_parent(self.button)
@@ -296,11 +362,14 @@ class Inspector:
             if self.menu is not menu or not menu.get_visible():
                 return
             self.dismiss()
-            if key != owner(w) or not self.allowed():
+            if key != route(w) or not self.allowed():
                 return
             if action == "hide":
-                w.close_inspector()
-            elif valid(w.root, key):
+                w.hide_inspector()
+            elif home or valid(w.root, key):
+                if action == "projects":
+                    w.show_projects()
+                    return
                 if action == "schedule":
                     schedule_panel.show(w,ui,key)
                 elif action == "files":
@@ -315,18 +384,27 @@ class Inspector:
                 w.close_inspector()
                 w.refresh()
 
-        if w.project in w.task_files.permitted():
-            if available(w.root, key):
+        permitted = w.task_files.permitted()
+        if w.project in permitted or (home and w.project is None and permitted):
+            if not home and available(w.root, key):
                 col.append(ui.button(ui.tr("Changes", "变更"), lambda: choose("changes"), "document-edit"))
             col.append(ui.button(ui.tr("Files", "文件"), lambda: choose("files"), "folder"))
         service = task_browser.session(w.root, key)
         if service:
             col.append(ui.button(ui.tr("Browser", "浏览器"), lambda: choose("browser"), "web-browser"))
-        col.append(ui.button(ui.tr("Progress", "进度"), lambda: choose("progress"), "view-list"))
-        if schedule_panel.available(w,key):
+        if home and w.project is None:
+            col.append(ui.button(ui.tr("Projects", "工作区"), lambda: choose("projects"), "folder-open"))
+        if not home:
+            col.append(ui.button(ui.tr("Progress", "进度"), lambda: choose("progress"), "view-list"))
+        if not home and schedule_panel.available(w,key):
             col.append(ui.button(ui.tr("Scheduled Tasks","定时任务"),lambda: choose("schedule"),"appointment-new"))
         if w.inspector_open:
             col.append(ui.button(ui.tr("Hide Inspector", "隐藏检查器"), lambda: choose("hide"), "sidebar-show"))
+        if col.get_first_child() is None:
+            menu.unparent()
+            self.menu = None
+            w.refresh()
+            return
         menu.set_child(col)
         menu.connect("closed", closed)
         menu.popup()
@@ -336,6 +414,8 @@ class Inspector:
         if not w.flush():
             return
         w.close_inspector()
+        if isinstance(key, Home):
+            w.remember_home_selection()
         self.bound = key
         w.inspector_open = True
         if action == "browser":
@@ -406,9 +486,9 @@ class Inspector:
                 status, content = preview
                 self.rows.append(ui.label(ui.tr(*changes.LABELS[status]), "small", True))
                 if content is not None:
-                    self.rows.append(
-                        ui.label(content or ui.tr("Empty file", "空文件"), wrap=True, selectable=True)
-                    )
+                    preview = ui.label(content or ui.tr("Empty file", "空文件"), wrap=True, selectable=True)
+                    w.task_files.keep_selection(preview)
+                    self.rows.append(preview)
                 return
             for entry in entries:
                 button = ui.button(entry.path, lambda e=entry: navigate(e))
@@ -483,7 +563,7 @@ class Inspector:
             if updated and updated != started:
                 card.append(ui.label(tr("Updated · ", "更新 · ") + updated, "small", True))
             for (name, state), count in activities:
-                caption = tr(*TOOLS[name]) + " · " + tr(*STATES[state])
+                caption = activity_label(tr, name, state)
                 if count > 1:
                     caption += f" × {count}"
                 card.append(ui.label(caption, wrap=True))

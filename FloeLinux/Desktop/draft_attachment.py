@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MPL-2.0
-"""Local, version-bound preview and removal of project home attachments."""
+"""Local, version-bound preview and removal of project draft attachments."""
 
 import os
 import stat
@@ -15,14 +15,17 @@ from files import parent
 from store import Store, check, uid
 
 
-def original(root, project, revision, index, meta, action, active):
+def original(root, project, revision, index, meta, action, active, *, task=None, run=None):
     """Only the persisted reference can name a file. Directory rows never read siblings."""
     check(active() and project and revision and history.complete(meta))
     store = Store(root)
     path = meta["path"]
     folder, _, leaf = path.rpartition("/")
     with store.tx(timeout=0.025) as db:
-        saved = workbench.draft(store, project, None, db=db)
+        saved = workbench.draft(store, project, task, db=db)
+        if task:
+            origin = workbench.get_task(store, db, task)
+            check(saved["run"] == run == origin["run"] and workbench.accepts_files(db, origin), "notShared")
         check(saved["revision"] == revision and 0 <= index < len(saved["files"]) <= 4
               and saved["files"][index] == meta and active(), "conflict")
         grant = desktop_ops.binding(store, db, project)
@@ -68,15 +71,20 @@ def remove_all(root, project, before, displayed):
     return _update(root, project, before, [], bulk=True)
 
 
-def _update(root, project, before, files, *, bulk=False):
+def _update(root, project, before, files, *, bulk=False, preview=None):
     store = Store(root)
     with store.tx(timeout=0.025) as db:
-        if bulk:
-            check(desktop_ops.binding(store, db, project)["files"], "notShared")
-        saved = workbench.draft(store, project, None, db=db)
+        if bulk or preview:
+            grant = desktop_ops.binding(store, db, project)
+            check(grant["files"], "notShared")
+        saved = workbench.draft(store, project, before.get("task"), db=db)
         check(saved["revision"] == before["revision"] and saved["files"] == before["files"], "conflict")
+        if preview:
+            path, stamp = preview
+            check(saved.get("legacy") == before.get("legacy"), "conflict")
+            check(local_reading.source(db, grant, path)[1] == stamp, "conflict")
         updated = dict(before, files=files, operationID=uid())
-        return workbench.draft(store, project, None, updated, db=db)
+        return workbench.draft(store, project, before.get("task"), updated, db=db)
 
 
 def detach_one(w, project, index, meta, status, tr):
@@ -97,6 +105,66 @@ def _detach(w, status, tr, update):
     return True
 
 
+def change_preview(root, project, before, path, snapshot, *, remove):
+    """Change only the exact version displayed. Never infer a different action on retry."""
+    meta = snapshot["attachment"]
+    folder, version, digest = snapshot["stamp"]
+    check(project == before["project"] and project and history.complete(meta))
+    check(meta["path"] == path and meta["version"] == version and meta["sha256"] == digest, "conflict")
+    if not remove:
+        index = project, path.rpartition("/")[0], folder, {path: version}
+        return selection.commit(root, project, before, index, [meta])
+
+    # Removing from a file preview requires the same identity as the draft chip.
+    # The original chip remains available to detach a missing or replaced file.
+    files = before["files"].copy()
+    check(meta in files and before["revision"], "conflict")
+    files.remove(meta)
+    return _update(root, project, before, files, preview=(path, snapshot["stamp"]))
+
+
+def file_action(browser, bar, status, project, path, snapshot, current):
+    w, ui = browser.window, browser.ui
+    tr = ui.tr
+    meta = snapshot["attachment"]
+    if not selection.allowed(w, project) or browser.owner != (project, w.task) or not history.complete(meta):
+        return
+    displayed = w.files.copy()
+    removing = meta in displayed
+    if not removing:
+        notice = selection.duplicate_notice(displayed, [meta], tr)
+        if notice:
+            status.set_text(notice)
+            return
+        if len(displayed) >= 4 or sum(m["size"] for m in displayed) + meta["size"] > 65536:
+            status.set_text(tr("Up to 4 attachments, 64 KiB total.", "附件最多 4 份，合计 64 KiB。"))
+            return
+        status.set_text(tr("Attachments go to the model when you send.", "发送时，附件会交给模型。"))
+
+    def apply():
+        if (not current() or not button.get_mapped() or not button.get_sensitive()
+                or browser.owner != (project, w.task) or not selection.allowed(w, project)
+                or not w.inspector.allowed() or browser.preedit):
+            return
+        if w.files != displayed:
+            status.set_text(tr("Attachments changed. Reload the file.", "附件已变化，请重新加载文件。"))
+            return
+        try:
+            updated = change_preview(w.root, project, w.draft_values(), path, snapshot, remove=removing)
+        except selection.ERRORS:
+            status.set_text(tr("Check the draft, file version and access.", "请核对草稿、文件版本和权限。"))
+            return
+        button.set_sensitive(False)
+        w.cancel_save()
+        w.edit, w.persisted_operation = updated, updated["operationID"]
+        w.files = updated["files"].copy()
+        browser.return_to_draft()
+
+    caption = tr("Remove Attachment", "从附件移除") if removing else tr("Attach to draft", "附到草稿")
+    button = ui.button(caption, apply, "list-remove" if removing else "mail-attachment", only=True)
+    bar.append(button)
+
+
 def menu(browser):
     """Expose the same verified references when a narrow inspector covers the composer."""
     bar = browser.attached
@@ -105,7 +173,7 @@ def menu(browser):
     ui, w = browser.ui, browser.window
     ui.clear(bar)
     project = browser.project
-    if not selection.allowed(w, project) or not w.files or browser.owner != (project, None):
+    if not selection.allowed(w, project) or not w.files or browser.owner != (project, w.task):
         return
     generation = w.generation
     choice = ui.gtk.MenuButton()
@@ -147,7 +215,7 @@ def menu(browser):
         def clear_all():
             if (w.closed or w.busy or w.composing or w.page != "task" or not w.inspector_open
                     or w.generation != generation or browser.attached is not bar or browser.project != project
-                    or browser.owner != (project, None) or not choice.get_mapped() or not popup.get_visible()
+                    or browser.owner != (project, w.task) or not choice.get_mapped() or not popup.get_visible()
                     or not selection.allowed(w, project) or not w.inspector.allowed()):
                 return
             popup.popdown()
@@ -198,6 +266,7 @@ def chip(w, ui, index, meta):
 
 def preview(w, ui, project, revision, index, meta, current):
     tr = ui.tr
+    task, run = w.task, w.edit.get("run")
     layout = ui.margins(ui.box(True, 10), 18)
     dialog, _ = w.modal(tr("Attachment preview", "附件预览"), panel=layout, width=570, height=480)
     closed = Event()
@@ -227,7 +296,7 @@ def preview(w, ui, project, revision, index, meta, current):
         if closed.is_set() or not current() or w.edit["revision"] != revision:
             return False
         try:
-            return original(w.root, project, revision, index, meta, "check", lambda: not closed.is_set())
+            return original(w.root, project, revision, index, meta, "check", lambda: not closed.is_set(), task=task, run=run)
         except selection.ERRORS:
             return False
 
@@ -282,7 +351,7 @@ def preview(w, ui, project, revision, index, meta, current):
             locate.set_sensitive(True)
 
         w.async_call(lambda: original(w.root, project, revision, index, meta, action,
-                                     lambda: not closed.is_set()), finish)
+                                     lambda: not closed.is_set(), task=task, run=run), finish)
 
     def return_to_text():
         if audit():

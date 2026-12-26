@@ -10,16 +10,49 @@ import tempfile
 import threading
 import unittest
 from pathlib import Path
+from unittest.mock import Mock, patch
 
 BASE = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(BASE / "Tools"), str(BASE / "Desktop")]
 import floe_tools as t
-from toolbox_panel import Jobs
+from toolbox_panel import Catalog, Jobs, Toolbox
 
 ABC = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
 
 
 class TestTools(unittest.TestCase):
+    def directory(self, query, *, zh=False, qr=False):
+        ui = Mock()
+        ui.tr = lambda en, cn: cn if zh else en
+        ui.gtk.SearchEntry.return_value.get_text.return_value = query
+        with patch.object(t, "has_qr", return_value=qr), patch("toolbox_panel.Toolbox") as tool:
+            tool.return_value.panels = list(range(5 + qr))
+            catalog = Catalog(Mock(), ui)
+            for item in ui.button.call_args_list:
+                item.args[1]()
+            return [call.args[0] for call in tool.return_value.selector.set_selected.call_args_list]
+
+    def test_directory_converter(self):
+        for query, zh in ((" Unit converter ", False), ("units", False), ("长", True), ("长度", True), ("单位换算", True)):
+            with self.subTest(query=query):
+                self.assertEqual(self.directory(query, zh=zh), [1])
+        self.assertEqual(self.directory("calculator"), [0])
+        self.assertEqual(self.directory("计算与换算", zh=True), [0])
+
+    def test_directory_available_tools(self):
+        for zh in (True, False):
+            for qr in (True, False):
+                with self.subTest(zh=zh, qr=qr):
+                    visible = [4, 2, 3, 5, 0] if qr else [4, 2, 3, 0]
+                    quick = [0, 5, 2, 4] if qr else [0, 2, 4]
+                    self.assertEqual(self.directory("", zh=zh, qr=qr), quick + visible)
+                    group = "实用工具" if zh else "Utilities"
+                    self.assertEqual(self.directory(group, zh=zh, qr=qr), visible)
+                    self.assertEqual(self.directory("qr", zh=zh, qr=qr), [5] if qr else [])
+                    self.assertEqual(self.directory("terminal", zh=zh, qr=qr), [])
+        for query, index in (("hash", 4), ("Encoding", 3), ("JSON", 2), ("Calculator", 0)):
+            self.assertEqual(self.directory(query, zh=True), [index])
+
     def test_calc(self):
         for expr, result in [
             ("2+3*4", "14"),
@@ -73,6 +106,100 @@ class TestTools(unittest.TestCase):
         ]:
             with self.assertRaises(t.Problem):
                 t.convert(*bad)
+
+    def text_page(self, encoding):
+        panel = Toolbox.__new__(Toolbox)
+        panel.ui = Mock()
+        panel.ui.tr = lambda en, zh: en
+
+        def button(*args, **kwargs):
+            control = Mock()
+            control.set_sensitive.side_effect = lambda flag: setattr(control.get_sensitive, "return_value", flag)
+            return control
+
+        panel.ui.button.side_effect = button
+        panel.index = 3 if encoding else 2
+        panel.panels = [Mock() for _ in range(4)]
+        panel.interrupt = {}
+        panel.jobs = Mock()
+        panel.jobs.run.side_effect = lambda work, done: done(work(), None)
+        src, dst, picker = Mock(), Mock(), Mock()
+        src.get_bounds.return_value = ()
+        with patch("toolbox_panel.editor", side_effect=[src, dst]), patch("toolbox_panel.dropdown", return_value=picker):
+            panel.text(panel.index, encoding)
+        changed = src.connect.call_args_list[0].args[1]
+        selected = picker.connect.call_args.args[1]
+
+        def edit(text):
+            src.get_text.return_value = text
+            changed(src)
+
+        def select(index):
+            picker.get_selected.return_value = index
+            selected(picker)
+
+        src.set_text.side_effect = edit
+        picker.set_selected.side_effect = select
+        commands = {call.args[0]: call.args[1] for call in panel.ui.button.call_args_list}
+        return src, dst, picker, commands
+
+    def test_use_output_and_undo(self):
+        for mode, inverse in [(0, 1), (1, 0), (2, 3), (3, 2)]:
+            with self.subTest(mode=mode):
+                src, dst, picker, actions = self.text_page(True)
+                original = ["中文 + 42\n验收", "5Lit5paH", " \n+ / 🧭 ", "%E4%B8%AD%20%2B"][mode]
+                src.set_text(original)
+                picker.set_selected(mode)
+                actions["Run"]()
+                converted = dst.set_text.call_args.args[0]
+                self.assertTrue(converted)
+                actions["Use as input"]()
+                self.assertEqual(src.get_text(), converted)
+                self.assertEqual(picker.get_selected(), inverse)
+                actions["Run"]()
+                dst.set_text.assert_called_with(original)
+                actions["Undo"]()
+                self.assertEqual(src.get_text(), original)
+                self.assertEqual(picker.get_selected(), mode)
+                dst.set_text.assert_called_with("")
+
+    def test_reuse_full_result_within_editor_byte_limit(self):
+        for encoding, mode, raw, operation, fits in [
+            (False, 1, '[ "' + '中' * 17000 + '" ]', "compact", True),
+            (False, 0, '{"a":"' + 'x' * (256 * 1024 - 13) + '"}', "pretty", True),
+            (False, 0, '{"a":"' + 'x' * (256 * 1024 - 12) + '"}', "pretty", False),
+            (True, 0, " " * 12289, "base64-encode", True),
+            (True, 2, "中" * 30000, "url-encode", False),
+        ]:
+            with self.subTest(operation=operation, fits=fits):
+                src, dst, picker, actions = self.text_page(encoding)
+                src.set_text(raw)
+                picker.set_selected(mode)
+                actions["Run"]()
+                full = t.transform(raw, operation)
+                self.assertNotEqual(dst.set_text.call_args.args[0], full)
+                actions["Use as input"]()
+                self.assertEqual(src.get_text(), full if fits else raw)
+                actions["Undo"]()
+                self.assertEqual(src.get_text(), raw)
+                self.assertEqual(picker.get_selected(), mode)
+
+    def test_undo_cannot_erase_later_input(self):
+        for encoding, mode, original in [(True, 0, "   "), (True, 2, "中文"), (False, 1, '{"a": 1}')]:
+            with self.subTest(encoding=encoding, mode=mode):
+                src, dst, picker, actions = self.text_page(encoding)
+                src.set_text(original)
+                picker.set_selected(mode)
+                actions["Run"]()
+                actions["Use as input"]()
+                replacement = src.get_text()
+                self.assertNotEqual(replacement, original)
+                src.set_text("edited")
+                src.set_text(replacement)
+                # Fire the old callback even if the button is now disabled.
+                actions["Undo"]()
+                self.assertEqual(src.get_text(), replacement)
+                dst.set_text.assert_called_with("")
 
     def test_json(self):
         source = '{"乙": [1.234567890123456789, 12345678901234567890, "\\\\q", true, null], "a": -0}'

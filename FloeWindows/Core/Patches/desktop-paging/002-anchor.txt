@@ -1,0 +1,9 @@
+    public static var descriptor: ToolCatalog.Descriptor {
+        .init(name: name,
+              toolDescription: toolDescription,
+              parametersJSON: parametersJSON,
+              riskLabels: riskLabels,
+              isSideEffecting: isSideEffecting,
+              executionBoundary: executionBoundary,
+              supportsConcurrentBatchDispatch: supportsConcurrentBatchDispatch)
+    }

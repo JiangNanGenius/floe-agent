@@ -1,21 +1,30 @@
-# Floe Linux CLI 1.1.0
+# Floe Linux 1.1.1
 
 在 Linux 终端执行本地任务、连续对话和查询历史。此版本以操作系统账户为信任边界。普通 CLI 不启动监听，也不依赖桌面环境。
 
-带设备组件的包另含常驻服务、可选 GTK 4 桌面和 WebUI。先按[设备与项目任务](DEVICE.md)初始化、配置模型和授权工作台项目，再运行 `floe-linux desktop`。左下齿轮打开「通用」，可控制 WebUI。无屏机器首次启动常驻服务会尝试自动开启本机 WebUI，显式关闭后重启仍关闭。用 `floe-linux device --state-root "$HOME/.local/state/floe-linux" web status` 查看状态。
+带设备组件的包另含常驻服务、可选 GTK 4 桌面和 WebUI。初次安装请按[设备与项目任务](DEVICE.md)初始化、配置模型和授权工作台项目，再运行 `floe-linux desktop`。左下齿轮打开「通用」，可控制 WebUI。无屏机器首次启动常驻服务会尝试自动开启本机 WebUI，显式关闭后重启仍关闭。用 `floe-linux device --state-root "$HOME/.local/state/floe-linux" web status` 查看状态。
 
 The standalone CLI needs no GUI or listener. The device bundle adds an optional GTK desktop and a loopback WebUI backed by the same resident service. See [Devices and project tasks](DEVICE.md) for setup, pairing and SSH access.
 
 ## 运行
 
-已验证环境为 Ubuntu 24.04 ARM64。将压缩包和校验文件放在同一目录后执行以下命令。保留整个解压目录，动态库随程序一起使用。系统需有 glibc、libstdc++、libcurl 和 CA 证书。
+下载与你的系统和架构匹配的一个包及其同名 .sha256 文件，放入同一个空目录。桌面包已含 CLI。保留完整解压目录，系统需有 glibc、libstdc++、libcurl 和 CA 证书。下例用于 x86_64 命令行包，桌面包请将 cli 换成 desktop。
+
+Choose one archive for your system and architecture and its matching .sha256 file. Desktop includes the CLI. Start in an empty directory and keep all bundled libraries together. The example uses the x86_64 CLI archive. For Desktop, replace cli with desktop.
 
 ```bash
-sha256sum -c floe-linux-1.1.0-aarch64.tar.gz.sha256
-tar -xzf floe-linux-1.1.0-aarch64.tar.gz
-export PATH="$PWD/floe-linux-1.1.0-aarch64:$PATH"
-floe-linux --help
+bundle=floe-linux-cli-1.1.1-x86_64
+sha256sum -c "$bundle.tar.gz.sha256" &&
+tar -xzf "$bundle.tar.gz" &&
+export PATH="$PWD/$bundle:$PATH" &&
+"$bundle/floe-linux" --help
 ```
+
+## 手动升级 / Manual upgrade
+
+两种包都保留 `floe-linux probe --mode bridge` 和 `floe-linux bridge digest --mode bridge --input <路径>`。只用这两条命令无需开启服务。升级前停止使用旧目录的任务和定时调用，保留旧程序、脚本、原工作区与状态目录。核对新包的版本及探测结果，再将原命令指向新目录。执行模式继续指定原来的 `--state-root`、`--workspace` 和 `--owner`。已有设备服务请选 Desktop，先读 DEVICE.md，切勿用 CLI 包覆盖它。不会自动迁移或合并历史。
+
+Both archives keep the two bridge commands above. They do not need a service. Pause scheduled invocations and let tasks finish. Keep the old installation, scripts, workspace and state. Check the new version and probe before switching the command path. Keep the same execution root, workspace and owner. For an existing device service, choose Desktop and read DEVICE.md before switching. Do not replace a device installation with CLI. History is not migrated or merged automatically.
 
 以下 Bash 示例以同一用户运行。状态目录必须是本人拥有的 0700 目录，不能与工作区相同或相互嵌套。初始化只创建末级目录，不更改现有权限。每个状态目录同一时间运行一个任务。
 
@@ -133,7 +142,11 @@ python3 Scripts/test-cli.py .build/debug/floe-linux
 bash Scripts/package-linux.sh /path/to/output
 ```
 
-脚本测试使用独立临时目录和回环模型服务，不需要真实密钥。共享部分包括任务与调度类型、摘要、模型协议和 SSE 解析。设备组件复用共享 Agent 核心并提供受限项目工具。普通 chat 仍为纯文本。系统授权、技能市场、工作台编辑和完整历史同步仍未对齐。此包仅供本地使用和验收。
+单参数打包保持原文件名。使用 `bash Scripts/package-linux.sh --release-names /path/to/output` 时，脚本根据是否传入非空的 `FLOE_DEVICE_BIN` 为压缩包、顶层目录和校验文件使用 desktop 或 cli 名称。两种包内的命令仍叫 `floe-linux`。
+
+The single-argument packaging command keeps the original names. With `--release-names`, a nonempty `FLOE_DEVICE_BIN` selects desktop names for the archive, its top-level directory and checksum file. Otherwise the script uses cli names. Both expose `floe-linux`.
+
+脚本测试使用独立临时目录和回环模型服务，不需要真实密钥。共享部分包括任务与调度类型、摘要、模型协议和 SSE 解析。设备组件复用共享 Agent 核心并提供受限项目工具。普通 chat 仍为纯文本。系统授权、技能市场、工作台编辑和完整历史同步仍未对齐。
 
 ## 小型服务器与一次性模型验收
 

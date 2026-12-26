@@ -84,6 +84,9 @@ def present(w, ui, row):
         nonlocal pending
         if w.busy or not dialog.get_visible():
             return
+        if getattr(w, "copy_guard", None):
+            dialog.close()
+            return
         if not current() or not w.flush():
             failed()
             return

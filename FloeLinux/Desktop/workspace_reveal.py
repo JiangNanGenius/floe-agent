@@ -56,7 +56,7 @@ def _dispatch(root, project, folder, path, stamp, active, launch, *, saved=None)
             launch(uri)
 
 
-def button(w, ui, project, status, *, path=None, stamp=None, current=lambda: True, dialog=None):
+def button(w, ui, project, status, *, path=None, stamp=None, current=lambda: True, dismiss=None):
     """Attach only to a file-enabled project menu or a successfully loaded preview.
 
     current reads Python state only. GTK events cancel a pending action when
@@ -121,8 +121,8 @@ def button(w, ui, project, status, *, path=None, stamp=None, current=lambda: Tru
                 notice(error)
             else:
                 notice("")
-                if dialog is not None:
-                    dialog.close()
+                if dismiss is not None:
+                    dismiss()
             return False
 
         def completed(app, result, *_):

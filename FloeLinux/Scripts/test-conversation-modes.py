@@ -284,7 +284,12 @@ class Modes(unittest.TestCase):
             self.assertEqual(tasks.load(db,t["id"],"workbench",local=True)["phase"],"blocked")
 
     def test_no_files_and_nested_attachment(self):
-        hidden = self.call("attach",path="other/private.txt")
+        with self.assertRaises(Reject):
+            self.call("attach",path="other/private.txt")
+        # Even a caller that already has the exact file metadata must fail at start.
+        with self.store.tx() as db:
+            grant = desktop_ops.binding(self.store, db, self.grant)
+            hidden, _ = desktop_ops.read_attachment(grant, "other/private.txt")
         with self.assertRaises(Reject):
             self.call("start",taskMode="chat",files=[hidden],text="inspect",operationID=uid())
         with self.store.tx() as db:

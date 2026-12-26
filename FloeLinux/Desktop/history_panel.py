@@ -25,7 +25,7 @@ class ScrollRestore:
     """One short-lived frame callback. User input always takes precedence."""
 
     def __init__(self, ui, *views):
-        self.pending = None
+        self.pending = self.on_input = None
         gtk = ui.gtk
         for view in views:
             wheel = gtk.EventControllerScroll.new(gtk.EventControllerScrollFlags.BOTH_AXES)
@@ -41,7 +41,9 @@ class ScrollRestore:
         if self.pending and self.pending[0] is view:
             self.cancel()
 
-    def cancel(self, *_):
+    def cancel(self, *event):
+        if event and self.on_input:
+            self.on_input()
         if self.pending:
             view, handle = self.pending
             self.pending = None
@@ -60,10 +62,14 @@ class ScrollRestore:
                 limit = max(0, adj.get_upper() - adj.get_page_size())
                 # Ticks precede allocation. Wait for one complete frame and a
                 # usable range. A resized/shorter transcript may require clamping.
-                if frames == 1 or (frames < 6 and (not limit or (position is not None and limit < position))):
+                if frames == 1:
+                    return True
+                # Resolve row-relative positions after GTK has allocated the new rows.
+                value = position() if callable(position) else position
+                if frames < 6 and (not limit or (value is not None and limit < value)):
                     return True
                 self.pending = None
-                adj.set_value(adj.get_upper() if position is None else min(limit, position))
+                adj.set_value(adj.get_upper() if value is None else min(limit, max(0, value)))
             self.pending = None
             return False
 

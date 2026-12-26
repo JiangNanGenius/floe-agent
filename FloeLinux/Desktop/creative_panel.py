@@ -36,6 +36,8 @@ class Creative:
         self.closed = False
         self.trash = False
         self.offset = 0
+        self.list_origin = self.list_scroll = None
+        self.filter = None
         self.query = ""
         self.embedded, self.on_close = embedded, on_close
         self.child = self.deferred = None
@@ -76,6 +78,9 @@ class Creative:
             callback()
         if self.child:
             self.child.present()
+        elif self.filter is not None:
+            # Search may have been cancelled when the page was hidden.
+            self.changed(self.filter)
 
     def popup(self, title, panel, width, height):
         child, _ = self.window.modal(title, self.dialog, panel=panel, width=width, height=height)
@@ -99,6 +104,7 @@ class Creative:
         if self.closed:
             return False
         self.closed = True
+        self.list_origin = self.list_scroll = None
         self.deferred = None
         if self.child:
             self.child.close()
@@ -123,10 +129,12 @@ class Creative:
             msg = ("Could not finish. Check the file and storage.", "操作未完成，请检查文件及存储空间")
         self.status.set_text(self.t(*msg))
 
-    def run(self, work, done):
+    def run(self, work, done, *, search=False):
         if self.closed or self.hidden or self.pending is not None:
             return
-        self.body.set_sensitive(False)
+        controls = self.search_controls if search else (self.body,)
+        for widget in controls:
+            widget.set_sensitive(False)
         self.status.set_text(self.t("Working…", "处理中…"))
         self.generation += 1
         stamp = self.generation
@@ -144,7 +152,8 @@ class Creative:
                 if self.closed or stamp != self.generation:
                     return
                 self.cancelled.clear()
-                self.body.set_sensitive(True)
+                for widget in controls:
+                    widget.set_sensitive(True)
                 self.status.set_text("")
                 try:
                     result = job.result()
@@ -154,6 +163,9 @@ class Creative:
                 except Exception as error:
                     if not interrupted or str(error) != "cancelled":
                         self.fail(error)
+                    elif search and self.filter is not None:
+                        # Resumed before a cancelled catalog read finished.
+                        self.changed(self.filter)
             if self.hidden:
                 self.deferred = apply
             else:
@@ -161,39 +173,79 @@ class Creative:
             return False
         self.ui.glib.timeout_add(45, poll)
 
-    def show_list(self, trash=False, offset=0, *, focus=False):
+    def changed(self, entry):
+        if entry is self.filter and entry.get_text() != self.query:
+            self.show_list(entry=entry)
+
+    def list_header(self, trash):
+        ui, t = self.ui, self.t
+        ui.clear(self.body)
+        bar = ui.box(spacing=6)
+        self.body.append(bar)
+        self.filter = self.search_controls = None
+        self.results = ui.box(True, 8, vexpand=True)
+        if trash:
+            bar.append(ui.button(t("Canvases", "画布"), self.show_list, "go-previous"))
+            bar.append(ui.label(t("Trash", "废纸篓"), "title"))
+        else:
+            self.filter = ui.gtk.SearchEntry(placeholder_text=t("Find canvases", "查找画布"), hexpand=True)
+            self.filter.set_text(self.query)
+            self.filter.connect("search-changed", self.changed)
+            self.filter.connect("stop-search", lambda entry: entry.set_text(""))
+            bar.append(self.filter)
+            actions = ui.box(spacing=6)
+            bar.append(actions)
+            actions.append(ui.button(t("Import canvas…", "导入画布…"), lambda: self.pick("import"), "document-open"))
+            actions.append(ui.button(t("Trash", "废纸篓"), lambda: self.show_list(True), "user-trash", only=True))
+            self.body.append(ui.label(t("Quick start", "快速开始"), "section"))
+            create = ui.button(t("New canvas", "新建画布"), self.create, "document-new")
+            self.body.append(create)
+            self.search_controls = (actions, create, self.results)
+            self.body.append(ui.label(t("Canvases", "画布"), "section"))
+        self.body.append(self.results)
+
+    def show_list(self, trash=False, offset=0, *, entry=None):
+        query = entry.get_text() if entry is not None else self.query
+        entering_trash = self.list_bookmark() if trash and not self.trash else None
+        origin = self.list_origin if (self.current or self.trash) and not trash else None
+        if origin:
+            mark, offset, position = origin
+            query = mark[0]
+
         def show(rows):
             ui, t = self.ui, self.t
+            if entry is not None:
+                if entry is not self.filter:
+                    return
+                if query != entry.get_text():
+                    # Coalesce edits while the single catalog reader was busy.
+                    self.changed(entry)
+                    return
+                self.query = query
+                ui.clear(self.results)
+            else:
+                if origin:
+                    if offset and not rows:
+                        # A rename or another window can remove the last page.
+                        self.list_origin = mark, 0, 0
+                        self.show_list()
+                        return
+                    self.query = query
+                self.list_header(trash)
+                # Paging and restoring inside Trash must not overwrite the source list.
+                if not (trash and self.trash):
+                    self.list_origin = entering_trash
+                if origin:
+                    self.filter.get_delegate().select_region(mark[1], mark[2])
             self.current = self.drag = None
             self.trash, self.offset = trash, offset
-            ui.clear(self.body)
-            bar = ui.box(spacing=6)
-            self.body.append(bar)
-            if trash:
-                bar.append(ui.button(t("Canvases", "画布"), self.show_list, "go-previous"))
-                bar.append(ui.label(t("Trash", "废纸篓"), "title"))
-            else:
-                self.filter=ui.gtk.SearchEntry(placeholder_text=t("Find canvases","查找画布"),hexpand=True)
-                self.filter.set_text(self.query)
-                def changed(entry):
-                    if entry is not self.filter or self.closed or self.hidden or self.pending:
-                        return
-                    if entry.get_text()!=self.query:
-                        self.query=entry.get_text()
-                        self.show_list(False,0,focus=True)
-                self.filter.connect("search-changed",changed)
-                self.filter.connect("stop-search",lambda entry:entry.set_text(""))
-                bar.append(self.filter)
-                bar.append(ui.button(t("Import canvas…", "导入画布…"), lambda: self.pick("import"),"document-open"))
-                bar.append(ui.button(t("Trash", "废纸篓"), lambda: self.show_list(True),"user-trash",only=True))
-                if focus:
-                    self.filter.grab_focus()
-                    self.filter.set_position(-1)
-                self.body.append(ui.label(t("Quick start","快速开始"),"section"))
-                self.body.append(ui.button(t("New canvas","新建画布"),self.create,"document-new"))
-                self.body.append(ui.label(t("Canvases","画布"),"section"))
             column = ui.box(True, 4)
-            self.body.append(ui.scroll(column))
+            self.list_scroll = view = ui.scroll(column)
+            self.results.append(view)
+            if origin and position:
+                def active():
+                    return not self.closed and not self.hidden and self.list_scroll is view
+                ui.history_panel.ScrollRestore(ui, view).schedule(view, active, position)
             if not rows:
                 column.append(ui.margins(ui.label(t("No canvases", "暂无画布"), "small"), 14))
             for key, title, version, modified in rows[:24]:
@@ -205,7 +257,7 @@ class Creative:
                     btn = ui.button(title, lambda k=key: self.open(k), "image-x-generic")
                     import time
                     try:
-                        when = time.strftime("%Y-%m-%d  %H:%M",time.localtime(modified+978307200))
+                        when = time.strftime("%Y-%m-%d  %H:%M",time.localtime(modified))
                     except (ValueError, TypeError, OverflowError, OSError):
                         when = ""
                     btn.get_child().append(ui.label(when,"small"))
@@ -220,12 +272,13 @@ class Creative:
                                      toggle, "edit-undo" if trash else "user-trash", only=not trash))
             if offset or len(rows) > 24:
                 pages = ui.box(spacing=6)
-                self.body.append(pages)
+                self.results.append(pages)
                 if offset:
                     pages.append(ui.button(t("Previous", "上一页"), lambda: self.show_list(trash, offset-24)))
                 if len(rows) > 24:
                     pages.append(ui.button(t("Next", "下一页"), lambda: self.show_list(trash, offset+24)))
-        self.run(lambda: self.library.catalog(trash,offset,"" if trash else self.query), show)
+        self.run(lambda: self.library.catalog(trash, offset, "" if trash else query), show,
+                 search=entry is not None)
 
     def ask(self, title, value, complete, multiline=False):
         ui, t = self.ui, self.t
@@ -236,7 +289,7 @@ class Creative:
             field.get_buffer().set_text(value)
             panel.append(ui.scroll(field))
         else:
-            field = gtk.Entry(max_length=96, text=value, hexpand=True)
+            field = gtk.Entry(text=value, hexpand=True)
             panel.append(field)
         field.update_property([gtk.AccessibleProperty.LABEL], [title])
         hint = ui.label("", "small", True)
@@ -257,11 +310,27 @@ class Creative:
             try:
                 store.clean(value, 2048 if multiline else 96, multiline)
             except ValueError:
-                hint.set_text(t(*MESSAGES["text"]))
+                if multiline:
+                    hint.set_text(t(*MESSAGES["text"]))
+                else:
+                    hint.set_text(name_error)
+                    field.grab_focus()
                 return
             dialog.close()
             complete(value)
         if not multiline:
+            name_error = t("Enter a valid name of up to 96 characters.", "请输入有效的画布名称，最多 96 个字符。")
+
+            def clear_name_error(entry):
+                if hint.get_text() != name_error:
+                    return
+                try:
+                    store.clean(entry.get_text().strip())
+                except ValueError:
+                    return
+                hint.set_text("")
+
+            field.connect("changed", clear_name_error)
             field.connect("activate", accept)
         panel.append(ui.button(t("Save", "保存"), accept, style="primary"))
         dialog = self.popup(title, panel, width=390, height=240 if multiline else 150)
@@ -272,11 +341,28 @@ class Creative:
             self.run(lambda: self.library.commit(*store.blank(name), 0), self.edit)
         self.ask(self.t("New canvas", "新建画布"), "", save)
 
+    def list_bookmark(self):
+        # Record only this window's list position. Always reload the catalog on return.
+        mark = self.window.library.bookmark(self.filter)
+        if not mark:
+            return
+        offset = self.offset if mark[0] == self.query else 0
+        position = self.list_scroll.get_vadjustment().get_value() if mark[0] == self.query else 0
+        return mark, offset, position
+
     def open(self, key):
+        origin = self.list_bookmark()
+        if not origin:
+            return
+
+        def loaded(result):
+            self.edit(result)
+            self.list_origin = origin
+
         def load():
             board, files, version = self.library.load(key)
             return board, files, version, None, store.render(board, files)
-        self.run(load, self.edit)
+        self.run(load, loaded)
 
     def change(self, mutate):
         board, files, version, key = self.current
@@ -428,6 +514,7 @@ class Creative:
         prior = self.current
         self.current = board, files, version, key
         if not prior or prior[0]["id"] != board["id"]:
+            self.filter = self.search_controls = self.results = self.list_scroll = None
             ui.clear(self.body)
             bar = ui.box(spacing=4)
             bar.append(ui.button(t("Canvases", "画布"), self.show_list, "go-previous", only=True))

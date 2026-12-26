@@ -70,6 +70,7 @@ class Entry:
     candidates: tuple
     other: tuple
     restricted: bool
+    aliases: tuple
 
     def match(self, query):
         terms = [term for term in normalize(query[:128]).split() if term not in self.keywords]
@@ -87,15 +88,20 @@ class Entry:
         return self.protocol, self.url, model
 
 
-def entry(row):
+def entry(row, hosts):
     identity, name = plain(row["presetID"]), plain(row["name"])
-    keywords = normalize(" ".join((identity, name, *strings(row["aliases"]), *strings(row["domains"]))))
+    host = urlsplit(row.get("baseURL") or "").hostname or ""
+    # A legacy domain may now belong to a separate regional preset. Keep
+    # unclaimed domains searchable without ever making them request URLs.
+    legacy = (d for d in strings(row["domains"]) if d.lower() not in hosts)
+    aliases = tuple(dict.fromkeys((*strings(row["aliases"]), *legacy)))
+    keywords = normalize(" ".join((identity, name, *aliases, host)))
     ids = strings(row["models"])
     restricted = row["availability"] != "available" or identity in RESTRICTED
     protocol, title = PROTOCOLS.get((row["defaultProtocol"], row["authStyle"]), ("", ""))
     url = row.get("baseURL")
     if restricted or not protocol or not url:
-        return Entry(name, keywords, "", "", "", (), ids, restricted)
+        return Entry(name, keywords, "", "", "", (), ids, restricted, aliases)
     # Secondary services (image/video endpoints) never supply a chat URL.
     parsed = urlsplit(endpoint(url))
     if parsed.scheme != "https" or not parsed.hostname.isascii() or not url.isascii() or "%" in parsed.netloc:
@@ -104,7 +110,7 @@ def entry(row):
     choices, other = [], []
     for model in dict.fromkeys(ids):
         (choices if text_model(model, metadata.get(model, {})) else other).append(model)
-    return Entry(name, keywords, protocol, title, url, tuple(choices), tuple(other), False)
+    return Entry(name, keywords, protocol, title, url, tuple(choices), tuple(other), False, aliases)
 
 
 def load(path):
@@ -119,7 +125,8 @@ def load(path):
             return ()
         if not isinstance(rows, list) or len(rows) > 256 or len({r["presetID"] for r in rows}) != len(rows):
             return ()
-        return tuple(entry(row) for row in rows)
+        hosts = {urlsplit(row.get("baseURL") or "").hostname for row in rows}
+        return tuple(entry(row, hosts) for row in rows)
     except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError, Reject):
         return ()
 
@@ -135,12 +142,12 @@ def bundled():
 def browse(window, ui, parent, accept):
     gtk, tr = ui.gtk, ui.tr
     panel = ui.margins(ui.box(True, 10), 16)
-    dialog, _ = window.modal(tr("Provider catalog", "供应商目录"), parent, panel=panel, width=540, height=570)
+    detail, _ = parent.settings_flow.push(tr("Provider catalog", "供应商目录"), panel)
     directory = bundled()
     if not directory:
         panel.append(ui.label(tr("Catalog unavailable. Enter the details manually.", "目录不可用，请手动填写。"), wrap=True))
         return
-    previous = ""
+    previous = None
     selected = None
     bar = ui.box(spacing=6)
     panel.append(bar)
@@ -155,23 +162,61 @@ def browse(window, ui, parent, accept):
     panel.append(view)
     panel.append(ui.label(tr("Local suggestions only. Review before saving.", "本地候选，核对后再保存。"), "small"))
 
-    def switch(item=None):
+    restore = ui.history_panel.ScrollRestore(ui, view)
+
+    def row_button(title, activate, *args):
+        button = ui.button(title, None, *args)
+
+        def invoke(source):
+            # A rebuilt catalog can contain the same provider and model IDs.
+            if detail.current() and source.get_parent() is rows:
+                activate(source)
+
+        button.connect("clicked", invoke)
+        rows.append(button)
+        return button
+
+    def back():
+        nonlocal selected
+        query, offset = previous
+        origin, selected = selected, None
+        detail.step_back = None
+        search.set_text(query)
+        target = render(origin=origin)
+        if target is None:
+            search.grab_focus()
+            return True
+        target.grab_focus()
+
+        def current():
+            return (detail.current() and selected is None and target.get_parent() is rows
+                    and parent.get_focus() == target)
+
+        def position():
+            point = target.translate_coordinates(rows, 0, 0)
+            return point[1] + offset if point else view.get_vadjustment().get_value()
+
+        restore.schedule(view, current, position)
+        return True
+
+    def switch(item, source):
         nonlocal selected, previous
-        if item:
-            previous = search.get_text()
+        point = source.translate_coordinates(rows, 0, 0)
+        previous = search.get_text(), view.get_vadjustment().get_value() - (point[1] if point else 0)
         selected = item
-        back.set_visible(item is not None)
-        search.set_text(previous)
+        detail.step_back = back
         render()
         search.grab_focus()
 
     def choose(item, model):
-        if (dialog.get_visible() and parent.get_visible() and item is selected
+        if (detail.current() and item is selected
                 and model in item.match(search.get_text().strip())[0]):
+            detail.close()
             accept(*item.selection(model))
-            dialog.close()
 
-    def render(*_):
+    def render(*_, origin=None):
+        restore.cancel()
+        target = None
         ui.clear(rows)
         view.get_vadjustment().set_value(0)
         query = search.get_text().strip()
@@ -180,7 +225,7 @@ def browse(window, ui, parent, accept):
             header.set_text(selected.name + " · " + selected.title + "\n" + selected.url)
             choices, other = selected.match(query)
             for model in choices:
-                rows.append(ui.button(model, lambda m=model, p=selected: choose(p, m)))
+                row_button(model, lambda _, m=model, p=selected: choose(p, m))
             if query:
                 for model in other:
                     rows.append(ui.label(tr("Not for chat · ", "非对话候选 · ") + model, "small", True))
@@ -188,18 +233,18 @@ def browse(window, ui, parent, accept):
             for item in directory:
                 choices, other = item.match(query)
                 if choices:
-                    option = ui.button(item.name, lambda p=item: switch(p), "go-next")
+                    option = row_button(item.name, lambda row, p=item: switch(p, row), "go-next")
                     option.get_child().append(ui.label(item.title, "small"))
-                    rows.append(option)
+                    if item is origin:
+                        target = option
                 elif query and (other or all(t in item.keywords for t in normalize(query).split())):
                     reason = tr("Search only", "仅供检索") if item.restricted else tr("Not for chat", "非对话候选")
                     rows.append(ui.label(item.name + " · " + reason, "small", True))
         if not rows.get_first_child():
             rows.append(ui.label(tr("No matches", "没有匹配项"), "small"))
 
-    back = ui.button(tr("Back", "返回"), switch, "go-previous", only=True)
-    back.set_visible(False)
-    bar.append(back)
+        return target
+
     bar.append(search)
     search.connect("changed", render)
     render()

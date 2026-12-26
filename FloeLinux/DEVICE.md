@@ -1,6 +1,6 @@
 # 设备与项目任务 · Devices and project tasks
 
-带设备组件的 Linux 验收构建在原有 CLI 之外提供 `floe-linux device`。三个角色默认关闭，只有 `serve` 监听。设备身份和项目记录由当前系统用户持有。Floe 不提供联网账号、信令、中继或任务存储服务。任务始终在选中的执行机上。普通 `chat` 不调用这些工具。
+Linux 桌面包在原有 CLI 之外提供 `floe-linux device`。三个角色默认关闭，只有 `serve` 监听。设备身份和项目记录由当前系统用户持有。Floe 不提供联网账号、信令、中继或任务存储服务。任务始终在选中的执行机上。普通 `chat` 不调用这些工具。
 
 ## 构建
 
@@ -9,12 +9,27 @@
 ```bash
 cd FloeLinux
 FLOE_BUILD_JOBS=2 bash Scripts/build-device.sh "$STAGE"
-FLOE_DEVICE_BIN="$STAGE/bin" FLOE_BUILD_JOBS=2 bash Scripts/package-linux.sh "$OUT"
+FLOE_DEVICE_BIN="$STAGE/bin" FLOE_BUILD_JOBS=2 bash Scripts/package-linux.sh --release-names "$OUT"
 ```
 
 构建脚本按 Windows 共享核心的源码清单校验后，在临时树里应用 Linux 的 App Group、传输及编译适配，使用 Linux 原有的 swift-asn1 固定版本。设备传输复用 FloeWindows/Link/native/floe-link-native 的 Cargo.lock 和 C ABI v1。保留完整目录。省略 FLOE_DEVICE_BIN 时仍生成仅本地 CLI 的包。不同架构或不同 glibc 基线的产物应分目录存放。
 
-## 开启服务
+从桌面包解压出的目录名为 `floe-linux-desktop-<版本>-<架构>`。下面的用户服务示例使用固定安装路径。升级前先等待任务结束、关闭桌面并停止服务，备份状态目录，另存旧安装目录。不要混用不同版本的文件。需要回退时，先停止新服务、保留新数据，再恢复旧程序和对应备份。
+
+The Desktop archive extracts to `floe-linux-desktop-<version>-<arch>`. The user service below expects a fixed installation path. Before upgrading, let tasks finish, close the desktop app, stop the service and back up the state directory. Keep the previous installation separate. To roll back, stop the new service, preserve recent data and restore the old installation and its matching backup.
+
+### 已有安装 / Existing installations
+
+1. 请先确认原服务的用户、启动方式、程序路径和实际状态目录，核对未完成任务、待批事项及计划。暂停外部定时调用，确认没有即将执行的计划。保留原有授权，勿重新初始化、配对或授予权限。
+2. 经确认后，关闭所有使用该目录的界面，按原方式停止唯一服务。确认已退出且不会自动重启。离线备份完整私有状态目录、启动项和配置。已有设备的 `identity` 与 `devices.sqlite3` 必须成对存在。缺失、失权、版本不明或路径变化时请停止。切勿上传备份或复制给另一台运行中的设备。
+3. 将核验过的新包整体换到原安装路径，保留旧目录。只按原方式恢复先前运行的服务。核对设备身份、配对、项目、权限、模型、草稿、历史和计划。地址变化、连接异常或回执不明时先查状态，不要重发或扩大授权。
+4. 回退前停止新服务并单独保存新状态。确认没有未核实的执行、授权变动或新数据后，才可恢复配套旧目录和离线备份。否则先人工核对，避免重放计划、丢失记录或重新授予已撤销的权限。
+
+Confirm the original account, launch method, paths, pending work and schedules. Pause external triggers. Close all clients, stop the one service and check that it stays stopped. Back up the entire private state, launcher and configuration offline. A paired device needs both its original identity and database. Stop if either is missing or the owner, paths or version cannot be verified. Keep backups private. Do not initialize, re-pair or broaden grants.
+
+Switch the complete verified directory into the original location and keep the previous installation. Restart only the previously active service through its original launcher. Check identity, pairings, projects, permissions, models, drafts, history and schedules. Investigate an uncertain receipt before resending anything. For rollback, stop the new service and preserve its state separately. Restore the matching old program and state only after ruling out new work, changed permissions and uncertain operations. Otherwise reconcile them first.
+
+## 首次配置服务 / First-time service setup
 
 用普通用户将解压目录放在 `~/.local/opt/floe-linux`。设备状态目录与普通命令行任务分开，必须是本人拥有的 0700 真实目录。不要让它包含项目或位于项目内。
 
@@ -72,23 +87,44 @@ In **Settings → Model providers**, choose an API type, endpoint and model ID. 
 
 A workbench override applies to the desktop and, within authorized projects, paired browsers. It does not enable remote execution or WebUI. **Use device settings** restores the existing executor configuration. Finish or stop active tasks before switching. Old results remain available within their grants, but a different provider cannot continue the old task.
 
+### 技能 · Skill Hub
+
+在带设备服务的桌面打开「设置 → 技能」，选择本机的 `SKILL.md`，核对预览，再导入。仅保存本机文字副本，导入和替换后均为停用。启用后，新启动的本机项目智能体首轮可通过 `skill.read` 按需把技能正文发给当前模型。请勿导入含凭据或私人资料的文件。技能不会增加文件、命令或联网权限。停用或移除影响后续任务，已经开始的任务保留启动时的文字快照。移除不会删除原文件。聊天、计划、临时会话、无项目任务、网页和远端不能读取技能。当前没有可安装的在线 Linux 技能包。
+
+In the desktop app with the device service, open **Settings → Skills**, choose a local `SKILL.md`, review it and import a text copy. Imports and replacements start disabled. After you enable a skill, new local project Agent tasks can send its text to the selected model on demand via `skill.read` in their first turn. Keep credentials and private data out of skills. Skills cannot grant file, command or network permissions. Disabling or removing a skill affects future tasks. Active tasks keep their original snapshot. Removing a skill leaves the original file intact. Chat, Plan, temporary sessions, personal tasks, WebUI and remote devices cannot read skills. There are no installable online Linux offers in this build.
+
+UTF-8，最大 32 KiB。仅接受以下两项单行元数据和纯文字正文，不执行脚本。最多保存 32 份，同时启用 12 份。
+UTF-8, up to 32 KiB. Use exactly these two single-line metadata fields and a text body. Scripts are never executed. Store up to 32 skills and enable up to 12.
+
+```markdown
+---
+name: desk-reading
+description: Summarize the supplied text.
+---
+Write a one-paragraph summary in the original language.
+```
+
 ### 桌面操作 · Desktop controls
+
+新任务右上角的「任务检查器」可以打开文件和只读浏览器。未选项目时，点「文件」再选已允许文件访问的项目。取消保留原稿，选择项目会沿用首页文字和该项目自己的附件。浏览器仅阅读公开 HTTPS 网页的静态文字，选文可连同来源追加到草稿。返回不会发送或创建任务。
+
+In a new task, use **Task Inspector** at the top right for files and the read-only browser. Without a selected project, **Files** lets you choose a project that already has file access. Cancel to keep your draft. Selecting a project keeps the home text and loads only that project's attachments. The browser reads static text on public HTTPS pages. You can append a selection and its source to the draft. Returning does not create or send a task.
 
 - 侧栏「任务中心」按授权列出工作台会话，优先显示待处理、需核对和执行中的任务。点条目打开原会话，在对应轮次回答、审批、停止或查看结果。中断或有未发送内容时，请先核对记录和项目文件。此处不展示其他设备的控制任务或普通 CLI 历史。
 - 全局「新建任务」默认显示「无项目」。配置模型后可以直接发送。普通会话保存在本机侧栏「会话」中，可搜索、续聊、归档和恢复。无项目时只可处理文字、提问和提交计划，不能访问文件、执行命令或调用设备。
-- 需要项目时点输入区「无项目」或侧栏项目名切换。撤权后原会话不可用，须手动切换会话或新建任务。各项目的新任务与首页共用一份文字和选区，附件只在原授权项目下显示。切换项目不发送，发送前请核对项目目录和附件，尤其是同名项目。箭头仅展开或收起历史。
+- 新任务中可点输入区「无项目」或当前项目名切换项目。撤权后原会话不可用，须手动切换会话或新建任务。各项目的新任务与首页共用一份文字和选区，附件只在原授权项目下显示。切换项目不发送，发送前请核对项目目录和附件，尤其是同名项目。箭头仅展开或收起历史。
 - 回车和 Shift+回车换行，Ctrl+回车或发送按钮提交。展开编辑器共享原文，完成或 Esc 返回。已有会话的各轮草稿独立保存在本机，不同步到浏览器。撤销或更换授权会移除该项目的附件选择、旧项目草稿和会话草稿。首页普通文字仍保留。请勿输入凭据。
-- 在普通新任务中已有文字或附件时，点「新建任务」或按 Ctrl+N 把当前稿件收在原项目或个人名下，再进入无项目新任务。点项目旁的加号也会收起当前稿件，再进入指定项目的新任务，保留其他项目已有的附件。点项目名切换、返回首页、重开和发送都不会收起稿件。
+- 在普通新任务中已有文字或附件时，点「新建任务」或按 Ctrl+N 把当前稿件收在原项目或个人名下，再进入无项目新任务。点侧栏项目名或行内加号，也会把当前稿件收在原处，再进入指定项目的新任务。只有用输入区切换项目才沿用当前文字和选区，附件保留在原授权项目中。单纯返回首页、重开和发送不会收起稿件。
 - 在原项目或无项目的新任务顶栏，点「恢复未发送草稿」（Recover Unsent Draft），按本地时间从新到旧选择。只在有稿可取时显示。恢复会取回文字、选区、模式和原附件引用，当前有稿则互换，不自动发送。附件变动或其他窗口修改了草稿时不会覆盖。撤销或更换项目授权后不能再取回原授权下的稿件。
 - 升级前的项目草稿留在原授权下。处理完首页文字和当前附件后，点「恢复旧项目草稿」才会把它导入首页并在原项目恢复附件选择。不会自动提交。发送时再次核对当前版本、项目和文件。
-- 运行中默认排队发送下一轮，点「排队」可切换成「引导」。方块只停止当前运行。待发消息可编辑、移除、上移、下移、移到队首或转为当前运行的指引。移到队首保留其余消息的相对顺序，不打断当前运行。尚未交给模型进程的指引可以移回队列。已接收指引不保证最终被模型采用。等回答或审批时，指引不会代替人工决定。
+- 运行中默认排队发送下一轮，点「排队」可切换成「引导」。方块只停止当前运行。在待发消息的「消息操作」菜单中可编辑、移除、上移、下移、移到队首或转为当前运行的指引。移到队首保留其余消息的相对顺序，不打断当前运行。尚未交给模型进程的指引可以移回队列。本机会话中还可编辑或移除待传递指引。输入框空白时，选择「撤回到输入框」可把一条待发消息或指引放回该轮草稿，不会自动发送。已接收指引不保证最终被模型采用。等回答或审批时，指引不会代替人工决定。
 - 每轮成功后才会在同一项目、同一会话中派发下一轮。取消、失败、服务重启时不自动重发待发消息。每轮保留单独的任务 ID、运行 ID 和原操作回执。桌面上从同一条会话打开，点「上一轮」查看原结果，末轮成功后可以直接追问。网页和 CLI 仍按各轮任务查询。后续模型输入包含最近 8 个已完成轮次的用户文本和回复，每轮分别最多 2048 和 4096 个字符。不会重放文件操作或继承审批。
 - 获得 `--files` 权限的项目可在新任务中点回形针，选择项目里的 UTF-8 文本。列表最多显示当前目录前 1024 项中的 128 个候选，也可以输入项目内相对路径。点附件的叉号移除。最多 4 份，每份 32 KiB，合计 64 KiB。草稿只保存项目相对路径和版本信息。发送和实际读取时会检查权限、文件身份与内容摘要。文件变动后需重新选取。附件正文会发送给配置的模型，模型回复可能引用原文。请勿附上敏感内容。
 - 提问和文件审批分别处理。单选和多选题按题目提供备注，选择后须提交。审批前请核对项目目录、文件和全部变更，授权仅限本次操作。无屏时使用 `ui-answer` 从标准输入提交普通文字或选项的完整 title。多选或带备注的题可提交 `{"selected":["A","B"],"note":"两项都要"}`，其中值应替换成题目提供的选项文字。
 
-Task center opens the original workbench conversation for pending requests, review, stop and results. With a configured model, send directly from **No project**. Conversations persist in local history. You can search, continue, archive and restore them. Without a project the model can answer, ask questions and propose plans, with no files, commands or device access. To work in a project, click **No project** and choose one. After revocation, explicitly switch conversations or start a new task. Click a project name to select it or its arrow for history. New tasks share home text and selection. Attachments stay with their original project grant. Conversation drafts stay separate. Switching or restoring never sends a message. Enter adds a line. Ctrl+Enter sends, queues another turn by default during a run, or guides the active run when selected. Stop is separate. Use Move up, Move down or Move to front on a queued message. Moving to the front keeps the other messages in order and does not interrupt the current run. Queued turns only advance after success. Follow-ups use up to eight preceding turns from this conversation. Select answers and submit them separately from file approval. Desktop drafts stay in the private local database. New tasks with file access can include up to four UTF-8 project files (32 KiB each, 64 KiB total) sent to the configured model.
+Task center opens the original workbench conversation for pending requests, review, stop and results. With a configured model, send directly from **No project**. Conversations persist in local history. You can search, continue, archive and restore them. Without a project the model can answer, ask questions and propose plans, with no files, commands or device access. To work in a project, click **No project** and choose one. After revocation, explicitly switch conversations or start a new task. Use the arrow beside a project to expand its history. Attachments stay with their original project grant. Conversation drafts stay separate. Switching or restoring never sends a message. Enter adds a line. Ctrl+Enter sends, queues another turn by default during a run, or guides the active run when selected. Stop is separate. Open Message actions on a queued message to edit, remove, move up or down, move to front or guide the current run. You can move pending guidance back to the queue. In local conversations you can also edit or remove pending guidance before delivery. When the input is empty, Return to input moves a queued message or pending guidance to the draft for that turn without sending it. Moving to the front keeps the other messages in order and does not interrupt the current run. Queued turns only advance after success. Follow-ups use up to eight preceding turns from this conversation. Select answers and submit them separately from file approval. Desktop drafts stay in the private local database. New tasks with file access can include up to four UTF-8 project files (32 KiB each, 64 KiB total) sent to the configured model.
 
-With unsent text or attachments in a new task, **New task** or Ctrl+N saves the draft in its original project or personal space and opens **No project**. The plus beside a project saves the draft and opens a new task there. Clicking a project name keeps the shared text and selection. Each project's attachments stay separate.
+With unsent text or attachments in a new task, **New task** or Ctrl+N saves the draft in its original project or personal space and opens **No project**. Clicking a sidebar project name or its plus saves the current draft in its original scope and opens a new task in that project. Switch projects in the composer to keep the current text and selection. Each project's attachments stay separate.
 
 In a new task in the original project or **No project**, **Recover Unsent Draft** appears in the top bar only when drafts are available. Choose by local time, newest first. This restores the text, selection, mode and attachment references. If you have another draft open, the two swap places. Changing or revoking the project grant prevents recovery. **Restore previous project draft** imports a pre-upgrade draft into an empty composer.
 
@@ -333,12 +369,12 @@ Task Center separates current and archived tasks. Search titles, prompts and ans
 
 ### 本机阅读与另存 · Local reading and export
 
-- Ctrl+F 在当前会话逐处定位，重按保留关键词。在任务中心、工具箱、画布列表或文件夹内优先聚焦该页搜索。文件夹仅筛选已列出的名称。Ctrl+Shift+F 查找全部仍有权查看的本机任务及正文。按 Esc 关闭全局搜索，打开或关闭搜索不会结束临时聊天。可把旧问答追加到当前可编辑草稿，仍需手动发送。有文件权限的项目会话可通过菜单将对话正文另存为项目根目录下的新 .md 或 .txt 文件。最多 4096 轮，正文和成品各 8 MiB，单次查找最多 256 字、1 万处匹配。不会额外导出工具参数和附件内容，已写入问答的文字仍会保留。
-- 空间和任务文件可预览 UTF-8 文本（128 KiB）和 DOCX、XLSX、PPTX 正文（16 MiB）。仅可编辑受支持的简单字段并在同一目录另存同格式新副本。截断预览只读，受保护、损坏或含复杂内容的文稿可能无法编辑或打开。不会还原全部排版，也不能用于脱敏。在项目会话点原消息旁的附件名即可只读预览，较早消息也可用。只读取当前仍获授权、版本可核验的原件。文件被替换、移走或缺少版本记录时，不能从同名文件恢复。新任务仍只可附加文本。若历史记录保留了完整的 PNG 或 JPEG 文件凭据，可通过可选的 python3-pil 预览静态图。
+- Ctrl+F 在当前会话逐处定位，重按保留关键词。在任务中心、工具箱、画布列表或文件夹内优先聚焦该页搜索。文件夹仅筛选已列出的名称。点侧栏放大镜或按 Ctrl+Shift+F，在有权查看的未归档本机任务中搜索。空格分隔的词须出现在同一条消息或标题中，短语可加引号。按回车打开首项，点正文片段定位原消息。按 Esc 或点「完成」关闭搜索，不会结束临时聊天。已归档任务请在任务中心搜索。可把旧问答追加到当前可编辑草稿，仍需手动发送。有文件权限的项目会话可通过菜单将对话正文另存为项目根目录下的新 .md 或 .txt 文件。最多 4096 轮，正文和成品各 8 MiB，单次查找最多 256 字、1 万处匹配。不会额外导出工具参数和附件内容，已写入问答的文字仍会保留。
+- 空间和任务文件可预览 UTF-8 文本（128 KiB）和 DOCX、XLSX、PPTX 正文（16 MiB）。已安装 python3-pil 时，还可只读预览静态 PNG、JPEG（不超过 12 MiB、单边 4096 像素、总计 800 万像素）。仅可编辑受支持的简单字段并在同一目录另存同格式新副本。截断预览只读，受保护、损坏或含复杂内容的文稿可能无法编辑或打开。不会还原全部排版，也不能用于脱敏。在项目会话点原消息旁的附件名即可只读预览，较早消息也可用。只读取当前仍获授权、版本可核验的原件。文件被替换、移走或缺少版本记录时，不能从同名文件恢复。新任务仍只可附加文本。若历史记录保留了完整的 PNG 或 JPEG 文件凭据，可通过可选的 python3-pil 预览静态图。
 
-Ctrl+F focuses the current conversation search without clearing the query. In Task center, Toolbox, the canvas list or a folder, it focuses the local filter. Folder filtering covers only listed names. Ctrl+Shift+F searches all authorized local conversations. Escape closes global search. Opening and closing search leaves temporary chat intact. Reuse appends to an editable draft without sending. Export messages to a new .md or .txt file in the authorized project root. Limits are 4096 turns, 8 MiB each for messages and output, 256 query characters and 10,000 matches. Messages retain their text. No separate tool payloads or attachments are exported.
+Ctrl+F focuses the current conversation search without clearing the query. In Task center, Toolbox, the canvas list or a folder, it focuses the local filter. Folder filtering covers only listed names. Use the sidebar magnifier or Ctrl+Shift+F to search authorized, unarchived local tasks. Words must match the same message or title. Quote a phrase to match it together. Press Enter to open the first result or select an excerpt to jump to that message. Escape or Done closes search without ending temporary chat. Search archived tasks in Task Center. Reuse appends to an editable draft without sending. Export messages to a new .md or .txt file in the authorized project root. Limits are 4096 turns, 8 MiB each for messages and output, 256 query characters and 10,000 matches. Messages retain their text. No separate tool payloads or attachments are exported.
 
-Space and task files preview UTF-8 text up to 128 KiB or DOCX, XLSX and PPTX bodies up to 16 MiB. Edit supported simple fields in a new same-format copy in the same folder. Truncated views are read-only. Protected, damaged or complex files may be unavailable. This is a body preview, unsuitable for layout proofing or redaction. Select the attachment beside its original message, including in earlier messages, for a read-only preview. Current access and a verified original are required. Missing or replaced files cannot be recovered by name. New tasks still accept text attachments only. Historical PNG and JPEG files with complete version records can be previewed as still images with optional python3-pil.
+Space and task files preview UTF-8 text up to 128 KiB or DOCX, XLSX and PPTX bodies up to 16 MiB. With python3-pil, view still PNG and JPEG files up to 12 MiB, 4,096 pixels per side and 8 million pixels in total. Edit supported simple fields in a new same-format copy in the same folder. Truncated views are read-only. Protected, damaged or complex files may be unavailable. This is a body preview, unsuitable for layout proofing or redaction. Select the attachment beside its original message, including in earlier messages, for a read-only preview. Current access and a verified original are required. Missing or replaced files cannot be recovered by name. New tasks still accept text attachments only. Historical PNG and JPEG files with complete version records can be previewed as still images with optional python3-pil.
 
 ### 新任务模式 · New task modes
 
@@ -370,9 +406,9 @@ Data & storage shows sizes for local databases, canvases and preferences without
 
 ### 从预览追加到草稿 / Append from a preview
 
-在本机普通会话打开「任务检查器 → 浏览器」，输入公开 HTTPS 网址。也可点消息里带下划线的网址，或在消息菜单选择「打开链接」。只读取静态正文。焦点在网页面板时按 Ctrl+F 查找，回车到下一处，Shift+回车到上一处。前进和后退会恢复阅读位置。仅支持 443 端口、至多 4 次重定向、1 MiB 响应和 15 秒读取。请勿输入含凭据或私人信息的链接。页面不会执行脚本或沿用登录状态。最近 12 页只留在当前面板，关闭或切换会话后清除。可继续的任务空闲时，选择文字后点「引用选文」，将选文和去掉查询参数及片段的来源追加到原草稿。发送前请核对网页内容。
+在新任务或本机普通会话打开「任务检查器 → 浏览器」，输入公开 HTTPS 网址。也可点消息里带下划线的网址，或在消息菜单选择「打开链接」。只读取静态正文。宽窗可在网页工具栏点「展开或收起浏览器」，不会重新加载网页。窄窗或展开后点左上角返回原稿。焦点在网页面板时按 Ctrl+F 查找，回车到下一处，Shift+回车到上一处。前进和后退会恢复阅读位置。仅支持 443 端口、至多 4 次重定向、1 MiB 响应和 15 秒读取。请勿输入含凭据或私人信息的链接。页面不会执行脚本或沿用登录状态。最近 12 页只留在当前面板，关闭或切换会话后清除。可继续的任务空闲时，选择文字后点「引用选文」，将选文和去掉查询参数及片段的来源追加到原草稿。发送前请核对网页内容。
 
-In a local conversation, open Task Inspector → Browser and enter a public HTTPS address. You can also click an underlined address in a message or choose Open link from its menu. With focus in the reader, use Ctrl+F to find text, Enter for the next match and Shift+Enter for the previous one. Back and Forward restore your reading position. Requests use port 443 with up to four redirects, a 1 MiB response limit and a 15-second deadline. Do not enter links containing credentials or personal information. Scripts and signed-in sessions are unavailable. Up to 12 pages stay in the current panel until you close it or switch conversations. For an idle task that supports another turn, choose Quote selection to append text and its source without the query or fragment to your draft. Review it before sending.
+From a new task or a local conversation, open Task Inspector → Browser and enter a public HTTPS address. You can also click an underlined address in a message or choose Open link from its menu. In split view, choose Expand or Shrink Browser without reloading the page. When expanded or in a narrow window, use Back at the top left to return to your draft. With focus in the reader, use Ctrl+F to find text, Enter for the next match and Shift+Enter for the previous one. Back and Forward restore your reading position. Requests use port 443 with up to four redirects, a 1 MiB response limit and a 15-second deadline. Do not enter links containing credentials or personal information. Scripts and signed-in sessions are unavailable. Up to 12 pages stay in the current panel until you close it or switch conversations. For an idle task that supports another turn, choose Quote selection to append text and its source without the query or fragment to your draft. Review it before sending.
 
 在项目新任务或可编辑的项目会话中，打开「文件」或「空间 → 文件」中的同一项目。文本预览可「引用选文」或「引用全文」，Office 预览可「引用正文」。文件名和逐行引用会追加到草稿末尾，发送前可修改。已有会话中，文本预览的更多菜单可原样追加，Office 预览也可追加选文。新任务文字在项目间共用，附件仍按项目隔离。截断的预览不能引用，文件、权限或草稿变化后请重新核对。
 

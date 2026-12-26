@@ -55,6 +55,23 @@ def read_file(grant, path, maximum=32 * 1024 * 1024, *, versioned=False):
             return data
 
 
+def check_tool_version(grant, path, version):
+    """Rewalk the granted path. An open file can still outlive a rename or replacement."""
+    with parent(grant, path) as (fd, name):
+        st = os.stat(name, dir_fd=fd, follow_symlinks=False)
+        check(stat.S_ISREG(st.st_mode) and st.st_nlink == 1 and st.st_uid == os.geteuid()
+              and st.st_dev == grant["dev"], "notShared")
+        check((st.st_dev, st.st_ino, st.st_ctime_ns, st.st_mtime_ns) == version, "conflict")
+
+
+def read_tool_file(grant, path, maximum):
+    """One bounded snapshot for the shared host. Never return a prefix as a complete file."""
+    data, stamp = read_file(grant, path, maximum, versioned=True)
+    version = tuple(stamp)
+    check_tool_version(grant, path, version)
+    return data, version
+
+
 def create_file(grant, path, data):
     # Publish by link, without replacing a path that appeared during approval.
     with parent(grant, path) as (fd, name):

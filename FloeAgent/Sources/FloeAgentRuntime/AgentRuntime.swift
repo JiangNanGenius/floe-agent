@@ -416,8 +416,12 @@ public struct CatalogToolExecutor: ToolExecutor {
                     (["user.ask", "skill.read", "skill.list", "skill.search", "checklist.readPlan", "checklist.updatePlan", "image.models"].contains(call.toolName) ? 262_144 :
                         (["electronics.library", "conversation.search", "conversation.read", "skill.config", "ios.bridge.observe", "ios.bridge.control", "chat.content.list", "latex.create", "latex.inspect", "latex.edit", "latex.typeset", "latex.restore", "latex.export"].contains(call.toolName) ? 98_304 : 4096)),
                 capturedOutput: output.capturedOutput ?? output.summary,
-                capturedOutputTruncated: output.capturedOutput == nil
-                    ? output.summaryTruncated : output.capturedOutputTruncated,
+                // Detect old summary-only receipts before the fallback above
+                // makes them indistinguishable from a separate typed capture.
+                capturedOutputTruncated: output.capturedOutputTruncated
+                    || (output.capturedOutput == nil && output.summaryTruncated)
+                    || FloeAgentRuntime.legacyShellCut(toolName: call.toolName, exitStatus: output.exitStatus,
+                                                      hasCapture: output.capturedOutput != nil, text: output.summary),
                 // Typed per-result sensitivity flows ONLY to the immediate
                 // provider request. Never captured, audited, checkpointed,
                 // emitted or replayed; the redacted summary stays durable.
@@ -1532,8 +1536,9 @@ public actor FloeAgentRuntime {
             status: result.status.rawValue,
             text: captureText,
             temporary: configuration.temporaryReadOnly,
-            executionReportedTruncation: result.capturedOutputTruncated
-                || Self.reportsExecutionCaptureTruncation(captureText)
+            executionReportedTruncation: Self.executionWasTruncated(
+                toolName: call.toolName, result: result, redactedText: captureText
+            )
         )
         if recordRootReceipt {
             toolCaptureReceipts[call.id] = receipt
@@ -1555,14 +1560,35 @@ public actor FloeAgentRuntime {
         )
     }
 
-    /// Evidence that the TOOL truncated what it captured (its own output
-    /// bound), which is reported separately from provider-context compaction.
+    /// Typed captures own their provenance. Output text (including HTML,
+    /// user data, or a simulated shell receipt) is not a second control plane.
+    static func executionWasTruncated(toolName: String, result: ToolResult, redactedText: String) -> Bool {
+        if result.capturedOutputTruncated || result.outcomeUnknown || result.status == .cancelled { return true }
+        if result.status == .failed, result.exitStatus == nil, result.capturedOutput == nil,
+           ["exec.shell", "web.fetch", "network.http"].contains(toolName) { return true }
+        return legacyShellCut(toolName: toolName, exitStatus: result.exitStatus,
+                              hasCapture: result.capturedOutput != nil, text: redactedText)
+    }
+
+    static func legacyShellCut(toolName: String, exitStatus: Int32?, hasCapture: Bool, text: String) -> Bool {
+        guard !hasCapture, toolName == "exec.shell", let exitStatus,
+              text.hasPrefix("exit=\(exitStatus) ") else { return false }
+        return reportsExecutionCaptureTruncation(text)
+    }
+
+    /// Compatibility only for legacy summary-only shell receipts.
     static func reportsExecutionCaptureTruncation(_ text: String) -> Bool {
-        text.contains("[output truncated]")
-            || text.contains("[line truncated]")
-            || text.contains("stdoutTruncated")
-            || text.contains("stderrTruncated")
-            || text.contains("outputTruncated")
+        // A literal last line cannot be distinguished from command stdout.
+        // Producers that append a trailer already set capturedOutputTruncated.
+        let fields = text.prefix(while: { !$0.isNewline }).split(separator: " ")
+        guard let first = fields.first, first.hasPrefix("exit="), Int32(first.dropFirst(5)) != nil else { return false }
+        return fields.dropFirst().contains { field in
+            switch field {
+            case "stdoutTruncated", "stderrTruncated", "outputTruncated",
+                 "stdoutTruncated=true", "stderrTruncated=true", "outputTruncated=true": return true
+            default: return false
+            }
+        }
     }
 
     /// Removes retained captured results for one task (RAM plus the optional
@@ -3662,7 +3688,8 @@ public actor FloeAgentRuntime {
         let evidencePlan = Self.planToolEvidence(
             replayCandidates: replayCandidates,
             pendingInputs: selectionInputs,
-            budgetBytes: resultBudget
+            budgetBytes: resultBudget,
+            pagingOffered: offersInlinePaging(toolSchemasForRequest)
         )
         let replayedToolPairs = evidencePlan.replayedPairs
         let selection = ToolResultSelection(
@@ -3696,9 +3723,6 @@ public actor FloeAgentRuntime {
         logger.info(
             "toolResultSelection run=\(runID.uuidString) results=\(selection.items.count) complete=\(selection.items.filter(\.complete).count) excerpted=\(selection.items.filter(\.excerpted).count) pointerOnly=\(selection.items.filter(\.pointerOnly).count) requestedBytes=\(selection.requestedBytes) sentBytes=\(selection.sentBytes) budgetBytes=\(selection.budgetBytes) messageTokens=\(requestSize.messageTokens) schemaTokens=\(requestSize.schemaTokens) replayTokens=\(requestSize.replayTokens) availableToolTokens=\(requestSize.availableToolResultTokens) replayPairs=\(replayedToolPairs.count)"
         )
-        // Receipts describe this one batch; a later call id must not inherit
-        // stale retention provenance.
-        toolCaptureReceipts.removeAll(keepingCapacity: true)
         var freshRequest = ProviderStreamRequest(
             provider: configuration.provider,
             model: configuration.model,
@@ -3742,7 +3766,17 @@ public actor FloeAgentRuntime {
         }
         let request = providerRetryRequest ?? freshRequest
         let materializedRequest = providerWireRetryRequest ?? modelInputWireRequest(request)
-        let wireRequest = Self.projectingPortableToolHistory(materializedRequest)
+        var boundRequest = materializedRequest
+        if isLocalProvider && permitsPaging(boundRequest.toolSchemas) {
+            // Never cache these hints in a retry snapshot. Recheck the exact
+            // run, tool and occurrence against live storage on every dispatch.
+            await bindLocalPagingHints(to: &boundRequest)
+        }
+        // Resolve collisions before projecting cross-model pairs to plain text.
+        let wireRequest = Self.projectingPortableToolHistory(boundRequest)
+        // Receipts describe this one batch; a later call id must not inherit
+        // stale retention provenance.
+        toolCaptureReceipts.removeAll(keepingCapacity: true)
         let durableRequest = modelInputDurableRequest(request)
         let disclosesModelInput = !didVerifyFinalAnswer && modelInputProjection != nil && (
             materializedRequest.effectiveMessages != durableRequest.effectiveMessages
@@ -7576,6 +7610,91 @@ public actor FloeAgentRuntime {
     /// into capture rehydration; model text cannot invent one.
     static let replayRecoveryMarker = "[replayed tool result persisted for recovery:"
 
+    /// Old dispatch snapshots may contain an already rendered runtime
+    /// instruction. Only a known planner envelope for THIS run and call
+    /// can lose that instruction. Raw ref-like body text is never a receipt.
+    static func neutralCheckpointAdvice(_ text: String, expectedRef: String) -> String {
+        guard ToolResultCaptureStore.isGeneratedReference(expectedRef),
+              text.contains("retained output ref=" + expectedRef) else { return text }
+        let start = #"(?:^\[tool result not repeated in this request: [0-9]+ bytes|\n\[tool output truncated for this request: showing [0-9]+ of [0-9]+ bytes)"#
+        let note = #"(?:; (?:retained capture truncated|the retained capture itself was truncated at [0-9]+ bytes|the tool reported (?:truncating its own output|its own truncation))){0,2}"#
+        let suffix = #"; (?:complete )?retained output ref=\#(expectedRef); (?:read it with|if needed use) tools\.readResult \{"ref":"\#(expectedRef)"(?:,"offset":[0-9]+)?\}\](?=\n|$)"#
+        guard let marker = text.range(of: start + note + suffix, options: .regularExpression),
+              let advice = text.range(of: suffix, options: .regularExpression, range: marker) else { return text }
+        return text.replacingCharacters(in: advice, with: "; partial evidence only. Do not repeat the operation]")
+    }
+
+    private func checkpointEvidence(_ text: String, callID: String, tool: String, inline: Bool) async -> String {
+        guard text.contains("tools.readResult") else { return text }
+        let ref = ToolResultCaptureStore.reference(runID: runID, callID: callID)
+        let neutral = Self.neutralCheckpointAdvice(text, expectedRef: ref)
+        guard neutral != text else { return text }
+        if let retained = await ownedResult(callID: callID, tool: tool),
+           inline || retained.text == text { return text }
+        return neutral
+    }
+
+    private func permitsPaging(_ schemas: [ToolSchemaDescriptor]) -> Bool {
+        configuration.toolAccess != .chat && configuration.toolsEnabled
+            && configuration.model.capabilities.contains(.tools) && !isFinalizingWithoutTools
+            && schemas.contains { $0.name == ToolResultPagingTool.name }
+    }
+
+    private func offersInlinePaging(_ schemas: [ToolSchemaDescriptor]) -> Bool {
+        configuration.provider.kind != .local && permitsPaging(schemas)
+    }
+
+    private func ownedResult(callID: String, tool: String) async -> ToolResultCapture? {
+        guard toolCaptureReceipts[callID]?.retained != false,
+              !tool.isEmpty, !ToolResultPagePolicy.preservesWholePage(toolName: tool),
+              !sensitiveOutputCallIDs.contains(callID), !sensitivePendingCallIDs.contains(callID) else { return nil }
+        let ref = ToolResultCaptureStore.reference(runID: runID, callID: callID)
+        guard let capture = await toolResultCaptures.retainedCapture(
+            conversationID: configuration.conversationID, ref: ref
+        ), capture.conversationID == configuration.conversationID, capture.runID == runID,
+           capture.callID == callID, capture.toolName == tool else { return nil }
+        return capture
+    }
+
+    /// Require a one-to-one pair across both channels before expanding a
+    /// capture. Portable history can collide but cannot supply an identity.
+    static func unambiguousResultIDs(
+        calls: [ToolCall], results: [String], history: [ReplayedToolPair]
+    ) -> Set<String> {
+        var seen = Set<String>()
+        var conflicts = Set<String>()
+        for call in calls {
+            if !seen.insert(call.id).inserted { conflicts.insert(call.id) }
+        }
+        var paired = Set<String>()
+        for id in results {
+            if !paired.insert(id).inserted { conflicts.insert(id) }
+        }
+        var valid = seen.intersection(paired)
+        for pair in history {
+            let id = pair.call.id
+            if pair.isPortableHistory == true || id != pair.result.callID
+                || seen.contains(id) || paired.contains(id) || !valid.insert(id).inserted {
+                conflicts.insert(id)
+                conflicts.insert(pair.result.callID)
+            }
+        }
+        return valid.subtracting(conflicts)
+    }
+
+    private func bindLocalPagingHints(to request: inout ProviderStreamRequest) async {
+        for call in request.pendingToolCalls {
+            if let capture = await ownedResult(callID: call.id, tool: call.toolName) {
+                request.bindLocalPagingReference(capture.ref, callID: call.id)
+            }
+        }
+        for pair in request.replayedToolPairs where pair.isPortableHistory != true {
+            if let capture = await ownedResult(callID: pair.call.id, tool: pair.call.toolName) {
+                request.bindLocalPagingReference(capture.ref, callID: pair.call.id, replay: true)
+            }
+        }
+    }
+
     /// Builds the planner inputs for the pending batch from the runtime's own
     /// batch identities and the trusted task store. The complete captured
     /// text is preferred over the short display summary whenever retention
@@ -7585,6 +7704,8 @@ public actor FloeAgentRuntime {
     ) async -> [ToolResultSelectionInput] {
         var inputs: [ToolResultSelectionInput] = []
         inputs.reserveCapacity(pendingToolResults.count)
+        let uniqueIDs = Self.unambiguousResultIDs(calls: pendingToolCalls,
+                                                   results: pendingToolResults.map(\.callID), history: [])
         for result in pendingToolResults {
             let toolName = pendingToolCalls.first(where: { $0.id == result.callID })?.toolName ?? ""
             // A typed sensitive result is model-visible for THIS request only.
@@ -7606,10 +7727,10 @@ public actor FloeAgentRuntime {
                 continue
             }
             let ref = ToolResultCaptureStore.reference(runID: runID, callID: result.callID)
-            let retained = await toolResultCaptures.retainedCapture(
-                conversationID: configuration.conversationID,
-                ref: ref
-            )
+            var retained: ToolResultCapture?
+            if uniqueIDs.contains(result.callID) {
+                retained = await ownedResult(callID: result.callID, tool: toolName)
+            }
             if retained?.durability == .durable {
                 durableCaptureCallIDs.insert(result.callID)
             }
@@ -7657,6 +7778,8 @@ public actor FloeAgentRuntime {
         let pagingIDs = Self.pagingCallIDs(in: request.pendingToolCalls)
         var inputs: [ToolResultSelectionInput] = []
         inputs.reserveCapacity(request.toolResults.count)
+        let uniqueIDs = Self.unambiguousResultIDs(calls: request.pendingToolCalls,
+            results: request.toolResults.map(\.callID), history: request.replayedToolPairs)
         for item in request.toolResults {
             let toolName = request.pendingToolCalls
                 .first(where: { $0.id == item.callID })?.toolName ?? ""
@@ -7677,21 +7800,19 @@ public actor FloeAgentRuntime {
                 ))
                 continue
             }
-            if item.output.hasPrefix("[tool result persisted for recovery:") {
-                let ref = Self.persistedCaptureReference(in: item.output)
+            if item.output.hasPrefix("[tool result persisted for recovery:"),
+               let ref = Self.persistedCaptureReference(in: item.output),
+               ref == ToolResultCaptureStore.reference(runID: runID, callID: item.callID) {
                 var retained: ToolResultCapture?
-                if let ref {
-                    retained = await toolResultCaptures.retainedCapture(
-                        conversationID: configuration.conversationID,
-                        ref: ref
-                    )
+                if uniqueIDs.contains(item.callID) {
+                    retained = await ownedResult(callID: item.callID, tool: toolName)
                 }
                 // The durable pending result keeps the runtime-authored
                 // provenance even when the checkpoint compacted its body.
                 // Rebuild the same envelope the live request carried instead
                 // of dropping trusted source identity on recovery.
                 let durableResult = pendingToolResults.first { $0.callID == item.callID }
-                if let ref, let retained {
+                if let retained {
                     // The checkpoint dropped this body and stored the stable
                     // ref. Rehydrate the retained bytes for the same budget
                     // planner the live turn used; the marker itself is never
@@ -7733,12 +7854,16 @@ public actor FloeAgentRuntime {
             // bytes already state what the snapshot could keep; re-running
             // selection over them could append a second, contradictory note
             // and break byte-identical recovery.
+            let evidence = await checkpointEvidence(
+                item.output, callID: item.callID, tool: toolName,
+                inline: uniqueIDs.contains(item.callID) && offersInlinePaging(request.toolSchemas)
+            )
             inputs.append(ToolResultSelectionInput(
                 callID: item.callID,
                 toolName: toolName,
-                text: item.output,
+                text: evidence,
                 ref: nil,
-                totalBytes: item.output.utf8.count,
+                totalBytes: evidence.utf8.count,
                 captureUnavailable: false,
                 isPagingPage: pagingIDs.contains(item.callID)
             ))
@@ -7752,7 +7877,8 @@ public actor FloeAgentRuntime {
         )
         let plan = ToolResultPlanner.plan(
             inputs: inputs,
-            budgetBytes: min(size.toolResultBudgetBytes, Self.maximumProviderToolResultBytes)
+            budgetBytes: min(size.toolResultBudgetBytes, Self.maximumProviderToolResultBytes),
+            pagingOffered: offersInlinePaging(request.toolSchemas)
         )
         request.toolResults = plan.items.map { (callID: $0.callID, output: $0.output) }
     }
@@ -7958,6 +8084,7 @@ public actor FloeAgentRuntime {
     ) async -> [ReplayEvidenceCandidate] {
         var candidates: [ReplayEvidenceCandidate] = []
         candidates.reserveCapacity(pairs.count)
+        let uniqueIDs = Self.unambiguousResultIDs(calls: [], results: [], history: pairs)
         for pair in pairs {
             let stored = pair.result.outputSummary
             if ToolResultPagePolicy.preservesWholePage(toolName: pair.call.toolName) {
@@ -7976,10 +8103,11 @@ public actor FloeAgentRuntime {
                 continue
             }
             let ref = ToolResultCaptureStore.reference(runID: runID, callID: pair.call.id)
-            let retained = await toolResultCaptures.retainedCapture(
-                conversationID: configuration.conversationID,
-                ref: ref
-            )
+            var retained: ToolResultCapture?
+            if pair.isPortableHistory != true, pair.call.id == pair.result.callID,
+               uniqueIDs.contains(pair.call.id) {
+                retained = await ownedResult(callID: pair.call.id, tool: pair.call.toolName)
+            }
             if let retained {
                 if retained.durability == .durable {
                     durableCaptureCallIDs.insert(pair.call.id)
@@ -8020,13 +8148,14 @@ public actor FloeAgentRuntime {
     private static func planToolEvidence(
         replayCandidates: [ReplayEvidenceCandidate],
         pendingInputs: [ToolResultSelectionInput],
-        budgetBytes: Int
+        budgetBytes: Int,
+        pagingOffered: Bool
     ) -> ToolEvidencePlan {
         var inputs: [ToolResultSelectionInput] = []
         inputs.reserveCapacity(replayCandidates.count + pendingInputs.count)
         inputs.append(contentsOf: replayCandidates.map { selectionInput(for: $0) })
         inputs.append(contentsOf: pendingInputs)
-        let selection = ToolResultPlanner.plan(inputs: inputs, budgetBytes: budgetBytes)
+        let selection = ToolResultPlanner.plan(inputs: inputs, budgetBytes: budgetBytes, pagingOffered: pagingOffered)
         var pairs: [ReplayedToolPair] = []
         pairs.reserveCapacity(replayCandidates.count)
         var pending: [ToolResultSelection.Item] = []
@@ -8077,6 +8206,8 @@ public actor FloeAgentRuntime {
             case candidate(ReplayEvidenceCandidate)
         }
         var slots: [Slot] = []
+        let uniqueIDs = Self.unambiguousResultIDs(calls: request.pendingToolCalls,
+            results: request.toolResults.map(\.callID), history: request.replayedToolPairs)
         var fixedBytes = 0
         for pair in request.replayedToolPairs {
             if ToolResultPagePolicy.preservesWholePage(toolName: pair.call.toolName) {
@@ -8084,15 +8215,10 @@ public actor FloeAgentRuntime {
                 fixedBytes += pair.result.outputSummary.utf8.count
                 continue
             }
-            if pair.result.outputSummary.hasPrefix(Self.replayRecoveryMarker) {
-                let ref = Self.persistedCaptureReference(
-                    in: pair.result.outputSummary,
-                    marker: Self.replayRecoveryMarker
-                )
-                if let ref, let retained = await toolResultCaptures.retainedCapture(
-                    conversationID: configuration.conversationID,
-                    ref: ref
-                ) {
+            if let ref = Self.persistedCaptureReference(in: pair.result.outputSummary, marker: Self.replayRecoveryMarker),
+               ref == ToolResultCaptureStore.reference(runID: runID, callID: pair.call.id) {
+                if uniqueIDs.contains(pair.call.id),
+                   let retained = await ownedResult(callID: pair.call.id, tool: pair.call.toolName) {
                     if retained.durability == .durable {
                         durableCaptureCallIDs.insert(pair.call.id)
                     }
@@ -8114,14 +8240,26 @@ public actor FloeAgentRuntime {
                 fixedBytes += notice.result.outputSummary.utf8.count
                 continue
             }
-            slots.append(.fixed(pair))
-            fixedBytes += pair.result.outputSummary.utf8.count
+            var restored = pair
+            restored.result.outputSummary = await checkpointEvidence(
+                pair.result.outputSummary, callID: pair.call.id, tool: pair.call.toolName,
+                inline: uniqueIDs.contains(pair.call.id) && offersInlinePaging(request.toolSchemas))
+            slots.append(.fixed(restored))
+            fixedBytes += restored.result.outputSummary.utf8.count
         }
         let candidates = slots.compactMap { slot -> ReplayEvidenceCandidate? in
             guard case .candidate(let candidate) = slot else { return nil }
             return candidate
         }
-        guard !candidates.isEmpty else { return }
+        // A replay consisting entirely of fixed slots can still contain
+        // missing-capture notices or a withdrawn legacy instruction.
+        guard !candidates.isEmpty else {
+            request.replayedToolPairs = slots.compactMap {
+                if case .fixed(let pair) = $0 { return pair }
+                return nil
+            }
+            return
+        }
         let pendingBytes = request.toolResults.reduce(0) { $0 + $1.output.utf8.count }
         let replayMetadataBytes = request.replayedToolPairs.reduce(0) {
             $0 + Self.replayCallMetadataBytes($1)
@@ -8149,7 +8287,8 @@ public actor FloeAgentRuntime {
         )
         let selection = ToolResultPlanner.plan(
             inputs: candidates.map { Self.selectionInput(for: $0) },
-            budgetBytes: remaining
+            budgetBytes: remaining,
+            pagingOffered: offersInlinePaging(request.toolSchemas)
         )
         var candidateIndex = 0
         var restored: [ReplayedToolPair] = []

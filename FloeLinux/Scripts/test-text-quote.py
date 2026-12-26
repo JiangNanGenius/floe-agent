@@ -59,6 +59,50 @@ class TextQuote(unittest.TestCase):
         self.assertEqual(after["cursor"], len(after["content"]))
         self.assertEqual(self.get(self.grant), self.saved)
 
+    def test_raw_selection_and_office_retain_follow_up_range(self):
+        task = self.create(self.grant)
+        tid = task["id"]
+        row = workbench.draft(self.store, self.grant, tid)
+        saved = workbench.draft(self.store, self.grant, tid, dict(
+            row, content="复核𠮷与周五", files=[self.first_file], cursor=1, anchor=4, operationID=uid()))
+        office = self.path.with_suffix(".docx")
+        base["document"](office)
+        name = "docs/" + office.name
+        snap = local.read_document(self.store.root, self.grant, name, lambda: True)
+        start = snap["content"].index("周五")
+        for path, source, span in [(self.name, self.snap, self.span), (name, snap, (start, start + 2))]:
+            with self.subTest(path=path):
+                after = local.append_preview(self.store.root, self.grant, tid, path, source, span, saved)
+                self.assertEqual(after["content"], saved["content"] + "\n" + source["content"][slice(*span)])
+                self.assertEqual(after, workbench.draft(Store(self.store.root), self.grant, tid))
+                with self.assertRaises(Reject):
+                    local.append_preview(self.store.root, self.grant, tid, path, source, span, saved)
+                prior, saved = saved, after
+                for k in ("cursor", "anchor", "files", "project", "task", "run", "taskMode"):
+                    self.assertEqual(after[k], prior[k])
+        self.assertEqual(self.get(self.grant), self.saved)
+
+    def test_caret_in_middle_survives_raw_and_quoted_append(self):
+        task = self.create(self.grant)
+        tid = task["id"]
+        row = workbench.draft(self.store, self.grant, tid)
+        saved = workbench.draft(self.store, self.grant, tid, dict(
+            row, content="前文后文", cursor=2, anchor=2, operationID=uid()))
+        after = local.append_preview(self.store.root, self.grant, tid, self.name, self.snap, self.span, saved)
+        quoted = self.quote(self.span, saved=after, task=tid, run=task["run"])
+        self.assertEqual((after["cursor"], after["anchor"], quoted["cursor"], quoted["anchor"]), (2, 2, 2, 2))
+
+    def test_raw_append_rejects_other_owner_run_or_changed_attachments(self):
+        task = self.create(self.grant)
+        tid = task["id"]
+        original = workbench.draft(self.store, self.grant, tid)
+        for change in (dict(task=uid()), dict(run=uid()), dict(project=self.second),
+                       dict(content="different draft"), dict(files=[self.first_file])):
+            with self.subTest(field=next(iter(change))), self.assertRaises(Reject):
+                local.append_preview(self.store.root, self.grant, tid, self.name, self.snap, self.span,
+                                     dict(original, **change))
+        self.assertIsNone(workbench.draft(self.store, self.grant, tid)["revision"])
+
     def test_no_expansion_or_confusion(self):
         for span in [(0, 0), (-1, 1), (0, 500), (4, 1), (5, 7), None]:
             with self.assertRaises(Reject):

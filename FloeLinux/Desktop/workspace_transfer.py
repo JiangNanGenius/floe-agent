@@ -8,6 +8,7 @@ import stat
 import sys
 from pathlib import PurePosixPath
 
+import history_attachment
 from desktop_ops import binding
 from files import DENY, edit_target, parent
 from library import excluded
@@ -62,7 +63,11 @@ def draft_uses(items, path, version):
     for item in items:
         check(isinstance(item, dict) and isinstance(item.get("path"), str), "conflict")
         ref = item.get("version")
-        if item["path"] == path or (isinstance(ref, list) and ref[:2] == version[:2]):
+        if isinstance(ref, list) and ref[:2] == version[:2]:
+            return True
+        # A complete reference to a different inode cannot own a new file
+        # at the old path. Keep the conservative path guard for legacy rows.
+        if item["path"] == path and not history_attachment.complete(item):
             return True
     return False
 

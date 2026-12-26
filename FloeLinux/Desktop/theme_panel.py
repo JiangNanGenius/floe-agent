@@ -23,7 +23,11 @@ def swatch(ui, theme):
 def mount(window, ui, dialog, general, add, controls, commit):
     h, tr, gtk = window.holidays, ui.tr, ui.gtk
     title = tr("Theme", "主题")
-    button = ui.button(title, lambda: Manager(window, ui, dialog))
+    def manage():
+        if button.get_mapped() and not dialog.settings_flow.details:
+            Manager(window, ui, dialog)
+
+    button = ui.button(title, manage)
     add(title, button, general)
     controls["style"] = button
     toggle = gtk.Switch(active=h.automatic, valign=gtk.Align.CENTER)
@@ -56,10 +60,11 @@ class Manager:
         self.w, self.ui, self.tr, self.gtk = window, ui, ui.tr, ui.gtk
         self.cancel = Event()
         self.saving = False
-        self.dialog, self.page = window.modal(self.tr("Theme", "主题"), parent=parent, width=610, height=590)
+        self.dialog = parent
+        self.detail, self.page = parent.settings_flow.push(
+            self.tr("Theme", "主题"), cancel=self.closed, busy=lambda: self.saving
+        )
         window.holidays.listeners.add(self.status)
-        self.dialog.connect("unrealize", self.closed)
-        self.dialog.connect("close-request", lambda *_: self.saving)
         self.show()
 
     def closed(self, *_):
@@ -103,10 +108,20 @@ class Manager:
         selector.append(choice)
         self.page.append(selector)
         self.page.append(ui.label(tr("Everyday theme", "日常主题"), "title"))
-        for key, theme in catalog.inventory(self.state["packages"]).items():
+        state = self.state
+
+        def select(theme, remove=False):
+            # A new import can reuse a key from a row that no longer exists.
+            if self.detail.current() and self.state is state and not self.saving:
+                if remove:
+                    self.confirm_remove(theme, state)
+                else:
+                    self.apply(theme)
+
+        for key, theme in catalog.inventory(state["packages"]).items():
             selected = theme.key == h.daily.key
             row = ui.box(spacing=6)
-            button = ui.button(theme.label(ui), lambda item=theme: self.apply(item))
+            button = ui.button(theme.label(ui), lambda item=theme: select(item))
             button.set_hexpand(True)
             line = button.get_child()
             line.prepend(swatch(ui, theme))
@@ -121,12 +136,32 @@ class Manager:
                 line.append(self.gtk.Image.new_from_icon_name("object-select-symbolic"))
             row.append(button)
             if key.startswith("user:"):
-                row.append(ui.button(tr("Remove", "移除"), lambda item=theme: self.apply(item, remove=True),
+                row.append(ui.button(tr("Remove", "移除"), lambda item=theme: select(item, remove=True),
                                      "user-trash", only=True))
             self.page.append(row)
         self.page.append(self.gtk.Separator())
         self.page.append(ui.button(tr("Import Theme Package", "导入主题包"), lambda: self.choose(False), "document-open"))
         self.page.append(ui.button(tr("Import from GitHub", "从 GitHub 导入"), lambda: self.choose(True), "folder-remote"))
+
+    def confirm_remove(self, theme, state):
+        ui, tr = self.ui, self.tr
+        detail, page = self.dialog.settings_flow.push(tr("Remove theme?", "移除主题？"))
+        page.append(ui.label(theme.label(ui), "title", wrap=True))
+        page.append(ui.label(tr("The original file will stay in place.", "原文件会保留。"), wrap=True))
+
+        def confirm():
+            if not detail.current():
+                return
+            detail.close()
+            if self.detail.current() and self.state is state:
+                self.apply(theme, remove=True)
+
+        actions = ui.box(spacing=8)
+        cancel = ui.button(tr("Cancel", "取消"), detail.close)
+        actions.append(cancel)
+        actions.append(ui.button(tr("Remove", "移除"), confirm, "user-trash"))
+        page.append(actions)
+        cancel.grab_focus()
 
     def ambient(self, key):
         before = self.state["ambient"]
@@ -176,9 +211,10 @@ class Manager:
         panel.append(field)
         status = ui.label("", "small", wrap=True)
         panel.append(status)
-        dlg, _ = self.w.modal(name, parent=self.dialog, panel=panel, width=660, height=240 if online else 480)
+        if not self.detail.current() or self.saving:
+            return
         cancel = Event()
-        dlg.connect("unrealize", lambda *_: cancel.set())
+        dlg, _ = self.dialog.settings_flow.push(name, panel, cancel=cancel.set)
 
         def load():
             if cancel.is_set() or not submit.get_sensitive():
@@ -187,7 +223,7 @@ class Manager:
             source = (field.get_text() if online else file.get_path() if file and file.is_native() else None)
             if not source:
                 return
-            dlg.set_focus(None)
+            self.dialog.set_focus(None)
             submit.set_sensitive(False)
             field.set_sensitive(False)
             status.set_text(tr("Reading…", "正在读取…"))
@@ -197,7 +233,7 @@ class Manager:
                 return theme_pack.parse(data), data.decode("utf-8")
 
             def finish(result):
-                if cancel.is_set() or self.cancel.is_set() or not dlg.get_visible():
+                if cancel.is_set() or self.cancel.is_set() or not dlg.current():
                     return
                 if result:
                     try:
@@ -223,7 +259,7 @@ class Manager:
 
     def preview(self, source, theme, raw, assets):
         ui, tr, gtk = self.ui, self.tr, self.gtk
-        dlg, col = self.w.modal(tr("Theme Preview", "主题预览"), parent=self.dialog, width=500, height=420)
+        dlg, col = self.dialog.settings_flow.push(tr("Theme Preview", "主题预览"))
         line = ui.box(spacing=8)
         line.append(swatch(ui, theme))
         line.append(ui.label(theme.label(ui), "title", wrap=True, hexpand=True))
@@ -237,10 +273,10 @@ class Manager:
         scene.configure(theme, assets)
         if scene.get_visible():
             scene.set_halign(gtk.Align.CENTER)
-            theme_scene.preview(scene, theme, ui, col, dlg)
+            theme_scene.preview(scene, theme, ui, col, self.dialog)
         if theme.ambient != "none":
             col.append(ui.label(tr("Ambient effects", "氛围特效") + " · " + tr(*ambient.NAMES[theme.ambient]), "small"))
-            field = ambient.field_class()(dlg)
+            field = ambient.field_class()(self.dialog)
             field.set_size_request(-1, 78)
             field.configure(theme, "auto" if self.state["ambient"] != "none" else "none")
             col.append(field)
@@ -248,7 +284,7 @@ class Manager:
         title = tr("Replace and Apply", "替换并应用") if existing else tr("Apply", "应用")
 
         def accept():
-            if dlg.get_visible() and not self.cancel.is_set():
+            if dlg.current() and not self.cancel.is_set():
                 dlg.close()
                 self.apply(theme, raw)
 

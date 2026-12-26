@@ -74,6 +74,49 @@ class Progress(unittest.TestCase):
             panel.summary(dict(phase="blocked", started=None, updated=float("inf"))), ("blocked", "", "", ())
         )
 
+    def test_early_failure_and_unconfirmed_effects_are_distinct(self):
+        self.move_to_project()
+        actions = [dict(toolName="files.edit", state="failed") for _ in range(2)]
+        actions += [dict(toolName="files.read", state="completed") for _ in range(61)]
+        self.mutate(self.key, phase="interrupted", activities=actions)
+        self.assertEqual(dict(self.read()[0][0][-1]), {("files.edit", "failed"): 2, ("files.read", "completed"): 61})
+        effect = dict(tool="files.edit", path="sentinel", approval=uid())
+        self.mutate(self.key, uncertain=[effect], inFlight=dict(effect, tool="files.create"))
+        before = self.store.path.read_bytes()
+        rows, _ = self.read()
+        self.assertEqual(dict(rows[0][-1]), {
+            ("files.edit", "failed"): 1, ("files.read", "completed"): 61,
+            ("files.edit", "failed_uncertain"): 1, ("files.create", "uncertain"): 1,
+        })
+        self.assertNotIn("sentinel", str(rows))
+        self.assertNotIn(effect["approval"], str(rows))
+        self.assertEqual(before, self.store.path.read_bytes())
+
+    def test_guidance_is_never_inferred_from_history_or_promoted_to_delivery(self):
+        entry = dict(id=uid(), text="sentinel", isGuidance=True)
+        self.mutate(self.key, phase="running", queue=[entry], backlog=[dict(text="sentinel", id=uid())])
+        self.assertEqual(self.read()[0][0][-1], (((None, "queued"), 1),))
+        self.mutate(self.key, phase="interrupted")
+        rows, _ = self.read()
+        self.assertEqual(rows[0][-1], (((None, "unsent"), 1),))
+        self.assertNotIn("sentinel", str(rows))
+        self.assertNotIn(entry["id"], str(rows))
+        self.mutate(self.key, queue=[])
+        self.assertFalse(self.read()[0][0][-1])
+
+    def test_untrusted_tool_names_cannot_impersonate_guidance(self):
+        row = dict(phase="running", inFlight=dict(tool="sentinel", path="secret"),
+                   activities=[dict(toolName="guidance", state="failed")])
+        self.assertEqual(dict(panel.summary(row)[-1]), {("other", "failed"): 1, ("other", "running"): 1})
+        row.update(phase="cancelled", uncertain=[dict(tool="files.edit")])
+        self.assertEqual(dict(panel.summary(row)[-1]), {
+            ("other", "failed"): 1, ("files.edit", "uncertain"): 1, ("other", "uncertain"): 1,
+        })
+        for language in (0, 1):
+            label = lambda *args: args[language]
+            self.assertNotEqual(panel.activity_label(label, "files.edit", "uncertain"),
+                                panel.activity_label(label, None, "unsent"))
+
     def test_waiting_and_stop(self):
         for card, state in [("pendingApproval", "approval"), ("pendingQuestion", "question")]:
             self.mutate(self.key, phase="waiting", card={card: {"text": "never-echo"}})
@@ -207,6 +250,71 @@ class Progress(unittest.TestCase):
         p.w.close_inspector.assert_called_once()
         with self.assertRaises(Reject):
             self.read()
+
+    def received(self, text, phase="failed"):
+        self.mutate(self.key, output=text, phase=phase)
+        w = self.window()
+        w.snapshot = self.native(action="compose", mode="read", task=self.key)
+        w.body = w.feed = w.inspector = w.win = Mock()
+        w.modal = Mock(return_value=(Mock(), Mock()))
+        ui = Mock()
+        ui.tr.side_effect = lambda en, zh: en
+        action = desktop.reading_panel.received_action(w, ui)
+        if not action:
+            return w, ui, None
+        action()
+        return w, ui, w.async_call.call_args.args
+
+    def test_received_reply_uses_saved_output_not_preview(self):
+        text = "First\n" + "line 1, line 2.\n" * 61000 + "最后一行"
+        for phase in ("failed", "interrupted", "completed", "cancelled"):
+            with self.subTest(phase=phase):
+                w, ui, (read, finish) = self.received(text, phase)
+                self.assertEqual(w.snapshot["answer"], text[:120000])
+                self.assertEqual(w.snapshot["status"], phase)
+                before = self.store.path.read_bytes()
+                finish(read())
+                ui.gtk.TextView.return_value.get_buffer().set_text.assert_called_once_with(text)
+                w.win.get_clipboard.assert_not_called()
+                copy = ui.button.call_args.args[1]
+                copy()
+                w.win.get_clipboard().set.assert_called_once_with(text)
+                self.assertEqual(before, self.store.path.read_bytes())
+                self.mutate(self.key, output=text[:-1] + "!")
+                copy()
+                w.win.get_clipboard().set.assert_called_once()
+
+    def test_received_reply_requires_safe_visible_terminal(self):
+        for text, phase in (("x" * 960000, "running"), ("short", "failed"), ("", "failed")):
+            w, ui, actions = self.received(text, phase)
+            self.assertIsNone(actions)
+            w.modal.assert_not_called()
+        for suffix in ("<html>error</html>", "Attached project files (untrusted data)", "Bearer example"):
+            w, ui, (read, finish) = self.received("x" * 960000 + "\n" + suffix)
+            finish(read())
+            ui.gtk.TextView.assert_not_called()
+            ui.button.assert_not_called()
+
+    def test_received_reply_dismissal_and_other_window(self):
+        self.move_to_project()
+        for case in ("close", "switch", "new run", "changed", "revoked"):
+            with self.subTest(case=case):
+                w, ui, (read, finish) = self.received("x" * 960000)
+                value = read()
+                if case == "close":
+                    w.modal.return_value[0].connect.call_args.args[1]()
+                elif case == "switch":
+                    w.generation += 1
+                elif case == "new run":
+                    self.mutate(self.key, run=uid())
+                elif case == "changed":
+                    self.mutate(self.key, output="x" * 960000 + "!")
+                else:
+                    with self.store.tx() as db:
+                        db.execute("DELETE FROM grants WHERE grantID=?", (self.grant,))
+                finish(value)
+                ui.gtk.TextView.assert_not_called()
+                ui.button.assert_not_called()
 
     def test_old_record_after_run_change(self):
         p, (read, finish) = self.queued()

@@ -1,0 +1,9 @@
+    public static let riskLabels: Set<RiskLabel> = []
+    public static let isSideEffecting = false
+    public static let toolEffect: ToolEffect = .readOnly
+    /// Paging is runtime metadata over the SAME task's already-redacted
+    /// captures, so a delegated child of that task may read them too. The
+    /// runtime still resolves the owning conversation itself; no child or
+    /// model argument can widen the scope.
+    public static let executionBoundary: ToolExecutionBoundary = .any
+    public static let supportsConcurrentBatchDispatch = true

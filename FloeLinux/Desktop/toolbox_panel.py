@@ -14,9 +14,10 @@ PREVIEW = 16384
 class Jobs:
     """One worker per open toolbox. Only the current operation may update GTK."""
 
-    def __init__(self, timer):
+    def __init__(self, timer, *, worker=None):
         self.timer = timer
-        self.worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="toolbox")
+        self.owns_worker = worker is None
+        self.worker = worker or ThreadPoolExecutor(max_workers=1, thread_name_prefix="toolbox")
         self.pending = None
         self.closed = False
 
@@ -30,7 +31,9 @@ class Jobs:
     def close(self, *_):
         self.closed = True
         self.cancel()
-        self.worker.shutdown(wait=False, cancel_futures=True)
+        # cancel() discarded the active job. Allow queued pipe cleanup to run.
+        if self.owns_worker:
+            self.worker.shutdown(wait=False)
         return False
 
     def run(self, work, finish, progress=None):
@@ -129,7 +132,8 @@ class Output:
 
 
 class Toolbox:
-    def __init__(self, window, ui, dialog=None):
+    def __init__(self, window, ui, dialog=None, *, timer=None, photo=None, scanner=None, checksum=None,
+                 qr_read=None):
         self.ui = ui
         self.window = window
         self.index = 0
@@ -158,9 +162,23 @@ class Toolbox:
             "insert-text",
             "document-properties",
         ]
-        if tools.has_qr():
+        can_generate = tools.has_qr()
+        if can_generate or qr_read:
             names.append(tr("QR code", "二维码"))
             icons.append("image-x-generic")
+        self.optional = {}
+        if photo:
+            self.optional["photoMeasure"] = len(names)
+            names.append(tr("Photo measure", "图片比例测量"))
+            icons.append("image-x-generic")
+        if scanner:
+            self.optional["scanner"] = len(names)
+            names.append(tr("Images to PDF", "图片转 PDF"))
+            icons.append("document-new")
+        if timer:
+            self.optional["timer"] = len(names)
+            names.append(tr("Stopwatch and timers", "秒表与倒计时"))
+            icons.append("alarm")
         self.selector = dropdown(ui, tr("Tool", "工具"), names)
         self.selector.set_visible(False)
         main.append(ui.margins(self.selector, 10))
@@ -176,21 +194,28 @@ class Toolbox:
                 choose.set_margin_top(14)
             rail.append(choose)
             self.buttons.append(choose)
-        self.convert(self.panels[1])
-        self.calculator(self.panels[0])
         self.text(2, False)
         self.text(3, True)
-        self.checksum(self.panels[4])
-        if len(self.panels) > 5:
+        if not checksum:
+            self.checksum(self.panels[4])
+        self.reader = None
+        if qr_read:
+            from toolbox_qr import QRReader
+            self.reader = QRReader(self, self.panels[5], qr_read)
+        if can_generate:
             self.qr(self.panels[5])
 
         def switch(*_):
             idx = self.selector.get_selected()
             if idx >= len(names):
                 return
-            if self.jobs.pending:
+            if self.index == 4 and idx != self.index and self.hash_page:
+                self.hash_page.leave()
+            elif self.jobs.pending:
                 self.jobs.cancel()
                 self.interrupt[self.index]()
+            if idx != self.index and hasattr(self, "math"):
+                self.math.leave()
             self.index = idx
             pages.set_visible_child_name(str(idx))
             for n, b in enumerate(self.buttons):
@@ -206,6 +231,7 @@ class Toolbox:
                 self.selector.set_visible(compact)
                 for page in self.panels:
                     page.get_first_child().set_visible(not compact)
+            self.math.layout()
             return True
 
         self.layout.add_tick_callback(resize)
@@ -217,151 +243,30 @@ class Toolbox:
             width=min(830, window.win.get_width() - 28),
             height=min(620, window.win.get_height() - 24),
         )[0]
+        from toolbox_calculator import Calculator
+        self.math = Calculator(self)
+        self.photo = None
+        if photo:
+            from toolbox_photo import PhotoPage
+            self.photo = PhotoPage(self, self.panels[self.optional["photoMeasure"]], photo)
+        self.scanner = None
+        if scanner:
+            from toolbox_scan import ScanPage
+            self.scanner = ScanPage(self, self.panels[self.optional["scanner"]], scanner)
+        self.timer = None
+        if timer:
+            from toolbox_timer import TimerPage
+            self.timer = TimerPage(self, self.panels[self.optional["timer"]], timer)
+
+        self.hash_page = None
+        if checksum:
+            from toolbox_checksum import ChecksumPage
+            self.hash_page = ChecksumPage(self, checksum)
+        if self.reader:
+            self.dialog.connect("close-request", self.reader.jobs.close)
+            self.dialog.connect("unrealize", self.reader.jobs.close)
         self.dialog.connect("close-request", self.jobs.close)
         self.dialog.connect("unrealize", self.jobs.close)
-
-    def calculator(self, page):
-        ui = self.ui
-        tr = ui.tr
-        top = ui.box(spacing=6)
-        expr = entry(ui, tr("Expression", "算式"))
-        mode = dropdown(ui, tr("Angle", "角度"), [tr("Deg", "角度"), tr("Rad", "弧度")])
-        top.append(expr)
-        top.append(mode)
-        page.append(top)
-        out = Output(ui, page)
-        out.status.add_css_class("calc-result")
-
-        def use():
-            if out.value is not None:
-                self.number.set_text(out.value)
-                self.selector.set_selected(1)
-                self.number.grab_focus()
-
-        send = ui.button(tr("Use in converter", "带入换算"), use, "go-next")
-        out.row.append(send)
-
-        def reset(*_):
-            out.update()
-            send.set_sensitive(False)
-
-        reset()
-        history = ui.box(True, 3)
-        previous = []
-
-        def compute(*_):
-            reset()
-            source = expr.get_text()
-            angle = mode.get_selected()
-            try:
-                value = tools.calculate(source, angle == 1)
-            except tools.Problem as exc:
-                out.error(exc)
-                return
-            out.update(value, value)
-            send.set_sensitive(True)
-
-            def restore():
-                mode.set_selected(angle)
-                expr.set_text(source)
-                expr.grab_focus_without_selecting()
-
-            previous.append(ui.button(source + " = " + value, restore))
-            history.prepend(previous[-1])
-            if len(previous) > 12:
-                history.remove(previous.pop(0))
-
-        expr.connect("activate", compute)
-        expr.connect("changed", reset)
-        mode.connect("notify::selected", reset)
-
-        def insert(token):
-            if token == "AC":
-                expr.set_text("")
-            elif token == "=":
-                compute()
-            else:
-                expr.delete_selection()
-                token = token + "(" if token in tools.FUNCTIONS else token
-                pos = expr.insert_text(token, expr.get_position())
-                expr.set_position(pos)
-            expr.grab_focus_without_selecting()
-
-        pad = ui.gtk.Grid(column_homogeneous=True, row_homogeneous=True, column_spacing=4, row_spacing=4)
-        for row, keys in enumerate(
-            ("sin cos tan sqrt ^ AC", "log 7 8 9 ÷ (", "ln 4 5 6 × )", "π 1 2 3 − +", "e 0 . =")
-        ):
-            for col, key in enumerate(keys.split()):
-                btn = ui.button(key, lambda k=key: insert(k), style="primary" if key == "=" else "calc-key")
-                btn.set_has_tooltip(False)
-                btn.get_child().get_first_child().set_xalign(0.5)
-                pad.attach(btn, col, row, 3 if key == "=" else 1, 1)
-        page.append(pad)
-        page.append(history)
-
-    def convert(self, page):
-        ui = self.ui
-        tr = ui.tr
-        groups = list(tools.UNITS.values())
-        category = dropdown(
-            ui,
-            tr("Category", "类别"),
-            [
-                tr(k.title(), z)
-                for k, z in zip(
-                    tools.UNITS, ["长度", "面积", "体积", "温度", "压力", "质量", "速度", "时间", "存储容量"]
-                )
-            ],
-        )
-        page.append(category)
-        row = ui.box(spacing=8)
-        self.number = entry(ui, tr("Value", "数值"))
-        page.append(self.number)
-        source = dropdown(ui, tr("From", "原单位"), groups[0])
-        target = dropdown(ui, tr("To", "目标单位"), groups[0])
-
-        def swap():
-            a, b = source.get_selected(), target.get_selected()
-            source.set_selected(b)
-            target.set_selected(a)
-
-        source.set_hexpand(True)
-        target.set_hexpand(True)
-        row.append(source)
-        row.append(ui.button(tr("Swap", "互换"), swap, "object-flip-horizontal", only=True))
-        row.append(target)
-        page.append(row)
-        out = Output(ui, page)
-        out.status.add_css_class("calc-result")
-
-        def compute(*_):
-            out.update()
-            text = self.number.get_text()
-            a, b = source.get_selected_item(), target.get_selected_item()
-            if not text or a is None or b is None:
-                return
-            try:
-                result = tools.convert(text, a.get_string(), b.get_string())
-                out.update(result, result + " " + b.get_string())
-            except tools.Problem as exc:
-                out.error(exc)
-
-        def change(*_):
-            i = category.get_selected()
-            if i >= len(groups):
-                return
-            model = ui.gtk.StringList.new(list(groups[i]))
-            source.set_model(model)
-            target.set_model(model)
-            source.set_selected(0)
-            target.set_selected(1)
-            compute()
-
-        category.connect("notify::selected", change)
-        for selector in (source, target):
-            selector.connect("notify::selected", compute)
-        self.number.connect("changed", compute)
-        change()
 
     def text(self, index, encoding):
         ui = self.ui
@@ -413,10 +318,15 @@ class Toolbox:
             if error:
                 out.error(error)
                 return
-            short = len(value) > PREVIEW
-            out.update(value, tr("Preview · Copy for full text", "预览 · 可复制全文") if short else "")
+            fits = len(value.encode()) <= EDIT_LIMIT
+            notice = ""
+            if not fits:
+                notice = tr("Over 256 KiB · Copy for full text", "超过 256 KiB · 可复制全文")
+            elif len(value) > PREVIEW:
+                notice = tr("Preview · Actions use the full result", "部分预览 · 操作使用完整结果")
+            out.update(value, notice)
             dst.set_text(value[:PREVIEW])
-            replace.set_sensitive(not short and len(value.encode()) <= EDIT_LIMIT)
+            replace.set_sensitive(bool(value) and fits)
 
         def execute():
             reset()
@@ -429,21 +339,32 @@ class Toolbox:
             out.message(tr("Working…", "处理中…"))
             self.jobs.run(lambda *_: tools.transform(text, modes[mode]), finish)
 
+        def edited(*_):
+            nonlocal original
+            original = None
+            undo.set_sensitive(False)
+            reset()
+
         def apply():
             nonlocal original
-            if out.value is None:
+            if self.index != index or not out.value or not replace.get_sensitive():
                 return
-            original = contents(src)
+            mode = action.get_selected()
+            previous = contents(src), mode
             src.set_text(out.value)
+            if encoding:
+                # Each adjacent pair in the picker is encode, decode.
+                action.set_selected(mode ^ 1)
+            # set_text emits changed synchronously. Keep only this replacement.
+            original = previous
             undo.set_sensitive(True)
 
         def revert():
-            nonlocal original
-            if original is None:
+            if self.index != index or original is None:
                 return
-            src.set_text(original)
-            original = None
-            undo.set_sensitive(False)
+            text, mode = original
+            src.set_text(text)
+            action.set_selected(mode)
 
         run = ui.button(tr("Run", "执行"), execute, style="primary")
         cancel = ui.button(tr("Cancel", "取消"), stop)
@@ -454,7 +375,7 @@ class Toolbox:
         row.append(cancel)
         out.row.append(replace)
         out.row.append(undo)
-        src.connect("changed", reset)
+        src.connect("changed", edited)
         action.connect("notify::selected", reset)
         self.bound_input(src, out, reset)
         cancel.set_visible(False)
@@ -573,6 +494,10 @@ class Toolbox:
         gtk = ui.gtk
         image = None
         src = editor(ui, page, tr("QR text", "二维码文本"))
+        if self.reader:
+            self.reader.input = page.get_last_child().get_child()
+            self.reader.input.connect("preedit-changed",
+                                      lambda _, text: setattr(self.reader, "composing", bool(text)))
         row = ui.box(spacing=6)
         level = dropdown(ui, tr("Error correction", "纠错"), tools.LEVELS)
         level.set_selected(1)
@@ -597,7 +522,11 @@ class Toolbox:
             picture.set_paintable(None)
             status.set_text("")
             save.set_sensitive(False)
-            generate.set_sensitive(True)
+            text = contents(src)
+            too_long = len(text.encode()) > 1024
+            generate.set_sensitive(not self.reader or (bool(text) and not too_long))
+            if too_long:
+                status.set_text(tr("Generation requires 1024 bytes or less.", "生成内容不能超过 1024 字节。"))
 
         self.interrupt[5] = reset
 
@@ -665,6 +594,8 @@ class Toolbox:
             )
 
         generate = ui.button(tr("Generate", "生成"), start, style="primary")
+        if self.reader:
+            generate.set_sensitive(False)
         save = ui.button(tr("Save PNG", "保存 PNG"), pick)
         save.set_sensitive(False)
         footer.append(generate)
@@ -675,10 +606,11 @@ class Toolbox:
         src.connect("changed", reset)
 
         def check_size(b, _where, text, length):
-            if length > 1024 or len(contents(b).encode()) + len(text.encode()) > 1024:
+            limit = 8192 if self.reader and self.reader.inserting else 1024
+            if length > limit or len(contents(b).encode()) + len(text.encode()) > limit:
                 b.stop_emission_by_name("insert-text")
                 reset()
-                status.set_text(tr("Text exceeds 1024 bytes", "文本超过 1024 字节"))
+                status.set_text(tr(f"Text exceeds {limit} bytes", f"文本超过 {limit} 字节"))
 
         src.connect("insert-text", check_size)
 
@@ -698,6 +630,9 @@ class Catalog:
         ]
         if tools.has_qr():
             self.items.append((tr("QR code","二维码"),tr("Generate and save PNG","生成并保存 PNG"),"image-x-generic"))
+        self.active = self.timer = self.photo = self.scanner = self.checksum = self.qr_read = None
+        self.optional = {}
+        self.has_qr = len(self.items) == 6
         self.layout=ui.margins(ui.box(True,12),14)
         self.search=gtk.SearchEntry(placeholder_text=tr("Find tools","查找工具"),halign=gtk.Align.START,width_request=300)
         self.layout.append(self.search)
@@ -715,21 +650,103 @@ class Catalog:
         self.layout.add_tick_callback(resize)
         self.populate()
 
+        def probe():
+            from toolbox_timer import available
+            from toolbox_photo import available as photo_available
+            from toolbox_scan import available as scan_available
+            from toolbox_checksum import available as checksum_available
+            from toolbox_qr import available as qr_available
+            return (available(window.root), photo_available(window.root), scan_available(window.root),
+                    checksum_available(window.root), qr_available(window.root))
+
+        def ready(result):
+            if not result:
+                return
+            self.timer, self.photo, self.scanner, self.checksum, self.qr_read = result
+            if self.qr_read:
+                hint = (tr("Read and generate QR codes", "识别与生成二维码") if self.has_qr
+                        else tr("Read QR codes in images", "识别图片中的二维码"))
+                self.items[5:6] = [(tr("QR code", "二维码"), hint, "image-x-generic")]
+                self.has_qr = True
+            if self.checksum:
+                self.items[4] = (self.items[4][0], tr("File or text · SHA-256 and more", "文件或文本 · SHA-256 等"),
+                                 "document-properties")
+            if self.photo:
+                self.optional["photoMeasure"] = len(self.items)
+                self.items.append((tr("Photo measure", "图片比例测量"),
+                                   tr("Measure from a known length", "按已知长度测量图片"), "image-x-generic"))
+            if self.scanner:
+                self.optional["scanner"] = len(self.items)
+                self.items.append((tr("Images to PDF", "图片转 PDF"),
+                                   tr("Arrange images and export PDF or PNG", "排列图片，导出 PDF 或单页 PNG"),
+                                   "document-new"))
+            if self.timer:
+                self.optional["timer"] = len(self.items)
+                self.items.append((tr("Stopwatch and timers", "秒表与倒计时"),
+                                   tr("Track laps and countdowns", "分段计时、倒计时"), "alarm"))
+            if self.optional or self.checksum or self.qr_read:
+                self.populate()
+
+        window.async_call(probe, ready)
+
+    def defer_close(self):
+        if self.active and self.active.scanner and self.active.scanner.defer_close(self.window.win.close):
+            return True
+        return bool(self.active and self.active.timer and self.active.timer.defer_close(self.window.win.close))
+
     def launch(self,index):
-        tool=Toolbox(self.window,self.ui)
-        if index<len(tool.panels):
-            tool.selector.set_selected(index)
-            tool.dialog.set_title(self.items[index][0])
-        else:
-            tool.dialog.close()
-            self.items=self.items[:5]
+        if self.active and self.active.dialog.get_visible() is True:
+            self.active.dialog.present()
+            return
+        if self.has_qr and index == 5 and not self.qr_read and not tools.has_qr():
+            self.items.pop(5)
+            self.has_qr = False
+            self.optional = {key: value - 1 for key, value in self.optional.items()}
             self.populate()
+            return
+        tool = self.active = Toolbox(self.window, self.ui, timer=self.timer, photo=self.photo,
+                                     scanner=self.scanner, checksum=self.checksum, qr_read=self.qr_read)
+        tool.dialog.connect("unrealize", lambda *_: self.dismiss(tool))
+        index_in_tool = next((tool.optional[key] for key, value in self.optional.items()
+                              if index == value), index)
+        tool.selector.set_selected(index_in_tool)
+        tool.dialog.set_title(self.items[index][0])
+
+    def dismiss(self, tool):
+        if self.active is tool:
+            self.active = None
 
     def populate(self):
         ui,tr=self.ui,self.ui.tr
         ui.clear(self.results)
         q=self.search.get_text().strip().casefold()
-        choices=[i for i,(name,description,_) in enumerate(self.items) if i!=1 and q in (name+" "+description+(" "+self.items[1][1] if i==0 else "")).casefold()]
+        group = tr("Utilities", "实用工具")
+        measure = tr("Measure and explore", "测量与定位")
+        photo = self.optional.get("photoMeasure")
+        choices = []
+        # Use the same tool identifiers and group lookup as the shared toolbox directory.
+        hash_terms = "hash"
+        if self.checksum:
+            hash_terms += " checksum 摘要 哈希 sha-512 sha-1 sha256 sha512 sha1 md5 crc32 crc-32"
+        entries = [(4, hash_terms), (2, "json"), (3, "encoding")]
+        if self.has_qr:
+            entries.append((5, "qr read qr code 识别 读码" if self.qr_read else "qr"))
+        entries.append((0, "calculator"))
+        if self.scanner:
+            entries.append((self.optional["scanner"], "scanner scan document pages png pdf 扫描 文档 图片 页序"))
+        if self.timer:
+            entries.append((self.optional["timer"], "timer stopwatch countdown 秒表 计时器 倒计时"))
+        if self.photo:
+            entries.insert(0, (photo, "photoMeasure photo measure image length area angle 图片测量 标定 长度 面积 角度".casefold()))
+        for i, key in entries:
+            # The combined card has two existing panels. A converter search opens the second.
+            if i == 0 and q not in key and q in " ".join((*self.items[1][:2], "convert units")).casefold():
+                choices.append(1)
+                continue
+            title, hint, _ = self.items[i]
+            if q in " ".join((title, hint, key, measure if i == photo else group)).casefold():
+                choices.append(i)
+
         def item(i,quick=False):
             name,hint,icon=self.items[i]
             b=ui.button(name,lambda:self.launch(i))
@@ -752,17 +769,23 @@ class Catalog:
             return
         if not q:
             self.results.append(ui.label(tr("Quick tools","快捷工具"),"title"))
-            quick = [i for i in (0, 5, 2, 4) if i in choices]
+            quick = [i for i in (0, 5, 2, 4) if i in choices and (i != 5 or self.has_qr)]
             cards = ui.gtk.Grid(column_homogeneous=True, column_spacing=10, row_spacing=10)
             columns = 2 if self.compact else 4
             for n,i in enumerate(quick):
                 cards.attach(item(i,True),n%columns,n//columns,1,1)
             self.results.append(cards)
-        self.results.append(ui.label(tr("All tools","全部工具"),"title",margin_top=12))
-        self.results.append(ui.label(tr("Utilities","实用工具"),"section"))
+        heading = tr("Results", "搜索结果") if q else tr("All tools", "全部工具")
+        self.results.append(ui.label(heading, "title", margin_top=12))
+        if photo in choices:
+            self.results.append(ui.label(measure, "section"))
+            self.results.append(item(photo))
+            choices.remove(photo)
+        if not choices:
+            return
+        self.results.append(ui.label(group, "section"))
         grid=ui.gtk.Grid(column_homogeneous=True,column_spacing=12)
         columns=1 if self.compact else 2
-        group = [i for i in (4,2,3,5,0) if i in choices]
-        for n,i in enumerate(group):
+        for n,i in enumerate(choices):
             grid.attach(item(i),n%columns,n//columns,1,1)
         self.results.append(grid)

@@ -129,7 +129,7 @@ class Preferences(unittest.TestCase):
         w = desk.Window.__new__(desk.Window)
         w.root = self.root
         w.overrides = {}
-        w.project = w.task = w.saved_selection = w.temp = None
+        w.project = w.task = w.saved_selection = w.home_selection = w.temp = None
         w.dark = w.busy = False
         w.mode_names = dict(agent="Agent", chat="Chat", plan="Plan")
         w.state = dict(taskModes=list(w.mode_names), ordinaryTasks=True)
@@ -174,6 +174,7 @@ class Preferences(unittest.TestCase):
         self.assertEqual(w.task_mode, "plan")
         w.buf.get_text.return_value = "x"
         w.send, w.hint, w.snapshot, w.composing = Mock(), Mock(), None, False
+        w.message_size_hint = Mock()
         w.enable()
         w.send.set_sensitive.assert_called_once_with(False)
 

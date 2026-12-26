@@ -34,7 +34,7 @@ def stage(source, dest):
             api, path = "anthropic", "/v1/messages"
         else:
             continue
-        rows.append(dict(id=row["presetID"], name=entry.name, aliases=row["aliases"], api=api,
+        rows.append(dict(id=row["presetID"], name=entry.name, aliases=entry.aliases, api=api,
                          endpoint=entry.url.rstrip("/") + path, models=entry.candidates))
     payload = dict(version=1, sourceSHA256=hashlib.sha256(raw).hexdigest(), providers=rows)
     data = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode() + b"\n"

@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MPL-2.0
-"""Owner-only, all-or-nothing additions to an existing project home draft."""
+"""Owner-only, all-or-nothing additions to a project draft."""
 
 import os
 from pathlib import PurePosixPath
@@ -18,7 +18,11 @@ ERRORS = (OSError, Reject, sqlite3.Error, ValueError, KeyError, TypeError, Attri
 
 
 def allowed(w, pid):
-    return bool(pid and w.project == pid and w.task is None and w.edit and w.edit.get("project") == pid
+    return bool(pid and w.project == pid and w.edit and w.edit.get("project") == pid
+                and w.task == w.edit.get("task")
+                and (not w.task or (w.snapshot and w.snapshot.get("canAttach") and w.snapshot.get("follow")
+                                    and w.snapshot["projectID"] == pid and w.snapshot["id"] == w.task
+                                    and w.snapshot["run"] == w.edit["run"]))
                 and not w.temp and not w.closed and not w.goals.creating
                 and any(p["id"] == pid and p["files"] for p in (w.state or {}).get("projects", [])))
 
@@ -58,6 +62,17 @@ def additions(existing, paths):
     return result
 
 
+def duplicate_notice(existing, items, tr):
+    """Only a verified match, including file version, is already attached."""
+    for item in items:
+        if any(m["path"] == item["path"] and m != item for m in existing):
+            return tr("Different version attached. Remove it from the draft first.",
+                      "草稿中是其他版本，请先从草稿移除。")
+    if items and all(item in existing for item in items):
+        return tr("Already attached", "已在附件中")
+    return None
+
+
 def directory(db, grant, index):
     pid, folder, identity, _ = index
     check(pid == grant["grantID"], "notShared")
@@ -88,22 +103,28 @@ def prepare(root, index, paths):
 
 def commit(root, pid, before, index, items):
     """Compare the persisted revision, then re-read every attachment under the owner lock."""
-    check(before["project"] == pid == index[0] and items)
+    check(before["project"] == pid and items)
+    # A manually entered path has no listing. Only that single file may use
+    # the version returned by compose/attach without a directory snapshot.
+    check(len(items) == 1 if index is None else index[0] == pid)
     paths = [m["path"] for m in items]
     check(additions(before["files"], paths) == paths)
     updated = dict(before, operationID=uid(), files=before["files"] + items)
     store = Store(root)
     with store.tx(timeout=0.025) as db:
-        saved = workbench.draft(store, pid, None, db=db)
-        check(saved["revision"] == before["revision"] and saved["legacy"] == before["legacy"], "conflict")
+        task = before.get("task")
+        saved = workbench.draft(store, pid, task, db=db)
+        check(saved["revision"] == before["revision"] and saved.get("legacy") == before.get("legacy")
+              and saved.get("run") == before.get("run") and saved["files"] == before["files"], "conflict")
         grant = desktop_ops.binding(store, db, pid)
-        directory(db, grant, index)
-        for item in items:
-            check(index[3].get(item["path"]) == item["version"], "conflict")
+        if index is not None:
+            directory(db, grant, index)
+            for item in items:
+                check(index[3].get(item["path"]) == item["version"], "conflict")
         for item in updated["files"]:
             library.excluded(db, grant, item["path"])
         unsent_drafts.validate(grant, updated)
-        return workbench.draft(store, pid, None, updated, db=db)
+        return workbench.draft(store, pid, task, updated, db=db)
 
 
 class Selection:
@@ -116,7 +137,7 @@ class Selection:
         self.selecting = self.changing = False
         self.bar = ui.box(spacing=6)
         self.select = ui.button(ui.tr("Select", "选择"), lambda: self.set_mode(True), "object-select")
-        self.cancel = ui.button(ui.tr("Cancel", "取消"), lambda: self.set_mode(False), "window-close", only=True)
+        self.cancel = ui.button(ui.tr("Cancel", "取消"), self.cancel_selection, "window-close", only=True)
         self.add = ui.box()
         self.bar.append(self.select)
         self.bar.append(self.cancel)
@@ -175,6 +196,51 @@ class Selection:
             self.toggle(selecting)
         self.status.set_text(self.ui.tr("Select text files", "选择文本文件") if selecting else "")
 
+    def cancel_selection(self):
+        # Only the attachment dialog swaps the path entry for multi-selection.
+        refocus = self.toggle is not None and self.selecting and self.active()
+        self.set_mode(False)
+        if refocus:
+            self.select.grab_focus()
+
+    def key(self, key, mods, *, window=None):
+        gdk = self.ui.gdk
+        cancel = key == gdk.KEY_Escape and not mods and self.selecting
+        select = key in (gdk.KEY_a, gdk.KEY_A) and mods == gdk.ModifierType.CONTROL_MASK
+        if not (select or cancel) or not self.active():
+            return False
+        # Keep native text selection and Escape in the filter and other editors.
+        focus = (window if window is not None else self.w.win).get_focus()
+        mapped = focus is not None and focus.get_mapped()
+        line = next((row for row, _ in self.rows.values() if mapped and row.get_visible() and focus.is_ancestor(row)), None)
+        in_bar = mapped and focus.is_ancestor(self.bar)
+        # The modal picker hides its path entry during selection. Escape also
+        # cancels from folder buttons, without moving focus off the folder.
+        if line is None and not in_bar and not (cancel and window is not None):
+            return False
+        if cancel:
+            self.set_mode(False)
+            if line is not None:
+                line.get_last_child().grab_focus()
+            elif in_bar or not mapped:
+                self.select.grab_focus()
+            return True
+        visible = [mark for row, mark in self.rows.values() if row.get_visible()]
+        if not visible:
+            return False
+        if not self.selecting:
+            self.set_mode(True)
+        if line is None:
+            self.cancel.grab_focus()
+        if not all(mark.get_active() for mark in visible):
+            self.anchor = None
+            self.changing = True
+            for mark in visible:
+                mark.set_active(True)
+            self.changing = False
+            self.update()
+        return True
+
     def choose(self, path, extend=False):
         if not self.active() or not self.rows[path][0].get_visible():
             return
@@ -220,9 +286,6 @@ class Selection:
         except Reject:
             self.status.set_text(tr("Up to 4 attachments in total", "附件合计最多 4 份"))
             return
-        if not new:
-            self.status.set_text(tr("Already attached", "已在附件中"))
-            return
         original = w.files.copy()
         operation = w.edit["operationID"]
         failure = tr("Check access and file versions. Text only, 32 KiB each, 64 KiB total.",
@@ -238,7 +301,15 @@ class Selection:
                 if self.token is token and self.active():
                     self.status.set_text(tr("Draft changed. Select again.", "草稿已变化，请重新选择。"))
                 return
-            if not items or sum(i["size"] for i in original + items) > 65536:
+            if not items:
+                self.status.set_text(failure)
+                return
+            notice = duplicate_notice(original, items, tr)
+            if notice:
+                self.status.set_text(notice)
+                return
+            items = [item for item in items if item["path"] in new]
+            if sum(i["size"] for i in original + items) > 65536:
                 self.status.set_text(failure)
                 return
 
@@ -270,4 +341,4 @@ class Selection:
             self.status.set_text(tr(f"{n} new · Sent to the model only when you send.",
                                     f"新增 {n} 份 · 发送时才会交给模型。"))
 
-        w.async_call(lambda: prepare(w.root, self.index, new), checked)
+        w.async_call(lambda: prepare(w.root, self.index, paths), checked)

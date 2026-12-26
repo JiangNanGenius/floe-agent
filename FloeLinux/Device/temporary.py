@@ -2,17 +2,10 @@
 """One local owner socket per temporary turn. No queue, spool or implicit retries."""
 
 import contextlib
-import os
 import select
 import socket
-import subprocess
-import sys
 import threading
 import time
-from pathlib import Path
-
-if __name__ == "__main__":
-    sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import models
 from store import Store, check, decode, digest, encode, now, text, uid
@@ -32,53 +25,27 @@ def validate(dialogue, sending):
         text(message["content"], MAX_REPLY if i % 2 else 16384)
 
 
-def child():
-    """This process receives credentials only on the pipe and owns its network connection."""
-    import resource
-
-    resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
-    from temporary_provider import stream
-
-    payload = decode(sys.stdin.buffer.readline(1048576))
-    total = 0
-
-    def delta(part):
-        nonlocal total
-        check(isinstance(part, str) and "\0" not in part)
-        total += len(part.encode())
-        check(total <= MAX_REPLY)
-        if part:
-            sys.stdout.buffer.write(encode(dict(text=part)) + b"\n")
-            sys.stdout.buffer.flush()
-
-    stream(payload["cfg"], payload["key"], payload["messages"], delta)
-    sys.stdout.buffer.write(b'{"done":true}\n')
-    sys.stdout.buffer.flush()
-
-
 def channel(cfg, epoch):
     # A fresh process, key replacement or provider change cannot inherit a private conversation.
     return digest(encode([epoch, cfg["binding"], cfg.get("revision")]))
 
 
-def respond(store, conn, request, stop, epoch):
-    from agent import lines, terminate
+def respond(store, conn, request, stop, epoch, *, engine=None):
+    from temporary_provider import stream
 
     check(set(request) == {"action", "messages", "modelBinding"})
     messages = request["messages"]
     validate(messages, True)
-    with store.tx() as db:
-        cfg = models.current(db)
-        check(
-            cfg["executor"]
-            and request["modelBinding"] == channel(cfg, epoch)
-            and models.available(store, cfg)
-        )
-        payload = encode(dict(cfg=models.validate(cfg), key=store.models.key(cfg), messages=messages))
-    here = Path(__file__).resolve()
-    args = [sys.executable, "-IB", str(here)]
-    if sys.platform == "linux":
-        args = [sys.executable, "-IB", str(here.with_name("child.py")), str(os.getpid()), *args]
+
+    def verify():
+        with store.tx(timeout=0.25) as db:
+            cfg = models.current(db)
+            check(cfg["executor"] and request["modelBinding"] == channel(cfg, epoch)
+                  and models.available(store, cfg), "cancelled")
+            return cfg, store.models.key(cfg)
+
+    cfg, key = verify()
+    check(engine is not None, "unavailable")
     # A half-closed request socket stays writable until its owner leaves.
     monitor = select.poll()
     monitor.register(conn, select.POLLHUP | select.POLLERR)
@@ -88,39 +55,21 @@ def respond(store, conn, request, stop, epoch):
         nonlocal beat
         check(not stop.is_set() and not monitor.poll(0), "cancelled")
         if time.monotonic() >= beat:
+            verify()
             conn.sendall(b"\n")
             beat = time.monotonic() + 0.5
 
+    parts = []
+
+    def emit(part):
+        parts.append(part)
+        conn.sendall(encode(dict(text=part)) + b"\n")
+
     conn.settimeout(1)
     poll()
-    proc = subprocess.Popen(
-        args,
-        cwd="/",
-        stdin=subprocess.PIPE,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.DEVNULL,
-        start_new_session=True,
-        env={"LANG": "C.UTF-8", "PATH": "/usr/bin:/bin", "HOME": "/nonexistent"},
-    )
-    try:
-        poll()
-        proc.stdin.write(payload + b"\n")
-        proc.stdin.close()
-        parts = []
-        total = 0
-        for line in lines(proc, poll, timeout=120):
-            data = decode(line)
-            if data == {"done": True}:
-                validate(messages + [dict(role="assistant", content="".join(parts))], False)
-                conn.sendall(b'{"done":true}\n')
-                return
-            part = data["text"]
-            total += len(part.encode())
-            check(total <= MAX_REPLY)
-            parts.append(part)
-            conn.sendall(encode(dict(text=part)) + b"\n")
-    finally:
-        terminate(proc)
+    stream(cfg, key, messages, emit, engine=engine, poll=poll, verify=verify)
+    validate(messages + [dict(role="assistant", content="".join(parts))], False)
+    conn.sendall(b'{"done":true}\n')
 
 
 class Turn:
@@ -254,10 +203,3 @@ class Promotion:
                 )
                 db.commit()
                 return ids[-1]
-
-
-if __name__ == "__main__":
-    try:
-        child()
-    except Exception:
-        sys.exit(1)

@@ -1,0 +1,11 @@
+    public struct Context: Sendable {
+        let conversationID: UUID?
+        let runID: UUID
+        var readsCurrentRunResultsOnly: Bool { true }
+        public init(conversationID: UUID, runID: UUID) {
+            self.conversationID = conversationID
+            self.runID = runID
+        }
+    }
+
+    public func execute(_ args: Arguments, context: Context) async throws -> (text: String, exitStatus: Int32) {

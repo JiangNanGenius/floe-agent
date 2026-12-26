@@ -9,7 +9,10 @@ from unittest.mock import Mock
 
 base = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(base / "Desktop"), str(base / "Device")]
-from library_panel import Files
+import attachment_selection
+import history_panel
+import transfer_panel
+from library_panel import Files, Library, parent_shortcut
 
 
 class Navigation(unittest.TestCase):
@@ -33,6 +36,102 @@ class Navigation(unittest.TestCase):
     def key(self, mods=8, key=1):
         return self.p.key(None, key, 0, mods)
 
+    def test_picker_and_file_pane_share_parent_shortcut(self):
+        gdk = self.ui.gdk
+        for key in (gdk.KEY_Up, gdk.KEY_KP_Up):
+            self.assertTrue(parent_shortcut(gdk, key, 8))
+            for other in (0, 4, 9, 12):
+                self.assertFalse(parent_shortcut(gdk, key, other))
+        self.assertFalse(parent_shortcut(gdk, 3, 8))
+
+    def test_create_folder_key_only_on_active_listing(self):
+        w, ui = self.w, self.ui
+        ui.gdk.KEY_n, ui.gdk.KEY_N = 110, 78
+        ui.gdk.ModifierType.CONTROL_MASK, ui.gdk.ModifierType.SHIFT_MASK = 4, 1
+        w.project_name = lambda row: row["name"]
+        w.generation, w.edit = 1, None
+        ui.tr = lambda en, zh: en
+        ui.button.side_effect = lambda *a, **kw: Mock()
+        for fixed in (False, True):
+            w.page, w.inspector_open = ("task" if fixed else "files"), fixed
+            p = Files(w, ui, fixed=fixed)
+            focus = w.win.get_focus.return_value
+            focus.is_ancestor.side_effect = lambda parent: parent == p.page
+            p.activate("a")
+            self.assertFalse(p.key(None, 78, 0, 5))
+            p.filter.get_text.return_value = ""
+            w.async_call.call_args.args[1](dict(entries=[], limited=False, newFolder=("a", "", (4, 9, 20))))
+            button = p.new_folder
+            for key in (78, 110):
+                self.assertTrue(p.key(None, key, 0, 5))
+                button.emit.assert_called_once_with("clicked")
+                button.emit.reset_mock()
+            for mods in (0, 1, 4, 13):
+                self.assertFalse(p.key(None, 78, 0, mods))
+            focus.is_ancestor.side_effect = lambda parent: parent in (p.filter, p.page)
+            self.assertFalse(p.key(None, 78, 0, 5))
+            focus.is_ancestor.side_effect = lambda parent: parent == p.page
+            p.preedit = True
+            self.assertFalse(p.key(None, 78, 0, 5))
+            p.preedit = False
+            p.reset()
+            self.assertFalse(p.key(None, 78, 0, 5))
+            button.emit.assert_not_called()
+
+    def transfer_dialog(self):
+        w, ui, panel = self.w, self.ui, self.p
+        panel.projects = panel.permitted()
+        w.project_name = lambda row: row["name"]
+        dialog = Mock()
+        dialog.get_focus.return_value = None
+        w.modal.return_value = dialog, Mock()
+        ui.box.side_effect = lambda *args, **kw: Mock()
+        ui.tr = lambda en, zh: en
+        self.buttons = {}
+
+        def button(title, callback, *args, **kw):
+            item = Mock()
+            self.buttons[title] = item
+            item.grab_focus.side_effect = lambda: setattr(dialog.get_focus, "return_value", item)
+            return item
+
+        ui.button.side_effect = button
+        ui.gtk.Entry.return_value.get_text.return_value = "note.txt"
+        ui.gtk.EventControllerKey.return_value = Mock()
+        transfer_panel.show(panel, "a", "one/two/note.txt", {}, lambda: True)
+        key = ui.gtk.EventControllerKey.return_value.connect.call_args.args[1]
+        listing = ui.clear.call_args_list[0].args[0]
+        row = Mock()
+        row.is_ancestor.side_effect = lambda parent: parent == listing
+        dialog.get_focus.return_value = row
+        return dialog, key
+
+    def test_move_destination_parent_restores_child_not_filename(self):
+        dialog, key = self.transfer_dialog()
+        first = self.w.async_call.call_args.args[1]
+        self.assertTrue(key(None, 1, 0, 8))
+        load, finish = self.w.async_call.call_args.args
+        load()
+        self.w.call.assert_called_once_with(action="compose", mode="files", projectID="a", folder="one")
+        finish(dict(entries=[dict(name="two", folder=True)], limited=False))
+        self.assertIs(dialog.get_focus(), self.buttons["two"])
+        first(dict(entries=[dict(name="late", folder=True)], limited=False))
+        self.assertNotIn("late", self.buttons)
+        self.ui.gtk.Entry.return_value.set_text.assert_not_called()
+        self.p.open.assert_not_called()
+
+    def test_move_destination_never_takes_focus_from_filename(self):
+        dialog, key = self.transfer_dialog()
+        self.assertFalse(key(None, 1, 0, 9))
+        self.assertTrue(key(None, 2, 0, 8))
+        entry = self.ui.gtk.Entry.return_value
+        entry.is_ancestor.return_value = False
+        dialog.get_focus.return_value = entry
+        self.w.async_call.call_args.args[1](dict(entries=[dict(name="two", folder=True)], limited=False))
+        self.assertIs(dialog.get_focus(), entry)
+        self.assertFalse(key(None, 1, 0, 8))
+        self.assertEqual(self.w.async_call.call_count, 2)
+
     def test_ancestor_and_keyboard_focus(self):
         for source, target in (("one/two", "one"), ("one", "")):
             self.p.folder = source
@@ -42,6 +141,150 @@ class Navigation(unittest.TestCase):
         self.p.folder = ""
         self.assertFalse(self.key())
         self.assertEqual(self.p.open.call_count, 2)
+
+    def test_select_visible_rows_and_cancel_without_stealing_filter_keys(self):
+        w, ui, p = self.w, self.ui, self.p
+        ui.gdk.KEY_a, ui.gdk.KEY_A, ui.gdk.KEY_Escape = 97, 65, 65307
+        ui.gdk.ModifierType.CONTROL_MASK = 4
+        ui.box.side_effect = lambda *a, **kw: Mock()
+        ui.button.side_effect = lambda *a, **kw: Mock()
+        w.edit = {"project": "a", "task": None, "operationID": "draft"}
+        w.goals.creating = w.busy = w.composing = False
+        w.files = []
+        p.batch = batch = attachment_selection.Selection(w, ui, ("a",), Mock(), lambda: True, Mock())
+        for path in ("first", "hidden", "second"):
+            line, mark = Mock(), Mock()
+            line.get_visible.return_value = path != "hidden"
+            mark.get_active.return_value = False
+            mark.set_active.side_effect = lambda value, m=mark: setattr(m.get_active, "return_value", value)
+            batch.rows[path] = line, mark
+        row = batch.rows["first"][0]
+        focus = w.win.get_focus.return_value
+        focus.is_ancestor.side_effect = lambda outer: outer == row
+        self.assertTrue(self.key(4, 97))
+        self.assertEqual(batch.paths(), ["first", "second"])
+        batch.rows["hidden"][1].set_active.assert_not_called()
+        self.assertTrue(self.key(4, 65))
+        w.async_call.assert_called_once()
+        late = w.async_call.call_args.args[1]
+        focus.is_ancestor.side_effect = lambda outer: False
+        self.assertFalse(self.key(0, 65307))
+        self.assertFalse(self.key(4, 97))
+        self.assertTrue(batch.selecting)
+        focus.is_ancestor.side_effect = lambda outer: outer == row
+        self.assertFalse(self.key(5, 97))
+        self.assertTrue(self.key(0, 65307))
+        self.assertFalse(batch.selecting)
+        self.assertEqual(batch.paths(), [])
+        row.get_last_child().grab_focus.assert_called_once()
+        late([{"size": 2}])
+        batch.add.append.assert_not_called()
+        self.assertFalse(self.key(0, 65307))
+        p.preedit = True
+        self.assertFalse(self.key(4, 97))
+        p.preedit = False
+        w.state["projects"][0]["files"] = False
+        self.assertFalse(self.key(4, 97))
+        self.assertFalse(batch.selecting)
+
+    def committed_attachment(self, fixed=False):
+        w, ui = self.w, self.ui
+        w.task, w.generation, w.files = "task", 5, []
+        w.edit = dict(project="a", task="task", run="run", operationID="old")
+        w.snapshot = dict(id="task", projectID="a", run="run", follow=True, canAttach=True)
+        w.goals.creating = w.busy = w.composing = False
+        w.saved_selection = ("old", 1, 1)
+        w.project_name = lambda row: row["name"]
+        ui.tr = lambda en, zh: en
+        ui.button.side_effect = lambda *a, **kw: Mock()
+        w.page, w.inspector_open = ("task" if fixed else "files"), fixed
+        panel = Files(w, ui, fixed=fixed)
+        panel.activate("a")
+        w.async_call.call_args.args[1](dict(entries=[], limited=False, selection=("a", "", (), {"file.txt": ()})))
+        w.edit = dict(w.edit, operationID="added", cursor=4, anchor=1)
+        return panel.batch.done
+
+    def test_selected_files_restore_committed_range_before_return(self):
+        w = self.w
+        done = self.committed_attachment()
+
+        def navigate(page):
+            self.assertEqual(w.saved_selection, ("added", 4, 1))
+            w.page = page
+
+        w.navigate.side_effect = navigate
+        done()
+        w.navigate.assert_called_once_with("task")
+        w.input.grab_focus.assert_called_once()
+
+    def test_selected_files_close_inspector_in_place(self):
+        w = self.w
+        done = self.committed_attachment(fixed=True)
+        w.close_inspector.side_effect = lambda: setattr(w, "inspector_open", False)
+        done()
+        w.close_inspector.assert_called_once()
+        w.navigate.assert_not_called()
+        w.input.grab_focus.assert_called_once()
+
+    def test_picker_uses_its_own_focus_for_selection_keys(self):
+        w, ui = self.w, self.ui
+        ui.gdk.KEY_a, ui.gdk.KEY_A, ui.gdk.KEY_Escape = 97, 65, 65307
+        ui.gdk.ModifierType.CONTROL_MASK = 4
+        w.edit = dict(project="a", task=None, operationID="draft")
+        w.goals.creating = w.busy = w.composing = False
+        w.files = []
+        batch = attachment_selection.Selection(w, ui, ("a",), Mock(), lambda: True, Mock())
+        line, mark, dialog = Mock(), Mock(), Mock()
+        batch.rows["visible"] = line, mark
+        mark.get_active.return_value = False
+        mark.set_active.side_effect = lambda v: setattr(mark.get_active, "return_value", v)
+        dialog.get_focus.return_value.is_ancestor.return_value = False
+        self.assertFalse(batch.key(97, 4, window=dialog))
+        self.assertFalse(batch.selecting)
+        w.win.get_focus.return_value = None
+        dialog.get_focus.return_value.is_ancestor.side_effect = lambda parent: parent is line
+        self.assertTrue(batch.key(97, 4, window=dialog))
+        self.assertEqual(batch.paths(), ["visible"])
+        self.assertTrue(batch.key(65307, 0, window=dialog))
+        self.assertFalse(batch.selecting)
+        self.assertEqual(batch.paths(), [])
+        self.assertFalse(batch.key(65307, 0, window=dialog))
+
+    def test_picker_escape_from_folder_cancels_only_selection(self):
+        w, ui = self.w, self.ui
+        ui.gdk.KEY_Escape = 65307
+        ui.button.side_effect = lambda *a, **kw: Mock()
+        w.edit = dict(project="a", task=None, operationID="draft")
+        w.goals.creating = w.busy = w.composing = False
+        dialog, folder, toggle = Mock(), Mock(), Mock()
+        batch = attachment_selection.Selection(w, ui, ("a",), Mock(), lambda: True, Mock(), toggle)
+        folder.is_ancestor.return_value = False
+        for focus in (folder, None):
+            with self.subTest(folder=focus is folder):
+                dialog.get_focus.return_value = focus
+                batch.set_mode(True)
+                batch.token = object()
+                batch.select.grab_focus.reset_mock()
+                self.assertFalse(batch.key(65307, 1, window=dialog))
+                self.assertTrue(batch.selecting)
+                self.assertTrue(batch.key(65307, 0, window=dialog))
+                self.assertIsNone(batch.token)
+                self.assertFalse(batch.selecting)
+                toggle.assert_called_with(False)
+                self.assertEqual(batch.select.grab_focus.call_count, int(focus is None))
+                self.assertFalse(batch.key(65307, 0, window=dialog))
+        batch.select.grab_focus.reset_mock()
+        batch.set_mode(True)
+        batch.cancel_selection()
+        batch.cancel_selection()
+        self.assertFalse(batch.selecting)
+        batch.select.grab_focus.assert_called_once_with()
+        batch.set_mode(True)
+        w.generation = 2
+        batch.cancel_selection()
+        batch.select.grab_focus.assert_called_once_with()
+        w.async_call.assert_not_called()
+        batch.done.assert_not_called()
 
     def test_preview_goes_to_containing_directory(self):
         self.p.file = "one/two/file.md"
@@ -84,6 +327,56 @@ class Navigation(unittest.TestCase):
         self.assertFalse(self.key())
         self.p.open.assert_called_once_with("a", "one", None)
 
+    def preview_after_revoke(self, filename, *, fixed=False):
+        w, ui = self.w, self.ui
+        for row in w.state["projects"]:
+            row["folder"] = "/" + row["id"]
+        w.task, w.generation = "task-a", 7
+        w.busy, w.inspector_open = False, fixed
+        w.project_name = lambda row: row["name"]
+        ui.tr = lambda en, zh: en
+        ui.button.side_effect = lambda *args, **kwargs: Mock()
+        w.page = "task" if fixed else "files"
+        p = Files(w, ui, fixed=fixed)
+        p.projects = p.permitted()
+        p.owner = w.project, w.task
+        p.picture = Mock()
+        p.insert_actions = Mock()
+        p.open("a" if fixed else "b", file=filename)
+        if filename.endswith(".png"):
+            current = p.picture.call_args.args[-1]
+        else:
+            w.async_call.call_args.args[1](dict(content="text", view=dict(notice="", truncated=True), stamp=()))
+            current = next(c.args[1] for c in ui.button.call_args_list if c.args[0] == "Duplicate")
+            w.async_call.reset_mock()
+        if not fixed:
+            w.state["projects"].pop(0)
+            p.invalidate()
+        w.generation += 1
+        return p, current
+
+    def test_independent_preview_still_allows_duplicate(self):
+        p, duplicate = self.preview_after_revoke("memo.txt")
+        duplicate()
+        self.w.async_call.assert_called_once()
+        finish = self.w.async_call.call_args.args[1]
+        p.reset()
+        finish("memo copy.txt")
+        self.assertEqual(p.file, "memo.txt")
+
+    def test_independent_picture_still_checks_its_own_grant(self):
+        p, current = self.preview_after_revoke("pic.png")
+        self.assertTrue(current())
+        self.w.state["projects"][0]["files"] = False
+        self.assertFalse(current())
+
+    def test_task_inspector_still_fences_a_new_generation(self):
+        _, duplicate = self.preview_after_revoke("memo.txt", fixed=True)
+        duplicate()
+        self.w.async_call.assert_not_called()
+        _, current = self.preview_after_revoke("pic.png", fixed=True)
+        self.assertFalse(current())
+
     def test_stale_hidden_revoked(self):
         self.p.generation += 1
         self.assertFalse(self.p.navigate(0, ""))
@@ -98,12 +391,412 @@ class Navigation(unittest.TestCase):
         self.p.open.assert_not_called()
 
 
+    def filtered_preview(self, fixed=False, *, refresh=False, tools=False, create=False, filtered=True):
+        w, ui = self.w, self.ui
+        w.state["projects"][0] = dict(id="a", files=True, name="Lab", folder="/alpha")
+        w.state["projects"][1] = dict(id="b", files=True, name="Lab", folder="/beta")
+        w.task, w.page, w.generation, w.edit = "task-a", "task", 7, None
+        w.snapshot = dict(run="one")
+        w.inspector_open = fixed
+        w.project_name = lambda row: row["name"]
+        ui.history_panel = history_panel
+        ui.tr = lambda en, zh: en
+        ui.button.side_effect = lambda *a, **kw: Mock()
+        ui.gtk.SearchEntry.side_effect = lambda **kw: Mock()
+        p = Files(w, ui, fixed=fixed)
+        p.activate("a")  # Space activates before the main page switches.
+        if not fixed:
+            w.page = "files"
+        p.filter.get_text.return_value = ""
+        self.reply = dict(entries=[dict(name="file.txt", folder=False)], limited=False,
+                          newFolder=("a", "", (4, 9, 20)))
+        w.async_call.call_args.args[1](self.reply)
+        p.filter.get_visible.return_value = filtered
+        if filtered:
+            p.find()
+            field = p.filter.get_delegate()
+            field.get_text.return_value = "file"
+            field.get_property.return_value = 3
+            field.get_position.return_value = 1
+        if refresh:
+            self.assertTrue(self.reload_folder())
+        else:
+            ui.scroll.return_value.get_vadjustment.return_value.get_value.return_value = 274.5
+            label = "New Folder" if create else "file.txt"
+            click = next(c.args[1] for c in reversed(ui.button.call_args_list) if c.args[0] == label)
+            if create:
+                w.modal.return_value = Mock(), Mock()
+                ui.gtk.Entry.return_value.get_text.return_value = "child"
+                click()
+                submit = next(c.args[1] for c in reversed(ui.button.call_args_list) if c.args[0] == "Create")
+                submit()
+                w.async_call.call_args.args[1]("child")
+                self.assertEqual(p.folder, "child")
+                _, child, loaded = self.pending_filter(p)
+                loaded(dict(entries=[], limited=False, newFolder=("a", "child", (4, 10, 21))))
+                child.set_text.assert_not_called()
+            else:
+                self.assertTrue(click())
+            if tools:
+                p.leave()
+                w.page = "tools"
+                w.page = "files"
+                p.resume()
+                self.assertEqual(p.file, "file.txt")
+            ui.scroll.return_value = Mock()
+            adj = ui.scroll.return_value.get_vadjustment()
+            adj.get_upper.return_value, adj.get_page_size.return_value = 1000, 600
+            self.assertTrue(p.up(p.generation))
+        return self.pending_filter(p)
+
+    def reload_folder(self):
+        action = next(call.args[1] for call in reversed(self.ui.button.call_args_list) if call.args[0] == "Reload")
+        return action()
+
+    def pending_filter(self, p):
+        w = self.w
+        w.win.get_focus.return_value = p.reload
+        search = p.filter
+        search.get_visible.return_value = False
+        search.get_text.return_value = ""
+
+        def set_text(value):
+            search.get_text.return_value = value
+
+        def set_visible(value):
+            search.get_visible.return_value = value
+
+        search.set_text.side_effect = set_text
+        search.set_visible.side_effect = set_visible
+        return p, search, w.async_call.call_args.args[1]
+
+    def test_filter_returns_after_fresh_listing(self):
+        for fixed in (False, True):
+            with self.subTest(fixed=fixed):
+                p, search, show = self.filtered_preview(fixed)
+                search.set_text.assert_not_called()
+                show(self.reply)
+                self.assertEqual(search.get_text(), "file")
+                search.grab_focus.assert_called_once()
+                search.get_delegate().select_region.assert_called_once_with(3, 1)
+                self.assertIsNone(p.batch)
+                self.assertIsNone(p.preview_filter)
+                self.w.input.grab_focus.assert_not_called()
+
+    def test_new_folder_returns_to_original_filtered_parent_only(self):
+        for change in ("same", "identity", "run", "root", "revoked", "other focus", "new filter"):
+            with self.subTest(change=change):
+                p, search, show = self.filtered_preview(fixed=True, create=True)
+                w = self.w
+                if change == "identity":
+                    self.reply["newFolder"] = ("a", "", (4, 11, 21))
+                elif change == "run":
+                    w.snapshot["run"] = "next"
+                elif change == "root":
+                    w.state["projects"][0]["folder"] = "/replacement"
+                elif change == "revoked":
+                    w.state["projects"][0]["files"] = False
+                elif change == "other focus":
+                    w.win.get_focus.return_value = w.input
+                elif change == "new filter":
+                    p.find()
+                    search.set_text("new")
+                    search.grab_focus.reset_mock()
+                show(self.reply)
+                if change == "same":
+                    self.assertEqual(search.get_text(), "file")
+                    search.get_delegate().select_region.assert_called_once_with(3, 1)
+                    self.ui.scroll.return_value.add_tick_callback.assert_called_once()
+                else:
+                    expected = {"other focus": "file", "new filter": "new"}.get(change, "")
+                    self.assertEqual(search.get_text(), expected)
+                    search.grab_focus.assert_not_called()
+                    self.ui.scroll.return_value.add_tick_callback.assert_not_called()
+
+    def test_rename_follows_filtered_row_not_original_name(self):
+        source = "one/two/file.txt"
+        directory = (self.p.filter_source(), (4, 9))
+        mark = (" FiLE ", 4, 1)
+        self.p.preview_filter = directory, mark, source, 274.5
+        for leaf, position in (("file (2).txt", 274.5), ("other.txt", 0)):
+            target = "one/two/" + leaf
+            transfer_panel.open_moved(self.p, "a", source, target)
+            self.p.open.assert_called_with("a", "one/two", target, preview_filter=(directory, mark, target, position))
+
+    def test_rename_or_move_of_copy_keeps_original_anchor(self):
+        saved = self.p.preview_filter = ((self.p.filter_source(), (4, 9)), ("file", 3, 1), "one/two/file.txt", 55)
+        source = "one/two/file copy.txt"
+        transfer_panel.open_moved(self.p, "a", source, "one/two/new.txt")
+        self.p.open.assert_called_with("a", "one/two", "one/two/new.txt", preview_filter=saved)
+        transfer_panel.open_moved(self.p, "a", source, "one/file.txt")
+        self.p.open.assert_called_with("a", "one", "one/file.txt", preview_filter=saved)
+
+    def test_after_move_back_returns_to_source_but_alt_up_opens_destination(self):
+        p = self.p
+        self.w.generation = 1
+        key = p.filter_source(), (4, 9)
+        mark = ("file", 3, 1)
+        p.preview_filter = key, mark, "one/two/file.txt", 55
+        transfer_panel.open_moved(p, "a", "one/two/file.txt", "file.txt")
+        saved = key, mark, None, 55
+        p.open.assert_called_once_with("a", "", "file.txt", preview_filter=saved)
+        p.file, p.folder, p.preview_filter = "file.txt", "", saved
+        self.assertTrue(p.up(p.generation, back=True))
+        p.open.assert_called_with("a", "one/two", None, preview_filter=saved)
+        self.assertTrue(self.key())
+        p.open.assert_called_with("a", "", None)
+        p.open.reset_mock()
+        self.w.generation += 1
+        self.assertFalse(p.up(p.generation, back=True))
+        p.open.assert_not_called()
+
+    def test_file_position_after_preview_and_toolbox(self):
+        for fixed, tools in ((False, False), (True, False), (False, True)):
+            with self.subTest(fixed=fixed, tools=tools):
+                _, search, show = self.filtered_preview(fixed, tools=tools)
+                show(self.reply)
+                self.assertEqual(search.get_text(), "file")
+                search.get_delegate().select_region.assert_called_once_with(3, 1)
+                view = self.ui.scroll.return_value
+                adj = view.get_vadjustment()
+                view.add_tick_callback.assert_called_once()
+                tick = view.add_tick_callback.call_args.args[0]
+                self.assertTrue(tick(view, None))
+                adj.set_value.assert_not_called()
+                self.assertFalse(tick(view, None))
+                adj.set_value.assert_called_once_with(274.5)
+
+    def test_unfiltered_move_back_keeps_destination_directory(self):
+        p = self.p
+        p.directory_key = p.filter_source(), (4, 9)
+        p.filter = None
+        self.assertIsNone(p.listing_bookmark(None, 55))
+        self.assertIsNone(p.listing_bookmark("one/two/file.txt", 0))
+        p.preview_filter = p.listing_bookmark("one/two/file.txt", 55)
+        transfer_panel.open_moved(p, "a", "one/two/file.txt", "file.txt")
+        p.file, p.folder = "file.txt", ""
+        p.preview_filter = p.open.call_args.kwargs["preview_filter"]
+        self.assertTrue(p.up(p.generation, back=True))
+        p.open.assert_called_with("a", "", None)
+
+    def test_unfiltered_preview_returns_to_scroll_position_without_opening_search(self):
+        for fixed, tools in ((False, False), (True, False), (False, True)):
+            with self.subTest(fixed=fixed, tools=tools):
+                _, search, show = self.filtered_preview(fixed, tools=tools, filtered=False)
+                show(self.reply)
+                self.assertFalse(search.get_visible())
+                search.grab_focus.assert_not_called()
+                search.set_text.assert_not_called()
+                view = self.ui.scroll.return_value
+                view.add_tick_callback.assert_called_once()
+                tick = view.add_tick_callback.call_args.args[0]
+                self.assertTrue(tick(view, None))
+                self.assertFalse(tick(view, None))
+                view.get_vadjustment().set_value.assert_called_once_with(274.5)
+
+    def test_unfiltered_return_yields_to_navigation_and_user_input(self):
+        for case in ("focus", "changed directory", "deleted", "find", "wheel", "task"):
+            with self.subTest(case=case):
+                p, search, show = self.filtered_preview(True, filtered=False)
+                if case == "focus":
+                    self.w.win.get_focus.return_value = self.w.input
+                elif case == "changed directory":
+                    self.reply["newFolder"] = ("a", "", (4, 10, 20))
+                elif case == "deleted":
+                    self.reply["entries"] = []
+                show(self.reply)
+                view = self.ui.scroll.return_value
+                if case in ("focus", "changed directory", "deleted"):
+                    view.add_tick_callback.assert_not_called()
+                    continue
+                tick = view.add_tick_callback.call_args.args[0]
+                self.assertTrue(tick(view, None))
+                if case == "wheel":
+                    self.ui.gtk.EventControllerScroll.new.return_value.connect.call_args.args[1]()
+                    view.remove_tick_callback.assert_called_once()
+                else:
+                    if case == "find":
+                        p.find()
+                        self.assertTrue(search.get_visible())
+                    else:
+                        self.w.task = "other"
+                    self.assertFalse(tick(view, None))
+                view.get_vadjustment().set_value.assert_not_called()
+
+    def test_position_requires_original_file_and_current_view(self):
+        for case in ("deleted", "renamed", "subfolder", "moved focus", "root", "run", "tools", "typing", "cancel"):
+            with self.subTest(case=case):
+                _, search, show = self.filtered_preview(tools=True)
+                if case == "deleted":
+                    self.reply["entries"] = []
+                elif case == "renamed":
+                    self.reply["entries"][0]["name"] = "FILE.txt"
+                elif case == "subfolder":
+                    self.reply["entries"][0]["folder"] = True
+                elif case == "moved focus":
+                    self.w.win.get_focus.return_value = self.w.input
+                show(self.reply)
+                view = self.ui.scroll.return_value
+                if case in ("deleted", "renamed", "subfolder", "moved focus"):
+                    view.add_tick_callback.assert_not_called()
+                    continue
+                view.add_tick_callback.assert_called_once()
+                if case == "root":
+                    self.w.state["projects"][0]["folder"] = "new-root"
+                elif case == "run":
+                    self.w.snapshot["run"] = "other"
+                elif case == "tools":
+                    self.w.page = "tools"
+                elif case == "typing":
+                    search.set_text("another")
+                else:
+                    search.connect.call_args.args[1](search)
+                    view.remove_tick_callback.assert_called_once()
+                    continue
+                self.assertFalse(view.add_tick_callback.call_args.args[0](view, None))
+                view.get_vadjustment().set_value.assert_not_called()
+
+    def test_reload_filters_new_listing_not_old_rows(self):
+        for fixed in (False, True):
+            with self.subTest(fixed=fixed):
+                p, search, show = self.filtered_preview(fixed, refresh=True)
+                self.assertTrue(self.reload_folder())
+                p, current, latest = self.pending_filter(p)
+                show(self.reply)
+                search.set_text.assert_not_called()
+                current.set_text.assert_not_called()
+                self.reply.update(entries=[], newFolder=("a", "", (4, 9, 21)))
+                latest(self.reply)
+                self.assertEqual(current.get_text(), "file")
+                current.get_delegate().select_region.assert_called_once_with(3, 1)
+                self.assertIsNone(p.batch)
+
+    def test_return_does_not_take_focus_back_from_input(self):
+        p, search, show = self.filtered_preview(True)
+        self.w.win.get_focus.return_value = self.w.input
+        show(self.reply)
+        self.assertEqual(search.get_text(), "file")
+        search.grab_focus.assert_not_called()
+        search.get_delegate().select_region.assert_not_called()
+
+    def test_stale_filter_return(self):
+        self.check_stale_filter(refresh=False)
+
+    def test_stale_filter_reload(self):
+        self.check_stale_filter(refresh=True)
+
+    def check_stale_filter(self, *, refresh):
+        for change in ("revoke", "task", "run", "generation", "folder", "directory", "root", "unknown",
+                       "project", "leave", "clear", "typing"):
+            with self.subTest(change=change):
+                p, search, show = self.filtered_preview(refresh=refresh)
+                w = self.w
+                if change == "revoke":
+                    w.state["projects"][0]["files"] = False
+                elif change == "task":
+                    w.task = "task-b"
+                elif change == "run":
+                    w.snapshot["run"] = "two"
+                elif change == "generation":
+                    w.generation += 1
+                elif change == "folder":
+                    p.navigate(p.generation, "sub")
+                elif change == "directory":
+                    self.reply["newFolder"] = ("a", "", (4, 10, 20))
+                elif change == "root":
+                    w.state["projects"][0]["folder"] = "/other"
+                elif change == "unknown":
+                    del self.reply["newFolder"]
+                elif change == "project":
+                    p.activate("b")
+                elif change == "leave":
+                    p.leave()
+                else:
+                    p.find()
+                    if change == "clear":
+                        next(c.args[1] for c in search.connect.call_args_list if c.args[0] == "stop-search")(search)
+                    else:
+                        search.set_text("new")
+                    search.grab_focus.reset_mock()
+                show(self.reply)
+                self.assertEqual(search.get_text(), "new" if change == "typing" else "")
+                search.grab_focus.assert_not_called()
+                if p.filter is not search:
+                    p.filter.set_text.assert_not_called()
+                    p.filter.grab_focus.assert_not_called()
+
     def preview(self):
         self.ui.tr = lambda en, zh: en
         self.w.project_name = lambda row: row["name"]
         self.p.projects = self.p.permitted()
         self.p.file = "one/two/record.docx"
         self.p.root_link = Mock()
+
+    def test_repeated_label_changes_leave_the_listing_in_place(self):
+        for fixed in (False, True):
+            with self.subTest(fixed=fixed):
+                p, search, show = self.filtered_preview(fixed)
+                show(self.reply)
+                generation, directory = p.generation, p.directory_key
+                p.root_link = Mock()
+                self.w.project_name = lambda row: row["name"] + (
+                    " · Alpha" if row["name"] == self.w.state["projects"][1]["name"] else ""
+                )
+                for index, new, expected in ((1, "Other", "Lab"), (0, "Other", "Other · Alpha"), (0, "New", "New")):
+                    rows = self.w.state["projects"]
+                    rows[index] = dict(rows[index], name=new)
+                    p.invalidate()
+                    self.assertEqual((p.generation, p.directory_key), (generation, directory))
+                    self.assertIs(p.filter, search)
+                    self.assertEqual(search.get_text(), "file")
+                    p.root_link.set_tooltip_text.assert_called_with("Go to Project Root · " + expected)
+                    if not fixed:
+                        self.w.space_root.assert_called_with(expected)
+
+    def test_label_change_with_new_root_or_grant_closes_listing(self):
+        for change in (dict(folder="/other"), dict(id="new"), dict(files=False)):
+            with self.subTest(change=change):
+                p, search, show = self.filtered_preview(True)
+                rows = self.w.state["projects"]
+                rows[0] = dict(rows[0], name="New", **change)
+                p.invalidate()
+                show(self.reply)
+                self.assertIsNone(p.project)
+                self.assertIsNone(p.filter)
+                search.set_text.assert_not_called()
+
+    def rename_menu(self):
+        w, ui = self.w, self.ui
+        w.busy, w.generation = False, 8
+        w.state["projects"][0]["folder"] = "/alpha"
+        w.project_name = lambda row: row["name"]
+        w.modal.return_value = Mock(), Mock()
+        ui.tr = lambda en, zh: en
+        ui.gtk.Entry.return_value.get_text.return_value = "Updated"
+        Library(w, ui).menu(Mock(), project=w.state["projects"][0])
+        next(c.args[1] for c in ui.button.call_args_list if c.args[0] == "Rename")()
+        return next(c.args[1] for c in ui.button.call_args_list if c.args[0] == "Save")
+
+    def test_local_rename_does_not_retire_current_file_actions(self):
+        self.rename_menu()()
+        w = self.w
+        self.assertTrue(w.busy)
+        work, finish = w.async_call.call_args.args
+        work()
+        w.call.assert_called_once_with(action="compose", mode="renameProject", projectID="a",
+                                       previous="Lab", name="Updated")
+        finish(dict(ok=True))
+        self.assertFalse(w.busy)
+        self.assertEqual(w.generation, 8)
+        w.refresh.assert_called_once()
+
+    def test_local_rename_fences_changed_project_while_dialog_open(self):
+        save = self.rename_menu()
+        self.w.state["projects"][0] = dict(self.w.state["projects"][0], folder="/changed")
+        save()
+        self.w.async_call.assert_not_called()
+        self.assertFalse(self.w.busy)
+        self.w.modal.return_value[0].close.assert_not_called()
 
     def test_label_change_leaves_editor_generation_intact(self):
         self.preview()

@@ -75,6 +75,11 @@ def identity(root):
 
 
 def access(store, db, key):
+    if isinstance(key, panel.Home):
+        if key.project is not None:
+            from desktop_ops import binding
+            binding(store, db, key.project)
+        return None
     row = panel.current(store, db, key)
     check("webOrigin" not in row and not row.get("nextTask"), "notShared")
     return row
@@ -106,15 +111,44 @@ def quoted(draft_text, chosen, address, source):
 
 
 def append(root, key, service, saved, result):
+    from desktop_ops import binding
+    from unsent_drafts import validate
+
     store = Store(root)
     with store.tx(timeout=0.05) as db:
         check(identity(root) == service)
         row = access(store, db, key)
-        info = local_reading.details(store, db, row)
-        check(info["follow"] and not info.get("goal") and not info.get("archived") and not saved.get("files"))
+        if isinstance(key, panel.Home):
+            live = draft(store, key.project, None, db=db)
+            check(saved["project"] == key.project and saved["revision"] == live["revision"]
+                  and saved["content"] == live["content"] and saved["files"] == live["files"]
+                  and saved["legacy"] == live["legacy"], "conflict")
+            validate(binding(store, db, key.project) if key.project else None, saved)
+            project, task = key.project, None
+        else:
+            info = local_reading.details(store, db, row)
+            check(info["follow"] and not info.get("goal") and not info.get("archived"))
+            project, task = key[:2]
+            if project:
+                live = draft(store, project, task, db=db)
+                # An empty, never-saved slot has no durable operation ID yet.
+                if live["revision"] is None:
+                    live["operationID"] = saved["operationID"]
+                check(live == saved and saved["run"] == row["run"], "conflict")
+                if saved["files"]:
+                    check(info.get("canAttach"), "notShared")
+                    grant = binding(store, db, project)
+                    for item in saved["files"]:
+                        local_reading.excluded(db, grant, item["path"])
+                    validate(grant, saved)
+            else:
+                check(not saved.get("files"), "notShared")
         check(len(result.encode()) <= 16384 and result.startswith(saved["content"]))
-        updated = dict(saved, content=result, operationID=uid(), anchor=len(result), cursor=len(result))
-        return draft(store, key[0], key[1], updated, db=db)
+        if project and task:
+            updated = local_reading.append_change(saved, result)
+        else:
+            updated = dict(saved, content=result, operationID=uid(), anchor=len(result), cursor=len(result))
+        return draft(store, project, task, updated, db=db)
 
 
 def matches(text, query):
@@ -147,7 +181,11 @@ class Browser:
         self.reload = icon(tr("Reload", "重新加载"), self.retry, "view-refresh")
         self.magnifier = icon(tr("Find on page", "在网页中查找"), self.find, "edit-find")
         bar.append(ui.box(hexpand=True))
-        icon(tr("Hide Inspector", "隐藏检查器"), self.w.close_inspector, "window-close")
+        self.expanded = False
+        self.expand = icon(tr("Expand or Shrink Browser", "展开或收起浏览器"), self.toggle, "view-fullscreen")
+        self.expand.set_focus_on_click(False)
+        self.hide = icon(tr("Hide Inspector", "隐藏检查器"), self.dismiss, "window-close")
+        self.w.task_files.keep_selection(self.page)
         row = ui.box(spacing=3)
         self.entry = gtk.Entry(placeholder_text="https://", hexpand=True, max_length=4097)
         self.entry.set_width_chars(6)
@@ -198,6 +236,24 @@ class Browser:
         self.end_find(False)
         self.enable()
 
+    def layout(self, compact):
+        # The host measures the workspace after subtracting the sidebar.
+        # A full-detail page already has one Back action in the main header.
+        self.expand.set_visible(not compact)
+        self.hide.set_visible(not compact and not self.expanded)
+        image = self.expand.get_child().get_first_child()
+        image.set_from_icon_name("view-restore-symbolic" if self.expanded else "view-fullscreen-symbolic")
+
+    def toggle(self):
+        if (self.expand.get_mapped() and self.i.allowed() and self.active()
+                and self.w.pages.get_width() >= 760):
+            self.expanded = not self.expanded
+            self.w.layout_key = None
+
+    def dismiss(self):
+        if self.i.browser is self and self.i.allowed() and self.active():
+            self.w.hide_inspector()
+
     def find(self):
         if self.magnifier.get_sensitive() and self.active():
             self.findbar.set_visible(True)
@@ -239,7 +295,7 @@ class Browser:
             self.count.set_text("0/0" if self.query.get_text() else "")
 
     def move(self, step):
-        if not self.hits or self.i.browser is not self or self.key != panel.owner(self.w):
+        if not self.hits or self.i.browser is not self or self.key != panel.route(self.w):
             return
         self.restore.cancel()
         self.match = (self.match + step) % len(self.hits)
@@ -275,9 +331,8 @@ class Browser:
                 and self.body.get_has_selection()
                 and self.w.edit
                 and self.w.input.get_editable()
-                and self.w.snapshot
-                and self.w.snapshot.get("follow")
-                and not self.w.snapshot.get("goal")
+                and (isinstance(self.key, panel.Home)
+                     or (self.w.snapshot and self.w.snapshot.get("follow") and not self.w.snapshot.get("goal")))
             )
         )
 
@@ -298,7 +353,7 @@ class Browser:
         self.service = None
 
     def active(self):
-        if self.i.browser is not self or self.key != panel.owner(self.w):
+        if self.i.browser is not self or self.key != panel.route(self.w):
             return False
         if not self.service or self.service != session(self.w.root, self.key):
             self.w.close_inspector()
@@ -414,9 +469,15 @@ class Browser:
                 self.ui.tr("Not inserted. Check the selection and draft.", "未插入，请核对选文和草稿。")
             )
             return
+        suffix = row["content"][len(w.edit["content"]):]
         w.edit = w.saved_selection = None
-        w.buf.set_text(row["content"])
-        w.buf.place_cursor(w.buf.get_end_iter())
+        if w.project and w.task:
+            # Avoid releasing the X11 selection while closing the reading pane.
+            w.buf.insert(w.buf.get_end_iter(), suffix)
+            w.buf.select_range(w.buf.get_iter_at_offset(row["cursor"]), w.buf.get_iter_at_offset(row["anchor"]))
+        else:
+            w.buf.set_text(row["content"])
+            w.buf.place_cursor(w.buf.get_end_iter())
         w.edit, w.persisted_operation = row, row["operationID"]
         w.close_inspector()
         w.enable()
@@ -426,7 +487,7 @@ class Browser:
             # In compact layout the editor returns at the next allocation.
             def focus(*_):
                 if (
-                    panel.owner(w) == self.key
+                    panel.route(w) == self.key
                     and not w.inspector_open
                     and w.edit is row
                     and w.input.get_mapped()

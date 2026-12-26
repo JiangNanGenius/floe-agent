@@ -17,11 +17,12 @@ import conversation_mode as modes
 import answer_recovery
 import goal
 import library
+import local_skills
 import models
 import reasoning
 import web_scope
 from continuation import access_task, check_dispatch, record_stamp
-from desktop_ops import advance, attachment_prompt, browse, messages
+from desktop_ops import _PRIVATE, advance, attachment_prompt, browse, messages
 from files import (
     DENY,
     EDIT_LIMIT,
@@ -29,6 +30,8 @@ from files import (
     create_file,
     prepare_edit,
     read_file,
+    read_tool_file,
+    check_tool_version,
     replacement_bytes,
 )
 from store import Reject, check, decode, digest, encode, now, text, uid, verify_root
@@ -168,8 +171,7 @@ def terminate(proc):
             stream.close()
 
 
-def lines(proc, poll, timeout=300, limit=1048576):
-    buffer = bytearray()
+def output_chunks(proc, poll, timeout):
     deadline = time.monotonic() + timeout
     with selectors.DefaultSelector() as selector:
         selector.register(proc.stdout, selectors.EVENT_READ)
@@ -180,15 +182,76 @@ def lines(proc, poll, timeout=300, limit=1048576):
                 continue
             chunk = os.read(proc.stdout.fileno(), 32768)
             if not chunk:
-                if buffer:
-                    yield bytes(buffer)
                 return
-            buffer.extend(chunk)
-            check(len(buffer) <= limit, "tooLarge")
-            while b"\n" in buffer:
-                index = buffer.index(10)
-                yield bytes(buffer[:index])
-                del buffer[: index + 1]
+            yield chunk
+
+
+def lines(proc, poll, timeout=300, limit=1048576, *, strict=False):
+    buffer = bytearray()
+    for chunk in output_chunks(proc, poll, timeout):
+        buffer.extend(chunk)
+        check(len(buffer) <= limit, "tooLarge")
+        while b"\n" in buffer:
+            index = buffer.index(10)
+            yield bytes(buffer[:index])
+            del buffer[: index + 1]
+    if buffer:
+        check(not strict, "disconnected")
+        yield bytes(buffer)
+
+
+# A source bound, not a model-context or page budget. The Swift host owns retention.
+TOOL_SOURCE_LIMIT = 2 * 1024 * 1024  # includes the existing command exit header
+
+
+def check_shell_size(size):
+    check(size <= TOOL_SOURCE_LIMIT,
+          f"Command result exceeds {TOOL_SOURCE_LIMIT} bytes. No output bytes retained. "
+          "Effects unknown. Do not repeat the command.")
+
+
+def safe_tool_text(data, key=""):
+    try:
+        value = data.decode("utf-8")
+    except UnicodeDecodeError:
+        raise Reject("Invalid UTF-8. No source bytes retained. Do not repeat the operation.") from None
+    check("\0" not in value and not _PRIVATE.search(value) and not (key and key in value),
+          "Output withheld. No source bytes retained. Do not repeat the operation.")
+    return value
+
+
+def send_capture(pipe, frame, validate):
+    """Do not commit a large JSONL record after cancellation or revocation."""
+    fd = pipe.fileno()
+    pipe.flush()
+    before = os.get_blocking(fd)
+    deadline = time.monotonic() + 30
+    pending = memoryview(frame)
+    with selectors.DefaultSelector() as selector:
+        selector.register(fd, selectors.EVENT_WRITE)
+        os.set_blocking(fd, False)
+        try:
+            next_check = 0
+            while True:
+                now = time.monotonic()
+                check(now < deadline, "timeout")
+                if now >= next_check:
+                    validate()
+                    next_check = now + 0.15
+                if not selector.select(0.15):
+                    continue
+                try:
+                    if not pending:
+                        validate()
+                        check(os.write(fd, b"\n") == 1, "disconnected")
+                        return
+                    sent = os.write(fd, pending[:65536])
+                    check(sent > 0, "disconnected")
+                    pending = pending[sent:]
+                except BlockingIOError:
+                    continue
+        finally:
+            os.set_blocking(fd, before)
 
 
 def regular(grant):
@@ -199,7 +262,7 @@ def regular(grant):
                 yield entry.name
 
 
-def shell(grant, command, poll, state):
+def shell(grant, command, poll, state, *, key=""):
     check(grant["shell"] and grant["files"], "notShared")
     with tempfile.TemporaryDirectory(dir=state) as stage:
         total = 0
@@ -255,12 +318,15 @@ def shell(grant, command, poll, state):
         )
         try:
             out = bytearray()
-            for line in lines(proc, poll, 30, 65536):
-                out.extend(line + b"\n")
-                check(len(out) <= 65536, "tooLarge")
+            # Preserve the original combined stream, including CRLF and an unterminated final line.
+            for chunk in output_chunks(proc, poll, 30):
+                check_shell_size(len(out) + len(chunk))
+                out.extend(chunk)
             code = proc.wait(timeout=2)
             check(not out.startswith(b"bwrap:"), "isolationUnavailable")
-            return "exit=" + str(code) + "\n" + out.decode(errors="replace")
+            header = f"exit={code}\n"
+            check_shell_size(len(header) + len(out))
+            return header + safe_tool_text(out, key)
         finally:
             if proc.returncode is None:
                 terminate(proc)
@@ -407,9 +473,13 @@ class Worker:
             env={"PATH": "/usr/bin:/bin", "HOME": stage, "LANG": "C.UTF-8", "TMPDIR": stage},
         )
 
-        def send(op, **kw):
-            proc.stdin.write(encode(dict(v=1, id=rid, op=op, **kw)) + b"\n")
-            proc.stdin.flush()
+        def send(op, *, validate=None, **kw):
+            frame = encode(dict(v=1, id=rid, op=op, **kw))
+            if validate is not None:
+                send_capture(proc.stdin, frame, validate)
+            else:
+                proc.stdin.write(frame + b"\n")
+                proc.stdin.flush()
 
         def current(db):
             check(not self.stop.is_set(), "interrupted")
@@ -509,6 +579,7 @@ class Worker:
             raise Reject("interrupted")
 
         observed = {}
+        read_versions = {}
 
         def tool(name, args):
             if checking:
@@ -532,6 +603,30 @@ class Worker:
                     check(type(value) is bool and (not value or "options" in args))
                 else:
                     text(value, 32768)
+            if name == "skill.read":
+                with self.store.tx() as db:
+                    return local_skills.read(current(db), pinned, args)
+            if name == "files.read":
+                check(grant["files"], "notShared")
+                path = args["path"]
+                # A failed or incomplete read cannot authorize a later replacement.
+                observed[path] = None
+                with self.store.tx() as db:
+                    current(db)
+                    library.excluded(db, grant, path)
+                text(path, 4096)
+                try:
+                    data, version = read_tool_file(grant, path, TOOL_SOURCE_LIMIT)
+                except Reject as exc:
+                    if str(exc) == "tooLarge":
+                        raise Reject(f"File exceeds {TOOL_SOURCE_LIMIT} bytes. No file bytes retained.") from None
+                    raise
+                content = safe_tool_text(data, run_key)
+                if checking or task_mode != "agent":
+                    check(not any(ord(c) < 32 and c not in "\t\n\r" for c in content), "notShared")
+                read_versions[path] = version
+                observed[path] = digest(data)
+                return content
             if "webOrigin" in task:
                 with self.store.tx() as db:
                     current(db)
@@ -542,10 +637,6 @@ class Worker:
                     if name == "files.list":
                         page = browse(grant, "", exclude=library.excluded(db, grant, ""))
                         return text(encode([e["name"] for e in page["entries"] if not e["folder"]]).decode(), 65536)
-                    if name == "files.read":
-                        data = read_file(grant, args["path"], 65536)
-                        observed[args["path"]] = digest(data)
-                        return data.decode()
             if checking or task_mode != "agent":
                 with self.store.tx() as db:
                     t = current(db)
@@ -556,26 +647,19 @@ class Worker:
                         t["plan"] = proposal
                         save(db, t)
                         return "Plan submitted for review. Do not execute."
-                    if name == "files.read":
-                        library.excluded(db, grant, args["path"])
-                        data = read_file(grant, args["path"], 65536)
-                        content = data.decode("utf-8-sig")
-                        check(not any(ord(c) < 32 and c not in "\t\n\r" for c in content), "notShared")
-                        return content
                     if name == "files.list":
                         page = browse(grant, "", exclude=library.excluded(db, grant, ""))
                         return text(encode([e["name"] for e in page["entries"] if not e["folder"]]).decode(), 65536)
                     check(name == "user.question", "notShared")
-            if name == "files.read":
-                data = read_file(grant, args["path"], 65536)
-                observed[args["path"]] = digest(data)
-                return data.decode()
             if name == "files.list":
                 return text(encode(list(regular(grant))).decode(), 65536)
             check(not task.get("localOnly") or task.get("workbench") and name != "exec.shell", "notShared")
             version = prepare_edit(grant, args["path"], args["content"]) if name == "files.edit" else None
             if version and args["path"] in observed:
                 check(digest(version.original) == observed[args["path"]], "conflict")
+                if args["path"] in read_versions:
+                    check((version.device, version.inode, version.changed, version.modified)
+                          == read_versions[args["path"]], "conflict")
             choice, approval, until = ask(name, args, version)
             check(choice is not False, "denied")
             if name == "user.question":
@@ -587,7 +671,7 @@ class Worker:
                 t["inFlight"] = dict(tool=name, approval=approval, path=args.get("path"))
                 save(db, t)
             if name == "exec.shell":
-                return shell(grant, args["command"], poll, stage)
+                return shell(grant, args["command"], poll, stage, key=run_key)
             check(name in ("files.create", "files.edit") and choice is True)
             with self.store.tx() as db:
                 t = current(db)
@@ -609,9 +693,11 @@ class Worker:
                     )
                     t.pop("inFlight")
                     save(db, t)
+                    read_versions.pop(args["path"], None)
                     observed[args["path"]] = updated
                     return "Updated SHA-256 " + updated
                 identity = create_file(grant, args["path"], args["content"].encode())
+                read_versions.pop(args["path"], None)
                 observed[args["path"]] = digest(args["content"].encode())
                 t.setdefault("created", []).append(
                     dict(
@@ -631,11 +717,16 @@ class Worker:
                 tools = [item for item in tools if item["name"] in ("user.question", "plan.submit")]
             if checking:
                 tools = [item for item in tools if item["name"] in goal.READ_TOOLS]
+            pinned = {}
             prompt = task["prompt"]
             if task.get("workbench"):
                 with self.store.tx() as db:
-                    current(db)
-                    if task_mode != "agent":
+                    live = current(db)
+                    if not checking and not ordinary and not answer_recovery.active(live):
+                        pinned = local_skills.snapshot(db, live)
+                        if pinned:
+                            tools.append(local_skills.schema(pinned))
+                    if task_mode != "agent" or task.get("previousTask"):
                         for item in task.get("attachments", []):
                             library.excluded(db, grant, item["path"])
                     prompt = goal.prompt(task) if task.get("goal") else attachment_prompt(grant, task)
@@ -660,11 +751,12 @@ class Worker:
                 past.append(dict(role="user", content=task["goal"]["objective"]))
                 past.append(dict(role="assistant", content=task["output"][:32768]))
                 prompt = "\n".join(task["goal"]["criteria"])
+            run_key = self.credentials.key(cfg)
             send(
                 "start",
                 baseUrl=cfg["baseUrl"],
                 model=cfg["model"],
-                key=self.credentials.key(cfg),
+                key=run_key,
                 provider=cfg.get("provider", "chat"),
                 mode=task_mode,
                 conversationId=task.get("thread", task["id"]),
@@ -734,10 +826,25 @@ class Worker:
                     name = text(e["name"])
                     try:
                         result, error = tool(name, e["arguments"]), False
+                        if name == "files.read":
+                            path = e["arguments"]["path"]
+                            with self.store.tx() as db:
+                                current(db)
+                                library.excluded(db, grant, path)
+                                check_tool_version(grant, path, read_versions[path])
                     except (OSError, UnicodeError, Reject, ValueError) as exc:
                         if isinstance(exc, Reject) and str(exc) in ("timeout", "cancelled", "interrupted"):
                             raise
                         result, error = str(exc) if isinstance(exc, Reject) else "Tool unavailable", True
+                        if name == "files.read":
+                            if isinstance(e["arguments"], dict) and isinstance(e["arguments"].get("path"), str):
+                                observed[e["arguments"]["path"]] = None
+                            if result == "conflict":
+                                result = "File changed. No file bytes retained."
+                            elif result == "Tool unavailable":
+                                result = "File unavailable. No file bytes retained."
+                        elif name == "exec.shell" and result == "Tool unavailable":
+                            result = "Capture unavailable. No output bytes retained. Do not repeat the command."
                     with self.store.tx() as db:
                         t = current(db)
                         check(t["phase"] == "running")
@@ -750,7 +857,18 @@ class Worker:
                         save(db, t)
                     # Drain input queued during a human decision before the next model turn.
                     poll()
-                    send("result", callId=call, text=result, error=error)
+                    def validate_capture():
+                        with self.store.tx() as db:
+                            t = current(db)
+                            check(t["phase"] == "running", "cancelled")
+                            if name == "files.read":
+                                library.excluded(db, grant, path)
+                                check_tool_version(grant, path, read_versions[path])
+
+                    capture = not error and name in ("files.read", "exec.shell")
+                    send("result", callId=call, text=result, error=error,
+                         validate=validate_capture if capture else None)
+                    del result
                 else:
                     raise Reject("providerFailure")
             raise Reject("disconnected")

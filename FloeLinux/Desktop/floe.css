@@ -45,6 +45,7 @@ popover.running-flat > contents { background: @canvas; color: @ink; border: 1px 
 .floe .segmented button { margin: 0; padding: 3px 8px; border-radius: 8px; }
 .floe .segmented button.selected { background: @canvas; box-shadow: 0 1px 3px alpha(@ink,.18); }
 .floe paned > separator { min-width: 5px; background: @line; }
+.floe paned.workspace-split > separator { min-width: 1px; background: transparent; }
 .floe button.nav-link { min-height: 30px; padding: 7px 12px; font-weight: 600; }
 .floe button.composer-control { padding: 4px 6px; font-size: 12px; }
 .floe button.composer-control image { color: @muted; }

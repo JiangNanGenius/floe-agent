@@ -19,6 +19,21 @@ def supported(preview):
         return False
 
 
+def open_moved(browser, project, path, result):
+    folder, _, leaf = result.rpartition("/")
+    saved = browser.preview_filter
+    if saved and saved[2] == path:
+        # Keep the original directory identity. Only the renamed row changes its location.
+        directory, mark, _, position = saved
+        if folder == browser.folder:
+            visible = mark[0].strip().casefold() in leaf.casefold()
+            saved = directory, mark, result, position if visible else 0
+        else:
+            # The row left this folder. Back can restore the viewport but not a file.
+            saved = directory, mark, None, position
+    browser.open(project, folder, result, preview_filter=saved)
+
+
 def show(browser, project, path, snapshot, current):
     w, ui = browser.window, browser.ui
     tr, gtk = ui.tr, ui.gtk
@@ -92,10 +107,32 @@ def show(browser, project, path, snapshot, current):
         else:
             notice.set_text("")
 
-    def browse(dest):
+    def in_folders():
+        focus = dialog.get_focus()
+        return focus and (focus.is_ancestor(listing) or focus.is_ancestor(header))
+
+    def up():
+        if not folder or not active() or blocked:
+            return False
+        browse(folder.rpartition("/")[0], folder)
+        return True
+
+    def folder_key(_controller, key, _code, mods):
+        from library_panel import parent_shortcut
+
+        mods &= gtk.accelerator_get_default_mod_mask()
+        return bool(parent_shortcut(ui.gdk, key, mods) and dialog.is_active() and in_folders() and up())
+
+    keys = gtk.EventControllerKey()
+    keys.set_propagation_phase(gtk.PropagationPhase.CAPTURE)
+    keys.connect("key-pressed", folder_key)
+    dialog.add_controller(keys)
+
+    def browse(dest, returning=None):
         nonlocal revision, loaded, folder, occupied
         if not active() or blocked:
             return
+        keep_focus = in_folders()
         revision += 1
         ticket = revision
         folder = dest
@@ -105,14 +142,11 @@ def show(browser, project, path, snapshot, current):
         ui.clear(listing)
         ui.clear(header)
         if folder:
-            header.append(
-                ui.button(
-                    tr("Up one folder", "上一级"),
-                    lambda: browse(folder.rpartition("/")[0]),
-                    "go-up",
-                    only=True,
-                )
-            )
+            parent = ui.button(tr("Up one folder", "上一级"), lambda: ticket == revision and up(), "go-up", only=True)
+            header.append(parent)
+            if keep_focus:
+                parent.grab_focus()
+        origin = dialog.get_focus()
         location = ui.label(tr("To", "移至") + "  /" + folder, hexpand=True)
         location.set_ellipsize(ui.pango.EllipsizeMode.MIDDLE)
         location.set_tooltip_text("/" + folder)
@@ -126,18 +160,24 @@ def show(browser, project, path, snapshot, current):
             if not reply:
                 notice.set_text(tr("Folder unavailable", "无法打开文件夹"))
                 return
+            previous = None
             for item in reply["entries"]:
                 leaf = item["name"]
                 occupied[leaf] = "folder" if item["folder"] else "file"
                 if item["folder"]:
                     key = str(PurePosixPath(folder) / leaf)
-                    listing.append(ui.button(leaf, lambda k=key: browse(k), "folder"))
+                    item_button = ui.button(leaf, lambda k=key: ticket == revision and browse(k), "folder")
+                    listing.append(item_button)
+                    if key == returning:
+                        previous = item_button
             if reply["limited"]:
                 listing.append(ui.label(tr("Showing a limited list", "仅显示部分文件夹"), "small"))
             elif not listing.get_first_child():
                 listing.append(ui.label(tr("No subfolders", "没有子文件夹"), "small"))
             loaded = True
             update()
+            if previous and keep_focus and dialog.is_active() and dialog.get_focus() == origin:
+                previous.grab_focus()
 
         w.async_call(lambda: w.call(action="compose", mode="files", projectID=project, folder=dest), finish)
 
@@ -179,7 +219,7 @@ def show(browser, project, path, snapshot, current):
                 return
             if result:
                 dialog.close()
-                browser.open(project, result.rpartition("/")[0], result)
+                open_moved(browser, project, path, result)
                 return
             # A post-rename failure is ambiguous. Require a fresh preview before any new request.
             layout.set_sensitive(True)
@@ -204,7 +244,7 @@ def show(browser, project, path, snapshot, current):
     browse(folder)
 
 
-def new_folder(browser, snapshot):
+def new_folder(browser, snapshot, parent_filter=None):
     w, ui = browser.window, browser.ui
     tr, gtk = ui.tr, ui.gtk
     project, folder, _ = snapshot
@@ -266,7 +306,7 @@ def new_folder(browser, snapshot):
                 notice.set_text(tr("Creation not confirmed. Reload the folder.", "未确认创建结果，请刷新目录。"))
             else:
                 dialog.close()
-                browser.open(project, result)
+                browser.open(project, result, preview_filter=parent_filter)
 
         w.async_call(work, finish)
 

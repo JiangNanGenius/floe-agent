@@ -73,10 +73,15 @@ class Selection:
         if self.w.center and not self.applying:
             self.w.show_overview()
 
+    def current_scope(self):
+        w = self.w
+        status = tuple(self.choices)[self.status.get_selected()]
+        return w.center_scope, w.archived, status, w.center_find.get_text().strip(), w.search.get_text()
+
     def start(self):
         w = self.w
-        self.key = tuple(self.choices)[self.status.get_selected()]
-        scope = (w.center_scope, w.archived, self.key, w.center_find.get_text().strip(), w.search.get_text())
+        scope = self.current_scope()
+        self.key = scope[2]
         self.enabled = (w.state or {}).get("bulkArchive") is True
         if scope != self.scope or not self.enabled:
             self.reset()
@@ -85,7 +90,7 @@ class Selection:
         self.marks.clear()
         self.update()
 
-    def add(self, container, entry, task):
+    def add(self, container, entry, task, description):
         if not self.enabled or not task:
             if self.editing:
                 entry.set_sensitive(False)
@@ -100,7 +105,7 @@ class Selection:
             entry.set_sensitive(False)
             return
         mark = self.ui.gtk.CheckButton(active=self.chosen.get(key) == ref, margin_start=10)
-        mark.update_property([self.ui.gtk.AccessibleProperty.LABEL], [task["title"]])
+        mark.update_property([self.ui.gtk.AccessibleProperty.LABEL], [description])
 
         def changed(*_):
             if self.syncing or self.applying or self.rows.get(key) != ref or self.marks.get(key) != mark:
@@ -177,24 +182,33 @@ class Selection:
         w = self.w
         if not w.center or w.busy or not self.editing or self.applying or not self.chosen:
             return
-        if self.scope[3] != w.center_find.get_text().strip() or self.scope[4] != w.search.get_text():
-            w.show_overview()
-            return
         items = [v for k, v in self.chosen.items() if self.rows.get(k) == v]
         if not items:
             return
         self.submit(items)
 
-    def restore_one(self, task):
+    def organize_one(self, task):
         w = self.w
-        if not w.center or not w.archived or self.editing or self.applying or w.busy:
+        if not w.center or self.editing or self.applying or w.busy:
             return
         ref = snapshot(task)
-        if task["archived"] and ref and self.rows.get(task["id"]) == ref:
+        if task["archived"] == w.archived and ref and self.rows.get(task["id"]) == ref:
             self.submit([ref])
+
+    def save_draft(self):
+        w, tr = self.w, self.ui.tr
+        if w.copy_guard or w.composing or not w.flush(timeout=0.05):
+            self.tell(tr("Draft not saved. Tasks unchanged.", "草稿未保存，任务未更改。"))
+            return False
+        return True
 
     def submit(self, items):
         w, tr = self.w, self.ui.tr
+        if self.scope != self.current_scope():
+            w.show_overview()
+            return
+        if not self.save_draft():
+            return
         action = "restore" if w.archived else "archive"
         self.applying = w.busy = True
         self.tell()
@@ -225,8 +239,14 @@ class Selection:
                         f" · {skipped} 项未更改，请核对后重试。",
                     )
                 self.tell(msg)
-            w.show_overview()
-            w.refresh()
+            removed = set(reply["changed"]) if reply else set()
+            if removed and w.overview_scroll.get_vadjustment().get_value() > 0:
+                w.center_position = w.center_bookmark(removing=removed)
+            # Let the page read resolve before a refreshed sidebar can cancel it.
+            reading_page = bool(removed and w.center_pages)
+            w.show_overview(removed=removed)
+            if not reading_page:
+                w.refresh()
 
         w.async_call(
             lambda: w.call(action="compose", mode="bulkOrganize", change=action, items=items), finish

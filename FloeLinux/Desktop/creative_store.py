@@ -81,6 +81,12 @@ def export_new(path, payload, suffix, cancelled=None):
     path = Path(path)
     check(path.is_absolute() and path.parent.resolve(strict=True) == path.parent, "local")
     check(suffix in (".png", ".floeCanvas") and path.suffix.lower() == suffix.lower(), "extension")
+    publish_new(path, payload, cancelled)
+
+
+def publish_new(path, payload, cancelled=None):
+    """Atomically publish complete bytes to a new, explicitly chosen local file."""
+    check(path.is_absolute() and path.parent.resolve(strict=True) == path.parent, "local")
     with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as f:
         tmp = f.name
         try:
@@ -93,7 +99,7 @@ def export_new(path, payload, suffix, cancelled=None):
             os.unlink(tmp)
 
 
-def image(raw):
+def image(raw, *, strict_orientation=False):
     from PIL import Image, ImageOps
     check(0 < len(raw) <= 12 * MIB, "large")
     # Cap compressed text/profile expansion before invoking Pillow's PNG reader.
@@ -117,6 +123,9 @@ def image(raw):
             check(not getattr(src, "is_animated", False), "image")
             fmt = src.format
             src.load()
+            if strict_orientation:
+                orientation = src.getexif().get(274, 1)
+                check(type(orientation) is int and 1 <= orientation <= 8, "image")
             out = ImageOps.exif_transpose(src).convert("RGBA")
             out.info.clear()
             return fmt, out

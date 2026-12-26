@@ -140,6 +140,16 @@ def view(store, db, t, plan, at):
     return result
 
 
+def instruction(value):
+    """Validate typed and received instructions under the same local rules."""
+    prompt = text(value, 16384).strip()
+    check(
+        not desktop_ops._PRIVATE.search(prompt)
+        and all(c.isprintable() or c in "\n\r\t" for c in prompt)
+    )
+    return prompt
+
+
 def request(store, req, clock=time.time):
     mode = req["mode"]
     base = "action mode projectID thread task run"
@@ -175,11 +185,7 @@ def request(store, req, clock=time.time):
             check(
                 type(due) is int and now < due <= now + 366 * 86400 and type(hours) is int and 0 <= hours <= 168
             )
-            prompt = text(req["text"], 16384).strip()
-            check(
-                not desktop_ops._PRIVATE.search(prompt)
-                and all(c.isprintable() or c in "\n\r\t" for c in prompt)
-            )
+            prompt = instruction(req["text"])
             plan = dict(
                 id=op,
                 thread=thread,

@@ -14,6 +14,7 @@ import Foundation
 import FloeCore
 import FloeModels
 import FloeProviders
+import FloeDesktopResults
 
 public actor ProviderRunEngine {
 
@@ -107,7 +108,8 @@ public actor ProviderRunEngine {
             callID: callID,
             status: status,
             outputSummary: text,
-            outputDigest: FloeDigest.sha256Hex(Data(text.utf8))
+            outputDigest: FloeDigest.sha256Hex(Data(text.utf8)),
+            capturedOutput: text
         ))
     }
 
@@ -143,6 +145,16 @@ public actor ProviderRunEngine {
         var baseMessages = config.messages
         var replayedPairs: [ReplayedToolPair] = []
         var emittedTerminal = false
+        let results = DesktopToolResults(conversationID: config.conversationID)
+        var receipts: [String: DesktopToolResults.Receipt] = [:]
+        var seen = Set<String>()
+        var reads = 0
+        let paging = DesktopToolResults.schema
+        guard !config.allToolNames.contains(paging.name),
+              !config.toolSchemas.contains(where: { $0.name == paging.name }) else {
+            emit(.error("reserved tool name"))
+            return
+        }
 
         if let action = config.answerRecovery {
             guard config.toolSchemas.isEmpty, config.allToolNames.isEmpty,
@@ -192,19 +204,38 @@ public actor ProviderRunEngine {
                 return
             }
 
-            let request = ProviderStreamRequest(
+            let replay = await results.replay(replayedPairs, receipts: receipts, config: config)
+            guard !cancelRequested, !Task.isCancelled else { throw CancellationError() }
+            let canRead = !replay.references.isEmpty
+            let schemas = config.toolSchemas + (canRead ? [paging] : [])
+            if canRead {
+                let size = ProviderRequestSizer.measure(
+                    messages: baseMessages, schemas: schemas, replayedToolPairs: replay.pairs,
+                    contextWindowTokens: config.model.limits.contextTokens,
+                    reservedOutputTokens: config.model.limits.maxOutputTokens)
+                guard !size.toolResultsCannotFit else {
+                    emit(.error(FloeL10n.isChinese ? "上下文已满，未重试原操作。" : "Context full. The original operation was not repeated."))
+                    return
+                }
+            }
+            var request = ProviderStreamRequest(
                 provider: config.provider,
                 model: config.model,
                 messages: baseMessages.map { ($0.role, Self.plainText(of: $0)) },
                 contentMessages: baseMessages,
-                replayedToolPairs: replayedPairs,
-                toolSchemas: config.toolSchemas,
-                allToolNames: config.allToolNames,
+                replayedToolPairs: replay.pairs,
+                toolSchemas: schemas,
+                allToolNames: config.allToolNames + (canRead ? [paging.name] : []),
                 reasoningPolicy: config.reasoningPolicy,
                 ephemeralTransport: false,
                 diagnosticRunID: config.runID
             ).refreshingRuntimeClock()
 
+            if canRead && config.provider.kind == .local {
+                for (id, ref) in replay.references {
+                    request.bindLocalPagingReference(ref, callID: id, replay: true)
+                }
+            }
             let stream = adapter.stream(request: request, credentials: config.credentials)
             var roundCalls: [ToolCall] = []
             var roundText = ""
@@ -235,6 +266,15 @@ public actor ProviderRunEngine {
                         // Providers emit wire-safe names; the wire protocol
                         // and runtime history use canonical dotted names.
                         call.toolName = CompatToolNames.canonicalName(call.toolName, request: request)
+                        // Validate the entire batch before any dispatch. Only a
+                        // previous round can have offered the runtime-owned tool.
+                        guard !call.id.isEmpty, call.id == call.id.trimmingCharacters(in: .whitespacesAndNewlines),
+                              seen.count < 128, seen.insert(call.id).inserted,
+                              schemas.contains(where: { $0.name == call.toolName }),
+                              call.toolName != paging.name || canRead else {
+                            emit(.error("unexpected or duplicate tool request"))
+                            return
+                        }
                         roundCalls.append(call)
                     case .error(let normalized):
                         providerError = normalized.providerMessage.isEmpty
@@ -289,44 +329,48 @@ public actor ProviderRunEngine {
                 return
             }
 
-            // Tool round: every call is offered to the host UI in order; the
-            // follow-up request replays the whole exchange for the model.
             for call in roundCalls {
-                let arguments: AnyJSON
-                if let decoded = try? JSONDecoder().decode(AnyJSON.self, from: call.argumentsJSON) {
-                    arguments = decoded
+                guard !cancelRequested, !Task.isCancelled else { throw CancellationError() }
+                let result: ToolResult
+                let localRead = call.toolName == paging.name
+                if localRead {
+                    reads += 1
+                    guard reads <= Self.maximumToolRounds else {
+                        emit(.error("maximum result reads exceeded"))
+                        return
+                    }
+                    result = try await results.read(call)
                 } else {
-                    arguments = .object([:])
+                    let arguments = (try? JSONDecoder().decode(AnyJSON.self, from: call.argumentsJSON)) ?? .object([:])
+                    let raw: ToolResult = await withCheckedContinuation { waiter in
+                        resultWaiters[call.id] = waiter
+                        emit(.tool(callID: call.id, name: call.toolName, arguments: arguments))
+                    }
+                    guard !cancelRequested, !Task.isCancelled else { throw CancellationError() }
+                    let settled = await results.settle(raw, call: call, config: config)
+                    result = settled.result
+                    if let receipt = settled.receipt { receipts[call.id] = receipt }
                 }
-                emit(.tool(callID: call.id, name: call.toolName, arguments: arguments))
-                let result = await waitForToolResult(callID: call.id)
-                if cancelRequested {
-                    emit(.cancelled)
-                    emittedTerminal = true
-                    return
-                }
+                guard !cancelRequested, !Task.isCancelled else { throw CancellationError() }
                 replayedPairs.append(ReplayedToolPair(
                     call: call,
                     result: result,
                     assistantReasoning: roundReasoning.isEmpty ? nil : roundReasoning
                 ))
+                // No page bodies or model search terms in durable history.
+                if localRead { continue }
                 try? await history?.appendToolExchange(
                     conversationID: config.conversationID,
                     callID: call.id,
                     name: call.toolName,
-                    argumentsJSON: String(decoding: call.argumentsJSON, as: UTF8.self),
-                    output: result.outputSummary)
+                    argumentsJSON: SecretRedactor.redact(String(decoding: call.argumentsJSON, as: UTF8.self),
+                                                         secret: config.credentials.apiKey),
+                    output: String(result.outputSummary.prefix(4096)))
             }
         }
 
         if cancelRequested && !emittedTerminal {
             emit(.cancelled)
-        }
-    }
-
-    private func waitForToolResult(callID: String) async -> ToolResult {
-        await withCheckedContinuation { continuation in
-            resultWaiters[callID] = continuation
         }
     }
 

@@ -121,7 +121,7 @@ let package = Package(
             exclude: supportFiles + ["Tests", "Sources/FloeWindowsCore", "Sources/CQRRead", "Sources/FloeCoreHost",
                       "Generated/manifest.json", "Generated/Tests"] +
                      ["FloeCore", "FloeModels", "FloeSecurity", "FloeTools", "FloePersistence",
-                      "FloeAgentRuntime", "FloeTransport", "FloeToolboxCore", "FloeToolboxUtilities", "GRDB", "GRDBSQLite"].map { "Generated/Sources/" + $0 },
+                      "FloeAgentRuntime", "FloeDesktopResults", "FloeTransport", "FloeToolboxCore", "FloeToolboxUtilities", "GRDB", "GRDBSQLite"].map { "Generated/Sources/" + $0 },
             sources: ["Generated/Sources/FloeProviders", "Sources/TemporaryProvider"],
             swiftSettings: strictSettings
         ),
@@ -144,6 +144,14 @@ let package = Package(
             path: "Generated/Sources/FloeAgentRuntime",
             swiftSettings: strictSettings
         ),
+        // The portable slice is also consumed by the Linux host. It has no
+        // dependency on the system tool registry or native execution targets.
+        .target(
+            name: "FloeDesktopResults",
+            dependencies: ["FloeCore", "FloeModels", "FloeProviders"],
+            path: "Generated/Sources/FloeDesktopResults",
+            swiftSettings: strictSettings
+        ),
         // Windows-specific adapters: the v1 UTF-8 JSONL wire protocol
         // (typed stdin operations / stdout events), the run engine driving
         // the real provider adapters + streaming tool loop, and the
@@ -151,7 +159,7 @@ let package = Package(
         .target(
             name: "FloeWindowsCore",
             dependencies: [
-                "FloeCore", "FloeModels", "FloeProviders", "FloePersistence",
+                "FloeCore", "FloeModels", "FloeProviders", "FloePersistence", "FloeDesktopResults",
             ],
             path: "Sources/FloeWindowsCore",
             swiftSettings: strictSettings
@@ -194,7 +202,7 @@ let package = Package(
         ),
         .testTarget(
             name: "FloeWindowsCoreTests",
-            dependencies: ["FloeWindowsCore", "FloeModels", "FloeProviders"],
+            dependencies: ["FloeWindowsCore", "FloeModels", "FloeProviders", "FloeDesktopResults"],
             path: "Tests/FloeWindowsCoreTests",
             swiftSettings: strictSettings
         ),

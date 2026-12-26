@@ -70,6 +70,42 @@ class Batch(unittest.TestCase):
             self.add(self.selected())
         self.assertEqual(self.get(self.grant), self.before)
 
+    def manual(self, before, item):
+        return batch.commit(self.store.root, self.grant, before, None, [item])
+
+    def test_manual_rechecks_entire_draft_and_selected_version(self):
+        first, second = self.selected()
+        with self.assertRaises(Reject):
+            batch.commit(self.store.root, self.grant, self.before, None, [first, second])
+        path = self.root / first["path"]
+        replacement = self.folder / "new"
+        replacement.write_bytes(path.read_bytes())
+        replacement.replace(path)
+        with self.assertRaises(Reject):
+            self.manual(self.before, first)
+        (self.root / "read.txt").unlink()
+        with self.assertRaises(batch.ERRORS):
+            self.manual(self.before, second)
+        self.assertEqual(self.get(self.grant), self.before)
+
+    def test_manual_total_bytes_and_count_across_additions(self):
+        def entry(i, data):
+            (self.root / self.names[i]).write_bytes(data)
+            return desktop_ops.request(self.store, dict(mode="attach", projectID=self.grant, path=self.names[i]))
+
+        one = self.manual(self.before, entry(0, b"x" * 32768))
+        two = self.manual(one, entry(1, "字".encode()))
+        left = 65536 - sum(item["size"] for item in two["files"])
+        with self.assertRaises(Reject):
+            self.manual(two, entry(2, b"y" * (left + 1)))
+        self.assertEqual(self.get(self.grant), two)
+        full = self.manual(two, entry(2, b"y" * left))
+        self.assertEqual(sum(item["size"] for item in full["files"]), 65536)
+        self.assertEqual(len(full["files"]), 4)
+        with self.assertRaises(Reject):
+            self.manual(full, entry(3, b"z"))
+        self.assertEqual(self.get(self.grant), full)
+
     def test_invalid_one_keeps_all_out(self):
         for name, value in (("bad.bin", b"\x00"), ("wrong.dat", b"\xff"), ("empty", b""),
                             ("big", b"x"*32769), ("report.docx", b"pretend office")):
@@ -89,6 +125,25 @@ class Batch(unittest.TestCase):
             self.selected()
         with self.assertRaises(Reject):
             self.add(items)
+        self.assertEqual(self.get(self.grant), self.before)
+
+    def test_duplicate_notice_checks_the_selected_version(self):
+        first, second = self.selected()
+        tr = lambda en, zh: en
+        self.assertEqual(batch.duplicate_notice([first], [first], tr), "Already attached")
+        self.assertIsNone(batch.duplicate_notice([first], [first, second], tr))
+        target = self.root / first["path"]
+        replacement = self.folder / "replacement"
+        replacement.write_bytes(target.read_bytes())
+        replacement.replace(target)
+        with self.assertRaises(Reject):
+            self.selected()
+        self.index = self.listing()
+        current, other = self.selected()
+        self.assertEqual(current["sha256"], first["sha256"])
+        self.assertNotEqual(current["version"], first["version"])
+        for items in ([current], [other, current]):
+            self.assertIn("Different version", batch.duplicate_notice([first], items, tr))
         self.assertEqual(self.get(self.grant), self.before)
 
     def test_old_attachment_not_replaced(self):

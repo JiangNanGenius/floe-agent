@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MPL-2.0
-"""Bounded local text and Office body projection. Only save_copy performs file IO."""
+"""Bounded local text and Office body projection. Only the new-file publishers perform file IO."""
 
 from dataclasses import dataclass
 from io import BytesIO
@@ -591,11 +591,17 @@ def render_copy(name: str, data: bytes, updates: dict) -> bytes:
 
 def save_copy(dir_fd: int, name: str, data: bytes, *, before_link=None) -> tuple[int, int]:
     """Publish a verified new leaf in the caller's authorized, still-open directory."""
+    _check(isinstance(data, bytes) and len(data) <= MAX_OFFICE)
+    return publish_copy(dir_fd, name, data, before_link=before_link)
+
+
+def publish_copy(dir_fd: int, name: str, data: bytes, *, before_link) -> tuple[int, int]:
+    """Shared create-only publication for approved local exports."""
     _check(type(dir_fd) is int and dir_fd >= 0 and stat.S_ISDIR(os.fstat(dir_fd).st_mode))
     _check(isinstance(name,str) and name and name.strip()==name and name.isprintable()
            and not any(c in name for c in "/\\:") and not BLOCKED_NAME.search(name)
            and len(name.encode()) <= 255)
-    _check(isinstance(data,bytes) and len(data) <= MAX_OFFICE)
+    _check(isinstance(data,bytes) and len(data) <= 64 * MIB)
     temp = ".floe-copy-"+secrets.token_hex(16)
     flags = os.O_RDWR | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
     owner = None
@@ -614,6 +620,9 @@ def save_copy(dir_fd: int, name: str, data: bytes, *, before_link=None) -> tuple
                    os.path.samestat(stamp,current) and stamp.st_size==len(data))
             if before_link is not None:
                 before_link()
+                current = os.stat(temp,dir_fd=dir_fd,follow_symlinks=False)
+                _check(os.path.samestat(stamp,current) and current.st_nlink==1 and
+                       stamp.st_ctime_ns==current.st_ctime_ns and current.st_size==len(data))
             os.link(temp,name,src_dir_fd=dir_fd,dst_dir_fd=dir_fd,follow_symlinks=False)
     finally:
         try:

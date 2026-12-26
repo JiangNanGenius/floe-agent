@@ -99,18 +99,98 @@ def offer(ui, box, options, open_link, current):
 
 
 def attach(w, ui, label, cid, field):
-    # GTK handles selection, keyboard navigation and link hit testing. Give
+    # GTK handles selection, keyboard navigation and hovered links. Give
     # the label only local identifiers. Never delegate to the URI handler.
     targets = {}
     updating = False
     fallback = None
+    revision = 0
+    rendered = press = click = stationary = None
+
+    # A label is reused for successive tasks. A release can hit a new link
+    # at exactly the old coordinates. Never claim the initial press.
+    def source():
+        return w.generation, (w.snapshot or {}).get("run")
+
+    def hit(x, y):
+        return targets and label.get_mapped() and w.win.pick(x, y, ui.gtk.PickFlags.DEFAULT) == label
+
+    def link_at(x, y):
+        mods = click.get_current_event_state()
+        if label.get_selection_bounds()[0] or mods & ui.gtk.accelerator_get_default_mod_mask():
+            return None
+        point = w.win.translate_coordinates(label, x, y)
+        if not point:
+            return None
+        dx, dy = label.get_layout_offsets()
+        scale = ui.pango.SCALE
+        inside, index, _ = label.get_layout().xy_to_index(
+            int((point[0] - dx) * scale), int((point[1] - dy) * scale)
+        )
+        if inside:
+            # Pango indexes UTF-8 bytes, links() indexes characters.
+            offset = len(label.get_text().encode()[:index].decode())
+            for tag, (_, (start, end, _)) in targets.items():
+                if start <= offset < end:
+                    return tag
+        return None
+
+    def pressed(_, count, x, y):
+        nonlocal press, stationary
+        stationary = None
+        press = [revision, source()] if hit(x, y) else None
+        # After remapping under a stationary pointer GTK has no hover URI
+        # until motion. Bind this real gesture to the displayed glyphs.
+        if press and count == 1 and label.get_current_uri() is None:
+            tag = link_at(x, y)
+            if tag:
+                stationary = x, y, tag
+
+    def disarm(*_):
+        nonlocal stationary
+        stationary = None
+
+    def hidden(*_):
+        if press is not None:
+            # Even a return to the same task must not resume a held click.
+            press.clear()
+
+    def released(gesture=None, count=0, x=None, y=None):
+        target = stationary
+        finish()
+        if not target or count != 1 or press != [revision, source()]:
+            return
+        if target[:2] != (x, y) or not hit(x, y) or link_at(x, y) != target[2]:
+            return
+        # Route this release through the label's own action before bubbling.
+        # No pointer event is synthesized or retried.
+        if gesture.set_state(ui.gtk.EventSequenceState.CLAIMED):
+            label.emit("activate-link", target[2])
+
+    def finish(*_):
+        disarm()
+        if press is None:
+            return
+        before = press
+
+        def clear():
+            nonlocal press
+            if press is before:
+                press = None
+            return False
+
+        # The label activates in the same event, after the capture phase.
+        ui.glib.idle_add(clear)
 
     def refresh(*_):
-        nonlocal updating, fallback
+        nonlocal updating, fallback, revision, rendered, click
         if updating or label.get_use_markup():
             return
         targets.clear()
         text = label.get_text()
+        if rendered is not None and rendered != (source(), text):
+            revision += 1
+            rendered = None
         # Avoid a second markup parse on queued notify signals. In particular
         # GMarkup normalizes CR / CRLF, invalidating code block offsets.
         if text == fallback or "\r" in text:
@@ -120,7 +200,7 @@ def attach(w, ui, label, cid, field):
         parts = []
         for item in links(text):
             start, end, _ = item
-            tag = f"#link-{len(targets) + 1}"
+            tag = f"#link-{revision}-{len(targets) + 1}"
             targets[tag] = (text, item)
             parts.append(escape(text[offset:start]))
             parts.append(
@@ -128,6 +208,19 @@ def attach(w, ui, label, cid, field):
             )
             offset = end
         if targets:
+            if cid is None and click is None:
+                click = ui.gtk.GestureClick(button=1)
+                click.set_propagation_phase(ui.gtk.PropagationPhase.CAPTURE)
+                click.connect("pressed", pressed)
+                click.connect("released", released)
+                click.connect("stopped", disarm)
+                click.connect("cancel", finish)
+                click.connect("unpaired-release", finish)
+                # Switching tasks unmaps the reused label before button-up.
+                # Keep observing the sequence on the stable window instead.
+                w.win.add_controller(click)
+                label.connect("unmap", hidden)
+            rendered = (source(), text)
             parts.append(escape(text[offset:]))
             updating = True
             try:
@@ -136,14 +229,20 @@ def attach(w, ui, label, cid, field):
                 # selectable message in that case, with links in its menu.
                 if label.get_text() != text:
                     targets.clear()
+                    rendered = None
                     fallback = text
                     label.set_text(text)
             finally:
                 updating = False
 
     def activate(_, tag):
+        if press is not None and press != [revision, source()]:
+            return True
+        disarm()
         link = targets.get(tag)
         if link and link[0] == label.get_text():
+            if press is not None:
+                press.clear()  # One activation per observed button sequence.
             follow(w, ui, label, cid, field, *link)
         return True
 

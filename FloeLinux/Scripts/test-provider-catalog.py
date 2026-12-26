@@ -7,7 +7,7 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 BASE = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(BASE / "Desktop"), str(BASE / "Device")]
@@ -39,6 +39,21 @@ class DirectoryTests(unittest.TestCase):
         self.assertEqual(entry.match("星海 TWO")[0], ("chat-two",))
         self.assertEqual(entry.match("one two"), ((), ()))
         self.assertEqual(entry.match("unknown"), ((), ()))
+
+    def test_regional_host_wins_over_legacy_domain(self):
+        local = "cn.example.invalid"
+        old = "old.example.invalid"
+        rows = [dict(self.row, domains=["api.example.invalid", local, old]),
+                dict(self.row, presetID="example-cn", name="Example CN", aliases=[local],
+                     domains=[local], baseURL="https://" + local + "/v1")]
+        self.path.write_text(json.dumps(dict(schemaVersion=1, providers=rows)))
+        global_row, region = catalog.load(self.path)
+        self.assertFalse(global_row.match(local)[0])
+        self.assertNotIn(local, global_row.aliases)
+        self.assertEqual(region.match(local)[0], region.candidates)
+        self.assertEqual(global_row.match(old)[0], global_row.candidates)
+        self.assertIn(old, global_row.aliases)
+        self.assertEqual(global_row.selection("chat-one")[1], self.row["baseURL"])
 
     def test_protocols_and_restrictions(self):
         for (wire, auth), (option, _) in catalog.PROTOCOLS.items():
@@ -85,6 +100,48 @@ class DirectoryTests(unittest.TestCase):
             self.assertFalse(catalog.load(self.path))
         self.assertFalse(self.read(models=["bad\nname"]))
         self.assertFalse(self.read(modelMetadata={"chat-one": None}))
+
+    def test_catalog_back_uses_live_buttons_only(self):
+        ui, dialog, accept, detail = Mock(), Mock(), Mock(), Mock()
+        dialog.settings_flow.push.return_value = detail, Mock()
+        ui.button.side_effect = lambda *args: Mock()
+        search = ui.gtk.SearchEntry.return_value
+        search.get_text.return_value = "chat"
+        rows = Mock()
+        ui.box.side_effect = [Mock(), Mock(), rows]
+        buttons = []
+        rows.append.side_effect = buttons.append
+        ui.clear.side_effect = lambda _: buttons.clear()
+        view = ui.scroll.return_value
+        view.get_vadjustment.return_value.get_value.return_value = 200
+
+        def press(button):
+            button.get_parent.return_value = rows if button in buttons else None
+            button.connect.call_args.args[1](button)
+
+        with patch.object(catalog, "bundled", return_value=self.read()):
+            catalog.browse(None, ui, dialog, accept)
+        first = buttons[0]
+        first.translate_coordinates.return_value = (0, 300)
+        press(first)
+        old = buttons[0]
+        self.assertTrue(detail.step_back())
+        current = buttons[0]
+        current.grab_focus.assert_called_once()
+        current.translate_coordinates.return_value = (0, 320)
+        dialog.get_focus.return_value = current
+        _, active, position = ui.history_panel.ScrollRestore.return_value.schedule.call_args.args
+        current.get_parent.return_value = rows
+        self.assertTrue(active())
+        self.assertEqual(position(), 220)
+        press(first)
+        self.assertIsNone(detail.step_back)
+        press(current)
+        self.assertFalse(active())
+        press(old)
+        accept.assert_not_called()
+        press(buttons[0])
+        accept.assert_called_once_with("chat", self.row["baseURL"], "chat-one")
 
     def test_active_source(self):
         with patch("socket.socket", side_effect=AssertionError("network")):
