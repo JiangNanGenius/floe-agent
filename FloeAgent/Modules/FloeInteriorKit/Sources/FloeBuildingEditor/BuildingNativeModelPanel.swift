@@ -3,6 +3,86 @@
 import SwiftUI
 import FloeCAD
 import FloeBuildingRecords
+import FloeInteriorCore
+import FloeBuildingResources
+
+extension BuildingEditorProjectSession {
+    var viewportFinishes: CADBuildingPalette {
+        var palette = CADBuildingPalette()
+        palette.whiteWallTile = BuildingResourceCatalog.whiteWallTile
+        func rgb(_ id: String?) -> UInt32? {
+            guard let id, let finish = InteriorWallFinishCatalog.finish(id: id) else { return nil }
+            return UInt32(finish.colorHex, radix: 16)
+        }
+        for row in state.wallFinishes {
+            if let id = row.left { palette.leftTiles[row.wallID] = furniture?.surfaceTiles[id] }
+            if let id = row.right { palette.rightTiles[row.wallID] = furniture?.surfaceTiles[id] }
+            palette.left[row.wallID] = rgb(row.left)
+            palette.right[row.wallID] = rgb(row.right)
+        }
+        for (key, value) in state.openingFinishes {
+            if let id = UUID(uuidString: key) { palette.openings[id] = CADBuildingPalette.Opening(rawValue: value) }
+        }
+        for (key, value) in state.floorFinishes ?? [:] {
+            if let id = UUID(uuidString: key), BuildingFloorChoices.ids.contains(value) {
+                palette.floors[id] = rgb(value)
+            }
+        }
+        return palette
+    }
+}
+
+enum BuildingFloorChoices {
+    static let ids = ["wood-oak", "wood-walnut", "tile-porcelain", "stone-marble"]
+    static func title(_ key: String?, zh: Bool) -> String {
+        guard let key else { return zh ? "无饰面" : "No finish" }
+        guard let choice = InteriorWallFinishCatalog.finish(id: key) else { return zh ? "已有饰面" : "Existing finish" }
+        return zh ? choice.nameZH : choice.nameEN
+    }
+}
+
+struct BuildingFloorMenu: View {
+    @Environment(\.locale) private var locale
+    let surfaces: [CADBuildingElement]
+    let values: [String:String]
+    let apply: (CADBuildingElement, String?) -> Void
+    private var zh: Bool { locale.language.languageCode?.identifier == "zh" }
+
+    var body: some View {
+        Menu {
+            ForEach(Array(surfaces.enumerated()), id: \.element.id) { index, surface in
+                let type = surface.kind == .space ? (zh ? "房间" : "Room") : (zh ? "楼板" : "Slab")
+                let name = "\(type) \(index + 1) · \(surface.name)"
+                if surfaces.count == 1 {
+                    Section(name) { choices(surface) }
+                } else {
+                    Menu(name) { choices(surface) }
+                }
+            }
+        } label: {
+            let name = zh ? "地面" : "Floor finish"
+            if surfaces.count == 1, let item = surfaces.first, let value = values[item.id.uuidString] {
+                Label(name + " · " + BuildingFloorChoices.title(value, zh: zh), systemImage: "square.grid.3x3")
+            } else {
+                Label(name, systemImage: "square.grid.3x3")
+            }
+        }
+        .lineLimit(1)
+        .accessibilityIdentifier("building.floor.finish")
+    }
+
+    private func choices(_ surface: CADBuildingElement) -> some View {
+        Picker(zh ? "地面饰面" : "Floor finish", selection: Binding(
+            get: { values[surface.id.uuidString] ?? "" },
+            set: { apply(surface, $0.isEmpty ? nil : $0) }
+        )) {
+            Text(zh ? "无饰面" : "No finish").tag("")
+            ForEach(BuildingFloorChoices.ids, id: \.self) { id in
+                Text(BuildingFloorChoices.title(id, zh: zh)).tag(id)
+            }
+        }.pickerStyle(.inline)
+    }
+}
 
 struct BuildingNativeRoomOption:Identifiable,Equatable {
     let id:UUID
@@ -43,6 +123,7 @@ struct BuildingNativeModelPanel:View {
                     BuildingWallPlanEditor(project: project)
                 case .model:
                     FloeCADWorkbenchView(document: project.nativeDocument)
+                        .environment(\.cadBuildingPalette, project.viewportFinishes)
                         .environment(\.cadBuildingWorkspaceActive, true)
                         .environment(\.cadHostOwnsProjectSave, true)
                         .accessibilityIdentifier("building.model.3d")
@@ -52,6 +133,7 @@ struct BuildingNativeModelPanel:View {
             }
             .disabled(project.busy)
         }
+        .task(id: project.mountID) { await project.furniture?.restoreTiles() }
         .sheet(isPresented:$choosingRooms){BuildingRoomLinkSheet(project:project)}
     }
 }
@@ -70,6 +152,8 @@ private struct BuildingRoomLinkSheet:View {
     @State private var failure:String?
     private func copy(_ zh:String,_ en:String)->String {locale.language.languageCode?.identifier=="zh" ? zh:en}
     var body:some View {
+        let building = try? project.nativeDocument.building()
+        let available = building.map { CADBuildingPalette.floorSurfaces(in: $0) } ?? []
         NavigationStack {
             Form {
                 Section(copy("房间资料","Room records")) {
@@ -112,6 +196,20 @@ private struct BuildingRoomLinkSheet:View {
                             Text(project.roomOptions.first{$0.id==link.recordsRoomID}?.name ?? link.lastSyncedName)
                             if let native=project.nativeRoomOptions.first(where:{$0.id==link.nativeRoomID}) {
                                 Text(native.storeyName+" · "+native.name).font(.caption).foregroundStyle(.secondary)
+                                if let space = available.first(where: { $0.kind == .space && $0.id == native.id }) {
+                                    let mount = project.mountID
+                                    BuildingFloorMenu(surfaces: [space], values: project.state.floorFinishes ?? [:]) { target, value in
+                                        run {
+                                            try await project.applyFloorFinish(value, to: target, mount: mount,
+                                                                               snapshot: project.wallSnapshot())
+                                        }
+                                    }
+                                    .buttonStyle(.borderless)
+                                } else if building?.elements.contains(where: { $0.kind == .space && $0.id == native.id }) == true {
+                                    Text(copy("此处已有楼板，请在二维平面的“地面”中选择楼板饰面。",
+                                              "A slab overlaps this room. Choose its finish in 2D Plan under Floor finish."))
+                                        .font(.caption).foregroundStyle(.secondary)
+                                }
                                 Button(copy("采用模型房间名称","Use model room name")){run{try await project.useNativeRoomName(link.recordsRoomID)}}
                                 Button(copy("采用资料房间名称","Use recorded room name")){run{try await project.useRecordedRoomName(link.recordsRoomID)}}
                             } else {Text(copy("模型房间已不存在，请重新关联。","This model room is missing. Link it again."))}

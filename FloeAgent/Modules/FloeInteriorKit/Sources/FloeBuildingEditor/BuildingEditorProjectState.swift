@@ -24,6 +24,10 @@ struct BuildingEditorProjectState: Codable, Equatable, Sendable {
     var assetPins: [FurnitureAssetPin] = []
     /// Wall face finishes keyed by the native wall ID. Geometry stays in CAD;
     /// this is project metadata saved in the same immutable editor-state file.
+    /// Only explicit opening overrides. Missing entries retain the display defaults.
+    // Explicit room or slab finishes only. Untouched projects omit this field.
+    var floorFinishes: [String:String]?
+    var openingFinishes: [String:String] = [:]
     var wallFinishes: [InteriorWallFinishAssignment] = []
     /// Monotonic CAS token for wall geometry and face finishes. It advances on
     /// every accepted wall command, including finish-only edits that do not
@@ -33,7 +37,7 @@ struct BuildingEditorProjectState: Codable, Equatable, Sendable {
     init(projectID: ProjectID) {self.projectID=projectID}
 
     private enum CodingKeys: String, CodingKey {
-        case schemaVersion, projectID, native, roomLinks, assetPins, wallFinishes, wallRevision
+        case schemaVersion, projectID, native, roomLinks, assetPins, wallFinishes, openingFinishes, floorFinishes, wallRevision
     }
 
     /// Additive decoding keeps older editor-state files readable. A missing
@@ -45,6 +49,8 @@ struct BuildingEditorProjectState: Codable, Equatable, Sendable {
         native = try values.decode(FloeBuildingCADManifest.self, forKey: .native)
         roomLinks = try values.decodeIfPresent([BuildingEditorRoomLink].self, forKey: .roomLinks) ?? []
         assetPins = try values.decodeIfPresent([FurnitureAssetPin].self, forKey: .assetPins) ?? []
+        floorFinishes = try values.decodeIfPresent([String:String].self, forKey: .floorFinishes)
+        openingFinishes = try values.decodeIfPresent([String:String].self, forKey: .openingFinishes) ?? [:]
         wallFinishes = try values.decodeIfPresent([InteriorWallFinishAssignment].self, forKey: .wallFinishes) ?? []
         wallRevision = try values.decodeIfPresent(Int.self, forKey: .wallRevision) ?? 0
     }
@@ -56,7 +62,10 @@ struct BuildingEditorProjectState: Codable, Equatable, Sendable {
         guard roomLinks.count<=10_000,assetPins.count<=2048,native.cabinets.count<=1024,
               native.furniture.count<=2048,native.sheets.count<=1024,
               native.cabinets.reduce(0,{$0+$1.panelBindings.count})<=10_000,
-              wallFinishes.count<=2048 else {
+              (floorFinishes?.count ?? 0) <= 1000,
+              (floorFinishes ?? [:]).allSatisfy({ UUID(uuidString: $0.key)?.uuidString == $0.key && !$0.value.isEmpty && $0.value.utf8.count <= 64 }),
+              wallFinishes.count<=2048, openingFinishes.count <= 4096,
+              openingFinishes.allSatisfy({ UUID(uuidString: $0.key)?.uuidString == $0.key && $0.value.utf8.count <= 64 }) else {
             throw BuildingProjectStateError.budget
         }
         guard wallRevision >= 0, Set(wallFinishes.map(\.wallID)).count == wallFinishes.count else {

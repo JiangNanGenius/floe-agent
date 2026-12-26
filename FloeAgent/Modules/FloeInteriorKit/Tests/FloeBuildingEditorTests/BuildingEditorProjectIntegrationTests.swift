@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 #if os(iOS)
 import Foundation
+import SwiftUI
 import XCTest
 import FloeCAD
 import FloeInteriorCore
@@ -146,6 +147,192 @@ final class BuildingEditorProjectIntegrationTests:XCTestCase {
             XCTAssertNotNil(session.publicationWarning)
             XCTAssertFalse(session.hasUnpublishedChanges)
             fault.set(nil)
+        }
+    }
+
+    func testChooseOverlappingFurnitureThenMoveOnlySecondAndReopen() async throws {
+        try await fixture { session, project, library in
+            let records = try await session.recordsSnapshot()
+            let room = try await session.createRoomRecord(name: "Living", expectedRevision: records.project.revision)
+            try await session.createInitialRoom(recordsRoomID: room, widthMM: 4000, depthMM: 3200,
+                                                heightMM: 2700, wallThicknessMM: 200)
+            let workspace = try XCTUnwrap(session.furniture)
+            session.selectFurnitureRoom(room)
+            workspace.importStarter()
+            await workspace.waitForIdle()
+            XCTAssertNil(workspace.errorDetails)
+            workspace.fitWidth = true
+            workspace.widthText = "720"
+            workspace.anchor = .bottomCenter
+            workspace.yText = "1500"
+            workspace.yawText = "0"
+            for x in ["1300", "1660"] {
+                workspace.xText = x
+                workspace.place()
+                await workspace.waitForIdle()
+                XCTAssertNil(workspace.errorDetails)
+            }
+            let old = session.cad.manifest.furniture
+            let pins = session.state.assetPins
+            XCTAssertEqual(old.count, 2)
+            let one = try XCTUnwrap(old.first), two = try XCTUnwrap(old.last)
+            XCTAssertEqual(one.assetID, two.assetID)
+            XCTAssertNotEqual(one.instanceID, two.instanceID)
+            let before = try session.wallSnapshot()
+            let floor = try XCTUnwrap(before.storeys.first?.id)
+            let other = UUID(), mount = session.mountID
+            func entry(_ item: FloeBuildingCADFurnitureBinding, _ n: Int, _ level: UUID) -> BuildingFurnitureSelection {
+                .init(item: item, number: n, floor: level, snapshot: before, mount: mount, preferredWall: nil)
+            }
+            let first = entry(one, 1, floor), second = entry(two, 2, floor)
+            let a = try XCTUnwrap(BuildingFurnitureFootprint(one)).center
+            let b = try XCTUnwrap(BuildingFurnitureFootprint(two)).center
+            let middle = (a + b) / 2
+            let point = [middle.x, middle.y]
+            let choices = BuildingFurnitureSelection.hits(at: point, on: floor, in: [first, second])
+            XCTAssertEqual(choices.map(\.number), [1, 2])
+            XCTAssertEqual(choices.map(\.id), old.map(\.instanceID))
+            XCTAssertEqual(BuildingFurnitureSelection.hits(at: [a.x - 100, a.y], on: floor,
+                                                            in: [first, second]).map(\.id), [one.instanceID])
+            XCTAssertTrue(BuildingFurnitureSelection.hits(at: [-9000, -9000], on: floor, in: choices).isEmpty)
+            XCTAssertTrue(BuildingFurnitureSelection.hits(at: point, on: nil, in: choices).isEmpty)
+            XCTAssertEqual(BuildingFurnitureSelection.hits(at: point, on: floor,
+                                                            in: [entry(two, 2, other), first]).map(\.id), [one.instanceID])
+            let stacked = try two.repositioned(x: 1300, y: 1500, yaw: 0)
+            let both = BuildingFurnitureSelection.hits(at: [a.x, a.y], on: floor, in: [first, entry(stacked, 2, floor)])
+            XCTAssertEqual(both.map(\.id), [one.instanceID, two.instanceID])
+            let rotated = try two.repositioned(x: 1660, y: 1500, yaw: 45)
+            let box = try XCTUnwrap(BuildingFurnitureFootprint(rotated))
+            let span = (box.halfDepth + box.halfWidth) / sqrt(2.0)
+            let corner = [box.center.x + span * 0.95, box.center.y + span * 0.95]
+            XCTAssertTrue(BuildingFurnitureSelection.hits(at: corner, on: floor, in: [entry(rotated, 2, floor)]).isEmpty)
+            XCTAssertTrue(first.isCurrent(in: session, on: floor))
+            XCTAssertFalse(first.isCurrent(in: session, on: other))
+            XCTAssertFalse(entry(stacked, 2, floor).isCurrent(in: session, on: floor))
+            XCTAssertEqual(session.cad.manifest.furniture, old)
+            XCTAssertEqual(try session.wallSnapshot(), before)
+
+            let selected = try XCTUnwrap(choices.first { $0.id == two.instanceID })
+            XCTAssertTrue(selected.isCurrent(in: session, on: floor))
+            try session.applyFurnitureMove(.absolute(x: 2700, y: 1500, yaw: 30), selection: selected)
+            let moved = try XCTUnwrap(session.cad.manifest.furniture.last)
+            XCTAssertEqual(moved.instanceID, two.instanceID)
+            XCTAssertEqual(moved.placementInput.pose.planXMM, 2700)
+            XCTAssertEqual(moved.placementInput.pose.yawDegrees, 30)
+            XCTAssertEqual(moved.placementInput.roomID, two.placementInput.roomID)
+            XCTAssertEqual(session.cad.manifest.furniture, [one, moved])
+            XCTAssertFalse(selected.isCurrent(in: session, on: floor))
+            XCTAssertFalse(first.isCurrent(in: session, on: floor))
+            let changed = try session.wallSnapshot()
+            _ = try session.undoWallChange(expectedChangeCount: changed.changeCount, expectedWallRevision: changed.wallRevision)
+            XCTAssertEqual(session.cad.manifest.furniture, old)
+            XCTAssertFalse(selected.isCurrent(in: session, on: floor))
+            let undone = try session.wallSnapshot()
+            _ = try session.redoWallChange(expectedChangeCount: undone.changeCount, expectedWallRevision: undone.wallRevision)
+            XCTAssertEqual(session.cad.manifest.furniture, [one, moved])
+            try await session.checkpoint()
+            try await session.close()
+            let reopened = try await BuildingEditorProjectSession.open(at: project, assetLibraryDirectory: library)
+            do {
+                XCTAssertFalse(selected.isCurrent(in: reopened, on: floor))
+                XCTAssertEqual(reopened.cad.manifest.furniture, [one, moved])
+                XCTAssertEqual(reopened.state.assetPins, pins)
+                for item in reopened.cad.manifest.furniture { try reopened.cad.validateFurnitureBinding(item) }
+                try await reopened.close()
+            } catch {
+                try? await reopened.close(discardWorkingCopy: false)
+                throw error
+            }
+        }
+    }
+
+    func testArmchairPlanMarkFromPinnedResourceAfterReopen() async throws {
+        try await fixture { session, project, library in
+            let furniture = try XCTUnwrap(session.furniture)
+            furniture.importStarter()
+            await furniture.waitForIdle()
+            XCTAssertNil(furniture.errorDetails)
+            furniture.fitWidth = true
+            furniture.widthText = "720"
+            furniture.place()
+            await furniture.waitForIdle()
+            XCTAssertNil(furniture.errorDetails)
+            let saved = try XCTUnwrap(session.cad.manifest.furniture.first)
+            try await session.checkpoint()
+            try await session.close()
+
+            let empty = library.deletingLastPathComponent().appendingPathComponent("EmptyLibrary")
+            let reopened = try await BuildingEditorProjectSession.open(at: project, assetLibraryDirectory: empty)
+            do {
+                let item = try XCTUnwrap(reopened.cad.manifest.furniture.first)
+                XCTAssertEqual(item, saved)
+                try reopened.cad.validateFurnitureBinding(item)
+                let before = try reopened.wallSnapshot()
+                let generation = reopened.published?.generationID
+                let center = CGPoint(x: 107, y: 203)
+                let angles: [(Double, CGFloat, CGFloat)] = [
+                    (0, 0, 1), (90, 1, 0), (180, 0, -1), (270, -1, 0),
+                    (30, 0.5, 0.8660254037844386), (-45, -0.7071067811865476, 0.7071067811865476)
+                ]
+                for (yaw, forwardX, forwardY) in angles {
+                    let pose = item.placementInput.pose
+                    let turn = try item.repositioned(x: pose.planXMM, y: pose.planYMM, yaw: yaw)
+                    let mark = try XCTUnwrap(BuildingWallPlanEditor.armchairMark(
+                        turn, at: center, width: 100, depth: 110))
+                    var points = [CGPoint]()
+                    mark.forEach { element in
+                        switch element {
+                        case .move(let p):
+                            XCTAssertTrue(points.count.isMultiple(of: 2))
+                            points.append(p)
+                        case .line(let p):
+                            XCTAssertFalse(points.count.isMultiple(of: 2))
+                            points.append(p)
+                        default: XCTFail("Unexpected chair detail")
+                        }
+                    }
+                    // Back and both arms, with no stroke across the front.
+                    let expected: [(CGFloat, CGFloat)] = [
+                        (-41, -45.1), (39, -45.1), (-42, -23.1), (-42, 30.8), (42, -23.1), (42, 30.8)
+                    ]
+                    XCTAssertEqual(points.count, expected.count)
+                    for (p, local) in zip(points, expected) {
+                        let dx = p.x - center.x, dy = p.y - center.y
+                        XCTAssertEqual(dx * forwardY - dy * forwardX, local.0, accuracy: 0.0001)
+                        XCTAssertEqual(dx * forwardX + dy * forwardY, local.1, accuracy: 0.0001)
+                    }
+                }
+                XCTAssertNotNil(BuildingWallPlanEditor.armchairMark(item, at: center, width: 14, depth: 14))
+                XCTAssertNil(BuildingWallPlanEditor.armchairMark(item, at: center, width: 13.9, depth: 20))
+                XCTAssertNil(BuildingWallPlanEditor.armchairMark(item, at: center, width: 20, depth: 13.9))
+                var other = item
+                other.nativeImportVerified = false
+                XCTAssertNil(BuildingWallPlanEditor.armchairMark(other, at: center, width: 80, depth: 90))
+                other = item
+                other.assetVersion = "1.9.2"
+                other.placementInput.assetVersion = other.assetVersion
+                XCTAssertNil(BuildingWallPlanEditor.armchairMark(other, at: center, width: 80, depth: 90))
+                other = item
+                other.assetID = "example.armchair"
+                other.placementInput.assetID = other.assetID
+                XCTAssertNil(BuildingWallPlanEditor.armchairMark(other, at: center, width: 80, depth: 90))
+                other = item
+                other.placementInput.sourceSHA256 = String(repeating: "0", count: 64)
+                XCTAssertNil(BuildingWallPlanEditor.armchairMark(other, at: center, width: 80, depth: 90))
+                other.sourceSHA256 = other.placementInput.sourceSHA256
+                XCTAssertNil(BuildingWallPlanEditor.armchairMark(other, at: center, width: 80, depth: 90))
+                other = item
+                other.placementInput.orientation = .rotation3x3([1, 0, 0, 0, 1, 0, 0, 0, 1])
+                XCTAssertNil(BuildingWallPlanEditor.armchairMark(other, at: center, width: 80, depth: 90))
+                XCTAssertEqual(reopened.cad.manifest.furniture, [saved])
+                XCTAssertEqual(try reopened.wallSnapshot(), before)
+                XCTAssertEqual(reopened.published?.generationID, generation)
+                XCTAssertFalse(reopened.canUndoWallChange)
+                try await reopened.close()
+            } catch {
+                try? await reopened.close(discardWorkingCopy: false)
+                throw error
+            }
         }
     }
 

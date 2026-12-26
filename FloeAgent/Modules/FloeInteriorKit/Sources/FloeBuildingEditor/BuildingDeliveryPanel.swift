@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 #if os(iOS)
 import SwiftUI
+import FloeCAD
 import FloeBuildingCAD
 
 struct BuildingDeliveryPanel:View {
@@ -39,6 +40,14 @@ struct BuildingDeliveryPanel:View {
                     Picker(copy("楼层范围","Floor scope"),selection:$delivery.selectedPlanStoreyID) {
                         Text(copy("全部楼层","All storeys")).tag(Optional<UUID>.none)
                         ForEach(storeys){Text($0.name).tag(Optional($0.id))}
+                    }
+                    .accessibilityIdentifier("building.delivery.plan.scope")
+                    if (try? project.nativeDocument.hasBuildingAssemblyPlacementsForExport()) == true {
+                        Text(copy("此工程含独立装配，无法一次导出全部楼层。请选择具体楼层导出 PDF 或 DXF。楼层平面图不含独立家具。",
+                                  "This project contains separate assemblies. All-storey export is unavailable. Select one storey for PDF or DXF. Floor plans exclude standalone furniture."))
+                            .font(.footnote).foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .accessibilityIdentifier("building.delivery.plan.scopeHint")
                     }
                     HStack {
                         Button(copy("导出 PDF","Export PDF")){delivery.exportFloorPlan(format:.pdf)}

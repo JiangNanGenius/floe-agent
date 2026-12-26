@@ -326,6 +326,114 @@ final class PredevelopmentWorkspaceEntryUITests: XCTestCase {
         XCTAssertTrue(menu.waitForNonExistence(timeout: 60))
     }
 
+    func testWallPlanEditsAndReopensDoorAndWindow() {
+        let app = application()
+        app.launchArguments += ["-floe.settings.language", "zh-Hans"]
+        app.launch()
+        openNewFileMenu(app)
+        app.buttons["space.create.building"].tap()
+        let name = app.textFields["space.creation.title"]
+        XCTAssertTrue(name.waitForExistence(timeout: 10))
+        name.tap()
+        name.typeKey("a", modifierFlags: .command)
+        name.typeText("Studio-" + String(UUID().uuidString.prefix(5)))
+        app.buttons["space.creation.create"].tap()
+        let plan = app.descendants(matching: .any).matching(identifier: "building.walls.plan").firstMatch
+        func showPlan() {
+            if !plan.waitForExistence(timeout: 6) {
+                let section = app.descendants(matching: .any).matching(identifier: "building.section.model").firstMatch
+                XCTAssertTrue(section.waitForExistence(timeout: 20))
+                section.tap()
+            }
+            XCTAssertTrue(plan.waitForExistence(timeout: 20))
+        }
+        func expect(_ text: String) {
+            let has = NSPredicate(format: "value CONTAINS %@", text)
+            XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: has, object: plan)], timeout: 10), .completed, text)
+        }
+        func shot(_ name: String) {
+            let capture = XCTAttachment(screenshot: app.screenshot())
+            capture.name = name
+            capture.lifetime = .keepAlways
+            add(capture)
+        }
+        func button(_ id: String) {
+            let target = app.buttons["building." + id].firstMatch
+            XCTAssertTrue(target.waitForExistence(timeout: 8), id)
+            target.tap()
+        }
+        func fill(_ id: String, _ text: String) {
+            let field = app.textFields["building.plan." + id].firstMatch
+            XCTAssertTrue(field.waitForExistence(timeout: 8), id)
+            field.tap()
+            field.typeKey("a", modifierFlags: .command)
+            field.typeText(text)
+        }
+        showPlan()
+        expect("0 面墙")
+        button("walls.draw")
+        for (index, point) in [(0.29,0.5), (0.71,0.5), (0.71,0.8)].enumerated() {
+            plan.coordinate(withNormalizedOffset: CGVector(dx: point.0, dy: point.1)).tap()
+            if index > 0 { expect("\(index) 面墙") }
+        }
+        button("walls.finish")
+        plan.coordinate(withNormalizedOffset: CGVector(dx: 0.50, dy: 0.50)).tap()
+        button("walls.openings")
+        fill("length", "4700")
+        button("plan.apply")
+        XCTAssertTrue(app.buttons["building.plan.apply"].waitForNonExistence(timeout: 10))
+        button("walls.openings")
+        button("plan.door")
+        fill("offset", "300")
+        button("plan.apply")
+        expect("1 扇门")
+        button("walls.openings")
+        button("plan.window")
+        button("plan.apply")
+        expect("1 扇窗")
+        button("walls.undo")
+        expect("0 扇窗")
+        button("walls.redo")
+        expect("1 扇窗")
+        button("walls.fit")
+        shot("Studio-Plan")
+        let a = app.descendants(matching: .any)["building.walls.handle.start"].firstMatch
+        let b = app.descendants(matching: .any)["building.walls.handle.end"].firstMatch
+        XCTAssertTrue(a.waitForExistence(timeout: 8))
+        let from = a.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        from.withOffset(CGVector(dx: (b.frame.midX - a.frame.midX) * 2950 / 4700, dy: 0)).tap()
+        let offset = app.textFields["building.plan.offset"].firstMatch
+        XCTAssertTrue(offset.waitForExistence(timeout: 8))
+        XCTAssertEqual(offset.value as? String, "2350")
+        shot("Studio-Window")
+        fill("offset", "3900")
+        button("plan.apply")
+        XCTAssertTrue(app.descendants(matching: .any)["building.plan.issue"].firstMatch.waitForExistence(timeout: 5))
+        shot("Studio-Invalid")
+        fill("offset", "2000")
+        button("plan.apply")
+        XCTAssertTrue(offset.waitForNonExistence(timeout: 10))
+        let mode = app.segmentedControls["building.model.mode"]
+        mode.buttons["三维模型"].tap()
+        XCTAssertTrue(app.descendants(matching: .any)["building.model.3d"].firstMatch.waitForExistence(timeout: 20))
+        shot("Studio-Model")
+        mode.buttons["二维平面"].tap()
+        showPlan()
+        button("design.save")
+        let saved = app.staticTexts.matching(NSPredicate(format: "identifier == %@ AND label == %@", "building.notice", "整个工程已保存。")).firstMatch
+        XCTAssertTrue(saved.waitForExistence(timeout: 25))
+        button("more")
+        let reopen = app.descendants(matching: .any).matching(NSPredicate(format: "identifier == %@ OR label == %@", "building.reopen", "重新打开")).firstMatch
+        XCTAssertTrue(reopen.waitForExistence(timeout: 10))
+        reopen.tap()
+        XCTAssertTrue(saved.waitForNonExistence(timeout: 25))
+        showPlan()
+        expect("2 面墙")
+        expect("1 扇门")
+        expect("1 扇窗")
+        shot("Studio-Reopened")
+    }
+
     func testNewBuildingDrawsConnectedWallsAndChangesOneFinish() {
         let app = application()
         app.launchArguments += ["-floe.settings.language", "zh-Hans"]

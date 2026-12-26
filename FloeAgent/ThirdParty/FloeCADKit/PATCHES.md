@@ -253,3 +253,20 @@ The context-sensitive palette enables its existing Delete action for a selected 
 The merge service reads named version timestamps with the same ISO 8601
 format used by the version store. The host can verify a saved checkpoint
 without opening a second editing session or taking the current owner's lease.
+
+## Building furniture placement
+
+- The building editor can reposition the original unconstrained occurrences of
+  one pinned furniture import as one undoable assembly edit. This is a typed
+  in-process operation and adds no service actions or file-format fields.
+
+## Building viewport finishes
+
+- The building model pane can supply a local palette for plaster, facing
+  finishes, doors, and glazing. Its display-only trim is derived from the
+  current openings. It does not change the saved solids, quantity takeoff,
+  interchange geometry, or general CAD viewport defaults.
+
+- Optional floor finishes use a recorded space's clear rectangular footprint
+  or the upward-facing triangles of an existing slab. The room surface is
+  display-only. No slab is inferred from drawn walls or added to exports.

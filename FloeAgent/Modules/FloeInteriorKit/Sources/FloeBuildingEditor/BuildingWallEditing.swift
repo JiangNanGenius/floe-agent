@@ -74,7 +74,14 @@ struct BuildingWallHistoryEntry: Equatable {
     let afterFinishes: [InteriorWallFinishAssignment]
     let beforeBuilding: CADBuildingDocument?
     let afterBuilding: CADBuildingDocument?
+    let beforeRooms: [FloeBuildingCADRoomBinding]
+    let afterRooms: [FloeBuildingCADRoomBinding]
     let geometryChanged: Bool
+    var furniture: BuildingFurnitureHistory? = nil
+    var floorBefore: [String:String]? = nil
+    var floorAfter: [String:String]? = nil
+    var openingBefore: [String:String]? = nil
+    var openingAfter: [String:String]? = nil
 }
 
 public extension BuildingEditorProjectSession {
@@ -95,15 +102,18 @@ public extension BuildingEditorProjectSession {
     /// registered `studio.read` discovery.
     func wallSnapshot() throws -> BuildingWallSnapshot {
         guard !closed else { throw BuildingEditorProjectError.closed }
+        // SwiftUI can read the plan while the owned native save is suspended.
+        // Do not mistake that generation for an external edit and drop prior history.
+        let placing = busy && furniture?.operation == .placing
+        if !placing { try reconcileFurnitureHistory() }
         let currentChange = cad.document.buildingChangeCount
-        if let last = lastObservedWallChangeCount, last != currentChange {
-            // Another CAD surface edited the building. The paired history no
-            // longer describes the live model; refuse stale undo rather than
-            // restoring a finish to a different wall.
-            wallUndoRecords.removeAll()
-            wallRedoRecords.removeAll()
+        if !placing {
+            if let last = lastObservedWallChangeCount, last != currentChange {
+                wallUndoRecords.removeAll()
+                wallRedoRecords.removeAll()
+            }
+            lastObservedWallChangeCount = currentChange
         }
-        lastObservedWallChangeCount = currentChange
         let building = try cad.building() ?? initialWallBuilding()
         let finishes = Dictionary(uniqueKeysWithValues: state.wallFinishes.map { ($0.wallID, $0) })
         let catalog = InteriorWallFinishCatalog.all
@@ -152,6 +162,40 @@ public extension BuildingEditorProjectSession {
     func applyWallCommand(_ command: BuildingWallCommand,
                           expectedChangeCount: Int,
                           expectedWallRevision: Int) async throws -> BuildingWallEditResult {
+        try await commitWallEdit(.wall(command), expectedChangeCount, expectedWallRevision)
+    }
+
+    internal func applyPlanEdit(_ edit: BuildingPlanEdit, snapshot: BuildingWallSnapshot,
+                                openingFinish: String? = nil) async throws {
+        guard snapshot.recordsProjectID == projectID else { throw BuildingEditorProjectError.staleBuilding }
+        _ = try await commitWallEdit(.plan(edit), snapshot.changeCount, snapshot.wallRevision, openingFinish: openingFinish)
+    }
+
+    internal func applyFloorFinish(_ finish: String?, to element: CADBuildingElement, mount: UUID,
+                                   snapshot: BuildingWallSnapshot) async throws {
+        guard mount == mountID, snapshot.recordsProjectID == projectID, furniture?.busy != true else {
+            throw BuildingEditorProjectError.staleBuilding
+        }
+        _ = try await commitWallEdit(.floor(element, finish), snapshot.changeCount, snapshot.wallRevision)
+    }
+
+    internal func createRoomFromWalls(_ outline: BuildingRoomOutline, name: String, finish: String,
+                             mount: UUID, snapshot: BuildingWallSnapshot) async throws {
+        guard mount == mountID, snapshot.recordsProjectID == projectID, furniture?.busy != true else {
+            throw BuildingEditorProjectError.staleBuilding
+        }
+        _ = try await commitWallEdit(.room(outline, name, finish), snapshot.changeCount, snapshot.wallRevision)
+    }
+
+    private enum Edit {
+        case room(BuildingRoomOutline, String, String)
+        case floor(CADBuildingElement, String?)
+        case wall(BuildingWallCommand)
+        case plan(BuildingPlanEdit)
+    }
+
+    private func commitWallEdit(_ edit: Edit, _ expectedChangeCount: Int,
+                                _ expectedWallRevision: Int, openingFinish: String? = nil) async throws -> BuildingWallEditResult {
         guard !closed else { throw BuildingEditorProjectError.closed }
         guard !busy else { throw BuildingEditorProjectError.busy }
         guard !cad.document.isReadOnly else { throw FloeBuildingCADError.readOnly }
@@ -161,18 +205,66 @@ public extension BuildingEditorProjectSession {
         guard actual == expectedChangeCount else { throw BuildingEditorProjectError.staleBuilding }
         guard state.wallRevision == expectedWallRevision else { throw BuildingEditorProjectError.staleBuilding }
 
-        if let observed = lastObservedWallChangeCount, observed != actual { clearWallHistory() }
+        if let observed = lastObservedWallChangeCount, observed != actual {
+            try reconcileFurnitureHistory()
+            guard state.wallRevision == expectedWallRevision else { throw BuildingEditorProjectError.staleBuilding }
+            clearWallHistory()
+        }
         let nativeBuilding = try cad.building()
         let beforeBuilding = nativeBuilding ?? initialWallBuilding()
         var model = beforeBuilding
         var finishes = state.wallFinishes
         let beforeFinishes = finishes
+        let priorOpenings = state.openingFinishes
+        var appearances = priorOpenings
+        let priorFloors = state.floorFinishes ?? [:]
+        var floors = priorFloors
         var changedGeometry = false
         var resultWallID: UUID?
         var noChange = false
 
-        switch command {
-        case let .addWall(storeyID, a, b, thicknessMM, heightMM, name):
+        let beforeRooms = cad.manifest.building?.rooms ?? []
+        var rooms = beforeRooms
+        switch edit {
+        case let .room(outline, name, finish):
+            guard BuildingRoomOutline(model, storeyID: outline.storeyID) == outline,
+                  let validName = Self.validName(name), BuildingFloorChoices.ids.contains(finish) else {
+                throw BuildingEditorProjectError.staleBuilding
+            }
+            let space = CADBuildingElement(storeyID: outline.storeyID, kind: .space, name: validName,
+                                           a: outline.minimum, b: outline.maximum,
+                                           thicknessMM: outline.thickness, heightMM: outline.height)
+            model.elements.append(space)
+            rooms.append(.init(roomID: space.id, name: space.name, storeyID: space.storeyID,
+                               wallIDs: outline.wallIDs, openingIDs: outline.openingIDs))
+            floors[space.id.uuidString] = finish
+            changedGeometry = true
+        case let .floor(element, finish):
+            guard CADBuildingPalette.floorSurfaces(in: model).contains(element),
+                  finish.map({ BuildingFloorChoices.ids.contains($0) }) ?? true else {
+                throw BuildingEditorProjectError.staleBuilding
+            }
+            floors[element.id.uuidString] = finish
+            noChange = priorFloors == floors
+        case .plan(let plan):
+            resultWallID = plan.wallID
+            model = try plan.evaluated(in: beforeBuilding, rooms: beforeRooms)
+            if case .opening(_, nil, _, _, _, _, _) = plan, let added = model.elements.last {
+                for index in rooms.indices where rooms[index].wallIDs.contains(plan.wallID) {
+                    rooms[index].openingIDs.append(added.id)
+                }
+            }
+            changedGeometry = model != beforeBuilding
+            if case let .opening(_, existing, kind, _, _, _, _) = plan,
+               let openingFinish, let id = existing ?? model.elements.last?.id {
+                let choices = CADBuildingPalette.Opening.options(door: kind == .door)
+                guard openingFinish.isEmpty || choices.contains(where: { $0.rawValue == openingFinish }) else {
+                    throw BuildingPlanEdit.Problem.stale
+                }
+                appearances[id.uuidString] = openingFinish.isEmpty ? nil : openingFinish
+            }
+            noChange = !changedGeometry && priorOpenings == appearances
+        case let .wall(.addWall(storeyID, a, b, thicknessMM, heightMM, name)):
             guard Self.validPlanPoint(a), Self.validPlanPoint(b),
                   hypot(b[0] - a[0], b[1] - a[1]) >= 1 else {
                 throw FloeBuildingCADError.invalidInput("Use two finite wall points at least 1 mm apart.")
@@ -204,7 +296,7 @@ public extension BuildingEditorProjectSession {
             resultWallID = element.id
             changedGeometry = true
 
-        case let .moveEndpoint(wallID, end, point):
+        case let .wall(.moveEndpoint(wallID, end, point)):
             guard let index = model.elements.firstIndex(where: { $0.id == wallID && $0.kind == .wall }) else {
                 throw FloeBuildingCADError.invalidInput("The wall no longer exists in this building.")
             }
@@ -221,7 +313,7 @@ public extension BuildingEditorProjectSession {
             resultWallID = wallID
             changedGeometry = true
 
-        case let .updateWall(wallID, thicknessMM, heightMM, name):
+        case let .wall(.updateWall(wallID, thicknessMM, heightMM, name)):
             guard let index = model.elements.firstIndex(where: { $0.id == wallID && $0.kind == .wall }) else {
                 throw FloeBuildingCADError.invalidInput("The wall no longer exists in this building.")
             }
@@ -254,7 +346,7 @@ public extension BuildingEditorProjectSession {
             resultWallID = wallID
             changedGeometry = true
 
-        case .deleteWall(let wallID):
+        case .wall(.deleteWall(let wallID)):
             guard model.elements.contains(where: { $0.id == wallID && $0.kind == .wall }) else {
                 throw FloeBuildingCADError.invalidInput("The wall no longer exists in this building.")
             }
@@ -263,7 +355,7 @@ public extension BuildingEditorProjectSession {
             resultWallID = wallID
             changedGeometry = true
 
-        case let .setFinish(wallID, side, finishID):
+        case let .wall(.setFinish(wallID, side, finishID)):
             guard model.elements.contains(where: { $0.id == wallID && $0.kind == .wall }) else {
                 throw FloeBuildingCADError.invalidInput("The wall no longer exists in this building.")
             }
@@ -281,7 +373,7 @@ public extension BuildingEditorProjectSession {
             if !assignment.isEmpty { finishes.append(try assignment.validated()) }
             resultWallID = wallID
 
-        case .swapFinishes(let wallID):
+        case .wall(.swapFinishes(let wallID)):
             guard model.elements.contains(where: { $0.id == wallID && $0.kind == .wall }) else {
                 throw FloeBuildingCADError.invalidInput("The wall no longer exists in this building.")
             }
@@ -320,7 +412,7 @@ public extension BuildingEditorProjectSession {
                     try cad.document.setBuilding(beforeBuilding, expectedChangeCount: actual)
                 }
                 try cad.document.setBuilding(model, expectedChangeCount: cad.document.buildingChangeCount)
-                try refreshBuildingReferences()
+                try refreshBuildingReferences(rooms: rooms)
                 model = try cad.building() ?? model
             }
             afterBuilding = try cad.building()
@@ -332,20 +424,33 @@ public extension BuildingEditorProjectSession {
                 let validated = try assignment.validated()
                 if !validated.isEmpty { pruned.append(validated) }
             }
+            let hosts = Set(model.elements.lazy.filter { $0.kind == .door || $0.kind == .window }.map { $0.id.uuidString })
+            appearances = appearances.filter { hosts.contains($0.key) }
+            if floors != priorFloors { state.floorFinishes = floors.isEmpty ? nil : floors }
+            state.openingFinishes = appearances
             state.wallFinishes = pruned
             afterChange = cad.document.buildingChangeCount
             state.wallRevision += 1
             lastObservedWallChangeCount = afterChange
             try retainNativeReferences()
-            if beforeFinishes != pruned || actual != afterChange {
+            if beforeFinishes != pruned || actual != afterChange || priorOpenings != appearances || priorFloors != floors {
                 wallUndoRecords.append(BuildingWallHistoryEntry(
                     beforeFinishes: beforeFinishes,
                     afterFinishes: pruned,
                     beforeBuilding: beforeBuilding,
                     afterBuilding: afterBuilding,
-                    geometryChanged: changedGeometry
+                    beforeRooms: beforeRooms,
+                    afterRooms: cad.manifest.building?.rooms ?? [],
+                    geometryChanged: changedGeometry,
+                    floorBefore: priorFloors == floors ? nil : priorFloors,
+                    floorAfter: priorFloors == floors ? nil : floors,
+                    openingBefore: priorOpenings == appearances ? nil : priorOpenings,
+                    openingAfter: priorOpenings == appearances ? nil : appearances
                 ))
                 if wallUndoRecords.count > 256 { wallUndoRecords.removeFirst(wallUndoRecords.count - 256) }
+                if !changedGeometry, wallRedoRecords.contains(where: { $0.furniture?.placementID != nil }) {
+                    cad.document.discardBuildingPlacementRedo()
+                }
                 wallRedoRecords.removeAll()
             }
         } catch {
@@ -376,7 +481,7 @@ public extension BuildingEditorProjectSession {
         guard !busy else { throw BuildingEditorProjectError.busy }
         guard !cad.document.isReadOnly else { throw FloeBuildingCADError.readOnly }
         let actual = cad.document.buildingChangeCount
-        guard actual == expectedChangeCount, state.wallRevision == expectedWallRevision else {
+        guard actual == expectedChangeCount, state.wallRevision == expectedWallRevision, state.wallRevision < Int.max else {
             clearWallHistory()
             throw BuildingEditorProjectError.staleBuilding
         }
@@ -384,10 +489,21 @@ public extension BuildingEditorProjectSession {
         // last observed live generation and verify both halves of the entry,
         // never against a historical generation that cannot recur.
         guard let record = wallUndoRecords.last, lastObservedWallChangeCount == actual,
+              record.floorAfter.map({ $0 == (state.floorFinishes ?? [:]) }) ?? true,
+              record.openingAfter.map({ $0 == state.openingFinishes }) ?? true,
               state.wallFinishes == record.afterFinishes,
               try cad.building() == record.afterBuilding else {
             clearWallHistory()
             throw FloeBuildingCADError.invalidInput("This wall history is stale; no earlier wall change was undone.")
+        }
+        // A room may have been linked after it was created, outside native CAD history.
+        if record.geometryChanged, record.floorBefore != nil {
+            for room in record.afterRooms where !record.beforeRooms.contains(where: { $0.roomID == room.roomID }) {
+                if state.roomLinks.contains(where: { $0.nativeRoomID == room.roomID }) ||
+                    cad.manifest.furniture.contains(where: { $0.placementInput.roomID == room.roomID }) {
+                    throw BuildingPlanEdit.Problem.linkedRoom
+                }
+            }
         }
         let checkpoint = cad.document.captureEditCheckpoint()
         let manifestBefore = cad.manifest
@@ -395,6 +511,9 @@ public extension BuildingEditorProjectSession {
         let stateChangedBefore = stateChanged
         do {
             if record.geometryChanged {
+                guard cad.document.buildingPlacementStep(redo: false) == record.furniture?.placementID else {
+                    throw BuildingEditorProjectError.staleBuilding
+                }
                 guard cad.document.canUndo else {
                     throw FloeBuildingCADError.invalidInput("There is no native change to undo.")
                 }
@@ -404,8 +523,14 @@ public extension BuildingEditorProjectSession {
                 guard try cad.building() == record.beforeBuilding else {
                     throw BuildingEditorProjectError.staleBuilding
                 }
-                try refreshBuildingReferences()
+                if let move = record.furniture {
+                    try restoreFurniture(move, undo: true)
+                } else {
+                    try refreshBuildingReferences(rooms: record.beforeRooms)
+                }
             }
+            if let values = record.floorBefore { state.floorFinishes = values.isEmpty ? nil : values }
+            if let values = record.openingBefore { state.openingFinishes = values }
             state.wallFinishes = record.beforeFinishes
             state.wallRevision += 1
             lastObservedWallChangeCount = cad.document.buildingChangeCount
@@ -417,10 +542,11 @@ public extension BuildingEditorProjectSession {
             try? cad.installManifest(manifestBefore)
             state = stateBefore
             stateChanged = stateChangedBefore
-            lastObservedWallChangeCount = actual
-            if error is BuildingEditorProjectError { clearWallHistory() }
+            lastObservedWallChangeCount = cad.document.buildingChangeCount
+            if let problem = error as? BuildingEditorProjectError, case .staleBuilding = problem { clearWallHistory() }
             throw error
         }
+        clearPlacementNotice(record)
         wallUndoRecords.removeLast()
         wallRedoRecords.append(record)
         return BuildingWallEditResult(
@@ -438,11 +564,13 @@ public extension BuildingEditorProjectSession {
         guard !busy else { throw BuildingEditorProjectError.busy }
         guard !cad.document.isReadOnly else { throw FloeBuildingCADError.readOnly }
         let actual = cad.document.buildingChangeCount
-        guard actual == expectedChangeCount, state.wallRevision == expectedWallRevision else {
+        guard actual == expectedChangeCount, state.wallRevision == expectedWallRevision, state.wallRevision < Int.max else {
             clearWallHistory()
             throw BuildingEditorProjectError.staleBuilding
         }
         guard let record = wallRedoRecords.last, lastObservedWallChangeCount == actual,
+              record.floorBefore.map({ $0 == (state.floorFinishes ?? [:]) }) ?? true,
+              record.openingBefore.map({ $0 == state.openingFinishes }) ?? true,
               state.wallFinishes == record.beforeFinishes,
               try cad.building() == record.beforeBuilding else {
             clearWallHistory()
@@ -454,6 +582,9 @@ public extension BuildingEditorProjectSession {
         let stateChangedBefore = stateChanged
         do {
             if record.geometryChanged {
+                guard cad.document.buildingPlacementStep(redo: true) == record.furniture?.placementID else {
+                    throw BuildingEditorProjectError.staleBuilding
+                }
                 guard cad.document.canRedo else {
                     throw FloeBuildingCADError.invalidInput("There is no native change to redo.")
                 }
@@ -461,8 +592,14 @@ public extension BuildingEditorProjectSession {
                 guard try cad.building() == record.afterBuilding else {
                     throw BuildingEditorProjectError.staleBuilding
                 }
-                try refreshBuildingReferences()
+                if let move = record.furniture {
+                    try restoreFurniture(move, undo: false)
+                } else {
+                    try refreshBuildingReferences(rooms: record.afterRooms)
+                }
             }
+            if let values = record.floorAfter { state.floorFinishes = values.isEmpty ? nil : values }
+            if let values = record.openingAfter { state.openingFinishes = values }
             state.wallFinishes = record.afterFinishes
             state.wallRevision += 1
             lastObservedWallChangeCount = cad.document.buildingChangeCount
@@ -474,8 +611,8 @@ public extension BuildingEditorProjectSession {
             try? cad.installManifest(manifestBefore)
             state = stateBefore
             stateChanged = stateChangedBefore
-            lastObservedWallChangeCount = actual
-            if error is BuildingEditorProjectError { clearWallHistory() }
+            lastObservedWallChangeCount = cad.document.buildingChangeCount
+            if let problem = error as? BuildingEditorProjectError, case .staleBuilding = problem { clearWallHistory() }
             throw error
         }
         wallRedoRecords.removeLast()

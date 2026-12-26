@@ -25,7 +25,44 @@ final class BuildingFurnitureWorkspace {
     private let placeNative: Place
     var rows: [FurnitureAssetSummary] = []
     var selection: BuildingFurnitureKey?
-    var selectedBundle: FurnitureAssetBundle?
+    var selectedBundle: FurnitureAssetBundle? {
+        didSet {
+            fitWidth = false
+            widthText = ""
+            sourceSize = selectedBundle.flatMap { try? Self.orientedSize($0.manifest) }
+        }
+    }
+    var fitWidth = false
+    var widthText = ""
+    private var sourceSize: FurnitureDimensions?
+
+    // Only the source axes matter here. The placement itself is verified
+    // again using the pinned offline copy and its measured native bounds.
+    private static func orientedSize(_ manifest: FurnitureAssetManifest) throws -> FurnitureDimensions {
+        let input = FurniturePlacementInput(instanceID: UUID(), roomID: nil, assetID: manifest.assetID,
+            assetVersion: manifest.version, sourceSHA256: manifest.mainFile.sha256,
+            dependencySHA256: manifest.dependencySHA256, sourceBounds: manifest.sourceBounds,
+            orientation: manifest.sourceOrientation, sizing: .sourceUnits(millimetresPerUnit: 1),
+            pose: .init(planXMM: 0, planYMM: 0, floorElevationMM: 0, elevationAboveFloorMM: 0,
+                        yawDegrees: 0, anchor: .bottomCenter))
+        return try FurniturePlacementPlanner.make(input).dimensionsMM
+    }
+
+    var proposedSize: FurnitureDimensions? {
+        guard let sourceSize else { return nil }
+        let ratio: Double
+        if fitWidth {
+            guard let width = try? number(widthText, field: "width"), width > 0 else { return nil }
+            ratio = width / sourceSize.widthMM
+        } else if useCatalogDimensions, let value = selectedBundle?.manifest.declaredDimensions {
+            return value.millimetres
+        } else if let sourceUnit {
+            ratio = sourceUnit.millimetresPerUnit
+        } else { return nil }
+        let values = [sourceSize.widthMM, sourceSize.depthMM, sourceSize.heightMM].map { $0 * ratio }
+        guard values.allSatisfy({ $0.isFinite && $0 > 0 && $0 <= 1e9 }) else { return nil }
+        return .init(widthMM: values[0], depthMM: values[1], heightMM: values[2])
+    }
     var search = ""
     var xText = "0"
     var yText = "0"
@@ -50,7 +87,14 @@ final class BuildingFurnitureWorkspace {
     var busy: Bool {operation != .idle}
     var visibleRows: [FurnitureAssetSummary] {
         let q=search.trimmingCharacters(in: .whitespacesAndNewlines)
-        return q.isEmpty ? rows : rows.filter{[$0.name,$0.assetID,$0.category ?? ""].contains{$0.localizedCaseInsensitiveContains(q)}}
+        return q.isEmpty ? rows : rows.filter { row in
+            if [row.name, row.assetID, row.category ?? ""].contains(where: { $0.localizedCaseInsensitiveContains(q) }) {
+                return true
+            }
+            return BuildingOpenAsset.allCases.contains {
+                $0.isModel && $0.assetID == row.assetID && $0.version == row.version && $0.matches(q)
+            }
+        }
     }
     private func launch(_ next: Operation, work: @escaping @MainActor () async throws -> Void) {
         guard !closed,!busy else{return}
@@ -80,6 +124,42 @@ final class BuildingFurnitureWorkspace {
             self.allowNonUniformScaling=false
         }
     }
+    var openAssets: BuildingOpenAssetStore = .shared
+    private(set) var surfaceTiles: [String: Data] = [:]
+    func restoreTiles() async {
+        for item in BuildingOpenAsset.allCases where !item.isModel && surfaceTiles[item.assetID] == nil {
+            guard let data = try? await openAssets.load(item, offline: true, project: resourcesDirectory),
+                  !Task.isCancelled, !closed else { continue }
+            surfaceTiles[item.assetID] = data
+        }
+    }
+
+    func applySurface(_ item: BuildingOpenAsset, apply: @escaping @MainActor () async throws -> Void) {
+        guard !item.isModel else { return }
+        launch(.importing) {
+            let data = try await self.openAssets.load(item, project: self.resourcesDirectory)
+            try self.requireActive()
+            try await apply()
+            self.surfaceTiles[item.assetID] = data
+        }
+    }
+
+    func importOpenModel(_ item: BuildingOpenAsset, chinese: Bool) {
+        guard item.isModel else { return }
+        launch(.importing) {
+            let bundle = try await self.openAssets.importModel(item, into: self.library, chinese: chinese)
+            try self.requireActive()
+            let updated = try await self.library.list()
+            try self.requireActive()
+            self.rows = updated
+            self.selection = .init(.init(manifest: bundle.manifest))
+            self.selectedBundle = bundle
+            self.sourceUnit = bundle.manifest.sourceBoundsUnit
+            self.useCatalogDimensions = false
+            self.allowNonUniformScaling = false
+        }
+    }
+
     func importStarter() {
         launch(.importing){
             let source=try BuildingStarterFurniture.armchair()
@@ -119,8 +199,13 @@ final class BuildingFurnitureWorkspace {
             self.sourceUnit=unit;self.useCatalogDimensions=declaredDimensions != nil;self.allowNonUniformScaling=false
         }
     }
+    // The project issues this fence when the user taps Place, before the first await.
+    var capturePlacement: (@MainActor () -> (@MainActor () throws -> Void))?
     func place() {
+        let validateTarget = capturePlacement?()
         launch(.placing){
+            try self.requireActive()
+            try validateTarget?()
             guard let bundle=self.selectedBundle else{throw BuildingFurnitureInputError.selectionRequired}
             let pose=try self.pose()
             let sizing=try self.sizing(bundle.manifest)
@@ -139,8 +224,11 @@ final class BuildingFurnitureWorkspace {
             try self.requireActive()
             let input=try offline.placementInput(instanceID:id,roomID:room,pose:pose,sizing:sizing)
             let url=try offline.mainFileURL()
+            try validateTarget?()
             try await self.placeNative(url,input,pin)
-            try self.requireActive();self.completedPlacementID=id
+            // After the synchronous acceptance point cancellation is too late.
+            // Do not report an already committed placement as missing.
+            if !self.closed { self.completedPlacementID = id }
         }
     }
     private func number(_ value: String, field: String) throws -> Double {
@@ -155,6 +243,10 @@ final class BuildingFurnitureWorkspace {
               yawDegrees:try number(yawText,field:"yaw"),anchor:anchor)
     }
     private func sizing(_ manifest: FurnitureAssetManifest) throws -> FurnitureSizing {
+        if fitWidth {
+            guard let dimensions = proposedSize else { throw BuildingFurnitureInputError.sizingRequired }
+            return .catalogDimensions(dimensions, allowNonUniformScaling: false)
+        }
         if useCatalogDimensions,let dimensions=manifest.declaredDimensions {
             return .catalogDimensions(dimensions.millimetres,allowNonUniformScaling:allowNonUniformScaling)
         }

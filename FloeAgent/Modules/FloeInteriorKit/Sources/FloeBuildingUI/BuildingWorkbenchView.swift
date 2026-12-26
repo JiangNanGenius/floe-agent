@@ -88,16 +88,20 @@ public struct BuildingWorkbenchView<ModelContent:View, FurnitureContent:View, De
     private var projectNavigation: some View {
         @Bindable var model=session
         return NavigationSplitView {
-            List(sections,selection:$model.section){item in
-                NavigationLink(value:item){Label(item.title(locale:buildingLocale),systemImage:item.icon)}
-                    .tag(item).accessibilityIdentifier("building.section."+item.rawValue)
-            }.navigationTitle(buildingText("建筑设计","Building design"))
-            .safeAreaInset(edge:.bottom){
-                VStack(spacing:5){
-                    Text(integrated ? buildingText("独立建筑工程","Independent building project"):buildingText("独立组件 · 预研发","Independent component · Preview"))
-                    if session.editors.dirtyCount>0 {Text(buildingText("\(session.editors.dirtyCount) 个方案未保存","\(session.editors.dirtyCount) unsaved designs"))}
-                }.font(.caption).foregroundStyle(.secondary).padding()
+            List(selection: $model.section) {
+                Section {
+                    ForEach(sections) { item in
+                        NavigationLink(value: item) { Label(item.title(locale: buildingLocale), systemImage: item.icon) }
+                            .tag(item).accessibilityIdentifier("building.section." + item.rawValue)
+                    }
+                } footer: {
+                    VStack(spacing:5){
+                        Text(integrated ? buildingText("独立建筑工程","Independent building project"):buildingText("独立组件 · 预研发","Independent component · Preview"))
+                        if session.editors.dirtyCount>0 {Text(buildingText("\(session.editors.dirtyCount) 个方案未保存","\(session.editors.dirtyCount) unsaved designs"))}
+                    }.font(.caption).foregroundStyle(.secondary).frame(maxWidth: .infinity)
+                }
             }
+            .navigationTitle(buildingText("建筑设计","Building design"))
         } detail: {
             Group {
                 if session.snapshot==nil {

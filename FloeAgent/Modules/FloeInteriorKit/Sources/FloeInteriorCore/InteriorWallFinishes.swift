@@ -53,8 +53,15 @@ public enum InteriorWallFinishCatalog {
     ]
 
     public static func finish(id: String) -> InteriorWallFinish? {
-        all.first { $0.id == id }
+        all.first { $0.id == id } ?? openSurfaces.first { $0.id == id }
     }
+
+    // Opt-in materials are not offered as offline paint swatches. The stored
+    // fallback colour is also used on machines without the local texture.
+    public static let openSurfaces: [InteriorWallFinish] = [
+        .init(id: "floe.polyhaven.red_brick_03", version: "1", nameZH: "红砖", nameEN: "Red brick", colorHex: "AA6954"),
+        .init(id: "floe.polyhaven.white_plaster_02", version: "1", nameZH: "暖色抹灰", nameEN: "Warm plaster", colorHex: "8E877A")
+    ]
 
     public static func isSupported(id: String) -> Bool {
         finish(id: id) != nil

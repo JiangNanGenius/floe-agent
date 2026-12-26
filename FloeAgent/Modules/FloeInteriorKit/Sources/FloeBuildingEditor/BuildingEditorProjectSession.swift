@@ -425,13 +425,13 @@ public final class BuildingEditorProjectSession {
 
     private func requireOpen() throws {if closed{throw BuildingEditorProjectError.closed}}
 
-    func refreshBuildingReferences() throws {
+    func refreshBuildingReferences(rooms prior: [FloeBuildingCADRoomBinding]? = nil) throws {
         var manifest=cad.manifest
         guard let model=try cad.building() else {
             manifest.building=nil;try cad.installManifest(manifest)
             pruneWallFinishes(validWalls:[]);return
         }
-        let valid=Set(model.elements.map(\.id)),previous=manifest.building?.rooms ?? []
+        let valid=Set(model.elements.map(\.id)),previous=prior ?? manifest.building?.rooms ?? []
         let rooms=model.elements.filter{$0.kind == .space}.map { element in
             let old=previous.first{$0.roomID==element.id}
             return FloeBuildingCADRoomBinding(roomID:element.id,name:element.name,storeyID:element.storeyID,
@@ -471,6 +471,10 @@ public final class BuildingEditorProjectSession {
     /// remain in the same working mount and are not acknowledged by this save.
     public func checkpoint(expectedRecordsRevision:Int?=nil) async throws {
         try requireOpen();guard !busy,furniture?.busy != true else{throw BuildingEditorProjectError.busy}
+        try reconcileFurnitureHistory()
+        guard cad.document.buildingPlacementHistoryMatches(instances: Set(cad.manifest.furniture.map(\.instanceID))) else {
+            throw BuildingEditorProjectError.staleBuilding
+        }
         busy=true;publicationWarning=nil;let cancel=BuildingProjectCancellation();cancellation=cancel
         defer{busy=false;cancellation=nil}
         let nativeDraftingCheckpoint = try cad.document.beginBuildingDraftingCheckpoint()
@@ -513,6 +517,16 @@ public final class BuildingEditorProjectSession {
             let sourceResources=workingCopy.assetResourcesDirectoryURL
             let frozenResources=captureRoot.appendingPathComponent("Resources",isDirectory:true)
             _=try await Task.detached{try BuildingProjectRepository.captureDirectorySnapshot(source:sourceResources,to:frozenResources,cancellation:cancel)}.value
+            let finishes = Set(capture.wallFinishes.flatMap { [$0.left, $0.right].compactMap { $0 } })
+            if BuildingOpenAsset.allCases.contains(where: { !$0.isModel && finishes.contains($0.assetID) }) {
+                let store = furniture?.openAssets ?? BuildingOpenAssetStore.shared
+                let missing = try await store.includeSurfaces(ids: finishes, in: frozenResources,
+                    resident: furniture?.surfaceTiles ?? [:], previous: published?.assetResourcesDirectoryURL)
+                if !missing.isEmpty {
+                    guard let published, try await Self.allowsExistingFallback(missing, capture, published)
+                    else { throw MissingWallTexture() }
+                }
+            }
             let stored=try BuildingStoredIdentity(cadRevision:identity.revision,cadContentSHA256:identity.contentSHA256,
                 cadModelSHA256:identity.modelSHA256,recordsProjectID:records.projectID,recordsRevision:records.revision)
             let request=BuildingProjectCommitRequest(commitID:commit,expectedGeneration:prior.map{.generation($0)} ?? .emptyProject,
@@ -551,6 +565,38 @@ public final class BuildingEditorProjectSession {
         }
     }
 
+    private struct MissingWallTexture: LocalizedError {
+        var errorDescription: String? {
+            Locale.current.language.languageCode?.identifier == "zh"
+                ? "墙面贴图缺失。请重新选择贴图或改用纯色后再保存。"
+                : "A wall texture is missing. Select the texture again or choose a solid finish before saving."
+        }
+    }
+
+    /// Only preserve an existing colour fallback on its original wall and side.
+    /// An unsaved recovery draft is never the authority for this exception.
+    private static func allowsExistingFallback(_ missing: Set<String>, _ capture: BuildingEditorProjectState,
+                                               _ previous: BuildingProjectGeneration) async throws -> Bool {
+        try await Task.detached {
+            let files = previous.record.files
+            for asset in BuildingOpenAsset.allCases where missing.contains(asset.assetID) {
+                if files.contains(where: { $0.section == .assetResources && $0.relativePath == asset.tileFile }) {
+                    return false
+                }
+            }
+            let url = previous.editorStateURL
+            let info = try url.resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey, .isSymbolicLinkKey])
+            guard info.isRegularFile == true, info.isSymbolicLink != true, let count = info.fileSize,
+                  count <= BuildingEditorProjectState.maximumBytes else { return false }
+            let bytes = try Data(contentsOf: url)
+            guard SHA256.hash(data: bytes).map({ String(format: "%02x", $0) }).joined()
+                    == previous.record.editorStateSHA256 else { return false }
+            let baseline = try BuildingEditorProjectState.decode(bytes, projectID: capture.projectID)
+            return BuildingOpenAssetStore.allowsFallback(missing, for: capture.wallFinishes,
+                                                        from: baseline.wallFinishes)
+        }.value
+    }
+
     public func cancelOwnedSave() {cancellation?.cancel()}
 
     func retainNativeReferences() throws {
@@ -562,6 +608,16 @@ public final class BuildingEditorProjectSession {
         furniture=BuildingFurnitureWorkspace(library:assetLibrary,resourcesDirectory:workingCopy.assetResourcesDirectoryURL) { [weak self] url,input,pin in
             guard let self else{throw BuildingEditorProjectError.closed}
             try await self.placeFurniture(url:url,input:input,pin:pin)
+        }
+        furniture?.capturePlacement = { [weak self] in
+            let mount = self?.mountID, revision = self?.state.wallRevision
+            let generation = self?.cad.document.buildingChangeCount
+            let room = self?.furniture?.roomID
+            return { [weak self] in
+                guard let self, !self.closed, self.mountID == mount, !self.busy,
+                      self.state.wallRevision == revision, self.cad.document.buildingChangeCount == generation,
+                      self.furniture?.roomID == room else { throw BuildingEditorProjectError.staleBuilding }
+            }
         }
         deliveries=BuildingDeliveryWorkspace(directory:workingCopy.cadDirectoryURL.appendingPathComponent("Deliverables",isDirectory:true),
             generate:{[weak self] id in
@@ -584,6 +640,7 @@ public final class BuildingEditorProjectSession {
 
     private func placeFurniture(url:URL,input:FurniturePlacementInput,pin:FurnitureAssetPin) async throws {
         try requireOpen();guard !busy else{throw BuildingEditorProjectError.busy}
+        let snapshot = try wallSnapshot()
         busy=true;defer{busy=false}
         let directory=workingCopy.assetResourcesDirectoryURL.appendingPathComponent(pin.manifestSHA256,isDirectory:true)
         let offline=try FurnitureAssetOfflineCopy(rootURL:directory)
@@ -597,9 +654,38 @@ public final class BuildingEditorProjectSession {
             ($0.sourceRelativePath,offline.rootURL.appendingPathComponent($0.relativePath))
         })
         let resources=FloeBuildingCADFurnitureResources(rootURL:offline.rootURL.appendingPathComponent("files",isDirectory:true),dependencyFiles:files)
-        _=try await cad.importFurniture(assetURL:url,resources:resources,input:input,maximumSizingErrorMM:0.05)
-        if !state.assetPins.contains(where:{$0.assetID==pin.assetID && $0.version==pin.version}) {state.assetPins.append(pin)}
-        try retainNativeReferences()
+        let mount = mountID
+        let building = try cad.building()
+        let rooms = cad.manifest.building?.rooms ?? []
+        guard state.wallRevision < Int.max, furniture?.roomID == input.roomID,
+              input.roomID.map({ id in rooms.contains { $0.roomID == id } }) ?? true else {
+            throw BuildingEditorProjectError.staleBuilding
+        }
+        let addedPin = !state.assetPins.contains(pin)
+        _ = try await cad.importFurniture(assetURL: url, resources: resources, input: input,
+            maximumSizingErrorMM: 0.05, expectedChange: snapshot.changeCount,
+            didRestore: { self.lastObservedWallChangeCount = self.cad.document.buildingChangeCount },
+            accept: { binding in
+                guard !self.closed, self.mountID == mount, self.furniture?.roomID == input.roomID,
+                      self.state.wallRevision == snapshot.wallRevision, self.state.wallRevision < Int.max,
+                      self.cad.manifest.furniture.last == binding else { throw BuildingEditorProjectError.staleBuilding }
+                let prior = self.state, dirty = self.stateChanged
+                do {
+                    if addedPin { self.state.assetPins.append(pin) }
+                    self.state.wallRevision += 1
+                    try self.retainNativeReferences()
+                } catch {
+                    self.state = prior
+                    self.stateChanged = dirty
+                    throw error
+                }
+                self.lastObservedWallChangeCount = self.cad.document.buildingChangeCount
+                self.wallUndoRecords.append(.init(beforeFinishes: prior.wallFinishes, afterFinishes: prior.wallFinishes,
+                    beforeBuilding: building, afterBuilding: building, beforeRooms: rooms, afterRooms: rooms,
+                    geometryChanged: true, furniture: .placement(binding, pin, addedPin: addedPin)))
+                if self.wallUndoRecords.count > 256 { self.wallUndoRecords.removeFirst() }
+                self.wallRedoRecords.removeAll()
+            })
     }
 
     public func applyCabinet(_ request:BuildingWorkbenchCheckpoint) async throws {

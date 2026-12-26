@@ -41,6 +41,7 @@ struct ViewportView: UIViewRepresentable {
         }
         #endif
         view.coordinator = context.coordinator
+        context.coordinator.buildingPalette = context.environment.cadBuildingPalette
         context.coordinator.attach(to: view)
         return view
     }
@@ -49,6 +50,7 @@ struct ViewportView: UIViewRepresentable {
         #if DEBUG
         context.coordinator.projectionQualificationUpdatedView = view
         #endif
+        context.coordinator.buildingPalette = context.environment.cadBuildingPalette
         context.coordinator.setDraftingOnly(draftingOnly)
         context.coordinator.updateViewport(to: view)
         context.coordinator.sceneDidChange()
@@ -242,7 +244,7 @@ final class ViewportCoordinator: NSObject, ViewportGestureDelegate, ViewportCame
         OpenTiming.mark("render context ready")
         #endif
         let renderer = Renderer(context: context)
-        renderer.scene = viewModel.scene
+        renderer.scene = displayScene()
         #if DEBUG
         OpenTiming.mark("renderer + scene built")
         #endif
@@ -335,11 +337,20 @@ final class ViewportCoordinator: NSObject, ViewportGestureDelegate, ViewportCame
         view.setNeedsDisplay()
     }
 
+    var buildingPalette: CADBuildingPalette?
+
+    private func displayScene() -> ViewportScene {
+        let scene = viewModel.scene
+        guard let buildingPalette,
+              let model = try? CADBuildingDocument.decode(viewModel.session.document.buildingData) else { return scene }
+        return buildingPalette.decorate(scene, model: model)
+    }
+
     func sceneDidChange() {
         if viewModel.cameraControl === self {
             setNavigationLock(draftingOnly: draftingOnly, sketchPlane: viewModel.activeSketch?.plane)
         }
-        renderer?.scene = viewModel.scene
+        renderer?.scene = displayScene()
         view?.setNeedsDisplay()
     }
 
