@@ -336,7 +336,7 @@ internal sealed partial class Workbench
             loginWarning, WebSettings(),
             Caption(T("更新", "Updates")),
             Group(Field(T("自动检查更新", "Automatically check for updates"), automatic),
-                Field("Floe Agent   1.0.0 Preview 7", checkUpdate))
+                Field("Floe Agent   1.0.0 Preview 8", checkUpdate))
         }};
         var web = Group(new StackPanel { Spacing = 10, Children = {
             Text(T("搜索服务", "Search provider"), 15, true), searchService } });

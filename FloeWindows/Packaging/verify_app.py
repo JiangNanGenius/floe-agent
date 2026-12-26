@@ -25,7 +25,13 @@ class Fixture(BaseHTTPRequestHandler):
                 if state.failed or not payload.get("stream"):
                     raise ValueError("invalid smoke stream")
                 delta, reason = state.step(payload)
-            except Exception:
+            except Exception as error:
+                # Keep only the stage and assertion location, never a payload.
+                frame = error.__traceback__
+                while frame.tb_next and frame.tb_next.tb_next:
+                    frame = frame.tb_next
+                print("Long result fixture rejected", len(state.complete), len(state.calls),
+                      type(error).__name__, frame.tb_lineno, flush=True)
                 state.failed = True
                 self.send_error(422)
                 return

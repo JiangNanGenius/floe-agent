@@ -5,7 +5,7 @@
 ; the signed updater can switch versions atomically.
 ;
 ; Build (see tools/build_installer.ps1):
-;   makensis /DAPP_VERSION=1.0.0-preview.7 /DAPP_BUILD=7 ^
+;   makensis /DAPP_VERSION=1.0.0-preview.8 /DAPP_BUILD=8 ^
 ;            /DPUBLISH_DIR=<dotnet publish output> /DOUT_DIR=<output dir> ^
 ;            FloeAgent.nsi
 ;
@@ -20,10 +20,10 @@
 ;     recurses through the current junction.
 
 !ifndef APP_VERSION
-  !define APP_VERSION "1.0.0-preview.7"
+  !define APP_VERSION "1.0.0-preview.8"
 !endif
 !ifndef APP_BUILD
-  !define APP_BUILD "7"
+  !define APP_BUILD "8"
 !endif
 !ifndef PUBLISH_DIR
   !define PUBLISH_DIR "publish"
@@ -54,8 +54,8 @@ Name "${APP_NAME} ${APP_VERSION}"
 OutFile "${OUT_DIR}\Floe-Agent-Setup-${APP_VERSION}-x64.exe"
 InstallDir "$LOCALAPPDATA\${APP_NAME}"
 
-VIProductVersion "1.0.0.7"
-VIFileVersion "1.0.0.7"
+VIProductVersion "1.0.0.8"
+VIFileVersion "1.0.0.8"
 VIAddVersionKey "ProductName" "Floe Agent"
 VIAddVersionKey "FileDescription" "Floe Agent for Windows"
 VIAddVersionKey "FileVersion" "${APP_VERSION}"

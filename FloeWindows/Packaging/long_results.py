@@ -5,6 +5,7 @@ import re
 import sqlite3
 import uuid
 from contextlib import closing
+from pathlib import Path
 
 CASES = ("head", "middle", "tail", "gap", "other", "file")
 READ = "tools.readResult"
@@ -13,6 +14,25 @@ READ = "tools.readResult"
 def require(value):
     if not value:
         raise ValueError("long-output fixture mismatch")
+
+
+# ProviderAdapter.cacheContext attaches the dispatch clock to the final
+# user/tool message. Keep the preceding bytes exact, including a final newline.
+LIVE = "\n\n[Floe runtime context; current app state, separate from the preceding user text or tool output]\n"
+CLOCK = re.compile(
+    r"Runtime clock at dispatch: \d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ; timeZone=[^;\r\n]{1,128}; "
+    r"utcOffsetSeconds=-?\d{1,6}; locale=[^\r\n]{0,128}\. "
+    r"Use this clock instead of older timestamps when answering about now\.")
+
+
+def fixture_messages(messages, role):
+    last = messages[-1]
+    require(last["role"] == role)
+    content, marker, live = last["content"].rpartition(LIVE)
+    clocks = live.split("\n\n")
+    # Both the engine and chat adapter refresh the runtime clock.
+    require(marker and len(clocks) == 2 and all(CLOCK.fullmatch(line) for line in clocks))
+    return [*messages[:-1], dict(last, content=content)]
 
 
 class LongResults:
@@ -24,7 +44,7 @@ class LongResults:
 
     def step(self, body):
         sample = CASES[len(self.complete)]
-        msgs = body["messages"]
+        msgs = fixture_messages(body["messages"], "tool" if self.calls else "user")
         require([m["content"] for m in msgs if m["role"] == "user"] == [sample])
         source = "workspace.readFile" if sample == "file" else "jobs.result"
         names = [x["function"]["name"] for x in body["tools"]]
@@ -100,7 +120,13 @@ class LongResults:
             seen.add(ident)
             path = root / "Tasks" / ident / "engine.sqlite"
             require(path.is_file())
-            with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as db:
+            # The app has exited. A nonempty sidecar requires normal SQLite
+            # recovery visibility. Never bypass a live journal with immutable=1.
+            sidecars = [Path(str(path) + suffix) for suffix in ("-wal", "-journal")]
+            options = "?mode=ro"
+            if all(not f.exists() or f.stat().st_size == 0 for f in sidecars):
+                options += "&immutable=1"
+            with closing(sqlite3.connect(path.as_uri() + options, uri=True)) as db:
                 require(db.execute("pragma integrity_check").fetchone() == ("ok",))
                 rows = db.execute("select conversation_id,role,content from messages order by rowid").fetchall()
                 require({str(uuid.UUID(owner)) for owner, _, _ in rows} == {ident})
