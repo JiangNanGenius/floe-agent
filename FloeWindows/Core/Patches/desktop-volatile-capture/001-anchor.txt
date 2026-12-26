@@ -1,0 +1,4 @@
+        #else
+        return nil
+        #endif
+        guard let record = try? JSONDecoder().decode(DurableRecord.self, from: data),

@@ -1,0 +1,1 @@
+        guard let record = try? JSONDecoder().decode(DurableRecord.self, from: data),

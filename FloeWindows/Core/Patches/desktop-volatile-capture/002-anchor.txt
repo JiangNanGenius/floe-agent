@@ -1,0 +1,5 @@
+            durability: .durable
+        )
+    }
+
+    /// Deletes exactly the generated record

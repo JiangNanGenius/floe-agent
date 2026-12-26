@@ -18,7 +18,7 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <AssemblyName>Floe.Windows.Extensions</AssemblyName>
     <RootNamespace>Floe.Windows.Extensions</RootNamespace>
-    <Version>1.0.0-preview.6</Version>
+    <Version>1.0.0-preview.7</Version>
     <Product>Floe Windows Extensions</Product>
     <Description>Configurable SKILL.md skills and Streamable HTTP MCP servers with explicit approval. No embedded secrets, no autoexec.</Description>
     <Platforms>x64</Platforms>
