@@ -112,6 +112,14 @@ enum BuildingRoomLabel {
 /// Only an isolated rectangular shell or its matching recorded space defines
 /// one editable inside span. Never choose a side by wall direction or name.
 struct BuildingInsideSpan: Equatable {
+    /// Distances from the authored wall endpoints to the two interior corners.
+    /// A can be the high coordinate. The return walls can have different thicknesses.
+    var openingLimits: BuildingOpeningLimits {
+        let increasing = wall.b[axis] > wall.a[axis]
+        let first = increasing ? outline.minimum[axis] : outline.maximum[axis]
+        return .init(start: abs(first - wall.a[axis]), length: millimetres)
+    }
+
     let wall: CADBuildingElement
     let roomID: UUID?
     let outline: BuildingRoomOutline
@@ -317,6 +325,23 @@ struct BuildingWallMotion {
     }
 }
 
+/// The dragged corners describe finished faces. Normalize direction before adding wall thickness.
+struct BuildingRoomRectangle: Equatable {
+    let minimum: [Double]
+    let width: Double
+    let depth: Double
+
+    init?(_ a: [Double], _ b: [Double]) {
+        guard a.count == 2, b.count == 2, (a + b).allSatisfy({ $0.isFinite }) else { return nil }
+        let lo = zip(a, b).map { (min($0, $1) / 50).rounded() * 50 }
+        let hi = zip(a, b).map { (max($0, $1) / 50).rounded() * 50 }
+        minimum = lo
+        width = hi[0] - lo[0]
+        depth = hi[1] - lo[1]
+        guard (300...100_000).contains(width), (300...100_000).contains(depth) else { return nil }
+    }
+}
+
 /// Empty-floor preset. Width and depth are finished inside dimensions.
 /// Use the same opening solver and room outline as hand-drawn walls.
 struct BuildingRoomPreset {
@@ -325,18 +350,22 @@ struct BuildingRoomPreset {
     var height = 2700.0
     var thickness = 200.0
     var openings = true
+    var origin: [Double] = [0, 0]
 
     func walls(in original: CADBuildingDocument, floor: UUID, chinese: Bool) throws -> (CADBuildingDocument, BuildingRoomOutline) {
         guard original.elements.isEmpty, original.storeys.contains(where: { $0.id == floor }) else {
             throw BuildingPlanEdit.Problem.stale
         }
-        guard [width, depth, height, thickness].allSatisfy({ $0.isFinite && (1...100_000).contains($0) }),
+        guard origin.count == 2, origin.allSatisfy(\.isFinite),
+              [width, depth, height, thickness].allSatisfy({ $0.isFinite && (1...100_000).contains($0) }),
               !openings || (width >= 1800 && height >= 2200) else {
             throw BuildingPlanEdit.Problem.range
         }
         var model = original
         let r = thickness / 2
-        let p = [[-r, -r], [width + r, -r], [width + r, depth + r], [-r, depth + r]]
+        let x = origin[0] - r, y = origin[1] - r
+        let right = origin[0] + width + r, top = origin[1] + depth + r
+        let p = [[x, y], [right, y], [right, top], [x, top]]
         let walls = (0..<4).map { i in
             CADBuildingElement(storeyID: floor, kind: .wall, name: (chinese ? "墙 " : "Wall ") + String(i + 1),
                                a: p[i], b: p[(i + 1) % 4], thicknessMM: thickness, heightMM: height)
@@ -504,6 +533,36 @@ struct BuildingWallSweep {
         guard try nearby(minimum: a, maximum: b) else { return .clear }
         let points = [SIMD2(a[0], -a[2]), SIMD2(b[0], -a[2]), SIMD2(b[0], -b[2]), SIMD2(a[0], -b[2])]
         return try effect(of: points[...], bottom: a[1], top: b[1])
+    }
+}
+
+/// Only the presentation changes reference. CAD always stores the distance from A.
+struct BuildingOpeningLimits: Equatable {
+    let start: Double
+    let length: Double
+
+    func offset(distance: Double, width: Double, fromB: Bool) -> Double {
+        start + (fromB ? length - distance - width : distance)
+    }
+
+    func distance(offset: Double, width: Double, fromB: Bool) -> Double {
+        fromB ? start + length - offset - width : offset - start
+    }
+
+    func accepts(offset: Double, width: Double) -> Bool {
+        offset.isFinite && width.isFinite && width > 0 && offset >= start - 1e-6 &&
+            offset + width <= start + length + 1e-6
+    }
+
+    func proposedOffset(width: Double, openings: [CADBuildingElement]) -> Double {
+        var cursor = start, best = start, space = 0.0
+        for item in openings.sorted(by: { ($0.offsetMM ?? 0) < ($1.offsetMM ?? 0) }) {
+            guard let left = item.offsetMM, let size = item.widthMM else { continue }
+            if left - cursor > space { best = cursor; space = left - cursor }
+            cursor = max(cursor, left + size)
+        }
+        if start + length - cursor > space { best = cursor; space = start + length - cursor }
+        return best + max(0, (space - width) / 2)
     }
 }
 

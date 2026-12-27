@@ -115,6 +115,10 @@ struct BuildingNativeModelPanel:View {
     @Bindable var project:BuildingEditorProjectSession
     @Environment(\.locale) private var locale
     @State private var choosingRooms=false
+    // Preserve the plan camera and floor when visiting the live CAD view.
+    @State private var planViewport: WallViewport?
+    @State private var planFloor: UUID?
+    @State private var editingPlan = false
     @SceneStorage private var mode: Mode
 
     init(project: BuildingEditorProjectSession) {
@@ -129,17 +133,21 @@ struct BuildingNativeModelPanel:View {
                     Text(copy("二维平面", "2D Plan")).tag(Mode.plan)
                     Text(copy("三维模型", "3D Model")).tag(Mode.model)
                     Text(copy("建筑工具", "Building Tools")).tag(Mode.tools)
-                }.pickerStyle(.segmented).frame(maxWidth:360)
+                }.pickerStyle(.segmented).frame(maxWidth:380)
+                .disabled(editingPlan || project.busy || project.furniture?.busy == true)
                 .accessibilityIdentifier("building.model.mode")
                 Spacer()
                 Button {choosingRooms=true} label:{Label(copy("关联房间资料","Link room records"),systemImage:"link")}
+                    .labelStyle(.iconOnly).frame(minWidth: 44, minHeight: 44)
+                    .disabled(editingPlan || project.busy)
                     .accessibilityIdentifier("building.rooms.link")
-            }.padding(.horizontal,12).padding(.vertical,8)
+            }.padding(.horizontal,12)
             Divider()
             Group {
                 switch mode {
                 case .plan:
-                    BuildingWallPlanEditor(project: project)
+                    BuildingWallPlanEditor(project: project, storeyID: $planFloor,
+                                           viewport: $planViewport, editingPlan: $editingPlan)
                 case .model:
                     FloeCADWorkbenchView(document: project.nativeDocument)
                         .environment(\.cadBuildingPalette, project.viewportFinishes)

@@ -11,6 +11,111 @@ import FloeBuildingResources
 
 @MainActor
 final class BuildingDraftingProjectIntegrationTests: XCTestCase {
+    func testRectangleCornersAndOpeningDistances() throws {
+        let drawn = try XCTUnwrap(BuildingRoomRectangle([4410, 4005], [191, 399]))
+        XCTAssertEqual(drawn.minimum, [200, 400])
+        XCTAssertEqual(drawn.width, 4200)
+        XCTAssertEqual(drawn.depth, 3600)
+        XCTAssertEqual(BuildingRoomRectangle([191, 399], [4410, 4005]), drawn)
+        XCTAssertNil(BuildingRoomRectangle([0, 1], [4200, 1]))
+        XCTAssertNil(BuildingRoomRectangle([0, .nan], [4200, 3600]))
+        let limits = BuildingOpeningLimits(start: 100, length: 4200)
+        for end in [true, false] {
+            let offset = limits.offset(distance: 350, width: 900, fromB: end)
+            XCTAssertEqual(offset, end ? 3050 : 450)
+            XCTAssertTrue(limits.accepts(offset: offset, width: 900))
+            XCTAssertEqual(limits.distance(offset: offset, width: 900, fromB: !end), 2950)
+            XCTAssertFalse(limits.accepts(offset: limits.offset(distance: -1, width: 900, fromB: end), width: 900))
+        }
+    }
+
+    func testDiningRoomFromTwoCornersToIndependentCopy() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
+        let session = try await BuildingEditorProjectSession.create(at: root.appendingPathComponent("Plan"),
+            name: "Plan", assetLibraryDirectory: root.appendingPathComponent("Models"))
+        let rect = try XCTUnwrap(BuildingRoomRectangle([4400, 4000], [200, 400]))
+        let snapshot = try session.wallSnapshot()
+        let floor = try XCTUnwrap(snapshot.storeys.first?.id)
+        let preset = BuildingRoomPreset(width: rect.width, depth: rect.depth, openings: false, origin: rect.minimum)
+        try await session.createPresetRoom(preset, floor: floor, name: "Dining", finish: "wood-oak",
+                                           chinese: false, mount: session.mountID, snapshot: snapshot)
+        let links = try XCTUnwrap(session.cad.manifest.building?.rooms)
+        @MainActor func bottom() throws -> BuildingInsideSpan {
+            let model = try XCTUnwrap(session.nativeDocument.building())
+            let wall = try XCTUnwrap(model.elements.first { $0.kind == .wall && $0.a[1] == 300 && $0.b[1] == 300 })
+            return try XCTUnwrap(BuildingInsideSpan(wall, in: model, rooms: links))
+        }
+        let before = try bottom()
+        XCTAssertEqual(before.millimetres, 4200)
+        XCTAssertEqual(before.outline.maximum[1] - before.outline.minimum[1], 3600)
+        try await session.applyPlanEdit(.insideLength(before, 4400, fixed: .end), snapshot: session.wallSnapshot())
+        let changed = try bottom()
+        XCTAssertEqual(changed.wall.b, before.wall.b)
+        XCTAssertEqual(changed.millimetres, 4400)
+        try await session.applyPlanEdit(.insideLength(changed, 4200, fixed: .end), snapshot: session.wallSnapshot())
+        let span = try bottom(), wallID = span.wall.id
+        let limits = span.openingLimits
+        for isDoor in [true, false] {
+            let width = isDoor ? 900.0 : 1200.0
+            let kind: CADBuildingElement.Kind = isDoor ? .door : .window
+            let model = try XCTUnwrap(session.nativeDocument.building())
+            let existing = model.elements.filter { $0.hostID == wallID }
+            let offset = limits.proposedOffset(width: width, openings: existing)
+            try await session.applyPlanEdit(.opening(wallID, id: nil, kind: kind, offset: offset, width: width,
+                height: isDoor ? 2100 : 1200, sill: isDoor ? 0 : 900), snapshot: session.wallSnapshot())
+            let inserted = try XCTUnwrap(session.nativeDocument.building()?.elements.first { $0.kind == kind })
+            let target = limits.offset(distance: 350, width: width, fromB: !isDoor)
+            try await session.applyPlanEdit(.opening(wallID, id: inserted.id, kind: kind, offset: target, width: width,
+                height: isDoor ? 2100 : 1200, sill: isDoor ? 0 : 900), snapshot: session.wallSnapshot())
+            XCTAssertEqual(try session.nativeDocument.building()?.elements.first { $0.id == inserted.id }?.offsetMM, target)
+        }
+        let token = try session.wallSnapshot()
+        _ = try await session.applyWallCommand(.setFinish(wallID: wallID, side: .left, finishID: "wood-oak"),
+            expectedChangeCount: token.changeCount, expectedWallRevision: token.wallRevision)
+        let workspace = try XCTUnwrap(session.furniture)
+        let points = [(2300,2200,0), (2300,1300,0), (2300,3100,180), (1150,2200,270), (3450,2200,90)]
+        for (i, point) in points.enumerated() {
+            let id = UUID()
+            workspace.confirmPlan(i == 0 ? .basic(.table) : .basic(.chair), id: id,
+                pose: .init(planXMM: Double(point.0), planYMM: Double(point.1), floorElevationMM: 0,
+                    elevationAboveFloorMM: 0, yawDegrees: Double(point.2), anchor: .bottomCenter),
+                room: nil, chinese: false, validate: {})
+            await workspace.waitForIdle()
+            XCTAssertEqual(workspace.completedPlacementID, id, workspace.errorDetails ?? "")
+            if i == 2 {
+                let token = try session.wallSnapshot()
+                _ = try session.undoWallChange(expectedChangeCount: token.changeCount, expectedWallRevision: token.wallRevision)
+                XCTAssertEqual(session.cad.manifest.furniture.count, 2)
+                let undone = try session.wallSnapshot()
+                _ = try session.redoWallChange(expectedChangeCount: undone.changeCount, expectedWallRevision: undone.wallRevision)
+            }
+        }
+        let items = session.cad.manifest.furniture
+        XCTAssertEqual(Set(items.map(\.instanceID)).count, 5)
+        XCTAssertEqual(Set(items.dropFirst().map(\.assetID)).count, 1)
+        let selection = BuildingFurnitureSelection(item: items[1], number: 2, floor: floor,
+            snapshot: try session.wallSnapshot(), mount: session.mountID, preferredWall: nil)
+        try session.applyFurnitureMove(try XCTUnwrap(selection.planMove(center: [2400,1300], yaw: 90)), selection: selection)
+        let moved = session.cad.manifest.furniture
+        XCTAssertEqual(moved.filter { $0.instanceID != selection.id }, items.filter { $0.instanceID != selection.id })
+        XCTAssertEqual(try XCTUnwrap(BuildingFurnitureFootprint(moved[1])).center.x, 2400, accuracy: 0.01)
+        let model = try session.nativeDocument.building()
+        let receipt = try await session.saveBuildingCopy(title: "Dining")
+        let package = try session.verifiedPortableCopyURL(receipt)
+        let finishes = session.state.wallFinishes
+        try await session.close()
+        let copy = try await BuildingEditorProjectSession.open(at: package,
+            assetLibraryDirectory: root.appendingPathComponent("Empty"))
+        XCTAssertEqual(copy.cad.manifest.furniture, moved)
+        XCTAssertEqual(copy.cad.manifest.building?.rooms, links)
+        XCTAssertEqual(try copy.nativeDocument.building(), model)
+        XCTAssertEqual(copy.state.wallFinishes, finishes)
+        XCTAssertEqual(copy.state.wallFinishes.first { $0.wallID == wallID }?.left, "wood-oak")
+        try await copy.close()
+        try FileManager.default.removeItem(at: root)
+    }
+
     func testTenBuiltInModelsSurviveLibraryRemoval() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)

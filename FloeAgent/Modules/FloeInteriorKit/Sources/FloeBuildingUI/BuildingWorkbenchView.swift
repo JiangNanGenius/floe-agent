@@ -41,6 +41,7 @@ public struct BuildingWorkbenchView<ModelContent:View, FurnitureContent:View, De
     @Environment(\.locale) var buildingLocale
     @State private var session:BuildingWorkspaceSession
     @State private var presentingSaveAs = false
+    @State private var columns = NavigationSplitViewVisibility.automatic
     @State private var importing=false
     @State private var importingPhotometry=false
     private let modelContent:ModelContent
@@ -55,45 +56,49 @@ public struct BuildingWorkbenchView<ModelContent:View, FurnitureContent:View, De
             initialSection:.model,integrated:true))
         self.saveAsForm = saveAsForm
         modelContent=model();furnitureContent=furniture();deliveryContent=delivery();integrated=true
+        _columns = State(initialValue: .detailOnly)
     }
     private var sections:[BuildingSection]{
         BuildingSection.allCases.filter{integrated || ![.model,.furniture,.deliverables].contains($0)}
     }
     public var body:some View {
-        VStack(spacing: 0) {
-            if session.projectActions?.close != nil {
-                HStack {
-                    Button {
-                        session.requestClose()
-                    } label: {
-                        Label(buildingText("退出工程", "Close project"), systemImage: "xmark")
-                            .labelStyle(.titleAndIcon)
-                            .padding(.horizontal, 8)
-                            .frame(minWidth: 44, minHeight: 44)
-                            .contentShape(Rectangle())
-                    }
-                    .keyboardShortcut("w", modifiers: .command)
-                    .disabled(session.operationBusy)
-                    .accessibilityIdentifier("building.close")
-                    Spacer()
-                }
-                .padding(.horizontal, 8)
-                .background(.bar)
-            }
-            projectNavigation
+        projectNavigation
+            .sheet(isPresented: $presentingSaveAs) { saveAsForm }
+    }
+
+    private var closeButton: some View {
+        Button { session.requestClose() } label: {
+            Label(buildingText("退出工程", "Close project"), systemImage: "xmark")
+                .labelStyle(.iconOnly)
+                .frame(minWidth: 44, minHeight: 44)
+                .contentShape(Rectangle())
         }
-        .sheet(isPresented: $presentingSaveAs) { saveAsForm }
+        .keyboardShortcut("w", modifiers: .command)
+        .disabled(session.operationBusy)
+        .accessibilityIdentifier("building.close")
+    }
+
+    @ViewBuilder private func destinations(_ items: [BuildingSection]) -> some View {
+        ForEach(items.filter { sections.contains($0) }) { item in
+            NavigationLink(value: item) { Label(item.title(locale: buildingLocale), systemImage: item.icon) }
+                .tag(item).accessibilityIdentifier("building.section." + item.rawValue)
+        }
     }
 
     private var projectNavigation: some View {
         @Bindable var model=session
-        return NavigationSplitView {
+        return NavigationSplitView(columnVisibility: $columns) {
             List(selection: $model.section) {
+                Section(buildingText("设计", "Design")) {
+                    destinations([.model, .furniture, .cabinet, .project])
+                }
+                Section(buildingText("设备与分析", "Systems & analysis")) {
+                    destinations([.lighting, .hvac, .smartHome, .radio])
+                }
                 Section {
-                    ForEach(sections) { item in
-                        NavigationLink(value: item) { Label(item.title(locale: buildingLocale), systemImage: item.icon) }
-                            .tag(item).accessibilityIdentifier("building.section." + item.rawValue)
-                    }
+                    destinations([.sources, .bill, .deliverables])
+                } header: {
+                    Text(buildingText("资料与交付", "Files & delivery"))
                 } footer: {
                     VStack(spacing:5){
                         Text(integrated ? buildingText("独立建筑工程","Independent building project"):buildingText("独立组件 · 预研发","Independent component · Preview"))
@@ -102,6 +107,11 @@ public struct BuildingWorkbenchView<ModelContent:View, FurnitureContent:View, De
                 }
             }
             .navigationTitle(buildingText("建筑设计","Building design"))
+            .toolbar {
+                if session.projectActions?.close != nil, session.section == nil {
+                    ToolbarItem(placement: .cancellationAction) { closeButton }
+                }
+            }
         } detail: {
             Group {
                 if session.snapshot==nil {
@@ -128,6 +138,9 @@ public struct BuildingWorkbenchView<ModelContent:View, FurnitureContent:View, De
             }.navigationTitle((session.section ?? .project).title(locale:buildingLocale))
             .buildingInlineTitle()
             .toolbar {
+                if session.projectActions?.close != nil, session.section != nil {
+                    ToolbarItem(placement: .cancellationAction) { closeButton }
+                }
                 ToolbarItemGroup(placement:.primaryAction){
                     if session.operationBusy {ProgressView();if session.busy{Text(session.activity).font(.caption)}}
                     if session.canCancel {Button(buildingText("取消计算","Cancel calculation")){session.cancel()}}
@@ -146,27 +159,28 @@ public struct BuildingWorkbenchView<ModelContent:View, FurnitureContent:View, De
                         }.keyboardShortcut("s",modifiers:.command).disabled(session.operationBusy).accessibilityIdentifier("building.design.save")
                     }
                     Menu{
-                        Button(buildingText("项目资料","Project files")){importingPhotometry=false;importing=true}
-                        if let choose=session.projectActions?.requestFurnitureImport {
-                            Button(buildingText("OBJ 家具模型包","OBJ furniture package")){choose()}
-                        }
-                        if session.activeKind == .lighting {
-                            Button(buildingText("灯具配光（IES）","Luminaire photometry (IES)")){importingPhotometry=true;importing=true}
-                        }
-                    }label:{Label(buildingText("导入","Import"),systemImage:"tray.and.arrow.down")}
-                    .accessibilityIdentifier("building.import").disabled(session.operationBusy || session.snapshot==nil)
-                    if saveAsForm != nil || session.projectActions?.requestSaveAs != nil {
-                        Button(buildingText("另存为…", "Save As…"), systemImage: "square.on.square") {
-                            if saveAsForm != nil {
-                                presentingSaveAs = true
-                            } else {
-                                session.projectActions?.requestSaveAs?()
+                        Menu{
+                            Button(buildingText("项目资料","Project files")){importingPhotometry=false;importing=true}
+                            if let choose=session.projectActions?.requestFurnitureImport {
+                                Button(buildingText("OBJ 家具模型包","OBJ furniture package")){choose()}
                             }
+                            if session.activeKind == .lighting {
+                                Button(buildingText("灯具配光（IES）","Luminaire photometry (IES)")){importingPhotometry=true;importing=true}
+                            }
+                        }label:{Label(buildingText("导入","Import"),systemImage:"tray.and.arrow.down")}
+                        .accessibilityIdentifier("building.import").disabled(session.operationBusy || session.snapshot==nil)
+                        if saveAsForm != nil || session.projectActions?.requestSaveAs != nil {
+                            Button(buildingText("另存为…", "Save As…"), systemImage: "square.on.square") {
+                                if saveAsForm != nil {
+                                    presentingSaveAs = true
+                                } else {
+                                    session.projectActions?.requestSaveAs?()
+                                }
+                            }
+                            .accessibilityIdentifier("building.saveAs")
+                            .disabled(session.operationBusy)
                         }
-                        .accessibilityIdentifier("building.saveAs")
-                        .disabled(session.operationBusy)
-                    }
-                    Menu{
+                        Divider()
                         if session.activeKind != nil,session.editorsReady {
                             Button{session.exportCurrent()}label:{Label(buildingText("导出参数 JSON","Export parameters as JSON"),systemImage:"square.and.arrow.up")}
                         }
@@ -235,7 +249,7 @@ public struct BuildingWorkbenchView<ModelContent:View, FurnitureContent:View, De
                     Button{session.error=nil;session.notice=nil;session.errorDetails=nil}label:{Image(systemName:"xmark.circle").frame(minWidth:44,minHeight:44)}.accessibilityLabel(buildingText("关闭提示","Dismiss message"))
                 }
                 if let details=session.errorDetails {DisclosureGroup(buildingText("详细信息","Details")){Text(details).font(.caption).textSelection(.enabled)}}
-            }.font(.callout).padding().frame(maxWidth:.infinity,alignment:.leading).background(.regularMaterial)
+            }.font(.callout).padding(.horizontal,12).frame(maxWidth:.infinity,alignment:.leading).background(.regularMaterial)
         }
     }
 }

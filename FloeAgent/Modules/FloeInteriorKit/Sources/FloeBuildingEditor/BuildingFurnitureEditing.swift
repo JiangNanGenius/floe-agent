@@ -92,6 +92,16 @@ struct BuildingFurnitureSelection: Identifiable {
     var id: UUID { item.instanceID }
     var walls: [BuildingWallSnapshot.Wall] { snapshot.walls.filter { $0.storeyID == floor } }
 
+    /// Convert the visible footprint centre back to the instance's original anchor.
+    func planMove(center: [Double], yaw: Double) -> BuildingFurnitureMove? {
+        let pose = item.placementInput.pose
+        guard center.count == 2, center.allSatisfy({ $0.isFinite }), yaw.isFinite,
+              let rotated = try? item.repositioned(x: pose.planXMM, y: pose.planYMM, yaw: yaw),
+              let frame = BuildingFurnitureFootprint(rotated) else { return nil }
+        return .absolute(x: pose.planXMM + (center[0] - frame.center.x),
+                         y: pose.planYMM + (center[1] - frame.center.y), yaw: yaw)
+    }
+
     /// Keep the floor's menu order and instance numbers, even for identical assets.
     static func hits(at point: [Double], on floor: UUID?, in placements: [Self]) -> [Self] {
         placements.filter { $0.floor == floor && BuildingFurnitureFootprint($0.item)?.contains(point) == true }

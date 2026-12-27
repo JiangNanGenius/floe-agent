@@ -29,6 +29,7 @@ struct BuildingPlanSelection: Identifiable {
     let mountID: UUID
     let model: CADBuildingDocument
     let rooms: [FloeBuildingCADRoomBinding]
+    var adding: CADBuildingElement.Kind? = nil
 
     @MainActor func preview(_ draft: BuildingPlanLength, in project: BuildingEditorProjectSession) throws
         -> (motion: BuildingWallMotion, separates: Bool) {
@@ -77,6 +78,7 @@ struct BuildingPlanInspector: View {
     private struct Fields {
         var kind: CADBuildingElement.Kind = .wall
         var id: UUID?
+        var fromB = false
         var offset = ""
         var width = ""
         var height = ""
@@ -86,7 +88,7 @@ struct BuildingPlanInspector: View {
 
         static func number(_ text: String) -> Double? {
             let value = text.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard let n = Double(value), n.isFinite else { return nil }
+            guard let n = Double(value.replacingOccurrences(of: ",", with: ".")), n.isFinite else { return nil }
             return n
         }
         static func text(_ value: Double) -> String {
@@ -175,7 +177,9 @@ struct BuildingPlanInspector: View {
         }
         .disabled(saving).interactiveDismissDisabled(saving)
         .onAppear {
-            if fields.id == nil, let item = selection.selected { edit(item) }
+            guard fields.kind == .wall else { return }
+            if let item = selection.selected { edit(item) }
+            else if let kind = selection.adding { add(kind) }
         }
     }
 
@@ -331,8 +335,25 @@ struct BuildingPlanInspector: View {
         }
     }
 
+    private var limits: BuildingOpeningLimits {
+        selection.insideSpan?.openingLimits ?? .init(start: 0, length: wall.lengthMM)
+    }
+
+    private func changeEnd(_ fromB: Bool) {
+        guard fromB != fields.fromB else { return }
+        guard let value = Fields.number(fields.offset), let width = Fields.number(fields.width) else {
+            issue = copy("先填完距离和净宽。", "Enter the distance and opening width first.")
+            return
+        }
+        fields.offset = Fields.text(limits.length - value - width)
+        fields.fromB = fromB
+        issue = nil
+    }
+
     @ViewBuilder private var openingFields: some View {
-        Text(copy("沿墙从 A 到 B，底距从墙底量起。", "Measure along A → B and up from the wall base."))
+        let inside = selection.insideSpan != nil
+        Text(inside ? copy("从室内墙角量到门窗近边，底距从墙底量起。", "Measure to the nearest opening edge from the inside corner. Measure the sill from the wall base.")
+                    : copy("从墙中心线端点量到门窗近边。", "Measure from the centreline endpoint to the nearest opening edge."))
             .font(.footnote).foregroundStyle(.secondary)
         let door = fields.kind == .door
         Picker(door ? copy("门扇与门套", "Door and casing") : copy("窗框", "Window frame"),
@@ -346,18 +367,24 @@ struct BuildingPlanInspector: View {
             }
         }
         .accessibilityIdentifier("building.plan.material")
-        field(copy("距 A 点", "From A"), $fields.offset, "offset")
+        Picker(copy("定位基准", "Reference"), selection: Binding(get: { fields.fromB }, set: changeEnd)) {
+            Text(inside ? copy("A 端墙角", "Corner A") : copy("A 端点", "End A")).tag(false)
+            Text(inside ? copy("B 端墙角", "Corner B") : copy("B 端点", "End B")).tag(true)
+        }
+        .pickerStyle(.segmented)
+        .accessibilityIdentifier("building.plan.openingEnd")
+        field(fields.fromB ? copy("距 B 端", "From B") : copy("距 A 端", "From A"), $fields.offset, "offset")
         field(copy("净宽", "Width"), $fields.width, "width")
         field(copy("洞口高度", "Height"), $fields.height, "height")
         field(copy("底距", "Sill"), $fields.sill, "sill")
         if let w = Fields.number(fields.width), let d = Fields.number(fields.offset), w > 1 {
-            let remaining = wall.lengthMM - d - w
-            LabeledContent(copy("距 B 点", "To B"), value: String(format: "%.2f mm", remaining))
+            let remaining = limits.length - d - w
+            LabeledContent(fields.fromB ? copy("距 A 端", "To A") : copy("距 B 端", "To B"), value: String(format: "%.2f mm", remaining))
                 .foregroundStyle(remaining < 0 ? Color.red : Color.secondary)
             Button(copy("沿墙居中", "Centre on wall")) {
-                fields.offset = Fields.text((wall.lengthMM - w) / 2)
+                fields.offset = Fields.text((limits.length - w) / 2)
                 issue = nil
-            }.disabled(w > wall.lengthMM)
+            }.disabled(w > limits.length)
         }
     }
 
@@ -375,7 +402,8 @@ struct BuildingPlanInspector: View {
         fields.id = item.id
         fields.finish = project.state.openingFinishes[item.id.uuidString] ?? ""
         fields.changedFinish = false
-        fields.offset = Fields.text(item.offsetMM ?? 0)
+        fields.fromB = false
+        fields.offset = Fields.text((item.offsetMM ?? 0) - limits.start)
         fields.width = Fields.text(item.widthMM ?? 0)
         fields.height = Fields.text(item.heightMM)
         fields.sill = Fields.text(item.baseOffsetMM)
@@ -388,14 +416,8 @@ struct BuildingPlanInspector: View {
         fields.finish = ""
         fields.changedFinish = false
         let w = kind == .door ? 900.0 : 1200.0
-        var start = 0.0, best = 0.0, available = 0.0
-        for item in selection.openings {
-            let left = item.offsetMM ?? 0
-            if left - start > available { available = left - start; best = start }
-            start = max(start, left + (item.widthMM ?? 0))
-        }
-        if wall.lengthMM - start > available { available = wall.lengthMM - start; best = start }
-        fields.offset = Fields.text(best + max(0, (available - w) / 2))
+        fields.fromB = false
+        fields.offset = Fields.text(limits.proposedOffset(width: w, openings: selection.openings) - limits.start)
         fields.width = Fields.text(w)
         fields.height = kind == .door ? "2100" : "1200"
         fields.sill = kind == .door ? "0" : "900"
@@ -414,7 +436,16 @@ struct BuildingPlanInspector: View {
         } else {
             guard let d = Fields.number(fields.offset), let w = Fields.number(fields.width),
                   let h = Fields.number(fields.height), let s = Fields.number(fields.sill) else { issue = invalid; return }
-            submit(.opening(wall.id, id: fields.id, kind: fields.kind, offset: d, width: w, height: h, sill: s))
+            var offset = limits.offset(distance: d, width: w, fromB: fields.fromB)
+            // Preserve a legacy opening on finish-only edits, including the original precision.
+            if let old = selection.openings.first(where: { $0.id == fields.id }),
+               let prior = old.offsetMM, old.widthMM == w, abs(offset - prior) < 1e-7 {
+                offset = prior
+            } else if !limits.accepts(offset: offset, width: w) {
+                issue = copy("门窗超出墙段，请减小距离或净宽。", "Reduce the offset or width to fit the opening on this wall.")
+                return
+            }
+            submit(.opening(wall.id, id: fields.id, kind: fields.kind, offset: offset, width: w, height: h, sill: s))
         }
     }
 

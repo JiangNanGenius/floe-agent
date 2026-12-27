@@ -1,0 +1,4 @@
+{
+  "zh-Hans": "请新建工程，用两个对角画出 4200 × 3600 毫米的房间。点墙面尺寸，固定 B 端改净长，调门窗离墙角的距离，再换一侧墙面。\n\n放一张桌子和四把椅子，试试连续摆放、中途取消和撤销。切到三维再回平面，检查视角是否保留。另存副本并重开。请留意窄屏键盘和触摸误选。以上实窗操作仍待验证。\n\n请先备份设置，避免跨设备同时删除和编辑同一模型配置。",
+  "en-US": "Draw a 4200 × 3600 mm room from opposite corners in a new project. Tap a dimension, fix end B and resize, adjust door and window offsets, then change one wall finish.\n\nPlace a table and four chairs. Try repeat placement, cancel the next item and undo. Switch to 3D and back, check the view, save a copy and reopen it. Please check for keyboard overlap and accidental taps on narrow screens. This on-screen flow still needs verification.\n\nBack up settings and avoid deleting a model configuration on one device while editing it on another."
+}

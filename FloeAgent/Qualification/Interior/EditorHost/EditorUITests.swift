@@ -92,6 +92,94 @@ final class InteriorEditorUITests:XCTestCase {
         XCTAssertTrue(app.descendants(matching:.any)["CAD2DDraftingBar"].waitForExistence(timeout:30))
         capture("Editor-floor-drafting-return",app:app)
     }
+    func testDiningRoomRepeatAndReturnToPlan() throws {
+        let app = application()
+        let plan = app.descendants(matching: .any)["building.walls.plan"].firstMatch
+        func press(_ id: String) {
+            let button = app.buttons[id].firstMatch
+            ready(button)
+            button.tap()
+        }
+        func expect(_ value: String) {
+            let predicate = NSPredicate(format: "value CONTAINS %@", value)
+            XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: predicate, object: plan)],
+                                         timeout: 30), .completed)
+        }
+        func position(_ x: CGFloat, _ y: CGFloat) {
+            let frame = plan.frame
+            let scale = max(4, 7400 / max(1, frame.width - 48), 6800 / max(1, frame.height - 48))
+            plan.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+                .withOffset(CGVector(dx: x / scale, dy: -y / scale)).tap()
+        }
+        ready(app.buttons["building.design.save"])
+        press("building.rectangle.start")
+        ready(plan)
+        plan.coordinate(withNormalizedOffset: CGVector(dx: 0.25, dy: 0.25))
+            .press(forDuration: 0.1, thenDragTo: plan.coordinate(withNormalizedOffset: CGVector(dx: 0.72, dy: 0.72)))
+        press("building.preset.4200")
+        press("building.preset.create")
+        expect("4200 × 3600")
+        expect("0 扇门")
+        position(0, -1900)
+        press("building.walls.measure")
+        let length = app.textFields["building.plan.inside"]
+        ready(length)
+        XCTAssertEqual(length.value as? String, "4200")
+        app.buttons["固定 B"].firstMatch.tap()
+        capture("Fixed-corner", app: app)
+        app.buttons["取消"].firstMatch.tap()
+        expect("4200 × 3600")
+        press("building.wall.addDoor")
+        press("building.plan.apply")
+        expect("1 扇门")
+        position(0, 1900)
+        press("building.wall.addWindow")
+        press("building.plan.apply")
+        expect("1 扇窗")
+        press("building.walls.deselect")
+        press("building.plan.furniture")
+        press("building.plan.basic.table")
+        ready(app.buttons["building.plan.cancel"])
+        position(0, 0)
+        press("building.plan.confirm")
+        expect("1 件家具")
+        press("building.plan.furniture")
+        press("building.plan.basic.chair")
+        let toggle = app.descendants(matching: .any)["building.plan.repeat"].firstMatch
+        ready(toggle)
+        toggle.tap()
+        for (i, pair) in [(0, 920), (1150, 0), (0, -920), (-1150, 0)].enumerated() {
+            ready(app.buttons["building.plan.rotate"])
+            if i > 0 { press("building.plan.rotate") }
+            position(CGFloat(pair.0), CGFloat(pair.1))
+            press("building.plan.confirm")
+            expect("\(i + 2) 件家具")
+        }
+        ready(app.buttons["building.plan.rotate"])
+        XCTAssertFalse(app.buttons["building.plan.confirm"].isEnabled)
+        position(1600, 1200)
+        press("building.plan.cancel")
+        expect("5 件家具")
+        press("building.walls.undo")
+        expect("4 件家具")
+        press("building.walls.redo")
+        expect("5 件家具")
+        capture("Dining-plan", app: app)
+        let mode = app.segmentedControls["building.model.mode"]
+        mode.buttons["三维模型"].tap()
+        XCTAssertTrue(app.descendants(matching: .any)["building.model.3d"].firstMatch.waitForExistence(timeout: 15))
+        capture("Dining-3D", app: app)
+        mode.buttons["二维平面"].tap()
+        expect("5 件家具")
+        press("building.design.save")
+        press("building.close")
+        press("building.closed.reopen")
+        expect("5 件家具")
+        expect("1 扇门")
+        expect("1 扇窗")
+        capture("Dining-reopened", app: app)
+    }
+
     func testQuickRoomDropCancelPlaceAndReopen() {
         let app = application()
         ready(app.buttons["building.design.save"])

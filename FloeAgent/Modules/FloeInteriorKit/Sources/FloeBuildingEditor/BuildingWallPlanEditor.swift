@@ -23,6 +23,7 @@ struct BuildingWallPlanEditor: View {
     private struct NewRoomTarget: Identifiable {
         let id = UUID()
         let floor: UUID
+        var rectangle: BuildingRoomRectangle? = nil
         let mount: UUID
         let snapshot: BuildingWallSnapshot
     }
@@ -37,13 +38,25 @@ struct BuildingWallPlanEditor: View {
     @State private var measuredRooms: [BuildingRoomOutline] = []
     @State private var showInsideSizes = true
     @State private var snapshot: BuildingWallSnapshot?
-    @State private var storeyID: UUID?
+    @Binding var storeyID: UUID?
+    @Binding var viewport: WallViewport?
+    @Binding var editingPlan: Bool
+    @State private var repeatPlacement = false
+    @State private var picked: BuildingFurnitureSelection?
+    @State private var confirmingRemoval = false
+    @State private var showingWallProperties = false
+    @State private var rectangleMode = false
+    @State private var rectangleStart: [Double]?
+    @State private var chainOrigin: [Double]?
+    @State private var chainCount = 0
+    @FocusState private var numericFocus: Bool
     @State private var selectedWallID: UUID?
     @State private var textureTarget: BuildingWallTextureTarget?
     @State private var activeSide: InteriorWallSide?
     @State private var drawing = false
     @State private var panning = false
     @GestureState private var canvasDrag: DragGesture.Value?
+    @State private var ignoreTouchUntil: ContinuousClock.Instant = .now
     @GestureState private var pinch: MagnifyGesture.Value?
     @State private var pendingStart: [Double]?
     @State private var snapEnabled = true
@@ -56,7 +69,6 @@ struct BuildingWallPlanEditor: View {
     @State private var operation: Task<Void, Never>?
     @State private var failure: String?
     @State private var confirmingDelete = false
-    @State private var viewport: WallViewport?
     @State private var planSize: CGSize = .zero
 
     private struct WallHandleDrag: Equatable {
@@ -70,7 +82,7 @@ struct BuildingWallPlanEditor: View {
     }
 
     private var canStartRoom: Bool {
-        drop == nil && !drawing && !panning && operation == nil && snapshot != nil && (building?.elements.isEmpty ?? true)
+        !rectangleMode && drop == nil && !drawing && !panning && operation == nil && snapshot != nil && (building?.elements.isEmpty ?? true)
             && project.cad.manifest.furniture.isEmpty && project.cad.manifest.cabinets.isEmpty
     }
 
@@ -88,12 +100,11 @@ struct BuildingWallPlanEditor: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            ViewThatFits(in: .horizontal) {
+            if drop == nil {
                 toolbar
-                ScrollView(.horizontal, showsIndicators: false) { toolbar.fixedSize(horizontal: true, vertical: false) }
+                    .disabled(operation != nil || project.busy)
+                Divider()
             }
-            .disabled(drop != nil)
-            Divider()
             if snapshot != nil {
                 GeometryReader { geometry in
                     let base = viewport ?? .fit(size: geometry.size, walls: floorWalls, surfaces: surfaces)
@@ -103,14 +114,16 @@ struct BuildingWallPlanEditor: View {
                     ZStack(alignment: .topLeading) {
                         planCanvas(projection: current)
                             .contentShape(Rectangle())
-                            .gesture(SpatialTapGesture().onEnded { value in
-                                guard !panning, pinch == nil else { return }
+                            .gesture(canvasGesture(base: base, projection: current).exclusively(before:
+                                SpatialTapGesture().onEnded { value in
+                                guard !panning, pinch == nil, .now >= ignoreTouchUntil else { return }
                                 if drop != nil {
                                     if placingID == nil { drop?.point = current.plan(value.location) }
                                 } else { tap(current.plan(value.location), projection: current) }
-                            })
-                            .simultaneousGesture(canvasGesture(base: base, projection: current))
-                        if canStartRoom {
+                            }))
+                        if rectangleMode {
+                            rectangleOverlay(current)
+                        } else if canStartRoom {
                             VStack(spacing: 12) {
                                 Button {
                                     if let snapshot, let currentStorey {
@@ -123,6 +136,13 @@ struct BuildingWallPlanEditor: View {
                                 }
                                 .buttonStyle(.borderedProminent)
                                 .accessibilityIdentifier("building.preset.open")
+                                Button {
+                                    rectangleMode = true
+                                } label: {
+                                    Label(copy("画矩形房间", "Draw a rectangle"), systemImage: "rectangle.dashed")
+                                        .frame(minHeight: 44)
+                                }
+                                .accessibilityIdentifier("building.rectangle.start")
                                 Text(copy("输入净宽和净深，或点「画墙」自由绘制。",
                                           "Enter inside dimensions or choose Draw walls."))
                                     .font(.callout).multilineTextAlignment(.center)
@@ -149,10 +169,11 @@ struct BuildingWallPlanEditor: View {
                     .simultaneousGesture(MagnifyGesture()
                         .updating($pinch) { value, state, _ in state = value }
                         .onEnded { value in
+                            ignoreTouchUntil = .now.advanced(by: .milliseconds(180))
                             viewport = base.zoomed(by: value.magnification, size: geometry.size, anchor: value.startAnchor)
                         })
                 }
-                .frame(minHeight: sizeClass == .regular ? 380 : 300)
+                .frame(minHeight: 80, maxHeight: .infinity)
                 .accessibilityElement(children: .contain)
                 .accessibilityIdentifier("building.walls.plan")
                 .accessibilityValue(planAccessibilityValue)
@@ -181,6 +202,25 @@ struct BuildingWallPlanEditor: View {
             }
         }
         .task { reload() }
+        .onChange(of: drawing || rectangleMode || drop != nil || operation != nil, initial: true) { _, editing in
+            editingPlan = editing
+        }
+        .toolbar {
+            ToolbarItemGroup(placement: .keyboard) {
+                if numericFocus {
+                    Spacer()
+                    Button(copy("完成", "Done")) { numericFocus = false }
+                }
+            }
+        }
+        .confirmationDialog(copy("移除选中的家具？", "Remove the selected item?"),
+                            isPresented: $confirmingRemoval, titleVisibility: .visible,
+                            presenting: picked) { item in
+            Button(copy("移除", "Remove"), role: .destructive) {
+                changeFurniture(item) { try project.removeFurniture(selection: item) }
+            }
+            Button(copy("取消", "Cancel"), role: .cancel) {}
+        }
         .sheet(isPresented: $showingLibrary) {
             if let workspace = project.furniture {
                 PlanFurniturePicker(workspace: workspace, chinese: chinese, choose: beginDrop)
@@ -188,11 +228,13 @@ struct BuildingWallPlanEditor: View {
         }
         .sheet(item: $newRoom) { target in
             let zh = locale.language.languageCode?.identifier == "zh"
-            QuickRoomForm(chinese: zh) { preset, title, finish in
+            QuickRoomForm(chinese: zh, rectangle: target.rectangle) { preset, title, finish in
                 run {
                     try await project.createPresetRoom(preset, floor: target.floor, name: title, finish: finish,
                         chinese: zh, mount: target.mount, snapshot: target.snapshot)
                     viewport = nil
+                    rectangleMode = false
+                    rectangleStart = nil
                     selectedWallID = nil
                     showInsideSizes = true
                 }
@@ -212,14 +254,32 @@ struct BuildingWallPlanEditor: View {
         .sheet(item: $planSelection) { selection in
             BuildingPlanInspector(project: project, selection: selection, completed: reload)
         }
-        .onChange(of: project.mountID) { _, _ in cancelDrop(); showingLibrary = false; reload() }
+        .onChange(of: project.mountID) { _, _ in
+            cancelDrop()
+            finishDrawing()
+            picked = nil
+            rectangleMode = false
+            rectangleStart = nil
+            newRoom = nil
+            selectedWallID = nil
+            showingLibrary = false
+            showingWallProperties = false
+            viewport = nil
+            reload()
+        }
         .onChange(of: project.state.wallRevision) { _, value in
             if operation == nil, snapshot?.wallRevision != value { reload() }
         }
         .onChange(of: project.nativeDocument.buildingChangeCount) { _, _ in
             if operation == nil { reload() }
         }
-        .onDisappear { if drop != nil { cancelDrop() }; furnitureChoices = nil; operation?.cancel(); operation = nil }
+        .onDisappear {
+            if drop != nil { cancelDrop() }
+            furnitureChoices = nil
+            operation?.cancel()
+            operation = nil
+            editingPlan = false
+        }
         .confirmationDialog(copy("删除这面墙？", "Delete this wall?"),
                             isPresented: $confirmingDelete, titleVisibility: .visible) {
             Button(copy("删除墙体及其门窗", "Delete wall and hosted openings"), role: .destructive) {
@@ -292,6 +352,8 @@ struct BuildingWallPlanEditor: View {
     private var chinese: Bool { locale.language.languageCode?.identifier == "zh" }
 
     private func beginDrop(_ item: BuildingPlanItem) {
+        repeatPlacement = false
+        picked = nil
         guard let workspace = project.furniture, !workspace.busy, !project.busy,
               let floor = currentStorey, let snapshot, operation == nil,
               !project.closed, !drawing, (try? project.wallSnapshot()) == snapshot else {
@@ -332,6 +394,7 @@ struct BuildingWallPlanEditor: View {
     private func cancelDrop() {
         if let id = placingID { project.furniture?.cancelPlan(id) }
         placingID = nil
+        repeatPlacement = false
         drop = nil
         failure = nil
     }
@@ -340,6 +403,18 @@ struct BuildingWallPlanEditor: View {
         guard let workspace = project.furniture, !workspace.busy, !project.busy,
               placingID == nil, drop?.id == draft.id, let point = draft.point, draft.fits else { return }
         failure = nil
+        numericFocus = false
+        if let original = draft.moving {
+            guard let pose = original.planMove(center: point, yaw: draft.yaw) else {
+                failure = copy("无法定位这件家具。", "Unable to position this item.")
+                return
+            }
+            changeFurniture(original) {
+                try project.applyFurnitureMove(pose, selection: original)
+                drop = nil
+            }
+            return
+        }
         let id = UUID()
         placingID = id
         let pose = FurniturePose(planXMM: point[0], planYMM: point[1], floorElevationMM: draft.floor.elevationMM,
@@ -360,6 +435,13 @@ struct BuildingWallPlanEditor: View {
             if workspace.completedPlacementID == id {
                 drop = nil
                 reload()
+                // Never reuse a point, request ID, or pre-commit snapshot.
+                if repeatPlacement, let fresh = snapshot, project.mountID == draft.mount,
+                   currentStorey == draft.floor, !project.closed, !drawing,
+                   (try? project.wallSnapshot()) == fresh {
+                    drop = PlanDrop(item: draft.item, mount: draft.mount, snapshot: fresh,
+                                    floor: draft.floor, room: draft.room, yaw: draft.yaw, height: draft.height)
+                }
             } else if workspace.projectCopyUnavailable {
                 failure = copy("无法核对工程内的家具，请恢复完整工程后重试。",
                                "Restore the complete project and try again. Its furniture could not be verified.")
@@ -382,6 +464,8 @@ struct BuildingWallPlanEditor: View {
                 if !draft.fits {
                     Text(copy("请检查家具高度和楼层净高。","Check the item height and floor clearance."))
                         .foregroundStyle(.orange)
+                } else if repeatPlacement && draft.point == nil {
+                    Text(copy("点下一个位置，或点完成退出连续摆放。", "Tap the next spot, or tap Done to finish."))
                 } else if let point = draft.point {
                     Text(String(format: "X %.0f   Y %.0f mm   %.0f°", point[0], point[1], draft.yaw))
                         .monospacedDigit()
@@ -389,12 +473,19 @@ struct BuildingWallPlanEditor: View {
                     Text(copy("轻点或拖动画布选位置，再确认放置。", "Tap or drag on the plan, then confirm."))
                 }
                 HStack {
-                    Text(copy("离地 (mm)", "Above floor (mm)"))
+                    if draft.moving == nil {
+                        Toggle(copy("连续", "Repeat"), isOn: $repeatPlacement)
+                            .toggleStyle(.button)
+                            .accessibilityIdentifier("building.plan.repeat")
+                        Text(copy("离地 mm", "Lift mm"))
                     TextField("mm", text: $dropHeight)
-                        .keyboardType(.decimalPad).textFieldStyle(.roundedBorder).frame(maxWidth: 118)
+                        .focused($numericFocus).keyboardType(.decimalPad).textFieldStyle(.roundedBorder).frame(maxWidth: 74)
                         .onChange(of: dropHeight) { _, value in
                             drop?.height = Double(value.replacingOccurrences(of: ",", with: ".")) ?? .nan
                         }
+                    } else {
+                        Label(copy("移动家具", "Move item"), systemImage: "arrow.up.and.down.and.arrow.left.and.right")
+                    }
                     Spacer()
                     Button {
                         drop?.yaw = (draft.yaw + 90).truncatingRemainder(dividingBy: 360)
@@ -403,11 +494,12 @@ struct BuildingWallPlanEditor: View {
                 }
             }
             HStack {
-                Button(copy("取消", "Cancel"), role: .cancel, action: cancelDrop)
+                Button(repeatPlacement && draft.point == nil && placingID == nil
+                        ? copy("完成", "Done") : copy("取消", "Cancel"), role: .cancel, action: cancelDrop)
                     .frame(minHeight: 44).accessibilityIdentifier("building.plan.cancel")
                 Spacer()
                 Text(draft.item.name(chinese)).lineLimit(1)
-                Button(copy("放置", "Place")) { confirmDrop(draft) }
+                Button(draft.moving == nil ? copy("放置", "Place") : copy("应用", "Apply")) { confirmDrop(draft) }
                     .buttonStyle(.borderedProminent)
                     .disabled(draft.point == nil || placingID != nil || !draft.fits || project.busy || project.furniture?.busy != false)
                     .accessibilityIdentifier("building.plan.confirm")
@@ -417,7 +509,53 @@ struct BuildingWallPlanEditor: View {
     }
 
     private var toolbar: some View {
-        HStack(spacing: 8) {
+        HStack(spacing: 4) {
+            if rectangleMode {
+                Label(rectangleStart == nil ? copy("指定第一个角", "First corner") : copy("指定对角", "Opposite corner"),
+                      systemImage: "rectangle.dashed")
+                Spacer()
+                Button(copy("取消", "Cancel")) { rectangleMode = false; rectangleStart = nil }
+                    .accessibilityIdentifier("building.rectangle.cancel")
+            } else {
+                ViewThatFits(in: .horizontal) {
+                    mainTools.fixedSize(horizontal: true, vertical: false)
+                    mainTools.labelStyle(.iconOnly).fixedSize(horizontal: true, vertical: false)
+                }
+                Spacer(minLength: 0)
+                viewTools
+                historyTools
+            }
+        }
+        .font(.subheadline.weight(.medium))
+        .padding(.horizontal, 6)
+        .frame(minHeight: 48)
+    }
+
+    private var mainTools: some View {
+        HStack(spacing: 6) {
+            if drawing {
+                Button { finishDrawing() } label: {
+                    Label(copy("完成画墙", "Finish walls"), systemImage: "checkmark")
+                }
+                    .buttonStyle(.borderedProminent)
+                    .accessibilityIdentifier("building.walls.finish")
+                    .accessibilityHint(copy("结束本次连续画墙，已经放置的墙保留。",
+                                             "Ends this continuous run; walls already placed are kept."))
+            } else {
+                Button {
+                    picked = nil
+                    drawing = true
+                    panning = false
+                    pendingStart = nil
+                    selectedWallID = nil
+                    activeSide = nil
+                } label: {
+                    Label(copy("画墙", "Draw walls"), systemImage: "pencil.and.outline")
+                }
+                .buttonStyle(.bordered)
+                .accessibilityIdentifier("building.walls.draw")
+            }
+
             if !drawing, let workspace = project.furniture {
                 Button { showingLibrary = true } label: {
                     Label(copy("摆家具", "Furniture"), systemImage: "sofa").frame(minHeight: 44)
@@ -425,10 +563,47 @@ struct BuildingWallPlanEditor: View {
                 .disabled(workspace.busy || operation != nil || project.busy || snapshot == nil)
                 .accessibilityIdentifier("building.plan.furniture")
             }
+        }
+    }
+
+    private var viewTools: some View {
+        HStack(spacing: 2) {
+            Toggle(isOn: $panning) { Image(systemName: "hand.draw") }
+                .toggleStyle(.button)
+                .accessibilityLabel(copy("平移视图", "Pan view"))
+                .accessibilityIdentifier("building.walls.pan")
+
+            if sizeClass != .compact {
+                fitButton
+            }
+
+            Menu {
+                if sizeClass == .compact { fitButton }
+                viewOptions
+            } label: {
+                Label(copy("图层和显示", "Plan options"), systemImage: "slider.horizontal.3")
+                    .labelStyle(.iconOnly)
+                    .frame(width: 44, height: 44)
+            }
+            .accessibilityIdentifier("building.plan.options")
+        }
+    }
+
+    private var fitButton: some View {
+        Button { fitToWindow() } label: {
+            Label(copy("适合窗口", "Fit to window"), systemImage: "arrow.up.left.and.arrow.down.right")
+                .labelStyle(.iconOnly).frame(width: 44, height: 44)
+        }
+        .accessibilityIdentifier("building.walls.fit")
+    }
+
+    @ViewBuilder private var viewOptions: some View {
+        Group {
             Picker(copy("楼层", "Floor"), selection: Binding(
                 get: { storeyID ?? snapshot?.storeys.first?.id },
                 set: { value in
                     furnitureChoices = nil
+                    picked = nil
                     storeyID = value
                     pendingStart = nil
                     selectedWallID = nil
@@ -442,84 +617,10 @@ struct BuildingWallPlanEditor: View {
                 }
             }
             .pickerStyle(.menu)
-            .disabled(operation != nil)
+            .disabled(operation != nil || drawing)
             .lineLimit(1)
             .fixedSize(horizontal: true, vertical: false)
             .accessibilityIdentifier("building.walls.floor")
-
-            if !drawing, let snapshot, !surfaces.isEmpty {
-                let mount = project.mountID
-                BuildingFloorMenu(surfaces: surfaces, values: project.state.floorFinishes ?? [:],
-                                  chooseTexture: { surface in
-                    textureTarget = .init(floor: surface, snapshot: snapshot, mount: mount)
-                }) { target, value in
-                    run {
-                        try await project.applyFloorFinish(value, to: target, mount: mount, snapshot: snapshot)
-                    }
-                }
-                .disabled(operation != nil || project.busy)
-            }
-
-            if !drawing, let building, let storeyID, let snapshot,
-               let outline = BuildingRoomOutline(building, storeyID: storeyID) {
-                roomMenu(outline, mount: project.mountID, snapshot: snapshot)
-            }
-
-            if drawing {
-                Button(copy("完成画墙", "Finish walls")) { finishDrawing() }
-                    .buttonStyle(.borderedProminent)
-                    .accessibilityIdentifier("building.walls.finish")
-                    .accessibilityHint(copy("结束本次连续画墙，已经放置的墙保留。",
-                                             "Ends this continuous run; walls already placed are kept."))
-            } else {
-                Button {
-                    drawing = true
-                    panning = false
-                    pendingStart = nil
-                    selectedWallID = nil
-                    activeSide = nil
-                } label: {
-                    Label(copy("画墙", "Draw walls"), systemImage: "pencil.and.outline")
-                }
-                .buttonStyle(.bordered)
-                .accessibilityIdentifier("building.walls.draw")
-            }
-
-            Toggle(isOn: $panning) { Image(systemName: "hand.draw") }
-                .toggleStyle(.button)
-                .accessibilityLabel(copy("平移视图", "Pan view"))
-                .accessibilityIdentifier("building.walls.pan")
-
-            Toggle(isOn: $snapEnabled) {
-                Image(systemName: "dot.squareshape.split.2x2")
-            }
-            .toggleStyle(.button)
-            .accessibilityLabel(copy("吸附", "Snap"))
-            .accessibilityValue(snapEnabled ? copy("开", "On") : copy("关", "Off"))
-            .accessibilityIdentifier("building.walls.snap")
-
-            if !drawing, !floorRooms.isEmpty {
-                Toggle(isOn: $showInsideSizes) {
-                    Image(systemName: "ruler")
-                }
-                .toggleStyle(.button)
-                .accessibilityLabel(copy("室内净尺寸", "Inside dimensions"))
-                .accessibilityValue(showInsideSizes ? copy("开", "On") : copy("关", "Off"))
-                .accessibilityIdentifier("building.walls.insideSizes")
-            }
-
-            Button { fitToWindow() } label: {
-                Image(systemName: "arrow.up.left.and.arrow.down.right")
-            }
-            .accessibilityLabel(copy("适合窗口", "Fit to window"))
-            .accessibilityIdentifier("building.walls.fit")
-
-            Button { zoom(by: 1.25) } label: { Image(systemName: "plus.magnifyingglass") }
-                .accessibilityLabel(copy("放大", "Zoom in"))
-                .accessibilityIdentifier("building.walls.zoom.in")
-            Button { zoom(by: 0.8) } label: { Image(systemName: "minus.magnifyingglass") }
-                .accessibilityLabel(copy("缩小", "Zoom out"))
-                .accessibilityIdentifier("building.walls.zoom.out")
 
             if !drawing, !placements.isEmpty {
                 Menu {
@@ -531,15 +632,43 @@ struct BuildingWallPlanEditor: View {
                 .accessibilityIdentifier("building.move.choose")
                 .disabled(operation != nil || project.busy)
             }
-            Spacer()
+            if !drawing, !floorRooms.isEmpty {
+                Toggle(isOn: $showInsideSizes) {
+                    Label(copy("室内净尺寸", "Inside dimensions"), systemImage: "ruler")
+                }
+                .accessibilityLabel(copy("室内净尺寸", "Inside dimensions"))
+                .accessibilityValue(showInsideSizes ? copy("开", "On") : copy("关", "Off"))
+                .accessibilityIdentifier("building.walls.insideSizes")
+            }
+
+            Toggle(isOn: $snapEnabled) {
+                Label(copy("吸附", "Snap"), systemImage: "dot.squareshape.split.2x2")
+            }
+            .accessibilityLabel(copy("吸附", "Snap"))
+            .accessibilityValue(snapEnabled ? copy("开", "On") : copy("关", "Off"))
+            .accessibilityIdentifier("building.walls.snap")
+
+            Button { zoom(by: 1.25) } label: { Label(copy("放大", "Zoom in"), systemImage: "plus.magnifyingglass") }
+                .accessibilityLabel(copy("放大", "Zoom in"))
+                .accessibilityIdentifier("building.walls.zoom.in")
+            Button { zoom(by: 0.8) } label: { Label(copy("缩小", "Zoom out"), systemImage: "minus.magnifyingglass") }
+                .accessibilityLabel(copy("缩小", "Zoom out"))
+                .accessibilityIdentifier("building.walls.zoom.out")
+
+        }
+    }
+
+    private var historyTools: some View {
+        HStack(spacing: 0) {
             Button {
                 run {
                     let state = try currentWallState()
                     _ = try project.undoWallChange(expectedChangeCount: state.changeCount,
                         expectedWallRevision: state.wallRevision)
+                    resetChain()
                 }
             } label: {
-                Image(systemName: "arrow.uturn.backward")
+                Image(systemName: "arrow.uturn.backward").frame(width: 44, height: 44)
             }
             .disabled(project.busy || !project.canUndoWallChange)
             .accessibilityLabel(copy("撤销", "Undo"))
@@ -549,16 +678,15 @@ struct BuildingWallPlanEditor: View {
                     let state = try currentWallState()
                     _ = try project.redoWallChange(expectedChangeCount: state.changeCount,
                         expectedWallRevision: state.wallRevision)
+                    resetChain()
                 }
             } label: {
-                Image(systemName: "arrow.uturn.forward")
+                Image(systemName: "arrow.uturn.forward").frame(width: 44, height: 44)
             }
             .disabled(project.busy || !project.canRedoWallChange)
             .accessibilityLabel(copy("重做", "Redo"))
             .accessibilityIdentifier("building.walls.redo")
         }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 8)
     }
 
     private func planCanvas(projection: WallPlanProjection) -> some View {
@@ -667,14 +795,15 @@ struct BuildingWallPlanEditor: View {
         return BuildingInsideSpan(wall, in: building, rooms: project.cad.manifest.building?.rooms ?? [])
     }
 
-    private func inspect(_ id: UUID, selected: CADBuildingElement? = nil) {
+    private func inspect(_ id: UUID, selected: CADBuildingElement? = nil,
+                         adding: CADBuildingElement.Kind? = nil) {
         guard let snapshot, let building,
               let wall = building.elements.first(where: { $0.id == id && $0.kind == .wall }) else { return }
         let items = openings.filter { $0.hostID == id }.sorted { ($0.offsetMM ?? 0) < ($1.offsetMM ?? 0) }
         let rooms = project.cad.manifest.building?.rooms ?? []
         planSelection = .init(wall: wall, openings: items, snapshot: snapshot, selected: selected,
                               insideSpan: BuildingInsideSpan(wall, in: building, rooms: rooms),
-                              mountID: project.mountID, model: building, rooms: rooms)
+                              mountID: project.mountID, model: building, rooms: rooms, adding: adding)
     }
 
     private func drawOpening(_ mark: Mark, _ projection: WallPlanProjection, context: inout GraphicsContext) {
@@ -734,6 +863,69 @@ struct BuildingWallPlanEditor: View {
             return
         }
         furnitureSelection = placement
+    }
+
+    private func changeFurniture(_ selection: BuildingFurnitureSelection, apply: () throws -> Void) {
+        guard operation == nil, selection.isCurrent(in: project, on: storeyID) else {
+            cancelDrop()
+            picked = nil
+            failure = copy("家具已变更，请重新选择。", "The item changed. Select it again.")
+            reload()
+            return
+        }
+        do {
+            try apply()
+            failure = nil
+            reload()
+            picked = placements.first { $0.id == selection.id }
+        } catch let problem as BuildingFurnitureMove.Problem {
+            failure = problem.message(chinese)
+        } catch {
+            failure = copy("无法完成操作，请检查家具位置和约束。", "Check the position and constraints of this item.")
+        }
+    }
+
+    private func pickedBar(_ selection: BuildingFurnitureSelection) -> some View {
+        let input = selection.item.placementInput
+        let size = selection.item.actualDimensionsMM
+        let item = BuildingPlanItem.duplicate(input, size)
+        return HStack(spacing: 4) {
+            Button { picked = nil } label: {
+                Label(copy("取消选中", "Deselect"), systemImage: "xmark").labelStyle(.iconOnly)
+                    .frame(width: 44, height: 44)
+            }
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 14) {
+                    Button {
+                        guard selection.isCurrent(in: project, on: storeyID) else { return }
+                        beginDrop(item)
+                        drop?.moving = selection
+                    } label: { Label(copy("移动", "Move"), systemImage: "arrow.up.and.down.and.arrow.left.and.right") }
+                    .accessibilityIdentifier("building.pick.move")
+                    Button {
+                        let pose = input.pose
+                        let yaw = (pose.yawDegrees + 90).truncatingRemainder(dividingBy: 360)
+                        changeFurniture(selection) {
+                            try project.applyFurnitureMove(.absolute(x: pose.planXMM, y: pose.planYMM, yaw: yaw),
+                                                           selection: selection)
+                        }
+                    } label: { Label("90°", systemImage: "rotate.left") }
+                    .accessibilityIdentifier("building.pick.rotate")
+                    Button { beginDrop(item) } label: {
+                        Label(copy("复制", "Copy"), systemImage: "plus.square.on.square")
+                    }.accessibilityIdentifier("building.pick.copy")
+                    Button { inspectFurniture(selection) } label: {
+                        Label(copy("精确定位", "Position"), systemImage: "ruler")
+                    }.accessibilityIdentifier("building.pick.details")
+                    Button(role: .destructive) { confirmingRemoval = true } label: {
+                        Label(copy("移除", "Remove"), systemImage: "trash")
+                    }.accessibilityIdentifier("building.pick.remove")
+                }
+                .buttonStyle(.bordered)
+                .frame(minHeight: 50)
+            }
+        }
+        .padding(.horizontal, 8)
     }
 
     private func placementName(_ placement: BuildingFurnitureSelection) -> String {
@@ -832,7 +1024,12 @@ struct BuildingWallPlanEditor: View {
             local.rotate(by: .degrees(-input.pose.yawDegrees))
             let frame = Path(roundedRect: CGRect(x: -w/2, y: -d/2, width: w, height: d), cornerRadius: 2)
             local.fill(frame, with: .color(.teal.opacity(0.13)))
-            local.stroke(frame, with: .color(.teal), style: StrokeStyle(lineWidth: 1, dash: [4, 2]))
+            if placed.id == picked?.id {
+                local.stroke(frame, with: .color(.accentColor), lineWidth: 3)
+                local.fill(Path(ellipseIn: CGRect(x: -5, y: d / 2 - 5, width: 10, height: 10)), with: .color(.accentColor))
+            } else {
+                local.stroke(frame, with: .color(.teal), style: StrokeStyle(lineWidth: 1, dash: [4, 2]))
+            }
             if let mark = Self.armchairMark(item, at: middle, width: w, depth: d) {
                 marks.addPath(mark)
             }
@@ -859,6 +1056,10 @@ struct BuildingWallPlanEditor: View {
         if let wall = selectedWall, wall.storeyID == storeyID, !drawing {
             let a = drag.flatMap { $0.wallID == wall.id && $0.end == .start ? $0.point : nil } ?? wall.a
             let b = drag.flatMap { $0.wallID == wall.id && $0.end == .end ? $0.point : nil } ?? wall.b
+            if drag == nil, pinch == nil, operation == nil,
+               CGRect(origin: .zero, size: projection.size).contains(projection.screen([(a[0]+b[0])/2, (a[1]+b[1])/2])) {
+                measureButton(wall, projection)
+            }
             handle(at: projection.screen(a), end: .start, wall: wall, projection: projection)
             handle(at: projection.screen(b), end: .end, wall: wall, projection: projection)
         }
@@ -878,6 +1079,7 @@ struct BuildingWallPlanEditor: View {
                 let point = draggedEndpoint(origin, translation: value.translation, excluding: wall.id, projection: projection)
                 drag = WallHandleDrag(wallID: wall.id, end: end, point: point)
             }.onEnded { value in
+                guard pinch == nil, .now >= ignoreTouchUntil else { drag = nil; return }
                 guard drag?.wallID == wall.id, drag?.end == end else { return }
                 self.drag = nil
                 let point = draggedEndpoint(origin, translation: value.translation, excluding: wall.id, projection: projection)
@@ -901,9 +1103,32 @@ struct BuildingWallPlanEditor: View {
             if drawing {
                 drawingInspector
                 Divider()
+            } else if let picked {
+                pickedBar(picked)
             } else if let wall = selectedWall {
                 wallInspector(wall)
             } else {
+                if rectangleMode {
+                    Text(copy("点两个对角或沿对角线拖动，再确认净尺寸。", "Tap two opposite corners or drag diagonally, then confirm dimensions."))
+                        .font(.callout).padding(10)
+                } else if let building, let storeyID, let snapshot,
+                          let outline = BuildingRoomOutline(building, storeyID: storeyID) {
+                    roomMenu(outline, mount: project.mountID, snapshot: snapshot)
+                        .buttonStyle(.borderedProminent).padding(6)
+                } else if !surfaces.isEmpty, let snapshot {
+                    HStack {
+                        BuildingFloorMenu(surfaces: surfaces, values: project.state.floorFinishes ?? [:],
+                            chooseTexture: { textureTarget = .init(floor: $0, snapshot: snapshot, mount: project.mountID) }) {
+                            target, value in
+                            let mount = project.mountID
+                            run { try await project.applyFloorFinish(value, to: target, mount: mount, snapshot: snapshot) }
+                        }
+                        .lineLimit(1).frame(minHeight: 44)
+                        Spacer()
+                        Text(copy("点墙改尺寸或加门窗", "Select a wall to edit"))
+                            .font(.caption).foregroundStyle(.secondary)
+                    }.padding(.horizontal, 10)
+                } else if !canStartRoom {
                 Text(placements.isEmpty && floorWalls.isEmpty && !surfaces.isEmpty
                     ? copy("点「地面」更换饰面。", "Choose Floor finish to change the surface.")
                     : placements.isEmpty
@@ -915,6 +1140,7 @@ struct BuildingWallPlanEditor: View {
                     .foregroundStyle(.secondary)
                     .padding(12)
                     .frame(maxWidth: .infinity, alignment: .leading)
+                }
             }
         }
         .background(.bar)
@@ -926,6 +1152,12 @@ struct BuildingWallPlanEditor: View {
                 Label(pendingStart == nil ? copy("点取起点", "Tap the start") : copy("点取下一点", "Tap the next point"),
                       systemImage: "pencil.tip")
                     .font(.callout)
+                if chainCount >= 2, let start = pendingStart, let origin = chainOrigin {
+                    Button(copy("闭合到起点", "Close loop")) { addWall(from: start, to: origin) }
+                        .buttonStyle(.borderedProminent)
+                        .disabled(operation != nil || project.busy)
+                        .accessibilityIdentifier("building.walls.closeLoop")
+                }
                 numericField(copy("长度 mm", "Length mm"), text: $lengthText, id: "building.walls.length")
                 numericField(copy("角度°", "Angle°"), text: $angleText, id: "building.walls.angle")
                 Button(copy("按长度放置", "Place exact length")) {
@@ -954,49 +1186,74 @@ struct BuildingWallPlanEditor: View {
     }
 
     private func wallInspector(_ wall: BuildingWallSnapshot.Wall) -> some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 12) {
-                Button { inspect(wall.id) } label: {
-                    VStack(alignment: .leading, spacing: 3) {
-                        Label(copy("墙长与门窗", "Length & openings"), systemImage: "ruler")
-                        let inside = insideSpan(wall.id)
-                        let mm = BuildingRoomOutline.mm(inside?.millimetres ?? hypot(wall.b[0] - wall.a[0], wall.b[1] - wall.a[1]))
-                        Text(inside == nil ? copy("中心线 \(mm) mm", "Centreline \(mm) mm")
-                                           : copy("净尺寸 \(mm) mm", "Inside \(mm) mm"))
-                            .font(.caption).foregroundStyle(.secondary)
-                    }
-                }
-                .disabled(project.busy || operation != nil)
-                .accessibilityIdentifier("building.walls.openings")
-                numericField(copy("墙厚", "Thickness"), text: $thicknessText, id: "building.walls.thickness", commit: { value in
-                    updateWall(wall, thickness: value, height: nil, name: nil)
-                })
-                numericField(copy("墙高", "Height"), text: $heightText, id: "building.walls.height", commit: { value in
-                    updateWall(wall, thickness: nil, height: value, name: nil)
-                })
-                sideButton(wall, side: .left)
-                sideButton(wall, side: .right)
-                Button {
-                    run {
-                        let state = try currentWallState()
-                        try await project.applyWallCommand(.swapFinishes(wallID: wall.id),
-                            expectedChangeCount: state.changeCount,
-                            expectedWallRevision: state.wallRevision)
-                    }
-                } label: {
-                    Label(copy("对调饰面", "Swap finishes"), systemImage: "arrow.left.arrow.right")
-                }
-                .disabled(project.busy)
-                .accessibilityIdentifier("building.walls.swapFinishes")
-                Button(role: .destructive) { confirmingDelete = true } label: {
-                    Label(copy("删除", "Delete"), systemImage: "trash")
-                }
-                .accessibilityIdentifier("building.walls.delete")
-                Button(copy("完成", "Done")) { selectedWallID = nil; activeSide = nil }
-                    .accessibilityIdentifier("building.walls.deselect")
+        HStack(spacing: 0) {
+            Button { selectedWallID = nil; activeSide = nil } label: {
+                Label(copy("完成", "Done"), systemImage: "xmark")
+                    .labelStyle(.iconOnly).frame(width: 44, height: 44)
             }
-            .padding(10)
+            .accessibilityIdentifier("building.walls.deselect")
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 14) {
+                    Button { inspect(wall.id) } label: {
+                        VStack(alignment: .leading, spacing: 3) {
+                            Label(copy("改尺寸", "Dimensions"), systemImage: "ruler")
+                            let inside = insideSpan(wall.id)
+                            let mm = BuildingRoomOutline.mm(inside?.millimetres ?? hypot(wall.b[0] - wall.a[0], wall.b[1] - wall.a[1]))
+                            Text(inside == nil ? copy("中心线 \(mm) mm", "Centreline \(mm) mm")
+                                               : copy("净尺寸 \(mm) mm", "Inside \(mm) mm"))
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                    .disabled(project.busy || operation != nil)
+                    .accessibilityIdentifier("building.walls.openings")
+                    Button { inspect(wall.id, adding: .door) } label: {
+                        Label(copy("加门", "Door"), systemImage: "door.left.hand.open")
+                    }.accessibilityIdentifier("building.wall.addDoor")
+                    Button { inspect(wall.id, adding: .window) } label: {
+                        Label(copy("加窗", "Window"), systemImage: "window.vertical.closed")
+                    }.accessibilityIdentifier("building.wall.addWindow")
+                    Menu {
+                        sideButton(wall, side: .left)
+                        sideButton(wall, side: .right)
+                        swapSides(wall)
+                    } label: {
+                        Label(copy("墙面", "Finishes"), systemImage: "paintbrush")
+                    }
+                    .accessibilityIdentifier("building.wall.finishes")
+                }
+                .padding(.horizontal, 6).frame(minHeight: 52)
+            }
+            Button { showingWallProperties = true } label: {
+                Label(copy("墙体属性", "Wall properties"), systemImage: "ellipsis.circle")
+                    .labelStyle(.iconOnly).frame(width: 44, height: 44)
+            }
+            .accessibilityIdentifier("building.wall.properties")
+            .popover(isPresented: $showingWallProperties) {
+                VStack(alignment: .leading, spacing: 18) {
+                    HStack {
+                        Text(copy("墙体属性", "Wall properties")).font(.headline)
+                        Spacer()
+                        Button(copy("完成", "Done")) { showingWallProperties = false }
+                    }
+                    numericField(copy("墙厚", "Thickness"), text: $thicknessText, id: "building.walls.thickness", commit: { value in
+                        updateWall(wall, thickness: value, height: nil, name: nil)
+                    })
+                    numericField(copy("墙高", "Height"), text: $heightText, id: "building.walls.height", commit: { value in
+                        updateWall(wall, thickness: nil, height: value, name: nil)
+                    })
+                    Button(role: .destructive) {
+                        showingWallProperties = false
+                        confirmingDelete = true
+                    } label: {
+                        Label(copy("删除墙体", "Delete wall"), systemImage: "trash")
+                    }
+                    .accessibilityIdentifier("building.walls.delete")
+                }
+                .padding().frame(idealWidth: 310)
+                .presentationDetents([.medium, .large])
+            }
         }
+        .disabled(operation != nil || project.busy)
         .accessibilityIdentifier("building.walls.properties")
         .onAppear {
             thicknessText = String(format: "%.0f", wall.thicknessMM)
@@ -1006,6 +1263,21 @@ struct BuildingWallPlanEditor: View {
             thicknessText = String(format: "%.0f", value.thicknessMM)
             heightText = String(format: "%.0f", value.heightMM)
         }
+    }
+
+    private func swapSides(_ wall: BuildingWallSnapshot.Wall) -> some View {
+        Button {
+            run {
+                let state = try currentWallState()
+                try await project.applyWallCommand(.swapFinishes(wallID: wall.id),
+                    expectedChangeCount: state.changeCount,
+                    expectedWallRevision: state.wallRevision)
+            }
+        } label: {
+            Label(copy("对调饰面", "Swap finishes"), systemImage: "arrow.left.arrow.right")
+        }
+        .disabled(project.busy)
+        .accessibilityIdentifier("building.walls.swapFinishes")
     }
 
     private func sideButton(_ wall: BuildingWallSnapshot.Wall, side: InteriorWallSide) -> some View {
@@ -1047,6 +1319,7 @@ struct BuildingWallPlanEditor: View {
         HStack(spacing: 4) {
             Text(title).font(.caption).foregroundStyle(.secondary)
             TextField(title, text: text)
+                .focused($numericFocus)
                 .keyboardType(.decimalPad)
                 .multilineTextAlignment(.trailing)
                 .frame(width: 72)
@@ -1117,8 +1390,25 @@ struct BuildingWallPlanEditor: View {
         let a = projection.screen(wall.a), b = projection.screen(wall.b)
         drawText("A", at: CGPoint(x: a.x, y: a.y - 24), context: &context)
         drawText("B", at: CGPoint(x: b.x, y: b.y - 24), context: &context)
-        drawText(String(format: "%.0f mm", hypot(wall.b[0] - wall.a[0], wall.b[1] - wall.a[1])),
-                 at: CGPoint(x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 - 18), context: &context)
+    }
+
+    private func measureButton(_ wall: BuildingWallSnapshot.Wall, _ projection: WallPlanProjection) -> some View {
+        let a = projection.screen(wall.a), b = projection.screen(wall.b)
+        let mid = CGPoint(x: (a.x + b.x) / 2, y: (a.y + b.y) / 2)
+        let isHorizontal = abs(a.x - b.x) >= abs(a.y - b.y)
+        let span = insideSpan(wall.id)
+        let length = span?.millimetres ?? hypot(wall.b[0] - wall.a[0], wall.b[1] - wall.a[1])
+        let kind = span == nil ? copy("轴线", "Axis") : copy("净长", "Inside")
+        let x = mid.x + (isHorizontal ? 0 : (mid.x < projection.size.width / 2 ? 84 : -84))
+        let y = mid.y + (isHorizontal ? (mid.y < projection.size.height / 2 ? 44 : -44) : 0)
+        return Button { inspect(wall.id) } label: {
+            Label(kind + " " + BuildingRoomOutline.mm(length) + " mm", systemImage: "pencil")
+                .font(.caption.bold().monospacedDigit()).padding(8)
+                .background(.regularMaterial, in: Capsule()).frame(minHeight: 44)
+                .contentShape(Rectangle())
+        }
+        .accessibilityIdentifier("building.walls.measure")
+        .position(x: max(72, min(x, projection.size.width - 72)), y: max(22, min(y, projection.size.height - 22)))
     }
 
     private func drawText(_ value: String, at point: CGPoint, context: inout GraphicsContext) {
@@ -1134,8 +1424,50 @@ struct BuildingWallPlanEditor: View {
         viewport = base.zoomed(by: factor)
     }
 
+    @ViewBuilder
+    private func rectangleOverlay(_ projection: WallPlanProjection) -> some View {
+        if let first = rectangleStart ?? canvasDrag.map({ projection.plan($0.startLocation) }) {
+            let a = projection.screen(first)
+            Group {
+                Circle().fill(.tint).frame(width: 12, height: 12).position(a)
+                if let last = canvasDrag?.location {
+                    let box = CGRect(x: min(a.x, last.x), y: min(a.y, last.y),
+                                     width: abs(a.x - last.x), height: abs(a.y - last.y))
+                    Rectangle().fill(Color.accentColor.opacity(0.08))
+                        .overlay(Rectangle().stroke(Color.accentColor, style: StrokeStyle(lineWidth: 2, dash: [6, 4])))
+                        .frame(width: box.width, height: box.height).position(x: box.midX, y: box.midY)
+                    if let room = BuildingRoomRectangle(first, projection.plan(last)) {
+                        Text("\(Int(room.width)) × \(Int(room.depth)) mm")
+                            .font(.caption.monospacedDigit()).padding(6).background(.regularMaterial, in: Capsule())
+                            .position(x: box.midX, y: box.midY)
+                    }
+                }
+            }
+            .allowsHitTesting(false)
+        }
+    }
+
+    private func openRectangle(_ a: [Double], _ b: [Double]) {
+        guard !project.busy, operation == nil, let snapshot, let currentStorey, newRoom == nil else { return }
+        guard let rectangle = BuildingRoomRectangle(a, b) else {
+            failure = copy("请重新指定对角，净宽和净深须在 300 至 100000 毫米内。",
+                           "Choose another corner. Each side must be 300–100,000 mm.")
+            return
+        }
+        failure = nil
+        rectangleMode = false
+        rectangleStart = nil
+        newRoom = NewRoomTarget(floor: currentStorey.id, rectangle: rectangle,
+                                mount: project.mountID, snapshot: snapshot)
+    }
+
     private func tap(_ point: [Double], projection: WallPlanProjection) {
         guard !project.busy, operation == nil else { return }
+        if rectangleMode {
+            if let first = rectangleStart { openRectangle(first, point) }
+            else { rectangleStart = point }
+            return
+        }
         if drawing {
             let snappedPoint = snapped(point, scale: projection.mmPerPoint, from: pendingStart)
             guard let start = pendingStart else {
@@ -1146,6 +1478,7 @@ struct BuildingWallPlanEditor: View {
             addWall(from: start, to: snappedPoint)
             return
         }
+        picked = nil
         if let wall = hitWall(point, scale: projection.mmPerPoint) {
             let mark = marks.first { target in
                 guard target.item.hostID == wall.id else { return false }
@@ -1164,7 +1497,9 @@ struct BuildingWallPlanEditor: View {
             if hits.count > 1 {
                 furnitureChoices = hits
             } else if let placed = hits.first {
-                inspectFurniture(placed)
+                selectedWallID = nil
+                activeSide = nil
+                picked = placed
             } else {
                 selectedWallID = nil
                 activeSide = nil
@@ -1220,20 +1555,22 @@ struct BuildingWallPlanEditor: View {
 
     private func visibleViewport(base: WallViewport, size: CGSize) -> WallViewport {
         if let pinch { return base.zoomed(by: pinch.magnification, size: size, anchor: pinch.startAnchor) }
-        if panning, let canvasDrag { return base.panned(by: canvasDrag.translation) }
+        if (panning || (!drawing && drop == nil && !rectangleMode)), let canvasDrag { return base.panned(by: canvasDrag.translation) }
         return base
     }
 
     private func canvasGesture(base: WallViewport, projection: WallPlanProjection) -> some Gesture {
         DragGesture(minimumDistance: 8, coordinateSpace: .named("building.wall.viewport"))
             .updating($canvasDrag) { value, state, _ in
-                if panning || drawing || (drop != nil && placingID == nil) { state = value }
+                if placingID == nil { state = value }
             }
             .onEnded { value in
-                guard pinch == nil else { return }
-                if drop != nil {
+                guard pinch == nil, .now >= ignoreTouchUntil else { return }
+                if rectangleMode {
+                    openRectangle(rectangleStart ?? projection.plan(value.startLocation), projection.plan(value.location))
+                } else if drop != nil {
                     if placingID == nil { drop?.point = projection.plan(value.location) }
-                } else if panning {
+                } else if panning || !drawing {
                     viewport = base.panned(by: value.translation)
                 } else if drawing, operation == nil, !project.busy {
                     let start = pendingStart ?? snapped(projection.plan(value.startLocation), scale: projection.mmPerPoint)
@@ -1303,7 +1640,15 @@ struct BuildingWallPlanEditor: View {
                 expectedChangeCount: state.changeCount,
                 expectedWallRevision: state.wallRevision
             )
-            if drawing, storeyID == floor?.id { pendingStart = end }
+            if drawing, storeyID == floor?.id {
+                let origin = chainOrigin ?? start
+                chainOrigin = origin
+                chainCount += 1
+                pendingStart = end
+                if chainCount >= 3, hypot(end[0] - origin[0], end[1] - origin[1]) < 0.1 {
+                    finishDrawing()
+                }
+            }
             reload()
         }
     }
@@ -1336,6 +1681,13 @@ struct BuildingWallPlanEditor: View {
     private func finishDrawing() {
         drawing = false
         panning = false
+        numericFocus = false
+        resetChain()
+    }
+
+    private func resetChain() {
+        chainOrigin = nil
+        chainCount = 0
         pendingStart = nil
         drag = nil
     }
@@ -1359,6 +1711,9 @@ struct BuildingWallPlanEditor: View {
                 BuildingRoomOutline.measured(in: $0, rooms: project.cad.manifest.building?.rooms ?? [])
             } ?? []
             snapshot = value
+            if let picked, !picked.isCurrent(in: project, on: storeyID) {
+                self.picked = nil
+            }
             if storeyID == nil || !value.storeys.contains(where: { $0.id == storeyID }) {
                 storeyID = value.storeys.first?.id
                 viewport = nil
@@ -1451,6 +1806,19 @@ private extension Color {
 private struct QuickRoomForm: View {
     let chinese: Bool
     let apply: (BuildingRoomPreset, String, String) -> Void
+    let rectangle: BuildingRoomRectangle?
+
+    init(chinese: Bool, rectangle: BuildingRoomRectangle?, apply: @escaping (BuildingRoomPreset, String, String) -> Void) {
+        self.chinese = chinese
+        self.rectangle = rectangle
+        self.apply = apply
+        if let rectangle {
+            _width = State(initialValue: String(Int(rectangle.width)))
+            _depth = State(initialValue: String(Int(rectangle.depth)))
+            _openings = State(initialValue: false)
+        }
+    }
+
     @Environment(\.dismiss) private var dismiss
     @State private var width = "4000"
     @State private var depth = "3000"
@@ -1474,13 +1842,19 @@ private struct QuickRoomForm: View {
         }
         guard input.count == 4, input.allSatisfy({ $0.isFinite && (1...100_000).contains($0) }),
               !openings || (input[0] >= 1800 && input[2] >= 2200) else { return nil }
-        return .init(width: input[0], depth: input[1], height: input[2], thickness: input[3], openings: openings)
+        return .init(width: input[0], depth: input[1], height: input[2], thickness: input[3], openings: openings,
+                     origin: rectangle?.minimum ?? [0, 0])
     }
 
     var body: some View {
         NavigationStack {
             Form {
                 Section(tr("房间净尺寸（毫米）", "Inside dimensions (mm)")) {
+                    HStack {
+                        Button("4000 × 3000") { width = "4000"; depth = "3000" }
+                        Button("4200 × 3600") { width = "4200"; depth = "3600" }
+                            .accessibilityIdentifier("building.preset.4200")
+                    }.buttonStyle(.bordered)
                     TextField(tr("房间名称", "Room name"), text: $title)
                     field(tr("净宽", "Width"), $width, "width")
                     field(tr("净深", "Depth"), $depth, "depth")
@@ -1489,6 +1863,7 @@ private struct QuickRoomForm: View {
                 }
                 Section {
                     Toggle(tr("带门窗", "Include door and window"), isOn: $openings)
+                        .accessibilityIdentifier("building.preset.openings")
                     Picker(tr("地面", "Floor finish"), selection: $finish) {
                         ForEach(BuildingFloorChoices.ids, id: \.self) { key in
                             Text(BuildingFloorChoices.title(key, zh: chinese)).tag(key)
@@ -1533,12 +1908,13 @@ private struct PlanDrop {
     let snapshot: BuildingWallSnapshot
     let floor: BuildingWallSnapshot.Storey
     let room: UUID?
+    var moving: BuildingFurnitureSelection? = nil
     var point: [Double]?
     var yaw: Double
     var height: Double
 
     var fits: Bool {
-        height.isFinite && height >= 0 && height + item.dimensions.z <= floor.heightMM + 0.1
+        moving != nil || (height.isFinite && height >= 0 && height + item.dimensions.z <= floor.heightMM + 0.1)
     }
 
     func render(at point: [Double], projection: WallPlanProjection) -> some View {
