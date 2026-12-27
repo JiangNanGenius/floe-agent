@@ -11,7 +11,7 @@ public struct FloeLinuxCapabilityReport: Sendable, Codable {
     public var capabilities: [String]
     public var hostVersion: String
 
-    public static let version = "1.1.2"
+    public static let version = "1.1.3"
 }
 
 /// File-content digest or a versioned directory manifest digest. Version 2

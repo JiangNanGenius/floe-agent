@@ -90,20 +90,25 @@ class Skills:
         self.status.set_text(self.ui.tr("Loading…", "正在读取…"))
         self.list.set_sensitive(False)
 
+        interrupted = object()
+
+        def read():
+            try:
+                return self.window.call(action="skills", mode="list")
+            except (ConnectionError, TimeoutError):
+                return interrupted
+
         def finish(result):
             if token is not self.token or not self.active():
                 return
             self.loading = False
             self.list.set_sensitive(True)
-            if result is None:
+            if result is None or (self.window.state or {}).get("localSkills") is not True:
                 self.forget_row()
-                self.ui.clear(self.list)
                 self.items = []
-                self.status.set_text(self.ui.tr("Could not load skills.", "未能读取技能。"))
-                self.list.append(self.ui.button(self.ui.tr("Retry", "重试"), self.load))
-                return
-            self.items = result["skills"]
-            self.add.set_sensitive(True)
+            elif result is not interrupted:
+                self.items = result["skills"]
+                self.add.set_sensitive(True)
             self.render()
             key, offset = self.return_id, self.return_offset
             self.forget_row()
@@ -121,9 +126,11 @@ class Skills:
 
                     self.restore.schedule(self.viewport, current, position)
 
-        self.window.async_call(lambda: self.window.call(action="skills", mode="list"), finish)
+        self.window.async_call(read, finish)
 
     def first(self, *_):
+        if self.loading or not self.add.get_sensitive():
+            return
         first = self.list.get_first_child()
         if isinstance(first, self.ui.gtk.Button) and first.get_mapped():
             first.emit("clicked")
@@ -131,12 +138,15 @@ class Skills:
     def render(self, query=None):
         if query is not None:
             self.forget_row()
-        if self.loading or not self.add.get_sensitive():
+        if self.loading:
             return
         ui, tr = self.ui, self.ui.tr
         ui.clear(self.list)
         self.actions = {}
         found = filter_items(self.items, self.query.get_text())
+        if not self.add.get_sensitive():
+            self.show_retry(found)
+            return
         self.status.set_text(
             tr("Local skills", "本地技能") if found else
             tr("No matching skills", "没有匹配的技能") if self.query.get_text().strip() else
@@ -158,8 +168,38 @@ class Skills:
             self.list.append(action)
             self.list.append(ui.label(item["description"], "small", True))
 
+    def show_retry(self, found):
+        ui, tr = self.ui, self.ui.tr
+        self.status.set_text(tr("Refresh failed. Showing the previous list.", "刷新失败，显示上次读取的列表。")
+                             if self.items else tr("Could not load skills.", "未能读取技能。"))
+        key = self.return_id if any(item["id"] == self.return_id for item in found) else None
+        token = self.token
+
+        def retry():
+            if (token is not self.token or not self.active() or self.loading
+                    or button.get_parent() is not self.list):
+                return
+            if key:
+                self.remember_row(key)
+            if self.flow.dialog.get_focus() == button:
+                self.flow.dialog.set_focus(None)
+            self.load()
+
+        # Keep Retry reachable at the previous row even far below the search field.
+        button = ui.button(tr("Refresh failed · Retry", "刷新失败 · 重试"), retry, "view-refresh")
+        if not key:
+            self.list.append(button)
+        for item in found:
+            if item["id"] == key:
+                self.actions[key] = button
+                self.list.append(button)
+            row = ui.button(item["id"], None)
+            row.set_sensitive(False)
+            self.list.append(row)
+            self.list.append(ui.label(item["description"], "small", True))
+
     def discover(self, row):
-        if not self.active() or self.loading or row not in self.previews:
+        if not self.active() or self.loading or not self.add.get_sensitive() or row not in self.previews:
             return
         self.remember_row(row["id"])
         _, page = self.flow.push(row["title"])
@@ -214,7 +254,8 @@ class Skills:
         self.window.async_call(lambda: local_skills.read_file(Path(path)) if path else None, finish)
 
     def open(self, row, importing=False):
-        if not self.active() or self.loading or (not importing and row not in self.items):
+        if (not self.active() or self.loading or not self.add.get_sensitive()
+                or (not importing and row not in self.items)):
             return
         ui, tr = self.ui, self.ui.tr
         self.remember_row(row["id"])
@@ -238,6 +279,7 @@ class Skills:
                 if not detail.current():
                     return
                 if result is not None:
+                    self.items = result["skills"]
                     detail.close()
                 else:
                     hint.set_text(tr("Not saved. Go back and check the current version or limits.",

@@ -184,14 +184,16 @@ def button(w, ui, project, status, *, path=None, stamp=None, current=lambda: Tru
 
 def _xterm():
     """Pin one standalone system terminal. No PATH, desktop file or command parsing."""
+    import errno
     import re
 
-    display = os.environ.get("DISPLAY", "")
-    if (os.geteuid() == 0 or os.getuid() != os.geteuid() or os.getgid() != os.getegid()
-            or not re.fullmatch(r":[0-9]+(?:\.[0-9]+)?", display)):
-        return None
     binary = "/usr/bin/xterm"
     try:
+        uid, gid = os.getuid(), os.getgid()
+        display = os.environ.get("DISPLAY", "")
+        if (not uid or not gid or os.getresuid() != (uid,) * 3 or os.getresgid() != (gid,) * 3
+                or not re.fullmatch(r":[0-9]+(?:\.[0-9]+)?", display)):
+            return None
         for path in ("/", "/usr", "/usr/bin", binary):
             info = os.lstat(path)
             if info.st_uid != 0 or info.st_mode & 0o6022:
@@ -200,11 +202,26 @@ def _xterm():
                 return None
         if not stat.S_ISREG(info.st_mode) or not os.access(binary, os.X_OK):
             return None
-        with open(binary, "rb") as executable:
-            if not os.path.samestat(os.fstat(executable.fileno()), info) or executable.read(4) != b"\x7fELF":
+
+        def no_links(name, flags):
+            return os.open(name, flags | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+
+        with open(binary, "rb", opener=no_links) as executable:
+            fd = executable.fileno()
+            if not os.path.samestat(os.fstat(fd), info) or executable.read(4) != b"\x7fELF":
+                return None
+            # Reject file privileges even on ordinary mode 0755. Unknown is not a negative.
+            try:
+                os.getxattr(fd, "security.capability")
+            except OSError as error:
+                if error.errno != errno.ENODATA:
+                    return None
+            else:
+                return None
+            if os.fstat(fd).st_ctime_ns != info.st_ctime_ns:
                 return None
         return binary, display, info.st_dev, info.st_ino, info.st_ctime_ns
-    except OSError:
+    except (OSError, AttributeError, NotImplementedError):
         return None
 
 

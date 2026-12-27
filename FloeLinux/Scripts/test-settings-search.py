@@ -130,6 +130,7 @@ class SearchTests(unittest.TestCase):
         window.async_call.side_effect = lambda read, done: done(read())
         panel = Skills.__new__(Skills)
         panel.window, panel.ui, panel.flow = window, ui, flow
+        panel.add = Mock()
         panel.loading = panel.saving = False
         panel.items = [row]
         panel.actions = {}
@@ -144,9 +145,117 @@ class SearchTests(unittest.TestCase):
         press(old_remove)
         press(cancel)
         self.assertEqual(window.call.call_count, 1)
+        window.call.return_value = dict(skills=[])
         press(buttons[-1])
         window.call.assert_called_with(action="skills", mode="remove", id="notes", revision="r1")
+        self.assertEqual(panel.items, [])
         detail.close.assert_called_once()
+
+    def skill_list(self):
+        sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "Device"))
+        try:
+            from skill_panel import Skills
+        finally:
+            sys.path.pop(0)
+
+        ui, window = Mock(), Mock()
+        window.state = dict(localSkills=True)
+        flow = Mock(page_escape={}, details=[])
+        flow.dialog.get_focus.return_value = None
+        ui.tr.side_effect = lambda en, zh: en
+        ui.box.side_effect = lambda *a, **k: Mock()
+        ui.button.side_effect = lambda title, callback, *a: Mock(invoke=callback)
+        panel = Skills(window, ui, flow, Mock())
+        panel.add.set_sensitive.side_effect = lambda value: setattr(panel.add.get_sensitive, "return_value", value)
+        panel.query.get_text.return_value = "desk"
+        panel.items = [dict(id="desk", description="test", enabled=False, revision="r1")]
+        panel.return_id, panel.return_offset = "desk", -160
+        return panel
+
+    def test_skill_refresh_interrupted_then_retry(self):
+        panel = self.skill_list()
+        old = panel.items[0]
+        new = dict(old, revision="r2")
+        panel.window.call.side_effect = [TimeoutError(), dict(skills=[new])]
+        panel.load()
+        read, finish = panel.window.async_call.call_args.args
+        try:
+            result = read()
+        except TimeoutError:
+            result = None  # Window.async_call maps an unhandled error to None.
+        finish(result)
+        self.assertEqual(panel.items, [old])
+        self.assertFalse(panel.add.get_sensitive())
+        panel.status.set_text.assert_called_with("Refresh failed. Showing the previous list.")
+        panel.open(old)
+        panel.first()
+        panel.pick()
+        panel.ui.gtk.FileChooserNative.new.assert_not_called()
+        panel.flow.push.assert_not_called()
+        self.assertEqual(panel.window.async_call.call_count, 1)
+        retry = panel.actions["desk"]
+        retry.grab_focus.assert_called_once()
+        retry.get_parent.return_value = panel.list
+        retry.translate_coordinates.return_value = (0, 1095)
+        panel.viewport.get_vadjustment.return_value.get_value.return_value = 935
+        panel.flow.dialog.get_focus.return_value = retry
+        panel.restore.on_input()
+        retry.invoke()
+        retry.invoke()
+        panel.flow.dialog.set_focus.assert_called_once_with(None)
+        panel.flow.dialog.get_focus.return_value = None
+        read, finish = panel.window.async_call.call_args.args
+        finish(read())
+        retry.invoke()
+        self.assertEqual(panel.window.async_call.call_count, 2)
+        self.assertTrue(panel.add.get_sensitive())
+        self.assertEqual(panel.items, [new])
+        target = panel.actions["desk"]
+        target.grab_focus.assert_called_once()
+        target.translate_coordinates.return_value = (0, 1159)
+        panel.flow.dialog.get_focus.return_value = target
+        _, current, position = panel.restore.schedule.call_args.args
+        self.assertTrue(current())
+        self.assertEqual(position(), 999)
+
+    def test_skill_refresh_filter_retires_retry_and_late_response(self):
+        panel = self.skill_list()
+        panel.window.call.side_effect = ConnectionResetError()
+        panel.load()
+        read, finish = panel.window.async_call.call_args.args
+        finish(read())
+        old = panel.actions["desk"]
+        panel.query.get_text.return_value = "other"
+        panel.render(panel.query)
+        old.get_parent.return_value = None
+        old.invoke()
+        self.assertEqual(panel.window.async_call.call_count, 1)
+        self.assertEqual(panel.actions, {})
+        retry = panel.list.append.call_args.args[0]
+        retry.get_parent.return_value = panel.list
+        retry.invoke()
+        self.assertEqual(panel.window.async_call.call_count, 2)
+        panel.invalidate()
+        panel.window.async_call.call_args.args[1](dict(skills=[]))
+        self.assertEqual(panel.items[0]["id"], "desk")
+        self.assertFalse(panel.add.get_sensitive())
+
+    def test_skill_refresh_rejection_and_lost_capability_clear_old_list(self):
+        for revoked in (False, True):
+            with self.subTest(revoked=revoked):
+                panel = self.skill_list()
+                panel.load()
+                read, finish = panel.window.async_call.call_args.args
+                if revoked:
+                    panel.window.state = {}
+                    panel.window.call.side_effect = ConnectionResetError()
+                    finish(read())
+                else:
+                    finish(None)
+                self.assertFalse(panel.add.get_sensitive())
+                self.assertEqual(panel.items, [])
+                self.assertEqual(panel.actions, {})
+                panel.restore.schedule.assert_not_called()
 
     def test_hit_only_navigates(self):
         view = Search.__new__(Search)

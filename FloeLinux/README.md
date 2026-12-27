@@ -1,4 +1,4 @@
-# Floe Linux 1.1.2
+# Floe Linux 1.1.3
 
 在 Linux 终端执行本地任务、连续对话和查询历史。此版本以操作系统账户为信任边界。普通 CLI 不启动监听，也不依赖桌面环境。
 
@@ -13,7 +13,7 @@ The standalone CLI needs no GUI or listener. The device bundle adds an optional 
 Choose one archive for your system and architecture and its matching .sha256 file. Desktop includes the CLI. Start in an empty directory and keep all bundled libraries together. The example uses the x86_64 CLI archive. For Desktop, replace cli with desktop.
 
 ```bash
-bundle=floe-linux-cli-1.1.2-x86_64
+bundle=floe-linux-cli-1.1.3-x86_64
 sha256sum -c "$bundle.tar.gz.sha256" &&
 tar -xzf "$bundle.tar.gz" &&
 export PATH="$PWD/$bundle:$PATH" &&
@@ -29,6 +29,10 @@ In an authorized local project, use **Open With…** to choose an installed app.
 在任务中心的全部任务下，可只读查看已授权的项目跟进。已受理的请求若暂时无法刷新，请先查看原任务的进度，避免重复提交。
 
 In Task Center, open **Project Follow-ups** under All Tasks to review authorized follow-ups in read-only mode. If progress cannot refresh after acceptance, check the original task before submitting again.
+
+在设置中关闭技能详情后，如果刷新超时或连接中断，仍有本机访问权限时会保留上一次的只读列表。请点「刷新失败 · 重试」，再打开或更改技能。系统 XTerm 具有额外文件权限或无法核实权限时，工作台不会启动它。
+
+If the skill list times out or loses its connection after you close a detail view, Settings keeps the previous list read-only while local access remains available. Choose **Refresh failed · Retry** before opening or changing a skill. The workbench will not start XTerm if it has elevated file privileges or its privileges cannot be verified.
 
 ## 手动升级 / Manual upgrade
 
