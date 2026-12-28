@@ -146,6 +146,91 @@ CAPABILITY_CATALOG = "capability-hub/catalog.json"
 CAPABILITY_LANGUAGES_DOC = "capability-hub/LANGUAGES.md"
 
 
+def swift_source(text, *, declarations=False):
+    """Mask comments without losing line numbers or treating URLs as comments.
+
+    For structural checks only exact tool-name literals are needed. Mask other
+    strings so examples of guards in log messages cannot satisfy the audit.
+    """
+    tokens = re.compile(r'//|/\*|\*/|#*(?:"""|")')
+    chunks = []
+    pos = depth = 0
+    while match := tokens.search(text, pos):
+        token = match.group()
+        if depth:
+            depth += (token == "/*") - (token == "*/")
+            pos = match.end()
+            if not depth:
+                chunks.append(" " + "\n" * text.count("\n", start, pos))
+            continue
+        chunks.append(text[pos:match.start()])
+        start, pos = match.span()
+        if token == "//":
+            pos = text.find("\n", pos)
+            if pos < 0:
+                return "".join(chunks)
+        elif token == "/*":
+            depth = 1
+        elif token.endswith('"'):
+            quotes = token.lstrip("#")
+            hashes = token[:len(token) - len(quotes)]
+            # Consume escapes before looking for the matching raw/string delimiter.
+            end = re.compile(r"\\" + hashes + r".|" + quotes + hashes, re.S)
+            for item in end.finditer(text, pos):
+                if item.group() == quotes + hashes:
+                    pos = item.end()
+                    break
+            literal = text[start:pos]
+            if declarations and not re.fullmatch(r'"[A-Za-z_]\w*(?:\.\w+)+"', literal):
+                literal = '""' + "\n" * literal.count("\n")
+            chunks.append(literal)
+        else:
+            chunks.append(token)
+    if depth:
+        # An incomplete comment must not hide evidence.
+        chunks.append(text[start:])
+    else:
+        chunks.append(text[pos:])
+    return "".join(chunks)
+
+
+def retired_names(catalog):
+    """Resolve only direct, immutable literals referenced in the enum's set."""
+    declaration = re.search(
+        r"\benum\s+RetiredExecutionTools\s*\{([^{}]*?)"
+        r"\bstatic\s+let\s+names\s*:\s*Set<String>\s*=\s*\[([^\[\]{}]*)\][ \t]*(?:\n|;|})",
+        catalog,
+    )
+    if not declaration or "#" in declaration.group(1):
+        return set()
+    constants = {}
+    for key, value in re.findall(
+        r'^[ \t]*(?:(?:public|internal|private|fileprivate)\s+)?static\s+let\s+(\w+)'
+        r'(?:\s*:\s*String)?\s*=\s*"([\w.]+)"[ \t]*;?[ \t]*$',
+        declaration.group(1), re.M,
+    ):
+        if key in constants:
+            return set()
+        constants[key] = value
+    names = set()
+    for member in declaration.group(2).split(","):
+        member = member.strip()
+        if re.fullmatch(r'"[\w.]+"', member):
+            names.add(member[1:-1])
+        elif member in constants:
+            names.add(constants[member])
+    return names
+
+
+def guarded_registration(source, parameter, argument):
+    """Require the rejecting guard before registry mutation in the concrete overload."""
+    return re.search(
+        rf"\bfunc\s+register\s*\(\s*_\s+{parameter}\s*:[^{{}}]*\)\s*\{{\s*"
+        rf"guard\s+!RetiredExecutionTools\.contains\(\s*{re.escape(argument)}\s*\)"
+        r"\s*else\s*\{\s*return\s*;?\s*\}", source,
+    )
+
+
 def audit_keepalive(root=None):
     """Fail when a silent-audio/keep-alive pattern returns to the sources."""
     base = Path(root) if root else ROOT.parent
@@ -155,7 +240,7 @@ def audit_keepalive(root=None):
         if not directory.exists():
             continue
         for path in sorted(directory.rglob("*.swift")):
-            text = path.read_text(errors="ignore")
+            text = swift_source(path.read_text(errors="ignore"))
             for line_number, line in enumerate(text.splitlines(), start=1):
                 for pattern, label in KEEPALIVE_MARKERS:
                     if pattern.search(line):
@@ -181,19 +266,17 @@ def audit_convergence(root=None):
 
     catalog_source = base / TOOL_CATALOG_SOURCE
     catalog_text = catalog_source.read_text(errors="ignore") if catalog_source.exists() else ""
-    declaration = re.search(
-        r"enum\s+RetiredExecutionTools\s*\{.*?static\s+let\s+names\s*:\s*Set<String>\s*=\s*\[(.*?)\]",
-        catalog_text, re.S,
-    )
-    declared = set(re.findall(r'"([^"\n]+)"', declaration.group(1))) if declaration else set()
+    catalog_text = swift_source(catalog_text, declarations=True)
+    declared = retired_names(catalog_text)
     for name in RETIRED_RUNTIME_TOOL_NAMES:
         if name not in declared:
             findings.append(f"{TOOL_CATALOG_SOURCE}: retired execution name {name} is not fenced")
-    if "guard !RetiredExecutionTools.contains" not in catalog_text:
+    if not guarded_registration(catalog_text, "descriptor", "descriptor.name"):
         findings.append(f"{TOOL_CATALOG_SOURCE}: retired descriptor registration fence is missing")
     runner_source = base / TOOL_RUNNER_SOURCE
     runner_text = runner_source.read_text(errors="ignore") if runner_source.exists() else ""
-    if "guard !RetiredExecutionTools.contains" not in runner_text:
+    runner_text = swift_source(runner_text, declarations=True)
+    if not guarded_registration(runner_text, "tool", "tool.descriptor.name"):
         findings.append(f"{TOOL_RUNNER_SOURCE}: retired runner registration fence is missing")
 
     catalog = base / CAPABILITY_CATALOG
