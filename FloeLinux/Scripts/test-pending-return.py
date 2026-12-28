@@ -277,8 +277,9 @@ class Question(unittest.TestCase):
         dialog.connect.side_effect = lambda name, callback: handlers.update({name: callback})
 
         def close():
-            if dialog.get_visible() and "close-request" in handlers:
-                handlers["close-request"](dialog)
+            if (dialog.get_visible() and "close-request" in handlers
+                    and handlers["close-request"](dialog)):
+                return
             dialog.get_visible.return_value = False
 
         dialog.close.side_effect = close
@@ -330,6 +331,74 @@ class Question(unittest.TestCase):
         buttons = {call.args[0]: call.args[1] for call in self.submit.call_args_list}
         self.assertTrue({"Deny", "Allow once"} <= buttons.keys())
         return views, buttons
+
+    def reactivate(self, *, allowed=False):
+        # Deliver Activate before the pending watcher has a chance to close this card.
+        w, dialog = self.w, self.dialogs[-1]
+        dialog.get_modal.return_value = True
+        dialog.get_transient_for.return_value = w.win
+        dialog.is_active.return_value = False
+        for action in (dialog.present, dialog.unminimize, w.win.present, w.win.unminimize):
+            action.reset_mock()
+        window = NS(list_toplevels=lambda: [dialog])
+        with patch.object(desktop.gtk, "Window", window, create=True):
+            desktop._present_workbench(w.win)
+        for action in (dialog.present, dialog.unminimize, w.win.unminimize):
+            self.assertEqual(action.call_count, int(allowed))
+        w.win.present.assert_not_called()
+        dialog.close.assert_not_called()
+        self.assertTrue(dialog.get_visible())
+        self.assertIs(w.edit, self.original)
+        w.flush.assert_not_called()
+        w.refresh.assert_not_called()
+        w.win.get_clipboard.assert_not_called()
+        self.assertFalse(self.waiting)
+
+    def test_activate_question_while_busy_then_expired(self):
+        self.w.review()
+        self.finish()
+        self.entries[-1].set_text("unsubmitted")
+        self.checks[0].set_active(True)
+        with self.store.tx():
+            self.reactivate()
+        self.reactivate(allowed=True)
+        self.change(self.task, expires=now() - 1)
+        self.reactivate()
+        self.assertEqual(self.entries[-1].get_text(), "unsubmitted")
+        self.assertTrue(self.checks[0].get_active())
+
+    def test_activate_question_after_switch_back_before_watch(self):
+        w = self.w
+        w.review()
+        self.finish()
+        original = w.project, w.task, w.snapshot
+        other = self.add("question", second=True)
+        w.generation += 1
+        w.project, w.task, w.snapshot = other["grant"], other["id"], None
+        self.reactivate()
+        w.generation += 1
+        w.project, w.task, w.snapshot = original
+        self.reactivate()
+
+    def test_activate_changed_approval_before_watch(self):
+        self.open_approval("", "before")
+        self.reactivate(allowed=True)
+        self.task["card"]["pendingApproval"]["text"] = "after"
+        self.change(self.task)
+        self.reactivate()
+
+    def test_activate_revoked_approval_before_watch(self):
+        self.open_approval("", "draft")
+        replacement = uid()
+        with self.store.tx() as db:
+            self.assertEqual(db.execute("UPDATE grants SET grantID=? WHERE grantID=?",
+                                        (replacement, self.grant)).rowcount, 1)
+        try:
+            self.reactivate()
+        finally:
+            with self.store.tx() as db:
+                self.assertEqual(db.execute("UPDATE grants SET grantID=? WHERE grantID=?",
+                                            (self.grant, replacement)).rowcount, 1)
 
     def test_long_approval_copies_each_snapshot_without_resolving(self):
         before, after = "old line\n" * 100, "新" * 513
@@ -552,13 +621,114 @@ class Question(unittest.TestCase):
         self.assertTrue(all(c.get_active() for c in self.checks[-2:]))
         self.assertEqual(self.entries[-1].get_text(), "synthetic note")
 
-    def test_closed_control_and_rejected_note(self):
+    def poll_later(self, result):
+        poll = next(c.args[1] for c in desktop.glib.timeout_add.call_args_list if c.args[0] == 1000)
+        with patch.object(self.w, "call", side_effect=[result]) as read:
+            self.assertTrue(poll())
+            read.assert_called_once_with(action="pending", task=self.w.task, project=self.w.project)
+        deliver, response = self.waiting.pop()
+        return lambda: deliver(response)
+
+    def test_poll_timeout_keeps_live_question_and_late_failure_cannot_drop_closed_draft(self):
+        self.w.flush.return_value = False
+        self.w.review()
+        self.finish()
+        self.assertTrue(any(c.args and c.args[0] == "Closing the main window clears unsent answers."
+                            for c in desktop.label.call_args_list))
+        self.checks[0].set_active(True)
+        self.entries[-1].set_text("不提交 Friday")
+        late = self.poll_later(TimeoutError())
+        self.poll_later(self.read(action="pending", task=self.w.task, project=self.w.project))()
+        late()
+        self.assertTrue(self.dialogs[-1].get_visible())
+        self.assertTrue(self.checks[0].get_active())
+        self.assertEqual(self.entries[-1].get_text(), "不提交 Friday")
+        failure = self.poll_later({})
+        self.dialogs[-1].close()
+        self.assertTrue(self.w.pending_return.drafts)
+        owner = self.w.project, self.w.task, self.w.snapshot
+        other = self.add("question", second=True)
+        self.w.state = self.state()
+        self.w.project, self.w.task, self.w.snapshot = other["grant"], other["id"], None
+        self.w.generation += 1
+        self.w.pending_return.prune()
+        failure()
+        self.w.banner.set_text.assert_not_called()
+        self.w.project, self.w.task, self.w.snapshot = owner
+        self.w.generation += 1
+        self.w.review()
+        self.finish()
+        self.assertTrue(self.checks[-2].get_active())
+        self.assertEqual(self.entries[-1].get_text(), "不提交 Friday")
+        self.w.flush.assert_not_called()
+        self.assertFalse(self.waiting)
+
+    def test_timeout_cannot_keep_an_expired_question(self):
+        self.w.review()
+        self.finish()
+        self.entries[-1].set_text("Friday")
+        old = self.poll_later(TimeoutError())
+        self.change(self.task, expires=now() - 1)
+        old()
+        self.assertFalse(self.dialogs[-1].get_visible())
+        self.assertFalse(self.w.pending_return.drafts)
+        self.assertIn("wasn’t kept", self.w.banner.set_text.call_args.args[0])
+        self.assertFalse(self.waiting)
+
+    def test_unverified_close_does_not_claim_retention(self):
         self.w.review()
         self.finish()
         self.checks[0].set_active(True)
+        self.entries[-1].set_text("not stored")
+        with patch.object(ar, "valid", return_value=False):
+            self.dialogs[-1].close()
+        self.assertFalse(self.w.pending_return.drafts)
+        self.w.banner.set_text.assert_called_once_with("Couldn’t verify the question. Your answer wasn’t kept.")
+        self.assertFalse(self.waiting)
+
+    def test_rejected_free_text_can_be_corrected_before_closing(self):
+        self.item.update(options=[], allowsFreeText=True)
+        self.change(self.task)
+        self.w.review()
+        self.finish()
+        entry = self.entries[-1]
+        entry.set_text("<html>synthetic</html>")
+        self.dialogs[-1].close()
+        self.assertTrue(self.dialogs[-1].get_visible())
+        self.assertFalse(self.w.pending_return.drafts)
+        self.assertEqual(self.submit.call_args.args[0], "Discard Answer and Close")
+        stale = self.submit.call_args.args[1]
+        entry.set_text("无提交")
+        for c in entry.connect.call_args_list:
+            if c.args[0] == "changed":
+                c.args[1](entry)
+        stale()
+        self.assertTrue(self.dialogs[-1].get_visible())
+        self.dialogs[-1].close()
+        self.assertFalse(self.dialogs[-1].get_visible())
+        self.w.review()
+        self.finish()
+        self.assertEqual(self.entries[-1].get_text(), "无提交")
+        self.assertFalse(self.waiting)
+
+    def test_closed_control_and_rejected_note(self):
+        self.w.review()
+        self.finish()
+        choice = desktop.box.return_value
+        choice.get_sensitive.return_value = True
+        choice.set_sensitive.side_effect = lambda value: setattr(choice.get_sensitive, "return_value", value)
+        submit = self.submit.call_args.args[1]
+        self.checks[0].set_active(True)
         self.entries[-1].set_text("x" * 2049)
         self.dialogs[-1].close()
+        self.assertTrue(self.dialogs[-1].get_visible())
+        self.assertEqual(self.entries[-1].get_text(), "x" * 2049)
+        self.assertFalse(self.w.pending_return.drafts)
+        self.assertEqual(self.submit.call_args.args[0], "Discard Answer and Close")
         self.submit.call_args.args[1]()
+        self.assertFalse(self.dialogs[-1].get_visible())
+        submit()
+        self.assertFalse(self.waiting)
         self.assertFalse(self.w.pending_return.drafts)
 
     def submit_question(self, *, free=False, note=False, accepted=False):

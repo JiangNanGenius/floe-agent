@@ -478,5 +478,212 @@ print(json.dumps(dict(v=1, id=start['id'], event='done')), flush=True)
                 tasks.save(db, row)
 
 
+class PlanQueueEdit(unittest.TestCase):
+    """Real plan, queue and SQLite transactions. Only widgets and delivery are controlled."""
+
+    call = base["Modes"].call
+    start = base["Modes"].start
+    read = base["Modes"].read
+    value = "  edited 计划\n"
+
+    def setUp(self):
+        from unittest.mock import Mock
+        import desktop as ui
+        import task_inspector
+
+        base["Modes"].setUp(self)
+        plan = self.start("plan")
+        with self.store.tx() as db:
+            row = tasks.load(db, plan["id"], "workbench", local=True)
+            row.update(phase="completed", plan="Approved body")
+            tasks.save(db, row)
+        plan = self.read(plan)
+        child = self.call("executePlan", action="compose", confirmed=True, task=plan["id"],
+                          run=plan["run"], operationID=uid(), planRevision=plan["planRevision"])
+        t = self.call("enqueue", task=child["id"], run=child["run"], operationID=uid(), text="next")
+        self.assertEqual(t["sourcePlan"], plan["id"])
+        self.assertTrue(t["canStop"])
+        self.assertNotIn("pendingActions", t)
+        self.row, self.item = t, t["backlog"][0]
+        home = workbench.draft(self.store, self.grant, None)
+        self.home = workbench.draft(self.store, self.grant, None,
+                                    dict(home, files=[self.call("attach", path="read.txt")]))
+        draft = workbench.draft(self.store, self.grant, t["id"])
+        self.original = workbench.draft(self.store, self.grant, t["id"],
+                                        dict(draft, content="other", cursor=4, anchor=1))
+        w = self.w = object.__new__(ui.Window)
+        w.root, w.project, w.task = self.store.root, self.grant, t["id"]
+        with self.store.tx() as db:
+            w.state = workbench.state(self.store, db, desktop=True)
+        w.snapshot, w.page, w.generation = t, "task", 2
+        w.temp = w.closed = w.composing = w.busy = w.loading = w.inspector_open = w.reading_history = False
+        w.edit, w.files, w.draft_source = self.original, [], w.draft_owner(self.store)
+        w.earlier = Mock(origin=None)
+        w.earlier.review.return_value = None
+        w.reader, w.plan_actions, w.library = Mock(origin=None), Mock(), Mock()
+        w.space_files, w.task_files, w.render, w.sidebar = Mock(), Mock(), Mock(), Mock()
+        w.buf, w.select, w.flush, w.mutate = Mock(), Mock(), Mock(), Mock()
+        w.contents = lambda: w.edit["content"]
+        w.recovery, w.inspector = Mock(), Mock()
+        self.calls, self.jobs = [], []
+        w.async_call = lambda work, done: self.jobs.append((work, done))
+
+        def request(**req):
+            if req["action"] == "desktop":
+                with self.store.tx() as db:
+                    return workbench.state(self.store, db, desktop=True)
+            self.assertEqual(req["action"], "compose")
+            if req["mode"] != "read":
+                self.assertEqual(req["mode"], "edit")
+                self.calls.append(req)
+            return desktop_ops.request(self.store, req)
+
+        w.call = request
+        d, editor = self.dialog, self.editor = Mock(), Mock()
+        d.get_visible.return_value = True
+        d.close.side_effect = d.destroy.side_effect = self.close_dialog
+        w.modal = Mock(return_value=(d, Mock()))
+        self.buf = editor.get_buffer.return_value
+        self.buf.get_bounds.return_value = (0, 1)
+        self.buf.set_text.side_effect = lambda text: setattr(self.buf.get_text, "return_value", text)
+        editor.set_visible.side_effect = lambda flag: setattr(editor.get_visible, "return_value", flag)
+        self.error = Mock()
+        self.buttons = {}
+
+        def button(title, fn, *args, **kw):
+            self.buttons[title] = fn
+            return Mock()
+
+        for key, val in dict(gtk=Mock(), glib=Mock(), zh=False, button=button,
+                             box=Mock(), scroll=Mock(), label=Mock(return_value=self.error)).items():
+            self.enterContext(patch.object(ui, key, val, create=True))
+        ui.gtk.TextView.return_value = editor
+        w.pending_command(task_inspector.owner(w), t["revision"], "backlog", self.item, "edit", False)
+        self.assertFalse(editor.get_visible())
+        self.deliver()
+        self.assertTrue(editor.get_visible())
+        self.assertEqual(self.buf.get_text(), "next")
+        self.buf.set_text(self.value)
+        self.save = self.buttons["Save"]
+
+    def close_dialog(self):
+        self.dialog.get_visible.return_value = False
+        for c in list(self.dialog.connect.call_args_list):
+            if c.args[0] == "unrealize":
+                c.args[1](self.dialog)
+
+    def deliver(self):
+        work, done = self.jobs.pop(0)
+        done(work())
+
+    def finish_turn(self):
+        with self.store.tx() as db:
+            t = tasks.load(db, self.row["id"], "workbench", local=True)
+            t.update(phase="completed")
+            child = desktop_ops.advance(db, t)
+            tasks.save(db, t)
+        self.assertEqual((child["id"], child["prompt"]), (self.item["id"], "next"))
+
+    def kept(self):
+        self.assertTrue(self.dialog.get_visible())
+        self.assertTrue(self.editor.get_visible())
+        self.editor.set_editable.assert_called_with(False)
+        self.assertEqual(self.buf.get_text(), self.value)
+        self.assertIn("Copy your edit", self.error.set_text.call_args.args[0])
+        self.assertNotIn("Restore to composer", self.buttons)
+        self.save()
+        self.assertFalse(self.jobs)
+        self.assertEqual(workbench.draft(self.store, self.grant, self.row["id"]), self.original)
+        self.assertEqual(workbench.draft(self.store, self.grant, None), self.home)
+        self.w.mutate.assert_not_called()
+
+    def test_exact_ack_once(self):
+        self.save()
+        self.save()
+        self.assertEqual(len(self.jobs), 1)
+        work, done = self.jobs.pop()
+        reply = work()
+        self.assertTrue(self.dialog.get_visible())
+        self.assertEqual(reply["backlog"], [dict(self.item, text=self.value)])
+        done(reply)
+        done(None)
+        self.assertFalse(self.dialog.get_visible())
+        self.assertIsNone(self.w._plan_edit)
+        self.assertEqual(len(self.calls), 1)
+        self.assertEqual(len(self.jobs), 1)  # refresh only
+        self.deliver()
+        self.assertFalse(self.jobs)
+        self.assertEqual(workbench.draft(self.store, self.grant, self.row["id"]), self.original)
+        self.assertEqual(workbench.draft(self.store, self.grant, None), self.home)
+
+    def test_advance_before_edit_refuses_without_requeue(self):
+        # With an empty parent composer only the pending editor blocks auto-follow.
+        self.w.edit = self.original = workbench.draft(self.store, self.grant, self.row["id"],
+            dict(self.original, content="", cursor=0, anchor=0, operationID=uid()))
+        self.save()
+        self.finish_turn()
+        work, done = self.jobs.pop()
+        with self.assertRaisesRegex(Reject, "conflict"):
+            work()
+        done(None)
+        self.deliver()  # authorize manual retrieval
+        self.deliver()  # actual Window.refresh, with a newer head
+        self.w.select.assert_not_called()
+        self.kept()
+        self.assertEqual(len(self.calls), 1)
+        self.assertEqual(self.read(self.row)["backlog"], [])
+        child = self.read(self.item)
+        self.assertEqual((child["prompt"], child["backlog"], child["nextTask"]), ("next", [], None))
+
+    def test_committed_but_no_reply_and_late_ack(self):
+        self.save()
+        work, done = self.jobs.pop()
+        reply = work()
+        done(None)
+        done(reply)
+        self.deliver()
+        self.deliver()
+        self.kept()
+        self.assertEqual(len(self.calls), 1)
+        self.assertEqual(self.read(self.row)["backlog"], [dict(self.item, text=self.value)])
+
+    def test_changed_before_click_never_dispatches(self):
+        self.finish_turn()
+        self.w.snapshot = self.read(self.row)
+        self.save()
+        self.deliver()
+        self.deliver()
+        self.kept()
+        self.assertFalse(self.calls)
+
+    def test_close_before_dispatch_and_delayed_failure(self):
+        self.save()
+        work, done = self.jobs.pop()
+        self.buttons["Close"]()
+        done(work())
+        self.assertFalse(self.calls or self.jobs or self.dialog.get_visible())
+        self.assertEqual(self.read(self.row)["backlog"], [self.item])
+
+    def test_regrant_before_failed_edit_becomes_visible(self):
+        self.save()
+        work, done = self.jobs.pop()
+        reply = work()
+        done(dict(reply, run=uid()))
+        self.assertTrue(self.dialog.get_visible())
+        self.assertFalse(self.editor.get_visible())
+        verify, show = self.jobs.pop(0)
+        ok = verify()
+        self.assertIs(ok, True)
+        with self.store.tx() as db:
+            self.store.grant(db, "workbench", self.project, "Lab", self.root, True, False, workbench=True)
+        show(ok)
+        self.assertFalse(self.editor.get_visible())
+        self.deliver()  # new desktop snapshot omits the revoked grant
+        done(reply)
+        self.assertFalse(self.dialog.get_visible())
+        self.assertIsNone(self.w._plan_edit)
+        self.assertEqual(len(self.calls), 1)
+
+
 if __name__ == "__main__":
     unittest.main()

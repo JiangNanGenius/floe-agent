@@ -3,6 +3,7 @@
 
 import os
 import re
+import sqlite3
 import stat
 import unicodedata
 import weakref
@@ -12,13 +13,14 @@ from dataclasses import dataclass
 import conversation_mode as modes
 import document_preview as docs
 import goal
+import models
 import reasoning
 import transcript_text as transcript
 from desktop_ops import _PRIVATE, binding, details, read_attachment
 from files import parent, read_file
 from library import decorate, excluded
 from task_selection import category
-from store import Reject, Store, check, digest, text, uid
+from store import Reject, Store, check, digest, encode, text, uid
 from tasks import load
 from workbench import LOCAL, desktop_heads, draft, get_task
 
@@ -32,11 +34,13 @@ def limit(path):
     return docs.MAX_OFFICE if PurePosixPath(path).suffix.lower() in (".docx", ".xlsx", ".pptx") else docs.MAX_TEXT
 
 
-def source(db, grant, path, *, for_open=False):
+def source(db, grant, path, *, for_open=False, ceiling=None):
     excluded(db, grant, text(path, 1024))
     with parent(grant, path) as (fd, _):
         location = identity(fd)
         maximum = docs.MAX_OFFICE if for_open else limit(path)
+        if ceiling is not None:
+            maximum = min(maximum, ceiling)
         raw, version = read_file(grant, path, maximum, versioned=True)
         with parent(grant, path) as (again, _):
             check(location == identity(again))
@@ -50,10 +54,15 @@ def picture_type(path):
     return PICTURE_TYPES.get(PurePosixPath(path).suffix.lower())
 
 
-def picture_identity(db, grant, path):
+def picture_identity(db, grant, path, *, allow_missing=False):
     excluded(db, grant, text(path, 1024))
     with parent(grant, path) as (fd, leaf):
-        st = os.stat(leaf, dir_fd=fd, follow_symlinks=False)
+        try:
+            st = os.stat(leaf, dir_fd=fd, follow_symlinks=False)
+        except FileNotFoundError:
+            if not allow_missing:
+                raise
+            return identity(fd), None
         check(stat.S_ISREG(st.st_mode) and st.st_nlink == 1 and st.st_uid == os.geteuid()
               and st.st_dev == grant["dev"], "notShared")
         return identity(fd), (st.st_dev, st.st_ino, st.st_ctime_ns, st.st_mtime_ns)
@@ -100,14 +109,28 @@ def read_picture(root, project, path, active):
     return stamp, size, image.size, pixels
 
 
-def read_document(root, project, path, active):
+def _copy_scope(store, grant, project, path):
+    db = store.path.lstat()
+    return ((store.identity, project, path), (db.st_dev, db.st_ino),
+            (grant["project"], grant["root"], grant["dev"], grant["ino"]))
+
+
+def read_document(root, project, path, active, *, expected=None):
     store = Store(root)
     with store.tx() as db:
-        raw, stamp = source(db, binding(store, db, project), path)
+        grant = binding(store, db, project)
+        if expected is not None:
+            check(active() and expected.owner == (store.identity, project, path))
+            verify_source(db, grant, path, {"stamp": expected.changed})
+        scope = _copy_scope(store, grant, project, path)
+        raw, stamp = source(db, grant, path)
+        if expected is not None:
+            check(stamp == expected.changed, "conflict")
     value = docs.preview(PurePosixPath(path).name, raw)
     check(active())
     with store.tx() as db:
         grant = binding(store, db, project)
+        check(scope == _copy_scope(store, grant, project, path), "notShared")
         check(stamp == source(db, grant, path)[1])
         attachment = None
         if value["kind"] == "text" and 0 < len(raw) <= 32768:
@@ -122,7 +145,12 @@ def read_document(root, project, path, active):
                 and os.fstat(folder).st_uid == os.geteuid()
                 and [meta.st_dev,meta.st_ino,meta.st_ctime_ns,meta.st_mtime_ns] == stamp[1]
             )
-    return dict(content=value["text"], attachment=attachment, view=value, stamp=stamp, data=raw, movable=movable)
+    result = dict(content=value["text"], attachment=attachment, view=value, stamp=stamp, data=raw, movable=movable)
+    if not value["truncated"] and any(f["editable"] for f in value["fields"]):
+        result["copy_scope"] = scope
+    if value["kind"] in docs.MAIN:
+        result["office_owner"] = (store.identity, project, path)
+    return result
 
 
 def matches_preview(root, project, path, stamp):
@@ -263,22 +291,28 @@ def _commit_insert(root, project, task, run, path, snapshot, saved, change):
 
 
 @dataclass(frozen=True)
-class OfficeCopy:
+class SavedCopy:
     project: str
     path: str
     stamp: tuple
 
 
-def publish(db, grant, target, directory, data, active, *, office_project=None):
+@dataclass(frozen=True)
+class OfficeCopy(SavedCopy):
+    """Only an Office copy is eligible for the existing application chooser."""
+
+
+def publish(db, grant, target, directory, data, active, *, receipt_project=None, before_link=None):
     excluded(db, grant, text(target, 1024))
     with parent(grant, target) as (fd, leaf):
         check(identity(fd) == directory and os.fstat(fd).st_uid == os.geteuid())
         check(active())
-        created = docs.save_copy(fd, leaf, data)
-        if office_project is not None:
-            raw, stamp = source(db, grant, target)
+        created = docs.save_copy(fd, leaf, data, before_link=before_link)
+        if receipt_project is not None:
+            raw, stamp = source(db, grant, target, ceiling=len(data))
             check(raw == data and stamp[0] == directory and tuple(stamp[1][:2]) == created, "conflict")
-            return OfficeCopy(office_project, target, stamp)
+            kind = OfficeCopy if PurePosixPath(target).suffix[1:].lower() in docs.MAIN else SavedCopy
+            return kind(receipt_project, target, stamp)
         check(read_file(grant, target, len(data)) == data)
     return target
 
@@ -323,7 +357,90 @@ def duplicate_document(root, project, path, snapshot, suffix, active, *, for_ope
             raise Reject("conflict")
 
 
-def copy_document(root, project, path, snapshot, leaf, changes, active, *, receipt=False):
+@dataclass(frozen=True)
+class OfficeConflict:
+    # Transient editor decision. Never persist the edits or treat this as a grant.
+    owner: tuple
+    before: tuple
+    changed: tuple
+    leaf: str
+    edits: str
+
+
+def copy_activation(root, project, path, owner, directory):
+    """Worker only. Check the editor's grant and original folder, never the changed leaf."""
+    store = Store(root)
+    check(owner == (store.identity, project, path), "notShared")
+    with store.tx(timeout=0) as db:
+        db.execute("PRAGMA query_only=ON")
+        # Don't keep a write reservation across a potentially slow mount.
+        db.rollback()
+        grant = binding(store, db, project)
+        excluded(db, grant, path)
+        with parent(grant, path) as (folder, _):
+            check(identity(folder) == directory, "conflict")
+        return grant["project"], grant["root"], grant["dev"], grant["ino"]
+
+
+COPY_MISSING = object()
+
+
+def copy_recheck(root, project, path, scope, stamp, task):
+    """Refresh worker. A changed leaf can enter the original conflict flow; a new folder cannot."""
+    import task_inspector
+
+    store = Store(root)
+    with store.tx(timeout=0.025) as db:
+        db.execute("PRAGMA query_only=ON")
+        db.rollback()
+        grant = binding(store, db, project)
+        check(_copy_scope(store, grant, project, path) == scope, "notShared")
+        if task:
+            task_inspector.current(store, db, task)
+        folder, version = picture_identity(db, grant, path, allow_missing=True)
+        check(folder == stamp[0], "notShared")
+        return COPY_MISSING if version is None else list(version) != stamp[1]
+
+
+def copy_activation_current(root, project, path, owner, proof, *, scope=None, task=None):
+    """Delivery fence only. No project filesystem operation on the GTK thread."""
+    try:
+        store = Store(root)
+        check(owner == (store.identity, project, path))
+        with store.tx(timeout=0) as db:
+            db.execute("PRAGMA query_only=ON")
+            row = db.execute("SELECT project,root,dev,ino FROM grants "
+                             "WHERE peer=? AND grantID=? AND files=1", (LOCAL, project)).fetchone()
+            check(row and tuple(row) == proof and models.current(db)["executor"])
+            if scope is not None:
+                check(_copy_scope(store, row, project, path) == scope)
+                if task:
+                    pid, cid, run, thread, _ = task
+                    check(pid == project and db.execute(
+                        "SELECT 1 FROM tasks WHERE id=? AND peer=? AND grantID=? AND run=? "
+                        "AND NOT EXISTS (SELECT 1 FROM desktop_threads WHERE grantID=? AND thread=? AND archived=1)",
+                        (cid, LOCAL, pid, run, pid, thread)).fetchone())
+            excluded(db, row, path)
+        return True
+    except (OSError, ValueError, Reject, sqlite3.Error):
+        return False
+
+
+def reload_current(root, project, path, conflict, document):
+    """Only metadata on the UI thread, as with check_picture."""
+    try:
+        store = Store(root)
+        with store.tx(timeout=0.025) as db:
+            check(document["stamp"] == conflict.changed and
+                  document.get("office_owner") == conflict.owner == (store.identity, project, path))
+            verify_source(db, binding(store, db, project), path, document)
+        return True
+    except (OSError, ValueError, Reject, sqlite3.Error):
+        return False
+
+
+def copy_document(root, project, path, snapshot, leaf, changes, active, *,
+                  receipt=False, review=False, confirmed=None, task=None):
     src = PurePosixPath(path)
     check(leaf == PurePosixPath(leaf).name and src.suffix.lower() == PurePosixPath(leaf).suffix.lower())
     check(not snapshot["view"]["truncated"] and changes and active())
@@ -333,10 +450,45 @@ def copy_document(root, project, path, snapshot, leaf, changes, active, *, recei
     store = Store(root)
     with store.tx() as db:
         grant = binding(store, db, project)
-        check(source(db, grant, path)[1] == snapshot["stamp"])
+        scope = snapshot.get("copy_scope")
+        if scope is not None:
+            check(scope == _copy_scope(store, grant, project, path), "notShared")
+        if task is not None:
+            import task_inspector
+            # The same BEGIN IMMEDIATE covers this read and publication.
+            check(scope is not None and task[0] == project, "notShared")
+            task_inspector.current(store, db, task)
+        previous = snapshot["stamp"]
+        with parent(grant, path) as (fd, _):
+            check(identity(fd) == previous[0], "conflict")
+        current = source(db, grant, path)[1]
         office = receipt and src.suffix[1:].lower() in docs.MAIN
-        return publish(db, grant, target, snapshot["stamp"][0], result, active,
-                       office_project=project if office else None)
+        owner = store.identity, project, path
+        if office and review:
+            check(snapshot.get("office_owner") == owner and digest(snapshot["data"]) == previous[2])
+            check(snapshot["view"]["kind"] == src.suffix[1:].lower() and active())
+        if current != previous or confirmed is not None:
+            check(office and review and current != previous and current[0] == previous[0], "conflict")
+            excluded(db, grant, text(target, 1024))
+            verify_source(db, grant, path, {"stamp": current})
+            decision = OfficeConflict(owner, previous, current, leaf, digest(encode(changes)))
+            if confirmed is None:
+                return decision
+            check(decision == confirmed, "conflict")
+
+        def admit():
+            check(active(), "cancelled")
+
+        def recheck():
+            admit()
+            live = binding(store, db, project)
+            verify_source(db, live, path, {"stamp": current})
+            if scope is not None:
+                check(scope == _copy_scope(store, live, project, path), "notShared")
+            return admit
+
+        return publish(db, grant, target, previous[0], result, active,
+                       receipt_project=project if receipt else None, before_link=recheck)
 
 
 # Never use the rendered model request, activity log, plan, file payloads or

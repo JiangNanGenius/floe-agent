@@ -61,6 +61,13 @@ class Selection:
         for b in (self.enter, self.all, self.none, self.archive, self.restore, self.done):
             row.append(b)
         page.append(row)
+        self.device_owner = None
+        self.devices = ui.button(tr("Tasks from Devices", "来自设备的任务"),
+                                 lambda: show_followups(window, ui, devices=True), "computer")
+        self.devices.set_visible(False)
+        self.devices.set_margin_start(14)
+        self.devices.set_margin_end(14)
+        page.append(self.devices)
         self.notice = ui.label(
             "", "small", wrap=True, margin_start=16, margin_top=6, margin_end=16, visible=False
         )
@@ -90,9 +97,11 @@ class Selection:
         scope = self.current_scope()
         self.key = scope[2]
         self.enabled = (w.state or {}).get("bulkArchive") is True
-        from schedule_runs import follow_owner
-        self.follow_owner = (follow_owner(w) if (w.state or {}).get("platform") == "linux"
-                             and w.center and w.center_scope is None and not w.archived and not w.temp else None)
+        from schedule_runs import device_owner, follow_owner
+        all_tasks = ((w.state or {}).get("platform") == "linux" and w.center and w.center_scope is None
+                     and not w.archived and not w.temp)
+        self.follow_owner = follow_owner(w) if all_tasks else None
+        self.device_owner = device_owner(w) if all_tasks else None
         if scope != self.scope or not self.enabled:
             self.reset()
         self.scope = scope
@@ -158,6 +167,7 @@ class Selection:
         self.enter.set_sensitive(bool(self.rows))
         self.schedules.set_visible(not edit and bool((self.w.state or {}).get("taskSchedules")))
         self.followups.set_visible(not edit and self.follow_owner is not None)
+        self.devices.set_visible(not edit and self.device_owner is not None)
         self.done.set_visible(edit)
         self.all.set_visible(edit and not full)
         self.none.set_visible(bool(edit and full))

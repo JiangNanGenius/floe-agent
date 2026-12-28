@@ -176,7 +176,7 @@ class Tasks:
     def __init__(self, store):
         self.store = store
 
-    def handle(self, peer, req, legacy=False):
+    def handle(self, peer, req, legacy=False, *, connection_epoch=None):
         with self.store.tx() as db:
             trusted = self.store.peer(db, peer)
             cfg = self.store.config(db)
@@ -222,11 +222,18 @@ class Tasks:
             result = dict(version=2, operation=op)
             prefix = "version operation projectID grantID "
             if op in follow.OPS:
-                result.update(
-                    follow.handle(
-                        db, access, req, fields, fingerprint_request(req) if op in follow.MUTATIONS else None
-                    )
+                if connection_epoch is not None:
+                    check(trusted["epoch"] == connection_epoch, "notShared")
+                outcome = follow.handle(
+                    db, access, req, fields, fingerprint_request(req) if op in follow.MUTATIONS else None
                 )
+                if outcome is follow.REJECTED_RESUME:
+                    # BEGIN IMMEDIATE also protects the plan revision and operation ID.
+                    # Never report this conflict before the rejection is durable.
+                    check(self.store.access(db, peer, project, grant)["files"] == 1, "notShared")
+                    db.commit()
+                    raise Reject("conflict")
+                result.update(outcome)
             elif op in ("progress", "result"):
                 t = load(db, uid(req["conversationID"]), peer, grant)
                 if op == "progress":

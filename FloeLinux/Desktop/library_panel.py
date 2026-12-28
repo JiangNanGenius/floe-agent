@@ -482,7 +482,7 @@ class Files:
         return reply
 
     def open(self, pid, folder="", file=None, *, saved_copy=None, preview_filter=None,
-             prepared_root=None, previous_view=None, refresh_row=None):
+             prepared_root=None, previous_view=None, refresh_row=None, checked_reload=None):
         ui, w, tr = self.ui, self.window, self.ui.tr
         if pid not in self.permitted() or (self.fixed and pid != w.project):
             self.projects = self.permitted()
@@ -617,10 +617,20 @@ class Files:
 
         def show(reply):
             nonlocal displayed_stamp
-            if not current() or (previous_view is not None and
+            pdf = bool(file and PurePosixPath(file).suffix.lower() == ".pdf")
+            if not current() or ((previous_view is not None or pdf or saved_copy is not None) and
                                  (not same_file() or source != self.filter_source())):
                 return
             if not reply:
+                if pdf:
+                    # The reader reports no reason here. A suffix alone cannot confirm the format.
+                    hint = tr("No preview. Go back and check the file and your access.",
+                              "无法预览。请返回列表，核对文件和访问权限。")
+                    if workspace_reveal.supported(file):
+                        hint += tr(" If available, try Open With next to the file name (up to 16 MiB).",
+                                   "如文件名旁有“打开方式”，可尝试选择应用（文件上限 16 MiB）。")
+                    status.set_text(hint)
+                    return
                 status.set_text(
                     tr(
                         "Cannot open. Check access and format (text 128 KiB, Office 16 MiB).",
@@ -630,14 +640,36 @@ class Files:
                     else tr("Folder unavailable", "无法打开文件夹")
                 )
                 return
+            if saved_copy is not None:
+                # A receipt identifies the published version, not the next occupant of its path.
+                if (not isinstance(saved_copy, local_reading.SavedCopy)
+                        or opening != (w.page, w.project, w.task, w.generation)):
+                    return
+                if (saved_copy.project, saved_copy.path, saved_copy.stamp) != (pid, file, reply["stamp"]):
+                    status.set_text(tr("The saved copy changed. Reload to review the current file.",
+                                       "另存的副本已变更。请重新加载以查看当前文件。"))
+                    return
             status.set_text("")
             if file:
                 value = reply["content"]
 
                 view = reply["view"]
-                if view["notice"]:
+                # A small PDF can pass the UTF-8 text reader. Never display its object stream.
+                if pdf:
+                    try:
+                        workspace_reveal._format(file, reply["data"])
+                    except Reject:
+                        status.set_text(tr("Cannot preview this file. Check the PDF format.",
+                                           "无法预览，请检查 PDF 格式。"))
+                        return
+                    hint = tr("PDF preview is unavailable here.", "这里无法预览 PDF。")
+                    if workspace_reveal.supported(file):
+                        hint += tr(" Go back and choose Open With on the file row if available.",
+                                   "请返回文件列表，如有“打开方式”，可点选查看。")
+                    content.append(ui.label(hint, "small", True))
+                elif view["notice"]:
                     content.append(ui.label(view["notice"].split(" / ")[-1 if ui.zh else 0], "small", True))
-                if not view["truncated"] and any(f["editable"] for f in view["fields"]):
+                if not pdf and not view["truncated"] and any(f["editable"] for f in view["fields"]):
                     def edit_copy():
                         if not w.busy and not w.copy_guard:
                             reading_panel.copy_editor(self, pid, file, reply, current)
@@ -648,12 +680,9 @@ class Files:
                 def same_preview():
                     return same_file() and owner == (w.project, w.task, w.generation)
 
-                if saved_copy and opening == (w.page, *owner):
-                    if workspace_reveal.matches(saved_copy, pid, file, reply["stamp"]):
-                        content.prepend(workspace_reveal.open_with(
-                            w, ui, self.projects[pid], saved_copy, status, same_preview))
-                    else:
-                        status.set_text(tr("The saved copy changed.", "另存的副本已变更。"))
+                if saved_copy and workspace_reveal.matches(saved_copy, pid, file, reply["stamp"]):
+                    content.prepend(workspace_reveal.open_with(
+                        w, ui, self.projects[pid], saved_copy, status, same_preview))
                 elif (not saved_copy and opening == (w.page, *owner)
                       and workspace_reveal.preview_supported(file, view.get("kind"))):
                     # Reopening a refreshed preview is a new explicit choice, not a saved-copy receipt.
@@ -699,14 +728,17 @@ class Files:
                             transfer_panel.show(self, pid, file, reply, current)
 
                     content.append(ui.button(tr("Move or rename", "移动或重命名"), transfer, "folder"))
-                preview = ui.label(value or tr("Empty file", "空文件"), "answer", True, selectable=True)
-                content.append(preview)
-                self.insert_actions(pid, file, reply, preview, status, current)
+                if not pdf:
+                    preview = ui.label(value or tr("Empty file", "空文件"), "answer", True, selectable=True)
+                    content.append(preview)
+                    self.insert_actions(pid, file, reply, preview, status, current)
                 displayed_stamp = reply["stamp"]
                 if previous_view is not None:
                     original, offset = previous_view
                     if original != displayed_stamp:
-                        status.set_text(tr("The file changed. Review the new preview.",
+                        status.set_text(tr("The file changed. Check the current file before opening it.",
+                                           "文件已变更，请先核对当前文件再打开。") if pdf else
+                                        tr("The file changed. Review the new preview.",
                                            "文件已变更，请重新核对预览。"))
                     elif offset > 0 and w.win.get_focus() == self.reload:
                         def active_preview():
@@ -714,7 +746,7 @@ class Files:
                                     and w.win.get_focus() == self.reload and self.can_navigate(generation))
 
                         ui.history_panel.ScrollRestore(ui, listing).schedule(listing, active_preview, offset)
-                if value:
+                if value and not pdf:
                     row.append(
                         ui.button(
                             tr("Copy", "复制"), lambda: w.win.get_clipboard().set(value), "edit-copy", only=True
@@ -884,7 +916,12 @@ class Files:
                         restore.schedule(listing, active, offset)
 
         if file:
-            w.async_call(lambda: local_reading.read_document(w.root, pid, file, current), show)
+            if checked_reload is not None:
+                # The editor already reopened the reviewed version. Do not start a second read
+                # after dismissing the user's draft, or promote it to a saved-copy receipt.
+                show(checked_reload)
+            else:
+                w.async_call(lambda: local_reading.read_document(w.root, pid, file, current), show)
             return
         if prepared_root is not None:
             show(prepared_root)

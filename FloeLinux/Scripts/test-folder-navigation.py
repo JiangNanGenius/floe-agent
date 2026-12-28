@@ -426,6 +426,70 @@ class Navigation(unittest.TestCase):
                     self.assertEqual(w.async_call.call_count, 1)
                     w.modal.return_value[0].close.assert_called_once()
 
+    def test_open_with_distinguishes_list_preview_and_saved_copy(self):
+        from unittest.mock import patch
+        import workspace_reveal as actions
+
+        w, ui = self.w, self.ui
+        project = w.state["projects"][0]
+        project["folder"] = "/alpha"
+        w.busy, w.modal.return_value = False, (Mock(), Mock())
+        w.project_name = lambda row: row["name"]
+        ui.gio.Cancellable.return_value.is_cancelled.return_value = False
+        ui.glib.idle_add.side_effect = lambda fn, *args: fn(*args)
+        stamp = ((4, 8), [4, 12, 13, 14], "version")
+        for zh in (False, True):
+            ui.tr = lambda en, cn: cn if zh else en
+            for view, name, readonly in (
+                ("list", "A.pdf", True), ("list", "A copy.pdf", False), ("list", "B.dwg", False),
+                ("preview", "C.docx", True), ("preview", "C.docx", False), ("saved", "D.docx", False),
+            ):
+                with self.subTest(zh=zh, view=view, name=name, readonly=readonly):
+                    ui.button.reset_mock()
+                    path = "docs/" + name
+                    saved = actions.OfficeCopy("a", path, stamp) if view == "saved" else None
+                    listing = ("a", "docs", stamp[0], {path: stamp[1]}) if view == "list" else None
+                    app, status, note = Mock(), Mock(), Mock()
+                    app.get_display_name.return_value = "Viewer"
+                    ui.label.return_value = note
+                    actions.open_with(w, ui, project, saved, status, lambda: True, path=path,
+                                      listing=listing, preview_stamp=stamp if view == "preview" else None)
+                    ui.button.call_args.args[1]()
+                    w.async_call.call_args.args[1]((stamp, readonly, [(app, False)]))
+                    buttons = {call.args[0]: call.args[1] for call in ui.button.call_args_list}
+                    status.set_text.assert_not_called()
+                    if readonly:
+                        self.assertNotIn("Viewer", buttons)
+                        buttons[ui.tr("Save a Copy", "制作副本")]()
+                        w.async_call.call_args.args[1]("docs/separate " + name)
+                        app.launch_uris_async.assert_not_called()
+                        msg = status.set_text.call_args.args[0]
+                        self.assertIn("separate " + name, msg)
+                        self.assertIn(ui.tr("Open With", "打开方式"), msg)
+                        self.assertIn(ui.tr("still shows", "仍预览") if view == "preview"
+                                      else ui.tr("Reload the folder", "重新加载文件夹"), msg)
+                        continue
+
+                    self.assertIn(ui.tr("saved copy", "另存的副本") if saved else ui.tr("directly", "直接修改"),
+                                  note.set_text.call_args.args[0])
+                    buttons["Viewer"]()
+                    handoff = w.async_call.call_args.args[0]
+                    with patch.object(actions, "applications", return_value=[(app, False)]), \
+                            patch.object(actions, "_dispatch") as dispatch:
+                        self.assertTrue(handoff())
+                        self.assertEqual(dispatch.call_args.args[3:5], (path, stamp))
+                        self.assertIs(dispatch.call_args.kwargs["saved"], saved)
+                        dispatch.call_args.args[6]("file:///synthetic")
+                    app.launch_uris_async.assert_called_once()
+                    app.launch_uris_finish.return_value = True
+                    app.launch_uris_async.call_args.args[-1](app, object())
+                    msg = status.set_text.call_args.args[0]
+                    if view == "list":
+                        self.assertIn(name, msg)
+                        self.assertIn(ui.tr("updates the list", "只更新列表"), msg)
+                    else:
+                        self.assertIn(ui.tr("copy", "副本") if saved else ui.tr("this file", "当前文件"), msg)
+
     def test_preview_never_promotes_a_stale_copy_or_plain_text(self):
         import workspace_reveal as actions
 
@@ -437,6 +501,30 @@ class Navigation(unittest.TestCase):
         self.assertEqual(len(show(stamp)), 1)
         _, show = self.office_preview("note.txt")
         self.assertEqual(show(stamp), [])
+
+    def test_replaced_copy_requires_manual_reload_before_showing_content(self):
+        import local_reading as local
+
+        stamp = ((4, 8), [4, 12, 13, 14], "saved")
+        for name, kind in (("draft.docx", local.OfficeCopy), ("note.txt", local.SavedCopy)):
+            with self.subTest(name=name):
+                saved = kind("a", "docs/" + name, stamp)
+                pane, show = self.office_preview(name, fixed=True, saved=saved)
+                self.ui.label.reset_mock()
+                # Even identical bytes cannot identify a different inode as this receipt.
+                changed = (stamp[0], [4, 22, 13, 14], stamp[2])
+                self.assertEqual(show(changed), [])
+                self.assertIn("Reload", self.ui.label.return_value.set_text.call_args.args[0])
+                self.ui.button.assert_not_called()
+                pane.insert_actions.assert_not_called()
+                self.assertFalse(any(c.args[0] == "synthetic preview" for c in self.ui.label.call_args_list))
+                self.assertTrue(self.reload_office())
+                self.assertEqual(len(show(changed)), int(kind is local.OfficeCopy))
+                pane.insert_actions.assert_called_once()
+                self.assertTrue(any(c.args[0] == "synthetic preview" for c in self.ui.label.call_args_list))
+        pane, show = self.office_preview("note.txt", saved=local.SavedCopy("a", "docs/note.txt", stamp))
+        self.assertEqual(show(stamp), [])
+        pane.insert_actions.assert_called_once()
 
     def test_independent_preview_still_allows_duplicate(self):
         p, duplicate = self.preview_after_revoke("memo.txt")

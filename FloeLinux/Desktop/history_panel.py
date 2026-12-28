@@ -187,11 +187,9 @@ class Earlier:
     def latest(self, follow=True):
         if not self.origin:
             return
-        self.saved.pop(self.origin[:2], None)
-        self.reset()
-        self.sync()
         key = self.key()
-        if follow and key and self.w.snapshot.get("nextTask"):
+        latest = None
+        if follow and key == self.origin and self.w.snapshot.get("nextTask"):
             latest = next(
                 (
                     row["id"]
@@ -200,9 +198,15 @@ class Earlier:
                 ),
                 None,
             )
-            if latest and latest != self.w.task:
-                self.w.select(key[0], latest)
+            # Window.select would decline this jump. Keep the visible page and bookmark.
+            if latest and latest != self.w.task and self.w.composing:
                 return
+        self.saved.pop(self.origin[:2], None)
+        self.reset()
+        self.sync()
+        if latest and latest != self.w.task and self.key() == key:
+            self.w.select(key[0], latest)
+            return
         self.w.positions.pop(self.w.task, None)
 
         if key:

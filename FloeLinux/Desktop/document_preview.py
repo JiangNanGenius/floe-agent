@@ -619,10 +619,14 @@ def publish_copy(dir_fd: int, name: str, data: bytes, *, before_link) -> tuple[i
             _check(stat.S_ISREG(current.st_mode) and current.st_nlink==1 and
                    os.path.samestat(stamp,current) and stamp.st_size==len(data))
             if before_link is not None:
-                before_link()
+                # A slow final stat can outlive the editor's request. Its
+                # optional last check must only inspect in-memory state.
+                admit = before_link()
                 current = os.stat(temp,dir_fd=dir_fd,follow_symlinks=False)
                 _check(os.path.samestat(stamp,current) and current.st_nlink==1 and
                        stamp.st_ctime_ns==current.st_ctime_ns and current.st_size==len(data))
+                if admit is not None:
+                    admit()
             os.link(temp,name,src_dir_fd=dir_fd,dst_dir_fd=dir_fd,follow_symlinks=False)
     finally:
         try:

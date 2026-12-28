@@ -6,7 +6,7 @@ from pathlib import Path
 import runpy
 import unittest
 from types import SimpleNamespace as NS
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 base = runpy.run_path(str(Path(__file__).with_name("test-earlier.py")))
 import desktop
@@ -283,6 +283,54 @@ class Progress(unittest.TestCase):
                 self.mutate(self.key, output=text[:-1] + "!")
                 copy()
                 w.win.get_clipboard().set.assert_called_once()
+
+    def test_live_excerpt_is_marked_without_a_full_reply_action(self):
+        w, _, actions = self.received("x" * 960000, "running")
+        self.assertIsNone(actions)
+        self.assertTrue(w.snapshot["notice"])
+        w.answer_action = lambda: None
+        w.answer_controls = Mock()
+        with patch.object(desktop, "clear"), patch.object(desktop, "label") as label, \
+                patch.object(desktop, "button") as button:
+            for zh, caption in ((False, "Excerpt only"), (True, "仅显示节选")):
+                with patch.object(desktop, "zh", zh, create=True):
+                    desktop.Window.sync_answer(w)
+                    label.assert_called_once_with(caption, "small")
+                    label.reset_mock()
+            w.feed.get_visible.return_value = False
+            desktop.Window.sync_answer(w)
+            w.feed.get_visible.return_value = True
+            w.snapshot.pop("notice")
+            desktop.Window.sync_answer(w)
+            label.assert_not_called()
+            button.assert_not_called()
+        w.async_call.assert_not_called()
+
+    def test_received_limit_distinguishes_completion_from_transport_clipping(self):
+        limited = desktop.reading_panel.reply_limited
+        self.assertFalse(limited(dict(status="completed", notice="partial")))
+        self.assertFalse(limited(dict(status="cancelled", answerManual=True)))
+        self.assertTrue(limited(dict(status="completed", answerRecovery=dict(action="resume"))))
+        self.assertTrue(limited(dict(status="completed"), dict(answerOffer=dict(action="resume"))))
+        self.mutate(self.key, answerManual=True)
+        text = "x" * 960000 + "末尾"
+        w, ui, (read, finish) = self.received(text, "completed")
+        self.assertTrue(w.snapshot["answerManual"])
+        self.assertEqual(w.snapshot["status"], "completed")
+        w.answer_action = lambda: None
+        w.answer_controls = Mock()
+        with patch.object(desktop, "clear"), patch.object(desktop, "label"), \
+                patch.object(desktop, "button") as button, patch.object(desktop, "zh", True, create=True):
+            desktop.Window.sync_answer(w)
+            self.assertEqual(button.call_args.args[0], "查看已收内容")
+        finish(read())
+        ui.label.return_value.set_text.assert_called_once_with("Reply incomplete")
+        ui.gtk.TextView.return_value.get_buffer().set_text.assert_called_once_with(text)
+        self.assertEqual(ui.button.call_args.args[0], "Copy received text")
+        w.win.get_clipboard.assert_not_called()
+        w.generation += 1
+        ui.button.call_args.args[1]()
+        w.win.get_clipboard.assert_not_called()
 
     def test_received_reply_requires_safe_visible_terminal(self):
         for text, phase in (("x" * 960000, "running"), ("short", "failed"), ("", "failed")):

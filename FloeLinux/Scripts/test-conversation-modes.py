@@ -78,6 +78,12 @@ if mode in ("chat", "plan"):
         assert call(16,"plan.submit",plan="overwrite")["error"]
 else:
     assert mode == "agent" and "files.create" in names and "plan.submit" not in names
+    if prompt == "read device report":
+        reply = call(18, "files.read", path="report.txt")
+        assert not reply["error"]
+        event("delta", text=reply["text"].splitlines()[0])
+        event("done")
+        raise SystemExit
     if prompt == "review":
         assert call(17,"files.create",path="review.txt",content="x")["error"]
 event("delta", text=mode+" reply")
@@ -410,6 +416,370 @@ class Modes(unittest.TestCase):
         with self.assertRaises(Reject):
             self.resume(item,args,"continue")
         self.assertFalse(self.worker.next_task())
+
+
+class DeviceCenter(unittest.TestCase):
+    """Real v2 receipts and host-only task projection. No peer transport or GTK."""
+    peer = "a" * 64
+
+    def setUp(self):
+        Modes.setUp(self)
+        sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "Desktop"))
+        self.addCleanup(sys.path.remove, sys.path[0])
+        import desktop
+        import schedule_runs
+        self.runs = schedule_runs
+        with self.store.tx() as db:
+            db.execute("INSERT INTO peers(id,address,epoch) VALUES(?,?,?)", (self.peer, b"{}", uid()))
+            self.remote = self.store.grant(db, self.peer, self.project, "Lab", self.root, True, False)
+        identity = self.store.root / "identity"
+        identity.write_bytes(bytes(32))
+        identity.chmod(0o600)
+        sock = socket.socket(socket.AF_UNIX)
+        self.addCleanup(sock.close)
+        sock.bind(str(self.store.root / host.LOCAL))
+        self.w = desktop.Window.__new__(desktop.Window)
+        self.w.root, self.w.task, self.w.project = self.store.root, None, None
+        self.owner = schedule_runs.device_owner(self.w)
+        self.assertIsNotNone(self.owner)
+        self.base_request = dict(version=2, projectID=self.project, grantID=self.remote)
+        self.request = dict(self.base_request, operation="create", operationID=uid(), text="read device report")
+        self.receipt = tasks.Tasks(self.store).handle(self.peer, self.request)["receipt"]
+        self.cid, self.rid = self.receipt["conversationID"], self.receipt["runID"]
+
+    def page(self):
+        return self.runs.device_page(self.w, self.owner, 0)[0]
+
+    def show(self, item, refresh=False):
+        return self.runs.device_detail(self.w, self.owner, item, refresh=refresh)
+
+    def test_disconnect_then_lookup_no_replay(self):
+        import base64
+        from store import digest
+        rpc = tasks.Tasks(self.store)
+        queued, = self.page()
+        self.assertEqual((queued.task, queued.run, queued.phase), (self.cid, self.rid, "queued"))
+        self.assertEqual(rpc.handle(self.peer, self.request)["receipt"], self.receipt)
+        with self.assertRaises(Reject):
+            rpc.handle(self.peer, dict(self.request, text="different"))
+        report = self.root / "report.txt"
+        report.write_text("first-首行\nnext")
+        before = report.stat()
+        with patch.object(agent, "read_tool_file", wraps=agent.read_tool_file) as read, \
+                patch.object(agent, "create_file", side_effect=AssertionError) as create, \
+                patch.object(agent, "apply_edit", side_effect=AssertionError) as edit:
+            self.assertTrue(self.worker.next_task())
+            # The initiator lost its reply. Reopen with only a receipt lookup, then progress and result.
+            rpc = tasks.Tasks(Store(self.store.root))
+            recovered = rpc.handle(self.peer, dict(self.base_request, operation="receipt",
+                                                   operationID=self.request["operationID"]))["receipt"]
+            self.assertEqual(recovered, self.receipt)
+            state = rpc.handle(self.peer, dict(self.base_request, operation="progress", conversationID=self.cid))
+            self.assertNotIn("run", state["detail"])
+            end = state["detail"]["lastTerminal"]
+            self.assertEqual((end["confirmed"], end["outcome"], end["runID"]), (True, "completed", self.rid))
+            reply = rpc.handle(self.peer, dict(self.base_request, operation="result",
+                                               conversationID=self.cid, runID=self.rid, offset=0))
+            data = "first-首行".encode()
+            self.assertEqual((reply["offset"], reply["size"], reply["digest"], reply["hasMore"],
+                              base64.b64decode(reply["bytes"])), (0, len(data), digest(data), False, data))
+            self.assertFalse(self.runs.device_current(self.w, self.owner, (queued,)))
+            with self.assertRaises(Reject):
+                self.show(queued)
+            final, report_view = self.show(queued, refresh=True)
+            self.assertEqual(final.phase, "completed")
+            self.assertEqual(report_view[0], ((("files.read", "completed"), 1),))
+            self.assertEqual(report_view[3:], (data.decode(), False))
+            self.assertNotIn("first-首行", repr(final))
+            self.assertNotIn("read device report", repr(final))
+            self.assertEqual(self.page(), (final,))
+            with self.store.tx() as db:
+                saved = db.execute("SELECT body FROM tasks WHERE id=?", (self.cid,)).fetchone()[0]
+            with patch.object(self.runs, "_device_row", side_effect=Reject("busy")):
+                with self.assertRaises(Reject):
+                    self.show(final)
+            self.assertEqual(self.show(final), (final, report_view))
+            with self.store.tx() as db:
+                self.assertEqual(db.execute("SELECT body FROM tasks WHERE id=?", (self.cid,)).fetchone()[0], saved)
+                self.assertEqual(db.execute("SELECT count(*) FROM receipts").fetchone()[0], 1)
+            self.assertFalse(self.worker.next_task())
+            read.assert_called_once()
+            create.assert_not_called()
+            edit.assert_not_called()
+        self.assertEqual(report.stat().st_ctime_ns, before.st_ctime_ns)
+
+    def test_filter_before_cap_and_relocate(self):
+        # Use a single private fixture transaction for the large history.
+        # The original request/receipt and live file execution are tested separately.
+        with self.store.tx() as db:
+            src = tasks.load(db, self.cid, self.peer)
+            retired = uid()
+            for index in range(605):
+                op = uid()
+                # Above all valid history: 201 with an obsolete grant, then 203 bad fingerprints.
+                gid = retired if index >= 404 else self.remote
+                t = dict(src, id=uid(), grant=gid, run=uid(), phase="completed", version=1,
+                         updated=src["updated"] + index + 1)
+                db.execute("INSERT INTO tasks VALUES(?,?,?,?,?,?,?,?)", (
+                    t["id"], self.peer, self.project, gid, t["run"], t["phase"], t["updated"], encode(t)))
+                fingerprint = tasks.fingerprint_request(dict(self.request, grantID=gid, operationID=op))
+                db.execute("INSERT INTO receipts VALUES(?,?,?,?,?)", (
+                    self.peer, op, gid, "wrong" if 201 <= index < 404 else fingerprint,
+                    encode(dict(self.receipt, operationID=op, conversationID=t["id"], runID=t["run"]))))
+            db.execute("INSERT INTO receipts VALUES(?,?,?,?,?)", (self.peer, uid(), self.remote, "bad", b"{"))
+        def page(offset, target=None):
+            return self.runs.device_page(self.w, self.owner, offset, target)
+        # Two checks outside SQLite, then interrupt the aggregate before the
+        # first row. A subsequent page must acquire its own transaction normally.
+        import sqlite3
+        stop = threading.Event()
+        with patch.object(stop, "is_set", side_effect=(False, False, True)), \
+                patch.object(self.runs, "_device_row") as projected:
+            with self.assertRaises(sqlite3.OperationalError) as error:
+                self.runs.device_page(self.w, self.owner, 0, cancel=stop)
+            self.assertEqual(error.exception.sqlite_errorcode, sqlite3.SQLITE_INTERRUPT)
+            projected.assert_not_called()
+
+        original = self.runs._device_row
+
+        def cancel_after_row(*args):
+            try:
+                return original(*args)
+            finally:
+                stop.set()
+
+        with patch.object(self.runs, "_device_row", side_effect=cancel_after_row) as projected:
+            with self.assertRaises((Reject, sqlite3.OperationalError)) as error:
+                self.runs.device_page(self.w, self.owner, 0, cancel=stop)
+            self.assertEqual(projected.call_count, 1)
+            if isinstance(error.exception, sqlite3.OperationalError):
+                self.assertEqual(error.exception.sqlite_errorcode, sqlite3.SQLITE_INTERRUPT)
+            else:
+                self.assertEqual(error.exception.args, ("cancelled",))
+        rows, more, start, capped = page(0)
+        self.assertEqual((len(rows), more, start, capped), (12, True, 0, False))
+        last, more, start, capped = page(192)
+        self.assertEqual((len(last), more, start, capped), (8, False, 192, True))
+        self.assertFalse(set(rows).intersection(last))
+        pin = page(12)[0][0]
+        with self.store.tx() as db:
+            t = tasks.load(db, pin.task, self.peer)
+            with patch("tasks.now", return_value=src["updated"]+900):
+                tasks.save(db, t)
+        moved, _, start, _ = page(12, pin)
+        self.assertEqual(start, 0)
+        self.assertTrue(moved[0].same_task(pin))
+        with self.store.tx() as db:
+            db.execute("DELETE FROM tasks WHERE id IN (?,?)", (last[0].task, last[1].task))
+        boundary = page(192)
+        self.assertEqual((len(boundary[0]), *boundary[1:]), (8, False, 192, False))
+        with self.store.tx() as db:
+            db.execute("DELETE FROM tasks WHERE id<>?", (self.cid,))
+        self.assertEqual(page(192)[2:], (0, False))
+        self.assertEqual(page(0)[0][0].task, self.cid)
+
+    def test_no_create_evidence_no_row(self):
+        old, = self.page()
+        with self.store.tx() as db:
+            db.execute("DELETE FROM receipts")
+        self.assertFalse(self.page())
+        self.assertFalse(self.runs.device_current(self.w, self.owner, (old,)))
+        with self.assertRaises(Reject):
+            self.show(old)
+        for state in ("unknown", "pending", "rejected", "accepted"):
+            with self.store.tx() as db:
+                # Even a well-formed accepted receipt needs the exact create fingerprint.
+                db.execute("INSERT OR REPLACE INTO receipts VALUES(?,?,?,?,?)", (
+                    self.peer, old.operation, self.remote, old.request_hash if state != "accepted" else "0"*64,
+                    encode(dict(self.receipt, state=state))))
+            self.assertFalse(self.page())
+        with self.store.tx() as db:
+            db.execute("UPDATE receipts SET hash=?,body=?", (old.request_hash, encode(dict(
+                self.receipt, response=dict(version=1, kind="stop")))))
+        self.assertFalse(self.page())
+
+    def test_revocation_and_same_name_regrant(self):
+        row, = self.page()
+        self.assertTrue(self.runs.device_current(self.w, self.owner, (row,)))
+        with self.store.tx() as db:
+            self.store.revoke(db, self.peer, self.project)
+            new = self.store.grant(db, self.peer, self.project, "Lab", self.root, True, False)
+        op = dict(self.request, operationID=uid(), grantID=new)
+        replacement = tasks.Tasks(self.store).handle(self.peer, op)["receipt"]
+        self.assertFalse(self.runs.device_current(self.w, self.owner, (row,)))
+        with self.assertRaises(Reject):
+            self.show(row, refresh=True)
+        other, = self.page()
+        self.assertEqual(other.task, replacement["conversationID"])
+        self.assertFalse(row.same_task(other))
+        self.root.rename(self.base / "retired")
+        self.root.mkdir()
+        self.assertFalse(self.page())
+        with self.assertRaises(Reject):
+            self.show(other)
+
+    def test_stale_card_restart_and_failure(self):
+        from store import now
+        call = uid()
+        with self.store.tx() as db:
+            t = tasks.load(db, self.cid, self.peer)
+            t.update(phase="waiting", expires=now()+240, card=dict(pendingApproval=dict(
+                runID=self.rid, conversationID=self.cid, workspaceID=self.project,
+                canAllow=True, changesState=True, callID=call, toolName="files.edit", text="hidden command")))
+            tasks.save(db, t)
+        old, = self.page()
+        self.assertEqual(old.phase, "approval")
+        self.assertEqual(self.show(old)[1][1], "reviewApproval")
+        self.assertNotIn("hidden command", repr(self.show(old)))
+        with patch("store.now", return_value=t["expires"]):
+            self.assertEqual(self.show(old, refresh=True)[1][1], "expired")
+            self.assertFalse(self.runs.device_current(self.w, self.owner, (old,)))
+        self.worker.recover()
+        interrupted, details = self.show(old, refresh=True)
+        self.assertEqual((interrupted.phase, details[1], details[3]), ("interrupted", "serviceRestarted", None))
+        with self.assertRaises(Reject):
+            self.show(old)
+        self.assertFalse(self.worker.next_task())
+        # A different accepted task fails. Keep the interruption above immutable.
+        other = tasks.Tasks(self.store).handle(self.peer, dict(self.request, operationID=uid()))["receipt"]
+        with self.store.tx() as db:
+            t = tasks.load(db, other["conversationID"], self.peer)
+            t.update(reason="private diagnostic", output="unconfirmed output", uncertain=[dict(tool="files.edit")])
+            tasks.finish(db, t, "failed")
+        failed, = [r for r in self.page() if r.task == other["conversationID"]]
+        self.assertEqual(self.show(interrupted)[0], interrupted)
+        view = self.show(failed)
+        self.assertEqual((failed.phase, view[1][1], view[1][3]), ("failed", "unknownEffect", None))
+        self.assertNotIn("private diagnostic", repr(view))
+        self.assertNotIn("unconfirmed output", repr(view))
+
+    def open_center(self):
+        from unittest.mock import Mock
+        import schedule_panel
+        ui = Mock()
+        ui.tr = lambda en, zh: en
+        w = self.w
+        w.center, w.center_scope, w.generation = True, None, 1
+        w.temp = w.archived = w.busy = w.closed = False
+        w.state = dict(platform="linux")
+        w.selection = Mock(device_owner=self.owner, scope=("all",), editing=False, applying=False)
+        w.selection.current_scope.return_value = w.selection.scope
+        w.inspector = Mock()
+        w.flush = Mock(return_value=True)
+        w.modal = Mock(return_value=(Mock(), Mock()))
+        pending = []
+        ui.box.side_effect = lambda *a, **kwargs: Mock()
+        ui.button.side_effect = lambda *a, **kwargs: Mock()
+        ui.margins.side_effect = lambda box, n: box
+        w.async_call = lambda work, done: pending.append((work(), done))
+        schedule_panel.show_followups(w, ui, devices=True)
+        return ui, pending
+
+    def test_arriving_page_cannot_reveal_a_revoked_task(self):
+        ui, pending = self.open_center()
+        value, done = pending.pop()
+        self.assertEqual(value[0][0].task, self.cid)
+        with self.store.tx() as db:
+            self.store.revoke(db, self.peer, self.project)
+        done(value)
+        ui.button.assert_not_called()
+        ui.clear.assert_called()
+        ui.label.return_value.set_text.assert_called_with("Device tasks unavailable.")
+
+    def test_visible_task_changes_then_revoked_and_old_click(self):
+        from unittest.mock import Mock
+        ui, pending = self.open_center()
+        button = Mock()
+        button.get_root.return_value = self.w.modal.return_value[0]
+        ui.button.side_effect = lambda title, *a, **kw: button if title == "Lab" else Mock()
+        value, done = pending.pop()
+        done(value)
+        poll = ui.glib.timeout_add.call_args.args[1]
+        click = button.connect.call_args.args[1]
+        # A refresh queued behind another job must never open the DB once
+        # navigation consumes the original row, even if the job still starts.
+        submit = self.w.async_call
+        self.w.async_call = lambda work, done: pending.append((work, done))
+        poll()
+        late, finish = pending.pop()
+        self.w.async_call = submit
+        click(button)
+        with patch.object(self.runs, "Store") as store:
+            with self.assertRaises(Reject) as error:
+                late()
+            self.assertEqual(error.exception.args, ("cancelled",))
+            store.assert_not_called()
+        ui.clear.reset_mock()
+        finish(value)
+        ui.clear.assert_not_called()
+        stack = ui.gtk.Stack.return_value
+        stack.set_visible_child_name.assert_called_with("detail")
+        with self.store.tx() as db:
+            t = tasks.load(db, self.cid, self.peer)
+            t.update(reason="providerFailure", output="partial text")
+            tasks.finish(db, t, "failed")
+        poll()
+        self.assertTrue(any(c.args[0] == "The model request failed." for c in ui.label.call_args_list))
+        self.assertFalse(any("partial text" in c.args[0] for c in ui.label.call_args_list))
+        detail = next(c.args[0] for c in stack.add_named.call_args_list if c.args[1] == "detail")
+        ui.clear.reset_mock()
+        with self.store.tx() as db:
+            self.store.revoke(db, self.peer, self.project)
+        poll()
+        ui.clear.assert_any_call(detail)
+        stack.set_visible_child_name.assert_called_with("list")
+        ui.label.reset_mock()
+        click(button)
+        ui.label.assert_not_called()
+        self.assertFalse(self.worker.next_task())
+        with self.store.tx() as db:
+            self.assertEqual(db.execute("SELECT phase FROM tasks WHERE id=?", (self.cid,)).fetchone()[0], "failed")
+            self.assertEqual(db.execute("SELECT count(*) FROM receipts").fetchone()[0], 1)
+
+    def test_two_operations_keep_identity_and_filter_private_output(self):
+        second = tasks.Tasks(self.store).handle(self.peer, dict(self.request, operationID=uid()))["receipt"]
+        first, other = sorted(self.page(), key=lambda item: item.task != self.cid)
+        self.assertEqual(other.task, second["conversationID"])
+        self.assertFalse(first.same_task(other))
+        with self.assertRaises(Reject):
+            self.show(first._replace(run=other.run), refresh=True)
+        with self.store.tx() as db:
+            t = tasks.load(db, self.cid, self.peer)
+            t.update(output="visible prefix" + "字"*4100 + "\nAuthorization: synthetic")
+            tasks.finish(db, t, "completed")
+        self.assertEqual(self.show(first, refresh=True)[1][3], "")
+        self.assertEqual(self.show(other)[0], other)
+        with self.store.tx() as db:
+            self.store.update(db, executor=False)
+        self.assertIsNone(self.runs.device_owner(self.w))
+        self.assertFalse(self.runs.device_current(self.w, self.owner, (other,)))
+        with self.assertRaises(Reject):
+            self.show(other)
+
+    def test_question_epoch_and_local_only(self):
+        from store import now
+        with self.store.tx() as db:
+            t = tasks.load(db, self.cid, self.peer)
+            q = dict(requestID=uid(), conversationID=self.cid, runID=self.rid, state="awaitingAnswer",
+                     questions=[dict(questionID=uid(), revision=1, allowsFreeText=True,
+                                     options=[], status="pending", answerSensitivity="ordinary")])
+            t.update(phase="waiting", expires=now()+240, card=dict(pendingQuestion=q))
+            tasks.save(db, t)
+        row, = self.page()
+        self.assertEqual(self.show(row)[1][1], "reviewQuestion")
+        with self.store.tx() as db:
+            q["runID"] = uid()
+            tasks.save(db, t)
+        self.assertEqual(self.show(row, refresh=True)[1][1], "unconfirmed")
+        with self.store.tx() as db:
+            db.execute("UPDATE peers SET epoch=?", (uid(),))
+        with self.assertRaises(Reject):
+            self.show(row, refresh=True)
+        with self.store.tx() as db:
+            t.update(localOnly=True, grantPeer=self.peer)
+            tasks.save(db, t)
+        self.assertFalse(self.page())
+
 
 if __name__ == "__main__":
     unittest.main()

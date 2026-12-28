@@ -22,15 +22,21 @@ from store import decode, encode, uid
 class Model(resident.Model):
     def response(self, prompt, results, tools):
         if "Current user request:" in prompt:
-            assert "private follow-up" in prompt and "draft.txt" in prompt
-            assert {x["function"]["name"] for x in tools} == {"files.list", "files.read"}
+            assert self.server.continuing and "private follow-up" in prompt and "draft.txt" in prompt
+            expected = {"files.list", "files.read"}
+            if results:
+                # Only this fixture's successful read gives the turn a replayable result.
+                assert len(results) == 1 and "updated" in results[0]
+                expected.add("tools.readResult")
+            assert sorted(x["function"]["name"] for x in tools) == sorted(expected)
+            self.server.seen.append(len(results))
             if not results:
                 return "files.read", dict(path="draft.txt")
-            assert "updated" in results[0]
-            if len(results) == 1:
-                # A model can request a hidden tool. The host must still reject it.
+            if self.server.deny:
+                # The engine must reject this unadvertised request before dispatch.
                 return "files.create", dict(path="never.txt", content="forbidden")
             return "private result"
+        assert not self.server.continuing
         if not results:
             return "files.edit", dict(path="draft.txt", content="updated")
         if len(results) == 1:
@@ -43,9 +49,13 @@ def conflict(client, *args, data=""):
     assert p.returncode and decode(p.stderr)["failure"] == "conflict", (args[0], p.returncode, p.stderr[:80])
 
 
-def run():
+def run(*, deny):
     with tempfile.TemporaryDirectory() as tmp, ExitStack() as stack:
         server = stack.enter_context(ThreadingHTTPServer(("127.0.0.1", 0), Model))
+        server.deny, server.seen, server.continuing = deny, [], False
+        # A handler assertion or broken response must never count as a host rejection.
+        provider_error = threading.Event()
+        server.handle_error = lambda *_: provider_error.set()
         threading.Thread(target=server.serve_forever, daemon=True).start()
         stack.callback(server.shutdown)
         root = Path(tmp).resolve()
@@ -72,6 +82,12 @@ def run():
             deadline = time.monotonic() + 20
             while time.monotonic() < deadline:
                 info = host.run("inspect", *target)
+                assert not provider_error.is_set()
+                if target != ref:
+                    assert info["phase"] not in ("waiting", "interrupted", "blocked", "cancelled")
+                    assert not info["detail"].get("pendingApproval")
+                    if info["phase"] in ("failed", "completed"):
+                        assert info["phase"] == phase, (phase, info["phase"], info.get("reason"))
                 if info["phase"] == phase and (not path or info["detail"]["pendingApproval"]["path"] == path):
                     return info
                 time.sleep(0.1)
@@ -124,6 +140,7 @@ def run():
         )
 
         preview = host.run("resume-local", *ref)
+        server.continuing = True
         follow = uid()
         args = ["resume-local", *ref, "--confirm", preview["reviewDigest"], "--id"]
         conflict(host, *args, op, data=instruction)
@@ -133,12 +150,17 @@ def run():
         new = ["--task", a["conversationID"], "--run", a["runID"]]
         conflict(host, *args, follow, data="different")
         conflict(host, *args, uid(), data=instruction)
-        done = wait(new, "completed")
-        assert done["source"]["run"] == ref[3] and done["localOnly"] and done["output"] == "private result"
+        done = wait(new, "failed" if deny else "completed")
+        assert done["source"]["task"] == ref[1] and done["source"]["run"] == ref[3]
+        assert done["localOnly"] and not done["edits"]
+        if deny:
+            assert done["reason"] == "providerFailure" and not done["output"] and not done["resultAvailable"]
+        else:
+            assert done["output"] == "private result" and done["resultAvailable"]
         assert [(x["toolName"], x["state"]) for x in done["activities"]] == [
             ("files.read", "completed"),
-            ("files.create", "failed"),
         ]
+        assert server.seen == [0, 1]
         assert host.run("resume-local", *ref)["receipt"] == a
         assert host.run("inspect", *ref)["phase"] == "interrupted"
         assert len(host.run("tasks")["tasks"]) == 2
@@ -167,9 +189,14 @@ def run():
         host.run(*args, follow, data=instruction, denied=True)
         host.run("changes", *local, denied=True)
         assert draft.read_text() == "updated" and not (root / "forbidden").exists()
+        assert (work / "note.txt").read_text() == "once" and not (work / "never.txt").exists()
         print("PASS v1 list and v2 progress/result/control/receipt isolation, invalidated grant", flush=True)
+
+    assert not provider_error.is_set() and server.seen == [0, 1]
+    print("PASS continuation", "write rejected before dispatch" if deny else "read and finish", flush=True)
 
 
 if __name__ == "__main__":
     os.umask(0o077)
-    run()
+    run(deny=True)
+    run(deny=False)

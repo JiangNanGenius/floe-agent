@@ -6,6 +6,7 @@ import argparse
 import os
 import resource
 import sqlite3
+import stat
 import sys
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -57,13 +58,129 @@ def main():
     gtk, gdk, glib, pango, gio = Gtk, Gdk, GLib, Pango, Gio
     args.preferences = prefs.load(args.state_root)
     zh = prefs.language(args.preferences, args.language, GLib.get_language_names()[0]) == "zh"
-    app = Gtk.Application(application_id="org.floeagent.Workbench", flags=Gio.ApplicationFlags.NON_UNIQUE)
+    return _run_workbench(args)
 
-    def start(app):
+
+def _activation_scope(root):
+    """Local routing only. No reads of identity contents, no SQLite transaction."""
+    address = os.getenv("DBUS_SESSION_BUS_ADDRESS", "")
+    if ";" in address or not address.startswith(("unix:path=/", "unix:abstract=")):
+        return None
+    display = tuple(os.fsencode(os.getenv(k, "")).hex() for k in (
+        "DISPLAY", "WAYLAND_DISPLAY", "XDG_RUNTIME_DIR", "XDG_SESSION_ID", "GDK_BACKEND"
+    ))
+    if not any(display[:2]) or os.getenv("WAYLAND_SOCKET"):
+        return None
+    try:
+        with prefs._directory(root) as fd:
+            folder = os.fstat(fd)
+            db = prefs._record(fd, "devices.sqlite3", sys.maxsize)
+            identity = prefs._record(fd, "identity", 32)
+            if db is None or identity is None or identity.st_size != 32:
+                return None
+            owner = (folder.st_dev, folder.st_ino, db.st_dev, db.st_ino,
+                     identity.st_dev, identity.st_ino, identity.st_mtime_ns)
+        # Only reuse the same installed generation, including after an in-place upgrade.
+        bundle = []
+        for path in (HERE / "desktop.py", HERE.parent / "floe-linux-core", HERE.parent / "FloeCoreHost"):
+            info = path.lstat()
+            if not stat.S_ISREG(info.st_mode):
+                return None
+            bundle.append((info.st_dev, info.st_ino, info.st_ctime_ns, info.st_size))
+        return digest(encode((os.geteuid(), display, owner, bundle)))
+    except (OSError, ValueError, Reject, RuntimeError):
+        return None
+
+
+def _activation_chain(win):
+    windows = list(gtk.Window.list_toplevels())
+    chain = [win]
+    while True:
+        children = [w for w in windows if w.get_visible() and w.get_modal() and w.get_transient_for() == win]
+        if not children:
+            return chain
+        win = next((w for w in children if w.is_active()), children[-1])
+        windows.remove(win)
+        chain.append(win)
+
+
+def _present_workbench(win, same_instance=None):
+    # Modal editors are transient Gtk.Windows, not necessarily application windows.
+    chain = _activation_chain(win)
+
+    def present():
+        for child in chain[1:]:
+            check = vars(child).get("_review_can_present")
+            if check is not None and not check():
+                return
+        for item in chain:
+            item.unminimize()
+        chain[-1].present()
+
+    def checked():
+        if same_instance and same_instance() and _activation_chain(win) == chain:
+            present()
+
+    # Only one copy editor can own this window. Its nested prompt shares the check.
+    for child in chain[1:]:
+        verify = vars(child).get("_check_copy_activation")
+        if verify is not None:
+            verify(checked)
+            return
+    present()
+
+
+def _run_workbench(args):
+    scope = _activation_scope(args.state_root)
+    if scope:
+        try:
+            bus = gio.bus_get_sync(gio.BusType.SESSION, None)
+        except glib.Error:
+            scope = None  # No usable local session bus. Keep standalone startup.
+    name = "org.floeagent.Workbench"
+    if scope:
+        name += ".s" + scope
+    flags = gio.ApplicationFlags.FLAGS_NONE if scope else gio.ApplicationFlags.NON_UNIQUE
+    app = gtk.Application(application_id=name, flags=flags)
+    current = None
+    opening = False
+
+    def start(sender):
+        nonlocal current, opening
         global ui
-        ui = Window(app, args)
+        if opening or sender != app or (scope and _activation_scope(args.state_root) != scope):
+            return
+        if current is not None:
+            if not current.closed and current.win.get_application() == app:
+                _present_workbench(current.win, lambda: (
+                    not current.closed and current.win.get_application() == app
+                    and (not scope or _activation_scope(args.state_root) == scope)
+                ))
+            return
+        opening = True
+        try:
+            ui = current = Window(app, args)
+        finally:
+            opening = False
 
     app.connect("activate", start)
+    if scope:
+        # Let GApplication arbitrate simultaneous launches. Forward only the
+        # standard empty Activate, without argv, cwd, environment or task data.
+        try:
+            if not app.register(None):
+                sys.exit(tr("Could not register the window.", "无法登记工作台窗口。"))
+            if app.get_is_remote():
+                if _activation_scope(args.state_root) != scope:
+                    sys.exit(tr("The workbench changed. Open it again.", "工作台已更换，请重新打开。"))
+                bus.call_sync(name, "/" + name.replace(".", "/"), "org.freedesktop.Application",
+                              "Activate", glib.Variant("(a{sv})", ({},)), None,
+                              gio.DBusCallFlags.NO_AUTO_START, 5000, None)
+                return 0
+        except glib.Error:
+            # An activation may already have arrived. Never retry or dispatch an action.
+            sys.exit(tr("Could not confirm activation. Check the open window.",
+                        "未能确认唤起，请查看已打开的窗口。"))
     return app.run([])
 
 
@@ -791,6 +908,8 @@ class Window:
         return True
 
     def flush(self, *, timeout=3):
+        if vars(self).get("_copy_wait") is not None:
+            return False
         if self.edit is None:
             return True
         updated = self.draft_values()
@@ -886,6 +1005,20 @@ class Window:
         except task_inspector.ERRORS:
             return False
 
+    def _refresh_lost(self):
+        self.cancel_save()
+        if not self.retain_unsaved():
+            self.files = []
+            self.edit = self.saved_selection = self.home_selection = None
+            self.buf.set_text("")
+        self.model_name = ""
+        self.state = self.snapshot = None
+        self.space_files.invalidate()
+        self.task_files.invalidate()
+        self.close_inspector()
+        if self.edit:
+            self.remember_draft_selection()
+
     def refresh(self, *, invalidate=False):
         if self.closed:
             return False
@@ -901,14 +1034,24 @@ class Window:
         last_binding = self.state and self.state.get("modelBinding")
         review = self.earlier.review()
         previous = self.snapshot
+        timed_out = object()
+        waiting = vars(self).get("_copy_wait")
+        plan_edit = vars(self).get("_plan_edit")
+        proof = observed = None
 
         def read():
-            state = self.call(action="desktop")
-            detail = (
-                self.call(action="compose", mode="read", task=target[1])
-                if target[1] and self.scope_available(state, target[0])
-                else None
-            )
+            nonlocal proof, observed
+            try:
+                observed = state = self.call(action="desktop")
+                detail = (
+                    self.call(action="compose", mode="read", task=target[1])
+                    if target[1] and self.scope_available(state, target[0])
+                    else None
+                )
+            except TimeoutError:
+                if waiting:
+                    waiting.check_hidden()
+                return timed_out
             if detail and ("projectID" not in detail or detail["projectID"] != target[0] or detail["id"] != target[1]):
                 detail = None
             if detail:
@@ -919,6 +1062,8 @@ class Window:
                     model = self.call(action="provider", mode="read").get("model", "")
                 except (OSError, Reject, ValueError):
                     model = ""
+            if waiting:
+                proof = waiting(state, detail)
             return state, detail, model, not review or (detail and review[0]())
 
         def finish(value):
@@ -927,8 +1072,28 @@ class Window:
             if stale or self.busy or target != (self.project, self.task, self.generation):
                 self.refresh()
                 return
+            if waiting is not vars(self).get("_copy_wait"):
+                return
+            if value is timed_out:
+                # Only the two read calls above can defer teardown. A rejected
+                # request or ambiguous failure still takes the offline path.
+                if waiting and waiting.permitted(observed):
+                    return
+                pause = getattr(getattr(self, "copy_guard", None), "pause_copy", None)
+                if not waiting and pause and pause(observed):
+                    self.state = self.snapshot = None
+                    return
+                value = None
+            if waiting and value:
+                if not waiting.valid(proof):
+                    value = None
+                elif proof is local_reading.COPY_MISSING:
+                    waiting.missing()
+                    return
+            if plan_edit and vars(self).get("_plan_edit") is plan_edit:
+                plan_edit(value, observed)
             added, self.pending_project = self.pending_project, None
-            retained = self.edit if self.state is None else None
+            retained = self.edit if self.state is None and not waiting else None
             save_error = None
             if value:
                 self.accepted_refresh = None
@@ -967,6 +1132,7 @@ class Window:
                     and not self.files
                     and not self.reading_history
                     and not getattr(self, "schedule_window", None)
+                    and not vars(self).get("_plan_edit")
                     and not self.contents()
                     and not self.composing
                 ):
@@ -996,6 +1162,8 @@ class Window:
                 self.state, self.snapshot = state, detail
                 self.space_files.invalidate()
                 self.task_files.invalidate()
+                if waiting:
+                    waiting.finish(proof)
                 if self.inspector_open and not self.inspector.bound and self.project not in self.task_files.permitted():
                     self.close_inspector()
                 if latest:
@@ -1017,18 +1185,9 @@ class Window:
                 elif self.edit is None:
                     self.load_draft()
             else:
-                self.cancel_save()
-                if not self.retain_unsaved():
-                    self.files = []
-                    self.edit = self.saved_selection = self.home_selection = None
-                    self.buf.set_text("")
-                self.model_name = ""
-                self.state = self.snapshot = None
-                self.space_files.invalidate()
-                self.task_files.invalidate()
-                self.close_inspector()
-                if self.edit:
-                    self.remember_draft_selection()
+                self._refresh_lost()
+                if waiting:
+                    waiting.finish(None)
             if not value or not preserve_rows:
                 self.sidebar()
             self.render()
@@ -1090,10 +1249,16 @@ class Window:
             self.answer_controls.append(label(tr(
                 "Review the original message, files and actions before starting a new task.",
                 "请核对原消息、附件和操作后再编辑新任务。"), "small", True))
+        detail = self.snapshot or {}
+        if (detail.get("notice") and detail.get("answer")
+                and self.feed.get_visible() and self.body.get_visible()):
+            self.answer_controls.append(label(tr("Excerpt only", "仅显示节选"), "small"))
         received = reading_panel.received_action(self, sys.modules[__name__])
         if received:
-            self.answer_controls.append(label(tr("Excerpt only", "仅显示节选"), "small"))
-            self.answer_controls.append(button(tr("View full text", "查看全文"), received, "document-open"))
+            title = (tr("View received text", "查看已收内容")
+                     if detail.get("nextTask") or reading_panel.reply_limited(detail)
+                     else tr("View full text", "查看全文"))
+            self.answer_controls.append(button(title, received, "document-open"))
         self.answer_controls.set_visible(bool(self.answer_controls.get_first_child()))
 
     def sync_failed(self, *_):
@@ -2252,6 +2417,9 @@ class Window:
                 self.overview.append(button(tr("New task", "新建任务"), create, "document-new"))
 
     def select(self, project, task=None, *, history=False):
+        # A full-turn lookup may finish after composition starts in the current draft.
+        if task is not None and self.page == "task" and self.composing:
+            return
         if project and task is None and (not self.state or not self.scope_available(self.state, project)):
             return
         if self.busy or (self.copy_guard and self.copy_guard()) or not self.flush():
@@ -2441,7 +2609,8 @@ class Window:
                 interrupted="已中断",
                 cancelled="已取消",
             )
-            self.phase.set_text(names[status] if zh else status.capitalize())
+            phase = names[status] if zh else status.capitalize()
+            self.phase.set_text(tr(*reading_panel.LIMITED_REPLY) if reading_panel.reply_limited(t) else phase)
             if t.get("goal"):
                 self.phase.set_text(tr("Read-only check", "只读核查") if t["goal"].get("review") else "")
             if status == "waiting":
@@ -2874,7 +3043,7 @@ class Window:
             return (t["revision"] == revision and item in entries
                     and (not native or t.get("pendingActions") is True))
 
-        if not current():
+        if not current() or vars(self).get("_plan_edit"):
             return
         if mode == "copy":
             if self.snapshot.get("status") != "interrupted":
@@ -2924,6 +3093,11 @@ class Window:
 
         title = (tr("Edit guidance", "编辑指引") if source == "queue"
                  else tr("Edit queued message", "编辑待发消息"))
+        plan = not native and source == "backlog" and self.snapshot.get("sourcePlan")
+        if plan and (not self.edit or not self.draft_source):
+            self.banner.set_text(conflict)
+            return
+        sealed = settled = False
         # This editor has a separate IM context from the main draft.
         composing = False
         dialog, col = self.modal(title, height=320, can_escape=lambda: not composing)
@@ -2948,7 +3122,7 @@ class Window:
         def preedit(_editor, text):
             nonlocal composing
             composing = bool(text)
-            commit.set_sensitive(not composing)
+            commit.set_sensitive(not composing and (not plan or (editor.get_visible() and not sealed)))
             if restore:
                 restore.set_sensitive(not composing)
 
@@ -2995,8 +3169,10 @@ class Window:
         def save():
             if composing or not dialog.get_visible():
                 return
+            if plan and (sealed or not editor.get_visible() or not attached()):
+                return
             value = buf.get_text(*buf.get_bounds(), False)
-            if not current():
+            if not current() and not plan:
                 failed()
                 return
             if not value.strip() or len(value.encode()) > 16384:
@@ -3011,17 +3187,133 @@ class Window:
                     return
                 dialog.close()
                 self.refresh()
+            elif plan:
+                save_plan(value)
             else:
                 data["text"] = value
                 dialog.close()
                 self.mutate(lambda: self.call(action="compose", **data))
 
-        footer.append(button(tr("Cancel", "取消"), dialog.close))
+        footer.append(button(tr("Close", "关闭") if plan else tr("Cancel", "取消"), dialog.close))
         commit = button(tr("Save", "保存"), save, style="primary")
         editor.connect("preedit-changed", preedit)
         footer.append(commit)
         col.append(footer)
-        editor.grab_focus()
+        if not plan:
+            editor.grab_focus()
+            return
+
+        # A plan execution can edit backlog text through compose, but it has
+        # no pendingActions. Never recreate a row or merge into a later draft.
+        from threading import Event
+        import schedule_panel
+
+        ended = Event()
+        root = self.root
+        hidden = tr("Checking task access…", "正在核对任务权限…")
+        uncertain = tr("Save not confirmed. Copy your edit before closing and check the queue.",
+                       "未确认保存。请先复制修改的文字，关闭后核对队列。")
+
+        def attached():
+            return (not ended.is_set() and vars(self).get("_plan_edit") is watch
+                    and dialog.get_visible() and not self.closed and self.page == "task"
+                    and (self.project, self.task, self.generation) == (*owner[:2], owner[4]))
+
+        def detach(*_):
+            ended.set()
+            buf.set_text("")
+            if vars(self).get("_plan_edit") is watch:
+                self._plan_edit = None
+
+        def verify(store, db):
+            row = task_inspector.current(store, db, owner)
+            if row.get("sourcePlan") != plan:
+                raise Reject("conflict")
+
+        def bound(store):
+            return (attached() and task_inspector.owner(self) == owner
+                    and self.snapshot.get("sourcePlan") == plan and draft_source is not None
+                    and self.draft_source == draft_source == self.draft_owner(store))
+
+        def conceal():
+            editor.set_visible(False)
+            commit.set_sensitive(False)
+            error.set_text(hidden)
+
+        def reveal():
+            def show():
+                if attached() and dialog._review_can_present() and (not sealed or settled):
+                    error.set_text(uncertain if sealed else "")
+                    editor.set_visible(True)
+                    commit.set_sensitive(not sealed and not composing)
+                    editor.grab_focus()
+            dialog._check_copy_activation(show)
+
+        def watch(reply, state):
+            if not attached() or (state is not None and not self.scope_available(state, owner[0])):
+                dialog.destroy()
+                return
+            try:
+                if not reply or self.draft_owner(Store(root)) != draft_source:
+                    conceal()
+                    return
+            except errors:
+                conceal()
+                return
+            row = reply[1]
+            if (not row or row.get("archived") or row.get("sourcePlan") != plan
+                    or (row["projectID"], row["id"], row["run"], row["thread"]) != owner[:4]):
+                dialog.destroy()
+            elif not editor.get_visible() and (not sealed or settled):
+                reveal()
+
+        def save_plan(value):
+            nonlocal sealed
+            sealed = True
+            editor.set_editable(False)
+            conceal()
+
+            def finish(reply):
+                nonlocal settled
+                if settled or not attached():
+                    return
+                settled = True
+                if (isinstance(reply, dict) and reply.get("sourcePlan") == plan
+                        and tuple(reply.get(k) for k in ("projectID", "id", "run", "thread")) == owner[:4]
+                        and reply.get("revision") == revision + 1
+                        and isinstance(reply.get("backlog"), list)
+                        and dict(id=item["id"], text=value) in reply["backlog"]):
+                    dialog.close()
+                else:
+                    reveal()
+                self.refresh(invalidate=True)
+
+            def write():
+                if ended.is_set():
+                    return
+                store = Store(root)
+                if self.draft_owner(store) != draft_source:
+                    return
+                with store.tx(timeout=0.025) as db:
+                    db.execute("PRAGMA query_only=ON")
+                    db.rollback()
+                    verify(store, db)
+                if not ended.is_set():
+                    return self.call(action="compose", **data, text=value)
+
+            if current():
+                error.set_text(tr("Saving…", "正在保存…"))
+                self.async_call(write, finish)
+            else:
+                finish(None)
+
+        self._plan_edit = watch
+        if self.loading:
+            self.refresh(invalidate=True)
+        dialog.connect("unrealize", detach)
+        schedule_panel._activation(self, sys.modules[__name__], dialog, lambda: (verify, bound))
+        conceal()
+        reveal()
 
     def submit(self):
         self.enable()
@@ -3555,6 +3847,15 @@ class Window:
         devices.append(title)
         info = label(wrap=True, selectable=True)
         devices.append(info)
+
+        def compare_projects():
+            if dialog.get_visible() and device_page.get_mapped() and not self.closed:
+                import project_compare
+                project_compare.show(self, sys.modules[__name__], dialog, compare)
+
+        compare = button(tr("Compare shared projects", "核对授权项目"), compare_projects)
+        compare.set_visible(False)
+        devices.append(compare)
         search.bind(**prefs.mount(self, sys.modules[__name__], dialog, card, storage_page))
         web = box(True, 10)
         web.add_css_class("card")
@@ -3598,6 +3899,7 @@ class Window:
                 nonlocal updating, observed
                 updating = False
                 observed = value[0] if value else None
+                compare.set_visible(bool(value and value[1].get("executor") is True and value[2] > 0))
                 if not value:
                     control.set_active(False)
                     endpoint.set_visible(True)
@@ -3874,6 +4176,9 @@ class Window:
             dialog, col = self.modal(
                 tr("Question", "回答问题") if q else tr("Review change", "审批变更"), height=400 if q else 600
             )
+            dialog._review_can_present = lambda: current() and active_return.valid(
+                self.root, self.snapshot, card=card
+            )
             scope = self.project_name(project) if project else tr("No project", "无项目")
             col.append(label(scope + " · " + pending["title"], "small", True))
             if project:
@@ -3885,23 +4190,40 @@ class Window:
             panes = [dialog.get_child()]
             keep_answer = None
             answer_controls = []
+            timed_out = object()
+
+            def lost_answer():
+                if keep_answer and current() and choice.get_sensitive() and has_answer():
+                    self.banner.set_text(tr("Couldn’t verify the question. Your answer wasn’t kept.",
+                                            "未能核实问题，回答未保留。"))
 
             def watch():
                 if self.closed or not dialog.get_visible():
                     return False
 
+                def poll():
+                    try:
+                        return self.call(action="pending", task=pending["task"], project=pending["project"])
+                    except TimeoutError:
+                        return timed_out
+
                 def checked(latest):
-                    if dialog.get_visible() and (
-                        not current() or not latest or latest.get("card") != card
-                        or latest["run"] != pending["run"] or latest["project"] != self.project
-                    ):
+                    if not dialog.get_visible():
+                        return
+                    if latest is timed_out:
+                        if (keep_answer and current() and choice.get_sensitive() and has_answer()
+                                and active_return.pending_row(self, self.state)
+                                and active_return.valid(self.root, self.snapshot, card=card)):
+                            return  # Keep editing this exact live question. Never retry an answer.
+                        latest = None
+                    if (not current() or not latest or latest.get("card") != card
+                            or latest["run"] != pending["run"] or latest["project"] != self.project):
+                        lost_answer()
                         choice.set_sensitive(False)
                         drafts.pop(draft_key, None)
                         dialog.close()
 
-                self.async_call(
-                    lambda: self.call(action="pending", task=pending["task"], project=pending["project"]), checked
-                )
+                self.async_call(poll, checked)
                 return True
 
             glib.timeout_add(1000, watch)
@@ -3952,6 +4274,44 @@ class Window:
                         if saved[3]:
                             self.library.focus_filter(entry, saved[3])
 
+                    col.append(label(tr("Closing the main window clears unsent answers.",
+                                        "关闭主窗口会清除未提交的回答。"), "small", True))
+                    discard = None
+
+                    def has_answer():
+                        return bool(entry.get_text() or (item["options"] and any(b.get_active() for b in buttons)))
+
+                    def edited(*_):
+                        nonlocal discard
+                        if discard is not None:
+                            col.remove(discard)
+                            discard = None
+                            feedback.set_text("")
+                            feedback.set_focusable(False)
+
+                    entry.connect("changed", edited)
+                    if item["options"]:
+                        for radio in buttons:
+                            radio.connect("toggled", edited)
+
+                    def warn():
+                        nonlocal discard
+                        if discard is not None:
+                            return
+
+                        def abandon():
+                            if discard is action and dialog.get_visible() and choice.get_sensitive():
+                                choice.set_sensitive(False)
+                                dialog.close()
+
+                        feedback.set_text(tr("This answer can’t be kept. Edit it or discard it to close.",
+                                             "此回答无法暂存。请修改，或放弃回答并关闭。"))
+                        action = discard = button(tr("Discard Answer and Close", "放弃回答并关闭"),
+                                                  abandon, style="destructive-action")
+                        col.append(action)
+                        feedback.set_focusable(True)
+                        feedback.grab_focus()
+
                     def keep_answer():
                         ids = {o["id"] for o, b in zip(item["options"], buttons)
                                if b.get_active()} if item["options"] else set()
@@ -3963,6 +4323,10 @@ class Window:
                             if text and dialog.get_focus() == entry.get_delegate():
                                 mark = self.library.bookmark(entry)
                             drafts[draft_key] = (item, ids, text, mark)
+                        elif ids or text:
+                            warn()
+                            return False
+                        return True
                 choice.append(submit)
             else:
                 approval = card["pendingApproval"]
@@ -4038,12 +4402,16 @@ class Window:
                 def remember(*_):
                     if (choice.get_sensitive() and current()
                             and active_return.valid(self.root, self.snapshot, card=card)):
-                        if keep_answer:
-                            keep_answer()
+                        if keep_answer and not keep_answer():
+                            return True
                         offsets = tuple(pane.get_vadjustment().get_value() for pane in panes)
                         if any(offset > 0 for offset in offsets):
                             positions[draft_key] = (version, offsets)
                         self.pending_return.prune()
+                        if keep_answer and draft_key not in drafts:
+                            lost_answer()
+                    else:
+                        lost_answer()
                     return False
 
                 dialog.connect("close-request", remember)
@@ -4051,6 +4419,8 @@ class Window:
             def dispatch(answer, decision=None):
                 if not dialog.get_visible() or not choice.get_sensitive():
                     return
+                if keep_answer:
+                    edited()
                 choice.set_sensitive(False)
                 if not current() or not active_return.valid(self.root, self.snapshot, card=card):
                     dialog.close()

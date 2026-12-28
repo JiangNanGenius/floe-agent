@@ -108,7 +108,7 @@ class Host:
                 try:
                     with self.store.tx() as db:
                         check(self.store.peer(db, conn.peer)["epoch"] == epoch, "notShared")
-                    answer = self.net.reply(conn.peer, data, negotiated)
+                    answer = self.net.reply(conn.peer, data, negotiated, connection_epoch=epoch)
                     conn.respond(answer)
                 except ERRORS:
                     conn.lib.floe_connection_discard(conn.ptr)

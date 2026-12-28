@@ -293,6 +293,153 @@ class Controls(unittest.TestCase):
         self.assertIn("新建任务", self.buttons)
         self.assertEqual(self.queue, [])
 
+    def test_small_pdf_uses_file_row_guidance(self):
+        # ASCII, one empty page. A real text read would expose obj and xref.
+        data = (
+            b"%PDF-1.4\n"
+            b"1 0 obj\n"
+            b"<< /Type /Catalog /Pages 2 0 R >>\n"
+            b"endobj\n"
+            b"2 0 obj\n"
+            b"<< /Type /Pages /Count 1 /Kids [3 0 R] >>\n"
+            b"endobj\n"
+            b"3 0 obj\n"
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 72 72] /Resources << >> >>\n"
+            b"endobj\n"
+            b"xref\n"
+            b"0 4\n"
+            b"0000000000 65535 f \n"
+            b"0000000009 00000 n \n"
+            b"0000000058 00000 n \n"
+            b"0000000115 00000 n \n"
+            b"trailer\n"
+            b"<< /Size 4 /Root 1 0 R >>\n"
+            b"startxref\n"
+            b"201\n"
+            b"%%EOF\n"
+        )
+        for fixed, language in ((False, "zh"), (True, "en")):
+            with self.subTest(fixed=fixed):
+                self.harness(language)
+                self.browser.fixed = self.w.inspector_open = fixed
+                self.w.page = "task" if fixed else "files"
+                self.browser.owner = (self.pid, None)
+                self.browser.insert_actions = Mock()
+                path = "tiny.PdF"
+                (self.folder / path).write_bytes(data)
+                self.browser.open(self.pid, file=path)
+                read, show = self.queue.pop()
+                reply = read()
+                self.assertEqual(reply["view"]["kind"], "text")
+                self.assertIn("xref", reply["content"])
+                show(reply)
+                labels = [call.args[0] for call in self.ui.label.call_args_list if call.args]
+                self.assertFalse(any("xref" in label or "%PDF-" in label for label in labels))
+                self.assertTrue(any(self.ui.tr("Open With", "打开方式") in label for label in labels))
+                self.assertNotIn(self.ui.tr("Copy", "复制"), self.buttons)
+                self.assertNotIn(self.ui.tr("Edit a copy", "编辑副本"), self.buttons)
+                self.assertIn(self.ui.tr("Duplicate", "制作副本"), self.buttons)
+                self.browser.insert_actions.assert_not_called()
+                self.w.modal.assert_not_called()
+                self.ui.gio.AppInfo.get_default_for_type.assert_not_called()
+                self.assertFalse(self.requests or self.queue)
+
+    def test_pdf_guide_requires_matching_bytes_and_name(self):
+        for name, raw in (("broken.pdf", b"%PDF-1.4\nxref\n"), ("text.pdf", b"plain text"),
+                          ("manual.txt", b"%PDF-1.4\nxref\n%%EOF\n")):
+            with self.subTest(name=name):
+                self.harness("en")
+                (self.folder / name).write_bytes(raw)
+                self.browser.open(self.pid, file=name)
+                self.run_job()
+                labels = [call.args[0] for call in self.ui.label.call_args_list if call.args]
+                self.assertFalse(any("Open With" in label for label in labels))
+                if name.endswith(".txt"):
+                    self.assertIn(raw.decode(), labels)
+                    self.assertIn("Copy", self.buttons)
+                else:
+                    self.assertNotIn(raw.decode(), labels)
+                    self.assertTrue(any(label.set_text.call_args and
+                                        "Check the PDF format" in label.set_text.call_args.args[0]
+                                        for label in self.labels))
+                self.assertFalse(self.requests or self.queue)
+
+    def test_unavailable_pdf_returns_to_optional_file_action(self):
+        from desktop_ops import request
+
+        # The text preview ceiling is independent of the larger file-row handoff limit.
+        large = b"%PDF-1.4\n" + b" " * (128 * 1024 - 14) + b"\n%%EOF"
+        self.assertEqual(len(large), 128 * 1024 + 1)
+        binary = b"%PDF-1.7\n%\xff\xfe\n%%EOF\n"
+        for fixed, language, name, raw in ((False, "zh", "binary.PDF", binary),
+                                           (True, "en", "large.pdf", large)):
+            with self.subTest(name=name):
+                self.harness(language)
+                self.browser.fixed = self.w.inspector_open = fixed
+                self.w.page = "task" if fixed else "files"
+                self.browser.owner = (self.pid, None)
+                self.ui.gtk.SearchEntry.return_value.get_text.return_value = ""
+                self.ui.gtk.SearchEntry.return_value.get_visible.return_value = False
+                self.ui.scroll.return_value.get_vadjustment.return_value.get_value.return_value = 0
+                self.w.call.side_effect = lambda **args: request(self.store, args)
+                directory = self.folder / language
+                directory.mkdir()
+                (directory / name).write_bytes(raw)
+                self.browser.open(self.pid, language)
+                self.run_job()
+                title = self.ui.tr("Open With…", "打开方式…")
+                old = self.buttons.pop(title)
+                self.buttons[name].click()
+                read, show = self.queue.pop()
+                if fixed:
+                    with self.assertRaisesRegex(Reject, "^tooLarge$"):
+                        read()
+                else:
+                    with self.assertRaises(UnicodeDecodeError):
+                        read()
+                show(None)  # Window.async_call maps either error to the same response.
+                status = self.labels[-1]
+                status.set_text.assert_called_once()
+                hint = status.set_text.call_args.args[0]
+                self.assertIn(self.ui.tr("If available", "如文件名旁有"), hint)
+                self.assertIn(self.ui.tr("Open With", "打开方式"), hint)
+                self.assertIn("16 MiB", hint)
+                self.assertNotIn("128 KiB", hint)
+                self.assertNotIn(name, hint)
+                self.assertNotIn(title, self.buttons)
+                self.assertFalse(self.requests or self.queue)
+                self.buttons[self.ui.tr("Back", "返回")].click()
+                self.run_job()
+                self.assertIsNone(self.browser.file)
+                self.assertEqual(self.browser.folder, language)
+                self.assertIsNot(old, self.buttons[title])
+                self.buttons[title].set_tooltip_text.assert_called_once_with(title + " · " + name)
+                self.assertEqual(self.w.call.call_count, 2)
+                self.w.modal.assert_not_called()
+                self.ui.gio.AppInfo.get_default_for_type.assert_not_called()
+                self.assertFalse(self.requests or self.queue)
+
+    def test_failed_pdf_does_not_guide_a_stale_page(self):
+        self.harness("en")
+        self.browser.open(self.pid, file="old.pdf")
+        _, done = self.queue.pop()
+        status = self.labels[-1]
+        self.w.generation += 1
+        done(None)
+        status.set_text.assert_not_called()
+
+        self.browser.open(self.pid, file="current.pdf")
+        read, done = self.queue.pop()
+        status = self.labels[-1]
+        self.revoke()
+        with self.assertRaisesRegex(Reject, "^notShared$"):
+            read()
+        self.w.state = {"projects": []}
+        done(None)
+        status.set_text.assert_not_called()
+        self.w.modal.assert_not_called()
+        self.assertFalse(self.requests or self.queue)
+
     def test_space_and_inspector(self):
         for fixed in (False, True):
             self.harness("en")

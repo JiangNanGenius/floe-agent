@@ -480,9 +480,10 @@ def open_with(w, ui, project, saved, status, current, *, path=None, listing=None
 
         def cancel(*_):
             nonlocal pending
-            request.cancel()
             if pending is request:
                 pending = None
+                request.cancel()
+            return False  # Allow the window to close.
 
         def watch():
             if pending is not request:
@@ -492,14 +493,25 @@ def open_with(w, ui, project, saved, status, current, *, path=None, listing=None
                 return False
             return True
 
+        dlg.connect("close-request", cancel)
         dlg.connect("unrealize", cancel)
         ui.glib.timeout_add(100, watch)
 
         def finish(ok):
             if watch():
                 dlg.close()
-                status.set_text(tr("Open request sent. Reload after editing.",
-                                   "已发送打开请求，编辑后请重新加载。") if ok else failed)
+                if not ok:
+                    status.set_text(failed)
+                elif saved is not None:
+                    status.set_text(tr("Open request sent for the copy. Reload to see its saved contents.",
+                                       "已请求打开副本。重新加载可查看副本已保存的内容。"))
+                elif preview_stamp is not None:
+                    status.set_text(tr("Open request sent. Reload to see this file’s saved contents.",
+                                       "已请求打开当前文件。重新加载可查看此文件已保存的内容。"))
+                else:
+                    status.set_text(tr("Open request sent for “{}”. Reload updates the list. Reopen the file to see edits.",
+                                       "已请求打开“{}”。重新加载只更新列表，查看修改请重新打开文件。")
+                                    .format(Path(path).name))
             return False
 
         def completed(app, result, *_):
@@ -520,6 +532,8 @@ def open_with(w, ui, project, saved, status, current, *, path=None, listing=None
 
             def work():
                 def launch(uri):
+                    # The final file stat may have yielded to a close or navigation.
+                    check(active(), "cancelled")
                     app.launch_uris_async([uri], None, request, completed)
                 if listing is not None:
                     check(any(app.equal(other) for other, _ in applications(gio, path)), "notShared")
@@ -546,8 +560,14 @@ def open_with(w, ui, project, saved, status, current, *, path=None, listing=None
                 if watch():
                     dlg.close()
                     if target:
-                        status.set_text(tr("Copy saved. Reload to open it: ", "副本已保存，刷新后可打开：")
-                                        + Path(target).name)
+                        if preview_stamp is not None:
+                            message = tr("Saved “{}”. This preview still shows the read-only file. "
+                                         "Go back and choose Open With on the copy.",
+                                         "已保存“{}”。当前仍预览只读文件。请返回列表，在副本行选择“打开方式”。")
+                        else:
+                            message = tr("Saved “{}”. Reload the folder and choose Open With on the copy.",
+                                         "已保存“{}”。请重新加载文件夹，在副本行选择“打开方式”。")
+                        status.set_text(message.format(Path(target).name))
                     else:
                         status.set_text(tr("Copy not confirmed. Reload the folder.", "未确认复制结果，请刷新目录。"))
             w.async_call(work, copied)
@@ -581,10 +601,12 @@ def open_with(w, ui, project, saved, status, current, *, path=None, listing=None
                                  "文件只读。可先在当前文件夹制作副本，再单独打开。"))
                 page.append(ui.button(tr("Save a Copy", "制作副本"), lambda: copy_only(stamp), "edit-copy"))
                 return
-            if listing is None:
-                note.set_visible(False)
+            if saved is not None:
+                note.set_text(tr("Only the saved copy will be sent to the app for editing.",
+                                 "只会把另存的副本交给应用编辑。"))
             else:
-                note.set_text(tr("The selected app can change the original file.", "所选应用可以修改原文件。"))
+                note.set_text(tr("The app can edit this file directly. Floe won’t make a copy.",
+                                 "应用可直接修改所选文件。此次不会另建副本。"))
             for app, default in apps:
                 name = app.get_display_name()
                 if default:

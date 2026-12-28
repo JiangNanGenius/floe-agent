@@ -240,6 +240,7 @@ class Routes:
                 epoch = self.store.peer(db, peer)["epoch"]
                 ambiguous = False
                 mutation = op == "deviceTask" and req["operation"] in ("control", "create", *follow.MUTATIONS)
+                resume = op == "deviceTask" and req["operation"] == "followControl" and req.get("action") == "resume"
                 if mutation:
                     # A previous process may have died after sending. Remember only
                     # a fingerprint, never a copy of the other computer's task.
@@ -261,6 +262,7 @@ class Routes:
 
             for addr in attempts():
                 ch = None
+                dispatched = False
                 try:
                     ch = cached if addr is None else Channel(self.ep, addr)
                     if op == "deviceTask" and req["operation"] in follow.OPS:
@@ -286,11 +288,14 @@ class Routes:
                         receipt = ch.request(op, dict(query, operation="receipt"))["receipt"]
                         check(receipt["operationID"].upper() == req["operationID"].upper())
                         check(receipt["state"] in ("unknown", "pending", "accepted", "rejected"))
-                        if receipt["state"] != "unknown":
+                        # A lost rejection can also yield unknown. Do not resume a
+                        # restored folder without a fresh, explicit operation.
+                        if resume or receipt["state"] != "unknown":
                             result = dict(version=2, operation=req["operation"], receipt=receipt)
                         else:
                             result = ch.request(op, req)
                     else:
+                        dispatched = True
                         result = ch.request(op, req)
                     if mutation:
                         receipt = result["receipt"]
@@ -306,7 +311,7 @@ class Routes:
                 except LinkError as exc:
                     if exc.args[0] not in (-1, -2, -3, -5, -13):
                         raise Reject("unavailable")
-                    if ch and req["operation"] in (
+                    if ch and (not resume or dispatched) and req["operation"] in (
                         "control",
                         "create",
                         *follow.MUTATIONS,

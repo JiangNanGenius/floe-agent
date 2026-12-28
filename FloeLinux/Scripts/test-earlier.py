@@ -292,8 +292,40 @@ class Earlier(unittest.TestCase):
                 dict(id=current, projectID=None, thread=self.info["thread"]),
             ]
         }
+        p.scroll.get_vadjustment().get_value.return_value = 137
+        self.assertTrue(p.remember())
+        origin, result, token = p.origin, p.result, p.cancel
+        p.w.composing = True
+        p.newer.click()  # First page uses the same path as Latest message.
+        p.w.select.assert_not_called()
+        self.assertEqual((p.origin, p.page), (origin, 1))
+        self.assertIs(p.result, result)
+        self.assertFalse(token.is_set())
+        self.assertEqual(p.saved[origin[:2]], (1, 137))
+        self.assertEqual(p.w.positions[self.key], 39)
+
+        p.w.composing = False
+        p.w.select.assert_not_called()
         p.latest()
+        self.assertIsNone(p.origin)
+        self.assertNotIn(origin[:2], p.saved)
         p.w.select.assert_called_once_with(None, current)
+
+    def test_review_invalidates_during_preedit(self):
+        p, _ = self.panel()
+        p.open()
+        self.finish()
+        self.assertTrue(p.remember())
+        target = uid()
+        p.w.snapshot["nextTask"] = target
+        p.w.state = {"tasks": [dict(id=target, projectID=None, thread=self.info["thread"])]}
+        p.w.composing = True
+        _, deliver = p.review()
+        deliver(None)  # A failed recheck must still clear the old page.
+        self.assertIsNone(p.origin)
+        self.assertIsNone(p.result)
+        self.assertFalse(p.saved)
+        p.w.select.assert_not_called()
 
     def test_invalidation_and_late_callbacks(self):
         p, rows = self.panel()
@@ -311,6 +343,75 @@ class Earlier(unittest.TestCase):
         self.assertIsNone(p.result)
         rows[-1][1](rows[-1][0]["id"])
         self.assertFalse(self.queue)
+
+    def test_late_full_turn_during_project_preedit(self):
+        import desktop
+        import workbench
+
+        self.to_project()
+        self.info = self.native(action="compose", mode="read", task=self.key)
+        self.assertTrue(self.info["canAttach"])
+        with self.store.tx() as db:
+            item, _ = desktop_ops.read_attachment(desktop_ops.binding(self.store, db, self.grant), "read.txt")
+        before = workbench.draft(self.store, self.grant, self.key)
+        saved = desktop.attachment_selection.commit(
+            self.root, self.grant, dict(before, content="原稿保留", cursor=1, anchor=4), None, [item]
+        )
+        p, rows = self.panel()
+        w = p.w
+        w.project, w.edit, w.files = self.grant, saved, [item]
+        w.mode, w.task_mode, w.persisted_operation = saved["mode"], saved["taskMode"], saved["operationID"]
+        w.copy_guard = w.temp = w.draft_editor = w.home_selection = w.saved_selection = None
+        w.win, w.buf = Mock(), Mock()
+        w.win.is_active.return_value = False
+        w.buf.get_has_selection.return_value = True
+        w.buf.get_iter_at_mark.side_effect = lambda mark: mark
+        w.buf.get_insert.return_value.get_offset.return_value = 1
+        w.buf.get_selection_bound.return_value.get_offset.return_value = 4
+        w.contents = Mock(return_value=saved["content"])
+        w.enable, w.submit, w._switch = Mock(), Mock(), Mock()
+        w.composing = False
+        for name in ("select", "draft_values", "remember_draft_selection"):
+            setattr(w, name, getattr(desktop.Window, name).__get__(w))
+        w.flush = Mock(wraps=desktop.Window.flush.__get__(w))
+
+        p.open()
+        self.finish()
+        p.older.click()
+        self.finish()
+        row, open_turn = next(entry for entry in rows if entry[0]["partial"])
+        open_turn(row["id"])
+        desktop.Window.preedit(w, None, "ni")
+        desktop.Window.draft_window_focus(w)
+        self.assertEqual(w.home_selection, (1, saved["operationID"], 1, 4))
+        w.win.is_active.return_value = True
+        desktop.Window.draft_window_focus(w)
+        self.finish()
+        w.flush.assert_not_called()
+        w._switch.assert_not_called()
+        self.assertTrue(w.composing)
+        w.select(self.grant, row["id"])  # The same guard also covers a direct task selection.
+        w.flush.assert_not_called()
+        w._switch.assert_not_called()
+        keys = SimpleNamespace(KEY_Return=65293, KEY_KP_Enter=65421, KEY_Escape=65307,
+                               ModifierType=SimpleNamespace(CONTROL_MASK=4))
+        with patch.object(desktop, "gdk", keys, create=True), patch.object(
+            desktop, "gtk", SimpleNamespace(accelerator_get_default_mod_mask=lambda: 4), create=True
+        ):
+            for key, mods in ((keys.KEY_Return, 0), (keys.KEY_Return, 4), (keys.KEY_KP_Enter, 4), (keys.KEY_Escape, 0)):
+                self.assertFalse(desktop.Window.key(w, None, key, 0, mods))
+        w.submit.assert_not_called()
+        self.assertEqual(w.draft_values(), saved)
+        self.assertEqual(workbench.draft(self.store, self.grant, self.key), saved)
+
+        desktop.Window.preedit(w, None, "")
+        self.assertFalse(self.queue)
+        w._switch.assert_not_called()
+        again = next(fn for turn, fn in reversed(rows) if turn["id"] == row["id"])
+        again(row["id"])
+        self.finish()
+        w.flush.assert_called_once_with()
+        w._switch.assert_called_once_with(self.grant, row["id"], True)
 
     def test_read_full_and_ignore_after_return(self):
         p, rows = self.panel()

@@ -8,6 +8,7 @@ import threading
 import time
 from collections import defaultdict, deque
 
+import follow
 from store import Reject, check, decode, encode, https, member, text
 from tasks import Tasks, fields
 
@@ -139,7 +140,7 @@ class Network:
                 raise Reject("unsupportedVersion")
         return out
 
-    def reply(self, peer, raw, negotiated):
+    def reply(self, peer, raw, negotiated, *, connection_epoch=None):
         try:
             check(0 < len(raw) <= 1048576, "tooLarge")
             req = decode(raw)
@@ -161,8 +162,14 @@ class Network:
             check(op == "remoteControl" or op in negotiated, "unsupportedVersion")
             fields(req, "version operation remotePayload")
             inner = decode(payload(req["remotePayload"]))
+            status = op == "deviceTask" and inner["operation"] == "followStatus"
+            resume = op == "deviceTask" and inner["operation"] == "followControl" and inner.get("action") == "resume"
+            if status or resume:
+                check(connection_epoch and connection_epoch == p["epoch"], "notShared")
             if op == "deviceNetwork":
                 result = self.handle(peer, inner)
+            elif resume:
+                result = self.tasks.handle(peer, inner, connection_epoch=connection_epoch)
             else:
                 result = self.tasks.handle(peer, inner, legacy=op == "remoteControl")
             with self.store.tx() as db:
@@ -173,7 +180,12 @@ class Network:
                     for project in result["projects"]:
                         self.store.access(db, peer, project["projectID"], project["grantID"])
                 if op == "deviceTask" and inner["operation"] != "directory":
-                    self.store.access(db, peer, inner["projectID"].upper(), inner["grantID"].upper())
+                    grant = self.store.access(db, peer, inner["projectID"].upper(), inner["grantID"].upper())
+                    if status:
+                        # Replace the whole response. A changed or revoked plan must not
+                        # inherit the earlier plan, checks, or even its unchanged flag.
+                        result = dict(version=2, operation="followStatus", **follow.status_view(db, grant, inner))
+                        return encode(envelope(result))
             return encode(envelope(result))
         except Reject as exc:
             return encode(dict(version=1, failure=str(exc)))

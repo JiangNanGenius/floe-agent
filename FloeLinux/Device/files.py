@@ -38,21 +38,29 @@ def read_file(grant, path, maximum=32 * 1024 * 1024, *, versioned=False):
     with parent(grant, path) as (fd, name):
         handle = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fd)
         with os.fdopen(handle, "rb", buffering=0) as stream:
-            st = os.fstat(handle)
-            check(
-                stat.S_ISREG(st.st_mode)
-                and st.st_nlink == 1
-                and st.st_dev == grant["dev"]
-                and st.st_uid == os.geteuid(),
-                "notShared",
-            )
-            check(st.st_size <= maximum, "tooLarge")
-            data = stream.read(maximum + 1)
-            end = os.fstat(handle)
-            check(len(data) == st.st_size == end.st_size and st.st_ctime_ns == end.st_ctime_ns, "conflict")
-            if versioned:
-                return data, [st.st_dev, st.st_ino, st.st_ctime_ns, st.st_mtime_ns]
-            return data
+            return _read_opened(grant, stream, maximum, versioned=versioned)
+
+
+def _read_opened(grant, stream, maximum, *, versioned=False, expected=None):
+    """Read the caller's already open file, never resolve a path again."""
+    handle = stream.fileno()
+    st = os.fstat(handle)
+    check(
+        stat.S_ISREG(st.st_mode)
+        and st.st_nlink == 1
+        and st.st_dev == grant["dev"]
+        and st.st_uid == os.geteuid(),
+        "notShared",
+    )
+    check(st.st_size <= maximum, "tooLarge")
+    if expected is not None:
+        check((st.st_dev, st.st_ino, st.st_ctime_ns, st.st_mtime_ns) == expected, "conflict")
+    data = stream.read(maximum + 1)
+    end = os.fstat(handle)
+    check(len(data) == st.st_size == end.st_size and st.st_ctime_ns == end.st_ctime_ns, "conflict")
+    if versioned:
+        return data, [st.st_dev, st.st_ino, st.st_ctime_ns, st.st_mtime_ns]
+    return data
 
 
 def check_tool_version(grant, path, version):
