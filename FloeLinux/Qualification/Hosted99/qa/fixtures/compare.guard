@@ -1,0 +1,6 @@
+# Fixed caller already validated the control files. No sourcing or eval of precheck output.
+[[ $rc == 0 && ! -s gate.err && -f gate.err && -f gate.out && ! -L gate.err && ! -L gate.out ]] || exit 46
+sed -n 's/^print("\(GATE [^"]*\)",flush=True)$/\1/p' ctrl/precheck.sh >gate.expected || exit 46
+[[ $(wc -l <gate.expected) == 2 ]] || exit 46
+printf '%s\n' OFFLINE_PREP_ONLY INIT=0 >>gate.expected
+cmp -s -- gate.expected gate.out || exit 46

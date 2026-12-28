@@ -1,0 +1,50 @@
+#!/bin/bash
+# Run ONLY from the assigned disposable namespace after the isolated Debian root is locked.
+set -euo pipefail
+umask 077
+[[ $EUID != 0 && ${FLOE_OFFLINE_DESKTOP_QA:-} = 1 && ! -e /work/lab/picker ]]
+cd /work
+[[ -z ${DISPLAY:-} && -z ${WAYLAND_DISPLAY:-} && -z ${SSH_AUTH_SOCK:-} ]]
+[[ ! -w app && ! -w inputs && -d log && -d lab ]]
+export PATH=/usr/bin:/bin LANG=C.UTF-8 LC_ALL=C.UTF-8
+export FLOE_DISPOSABLE_QA=1
+python3 -IB /work/control/subset.py before
+ulimit -c 0
+for stage in picker; do
+  before=/work/log/$stage
+  [[ ! -e "$before.raw" && ! -e "$before.guard" ]]
+  box=/work/lab/$stage
+  mkdir -m 700 "$box" "$box"/{h,t,d,c,k,r}
+  cd /work/app
+  timeout -k 4 110 env HOME="$box/h" TMPDIR="$box/t" XDG_DATA_HOME="$box/d" XDG_CONFIG_HOME="$box/c" XDG_CACHE_HOME="$box/k" XDG_RUNTIME_DIR="$box/r" python3 -IB /work/control/subset.py "$stage" >"$before.raw" 2>&1 &
+  job=$!
+  result=0
+  while kill -0 "$job" 2>/dev/null; do
+    mem=$(awk '/^MemAvailable:/{print $2}' /proc/meminfo)
+    disk=$(df -Pk /work | awk 'END{print $4}')
+    echo "$(date -u +%H%M%S) $mem $disk" >>"$before.guard"
+    if (( ${mem:-0}<420000 || ${disk:-0}<4194304 )); then
+      kill -TERM "$job" 2>/dev/null || :
+      result=88
+      break
+    fi
+    sleep 2
+  done
+  wait "$job" || result=$?
+  sha256sum "$before.raw"
+  if [[ $result != 0 ]] || ! grep -Fxq "PASS $stage unexpected=0" "$before.raw"; then
+    grep '^FIRST ' "$before.raw" || :
+    echo "STOP $stage exit=$result"; exit 81
+  fi
+  expected=39b542bb8194f0bd99e138f37bd368ea01580a1e1386775541a5cca347fe6e43
+  # Include every named method, module path, gate, origin, trace and PASS in order.
+  actual=$(grep -E '^(MODULE |ORIGIN |TRACE |UNIT |GATE |PASS |FIRST |STOP )' "$before.raw" | sha256sum)
+  if [[ $actual != "$expected  -" ]]; then
+    echo "STOP $stage receipt"; exit 81
+  fi
+  if grep -Eqi 'symbolic\.svg|unrecognized image file format|failed to load.*(icon|svg)|CRITICAL|Traceback|UNPUBLISHED_DETAIL|UNSHOWN_SUFFIX|UNCONFIRMED_OUTPUT|Inspect the same document' "$before.raw";then
+    echo "STOP $stage diagnostic"; exit 82
+  fi
+  grep -E '^(MODULE |ORIGIN |UNIT |GATE |PASS )' "$before.raw"
+done
+python3 -IB /work/control/subset.py after

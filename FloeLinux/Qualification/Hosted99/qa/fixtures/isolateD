@@ -1,0 +1,23 @@
+set -euo pipefail
+cd "$1"
+r="$1/rootfs"
+p="$2"
+[[ "$p" = probe || "$p" = unit ]]
+mount --make-rprivate /
+mount --bind "$r" "$r"
+mount -o remount,bind,ro,nosuid,nodev "$r"
+mount -t proc -o ro,nosuid,nodev,noexec proc "$r/proc"
+mount -t tmpfs -o mode=1777,nosuid,nodev,noexec,size=300m tmpfs "$r/tmp"
+mount -t tmpfs -o mode=755,nosuid,noexec,size=32m tmpfs "$r/dev"
+mkdir "$r/dev/shm"
+mount -t tmpfs -o mode=1777,nosuid,nodev,noexec,size=64m tmpfs "$r/dev/shm"
+for name in null zero random urandom;do touch "$r/dev/$name";mount --bind "/dev/$name" "$r/dev/$name";done
+ln -s /proc/self/fd "$r/dev/fd"
+i=0;for f in stdin stdout stderr;do ln -s /proc/self/fd/$((i++)) "$r/dev/$f";done
+mount --bind "$r/work/inputs" "$r/work/inputs"
+mount -o remount,bind,ro,nodev,nosuid,noexec "$r/work/inputs"
+ mount -t tmpfs -o ro,nodev,noexec,nosuid,size=1m tmpfs "$r/opt/swift"
+ mount -t tmpfs -o ro,nodev,noexec,nosuid,size=1m tmpfs "$r/work/build"
+rw(){ mount --bind "$r/$1" "$r/$1"; mount -o remount,bind,rw,nodev,nosuid,noexec "$r/$1"; }
+if [[ $p == unit ]];then rw work/log;rw work/lab;fi
+exec python3 -IB "$1/dropD.py" "$r" "$p" "$3"

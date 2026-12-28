@@ -1,0 +1,536 @@
+{
+  "cases": [
+    {
+      "name": "enabled",
+      "request": {
+        "version": 2,
+        "operation": "directory"
+      },
+      "wireRequest": {
+        "version": 1,
+        "operation": "deviceTask",
+        "remotePayload": "eyJ2ZXJzaW9uIjoyLCJvcGVyYXRpb24iOiJkaXJlY3RvcnkifQ=="
+      },
+      "response": {
+        "version": 2,
+        "operation": "directory",
+        "projects": [
+          {
+            "projectID": "11111111-1111-4111-8111-111111111111",
+            "grantID": "22222222-2222-4222-8222-222222222222",
+            "name": "报价",
+            "files": true,
+            "followVersion": 1
+          }
+        ]
+      },
+      "wireResponse": {
+        "version": 1,
+        "remotePayload": "eyJ2ZXJzaW9uIjoyLCJvcGVyYXRpb24iOiJkaXJlY3RvcnkiLCJwcm9qZWN0cyI6W3sicHJvamVjdElEIjoiMTExMTExMTEtMTExMS00MTExLTgxMTEtMTExMTExMTExMTExIiwiZ3JhbnRJRCI6IjIyMjIyMjIyLTIyMjItNDIyMi04MjIyLTIyMjIyMjIyMjIyMiIsIm5hbWUiOiLmiqXku7ciLCJmaWxlcyI6dHJ1ZSwiZm9sbG93VmVyc2lvbiI6MX1dfQ=="
+      }
+    },
+    {
+      "name": "start",
+      "request": {
+        "version": 2,
+        "operation": "followStart",
+        "projectID": "11111111-1111-4111-8111-111111111111",
+        "grantID": "22222222-2222-4222-8222-222222222222",
+        "operationID": "33333333-3333-4333-8333-333333333333",
+        "folder": "notes",
+        "kind": "quote"
+      },
+      "wireRequest": {
+        "version": 1,
+        "operation": "deviceTask",
+        "remotePayload": "eyJ2ZXJzaW9uIjoyLCJvcGVyYXRpb24iOiJmb2xsb3dTdGFydCIsInByb2plY3RJRCI6IjExMTExMTExLTExMTEtNDExMS04MTExLTExMTExMTExMTExMSIsImdyYW50SUQiOiIyMjIyMjIyMi0yMjIyLTQyMjItODIyMi0yMjIyMjIyMjIyMjIiLCJvcGVyYXRpb25JRCI6IjMzMzMzMzMzLTMzMzMtNDMzMy04MzMzLTMzMzMzMzMzMzMzMyIsImZvbGRlciI6Im5vdGVzIiwia2luZCI6InF1b3RlIn0="
+      },
+      "response": {
+        "version": 2,
+        "operation": "followStart",
+        "receipt": {
+          "operationID": "33333333-3333-4333-8333-333333333333",
+          "state": "accepted",
+          "planID": "33333333-3333-4333-8333-333333333333"
+        }
+      },
+      "wireResponse": {
+        "version": 1,
+        "remotePayload": "eyJ2ZXJzaW9uIjoyLCJvcGVyYXRpb24iOiJmb2xsb3dTdGFydCIsInJlY2VpcHQiOnsib3BlcmF0aW9uSUQiOiIzMzMzMzMzMy0zMzMzLTQzMzMtODMzMy0zMzMzMzMzMzMzMzMiLCJzdGF0ZSI6ImFjY2VwdGVkIiwicGxhbklEIjoiMzMzMzMzMzMtMzMzMy00MzMzLTgzMzMtMzMzMzMzMzMzMzMzIn19"
+      }
+    },
+    {
+      "name": "recover",
+      "request": {
+        "version": 2,
+        "operation": "receipt",
+        "projectID": "11111111-1111-4111-8111-111111111111",
+        "grantID": "22222222-2222-4222-8222-222222222222",
+        "operationID": "33333333-3333-4333-8333-333333333333"
+      },
+      "wireRequest": {
+        "version": 1,
+        "operation": "deviceTask",
+        "remotePayload": "eyJ2ZXJzaW9uIjoyLCJvcGVyYXRpb24iOiJyZWNlaXB0IiwicHJvamVjdElEIjoiMTExMTExMTEtMTExMS00MTExLTgxMTEtMTExMTExMTExMTExIiwiZ3JhbnRJRCI6IjIyMjIyMjIyLTIyMjItNDIyMi04MjIyLTIyMjIyMjIyMjIyMiIsIm9wZXJhdGlvbklEIjoiMzMzMzMzMzMtMzMzMy00MzMzLTgzMzMtMzMzMzMzMzMzMzMzIn0="
+      },
+      "response": {
+        "version": 2,
+        "operation": "receipt",
+        "receipt": {
+          "operationID": "33333333-3333-4333-8333-333333333333",
+          "state": "accepted",
+          "planID": "33333333-3333-4333-8333-333333333333"
+        }
+      },
+      "wireResponse": {
+        "version": 1,
+        "remotePayload": "eyJ2ZXJzaW9uIjoyLCJvcGVyYXRpb24iOiJyZWNlaXB0IiwicmVjZWlwdCI6eyJvcGVyYXRpb25JRCI6IjMzMzMzMzMzLTMzMzMtNDMzMy04MzMzLTMzMzMzMzMzMzMzMyIsInN0YXRlIjoiYWNjZXB0ZWQiLCJwbGFuSUQiOiIzMzMzMzMzMy0zMzMzLTQzMzMtODMzMy0zMzMzMzMzMzMzMzMifX0="
+      }
+    },
+    {
+      "name": "replay",
+      "request": {
+        "version": 2,
+        "operation": "followStart",
+        "projectID": "11111111-1111-4111-8111-111111111111",
+        "grantID": "22222222-2222-4222-8222-222222222222",
+        "operationID": "33333333-3333-4333-8333-333333333333",
+        "folder": "notes",
+        "kind": "quote"
+      },
+      "wireRequest": {
+        "version": 1,
+        "operation": "deviceTask",
+        "remotePayload": "eyJ2ZXJzaW9uIjoyLCJvcGVyYXRpb24iOiJmb2xsb3dTdGFydCIsInByb2plY3RJRCI6IjExMTExMTExLTExMTEtNDExMS04MTExLTExMTExMTExMTExMSIsImdyYW50SUQiOiIyMjIyMjIyMi0yMjIyLTQyMjItODIyMi0yMjIyMjIyMjIyMjIiLCJvcGVyYXRpb25JRCI6IjMzMzMzMzMzLTMzMzMtNDMzMy04MzMzLTMzMzMzMzMzMzMzMyIsImZvbGRlciI6Im5vdGVzIiwia2luZCI6InF1b3RlIn0="
+      },
+      "response": {
+        "version": 2,
+        "operation": "followStart",
+        "receipt": {
+          "operationID": "33333333-3333-4333-8333-333333333333",
+          "state": "accepted",
+          "planID": "33333333-3333-4333-8333-333333333333"
+        }
+      },
+      "wireResponse": {
+        "version": 1,
+        "remotePayload": "eyJ2ZXJzaW9uIjoyLCJvcGVyYXRpb24iOiJmb2xsb3dTdGFydCIsInJlY2VpcHQiOnsib3BlcmF0aW9uSUQiOiIzMzMzMzMzMy0zMzMzLTQzMzMtODMzMy0zMzMzMzMzMzMzMzMiLCJzdGF0ZSI6ImFjY2VwdGVkIiwicGxhbklEIjoiMzMzMzMzMzMtMzMzMy00MzMzLTgzMzMtMzMzMzMzMzMzMzMzIn19"
+      }
+    },
+    {
+      "name": "differentScope",
+      "request": {
+        "version": 2,
+        "operation": "followStart",
+        "projectID": "11111111-1111-4111-8111-111111111111",
+        "grantID": "22222222-2222-4222-8222-222222222222",
+        "operationID": "33333333-3333-4333-8333-333333333333",
+        "folder": ".",
+        "kind": "quote"
+      },
+      "wireRequest": {
+        "version": 1,
+        "operation": "deviceTask",
+        "remotePayload": "eyJ2ZXJzaW9uIjoyLCJvcGVyYXRpb24iOiJmb2xsb3dTdGFydCIsInByb2plY3RJRCI6IjExMTExMTExLTExMTEtNDExMS04MTExLTExMTExMTExMTExMSIsImdyYW50SUQiOiIyMjIyMjIyMi0yMjIyLTQyMjItODIyMi0yMjIyMjIyMjIyMjIiLCJvcGVyYXRpb25JRCI6IjMzMzMzMzMzLTMzMzMtNDMzMy04MzMzLTMzMzMzMzMzMzMzMyIsImZvbGRlciI6Ii4iLCJraW5kIjoicXVvdGUifQ=="
+      },
+      "failure": "conflict",
+      "wireResponse": {
+        "version": 1,
+        "failure": "conflict"
+      }
+    },
+    {
+      "name": "status",
+      "request": {
+        "version": 2,
+        "operation": "followStatus",
+        "projectID": "11111111-1111-4111-8111-111111111111",
+        "grantID": "22222222-2222-4222-8222-222222222222",
+        "planID": "33333333-3333-4333-8333-333333333333"
+      },
+      "wireRequest": {
+        "version": 1,
+        "operation": "deviceTask",
+        "remotePayload": "eyJ2ZXJzaW9uIjoyLCJvcGVyYXRpb24iOiJmb2xsb3dTdGF0dXMiLCJwcm9qZWN0SUQiOiIxMTExMTExMS0xMTExLTQxMTEtODExMS0xMTExMTExMTExMTEiLCJncmFudElEIjoiMjIyMjIyMjItMjIyMi00MjIyLTgyMjItMjIyMjIyMjIyMjIyIiwicGxhbklEIjoiMzMzMzMzMzMtMzMzMy00MzMzLTgzMzMtMzMzMzMzMzMzMzMzIn0="
+      },
+      "response": {
+        "version": 2,
+        "operation": "followStatus",
+        "nextCursor": "a1",
+        "changed": true,
+        "plan": {
+          "planID": "33333333-3333-4333-8333-333333333333",
+          "folder": "notes",
+          "kind": "quote",
+          "revision": 1,
+          "state": "active",
+          "nextAt": 1800086400,
+          "checks": [
+            {
+              "at": 1800000000,
+              "outcome": "draft",
+              "draft": "报价草稿\n材料.md · 钢材 5 件，单价待确认"
+            }
+          ]
+        }
+      },
+      "wireResponse": {
+        "version": 1,
+        "remotePayload": "eyJ2ZXJzaW9uIjoyLCJvcGVyYXRpb24iOiJmb2xsb3dTdGF0dXMiLCJuZXh0Q3Vyc29yIjoiYTEiLCJjaGFuZ2VkIjp0cnVlLCJwbGFuIjp7InBsYW5JRCI6IjMzMzMzMzMzLTMzMzMtNDMzMy04MzMzLTMzMzMzMzMzMzMzMyIsImZvbGRlciI6Im5vdGVzIiwia2luZCI6InF1b3RlIiwicmV2aXNpb24iOjEsInN0YXRlIjoiYWN0aXZlIiwibmV4dEF0IjoxODAwMDg2NDAwLCJjaGVja3MiOlt7ImF0IjoxODAwMDAwMDAwLCJvdXRjb21lIjoiZHJhZnQiLCJkcmFmdCI6IuaKpeS7t+iNieeov1xu5p2Q5paZLm1kIMK3IOmSouadkCA1IOS7tu+8jOWNleS7t+W+heehruiupCJ9XX19"
+      }
+    },
+    {
+      "name": "same",
+      "request": {
+        "version": 2,
+        "operation": "followStatus",
+        "projectID": "11111111-1111-4111-8111-111111111111",
+        "grantID": "22222222-2222-4222-8222-222222222222",
+        "planID": "33333333-3333-4333-8333-333333333333",
+        "after": "a1"
+      },
+      "wireRequest": {
+        "version": 1,
+        "operation": "deviceTask",
+        "remotePayload": "eyJ2ZXJzaW9uIjoyLCJvcGVyYXRpb24iOiJmb2xsb3dTdGF0dXMiLCJwcm9qZWN0SUQiOiIxMTExMTExMS0xMTExLTQxMTEtODExMS0xMTExMTExMTExMTEiLCJncmFudElEIjoiMjIyMjIyMjItMjIyMi00MjIyLTgyMjItMjIyMjIyMjIyMjIyIiwicGxhbklEIjoiMzMzMzMzMzMtMzMzMy00MzMzLTgzMzMtMzMzMzMzMzMzMzMzIiwiYWZ0ZXIiOiJhMSJ9"
+      },
+      "response": {
+        "version": 2,
+        "operation": "followStatus",
+        "nextCursor": "a1",
+        "changed": false
+      },
+      "wireResponse": {
+        "version": 1,
+        "remotePayload": "eyJ2ZXJzaW9uIjoyLCJvcGVyYXRpb24iOiJmb2xsb3dTdGF0dXMiLCJuZXh0Q3Vyc29yIjoiYTEiLCJjaGFuZ2VkIjpmYWxzZX0="
+      }
+    },
+    {
+      "name": "pause",
+      "request": {
+        "version": 2,
+        "operation": "followControl",
+        "projectID": "11111111-1111-4111-8111-111111111111",
+        "grantID": "22222222-2222-4222-8222-222222222222",
+        "planID": "33333333-3333-4333-8333-333333333333",
+        "operationID": "44444444-4444-4444-8444-444444444444",
+        "action": "pause",
+        "revision": 1
+      },
+      "wireRequest": {
+        "version": 1,
+        "operation": "deviceTask",
+        "remotePayload": "eyJ2ZXJzaW9uIjoyLCJvcGVyYXRpb24iOiJmb2xsb3dDb250cm9sIiwicHJvamVjdElEIjoiMTExMTExMTEtMTExMS00MTExLTgxMTEtMTExMTExMTExMTExIiwiZ3JhbnRJRCI6IjIyMjIyMjIyLTIyMjItNDIyMi04MjIyLTIyMjIyMjIyMjIyMiIsInBsYW5JRCI6IjMzMzMzMzMzLTMzMzMtNDMzMy04MzMzLTMzMzMzMzMzMzMzMyIsIm9wZXJhdGlvbklEIjoiNDQ0NDQ0NDQtNDQ0NC00NDQ0LTg0NDQtNDQ0NDQ0NDQ0NDQ0IiwiYWN0aW9uIjoicGF1c2UiLCJyZXZpc2lvbiI6MX0="
+      },
+      "response": {
+        "version": 2,
+        "operation": "followControl",
+        "receipt": {
+          "operationID": "44444444-4444-4444-8444-444444444444",
+          "state": "accepted",
+          "planID": "33333333-3333-4333-8333-333333333333"
+        }
+      },
+      "wireResponse": {
+        "version": 1,
+        "remotePayload": "eyJ2ZXJzaW9uIjoyLCJvcGVyYXRpb24iOiJmb2xsb3dDb250cm9sIiwicmVjZWlwdCI6eyJvcGVyYXRpb25JRCI6IjQ0NDQ0NDQ0LTQ0NDQtNDQ0NC04NDQ0LTQ0NDQ0NDQ0NDQ0NCIsInN0YXRlIjoiYWNjZXB0ZWQiLCJwbGFuSUQiOiIzMzMzMzMzMy0zMzMzLTQzMzMtODMzMy0zMzMzMzMzMzMzMzMifX0="
+      }
+    },
+    {
+      "name": "paused",
+      "request": {
+        "version": 2,
+        "operation": "followStatus",
+        "projectID": "11111111-1111-4111-8111-111111111111",
+        "grantID": "22222222-2222-4222-8222-222222222222",
+        "planID": "33333333-3333-4333-8333-333333333333",
+        "after": "a1"
+      },
+      "wireRequest": {
+        "version": 1,
+        "operation": "deviceTask",
+        "remotePayload": "eyJ2ZXJzaW9uIjoyLCJvcGVyYXRpb24iOiJmb2xsb3dTdGF0dXMiLCJwcm9qZWN0SUQiOiIxMTExMTExMS0xMTExLTQxMTEtODExMS0xMTExMTExMTExMTEiLCJncmFudElEIjoiMjIyMjIyMjItMjIyMi00MjIyLTgyMjItMjIyMjIyMjIyMjIyIiwicGxhbklEIjoiMzMzMzMzMzMtMzMzMy00MzMzLTgzMzMtMzMzMzMzMzMzMzMzIiwiYWZ0ZXIiOiJhMSJ9"
+      },
+      "response": {
+        "version": 2,
+        "operation": "followStatus",
+        "nextCursor": "a2",
+        "changed": true,
+        "plan": {
+          "planID": "33333333-3333-4333-8333-333333333333",
+          "folder": "notes",
+          "kind": "quote",
+          "revision": 2,
+          "state": "paused",
+          "checks": [
+            {
+              "at": 1800000000,
+              "outcome": "draft",
+              "draft": "报价草稿\n材料.md · 钢材 5 件，单价待确认"
+            }
+          ]
+        }
+      },
+      "wireResponse": {
+        "version": 1,
+        "remotePayload": "eyJ2ZXJzaW9uIjoyLCJvcGVyYXRpb24iOiJmb2xsb3dTdGF0dXMiLCJuZXh0Q3Vyc29yIjoiYTIiLCJjaGFuZ2VkIjp0cnVlLCJwbGFuIjp7InBsYW5JRCI6IjMzMzMzMzMzLTMzMzMtNDMzMy04MzMzLTMzMzMzMzMzMzMzMyIsImZvbGRlciI6Im5vdGVzIiwia2luZCI6InF1b3RlIiwicmV2aXNpb24iOjIsInN0YXRlIjoicGF1c2VkIiwiY2hlY2tzIjpbeyJhdCI6MTgwMDAwMDAwMCwib3V0Y29tZSI6ImRyYWZ0IiwiZHJhZnQiOiLmiqXku7fojYnnqL9cbuadkOaWmS5tZCDCtyDpkqLmnZAgNSDku7bvvIzljZXku7flvoXnoa7orqQifV19fQ=="
+      }
+    },
+    {
+      "name": "resume",
+      "request": {
+        "version": 2,
+        "operation": "followControl",
+        "projectID": "11111111-1111-4111-8111-111111111111",
+        "grantID": "22222222-2222-4222-8222-222222222222",
+        "planID": "33333333-3333-4333-8333-333333333333",
+        "operationID": "55555555-5555-4555-8555-555555555555",
+        "action": "resume",
+        "revision": 2
+      },
+      "wireRequest": {
+        "version": 1,
+        "operation": "deviceTask",
+        "remotePayload": "eyJ2ZXJzaW9uIjoyLCJvcGVyYXRpb24iOiJmb2xsb3dDb250cm9sIiwicHJvamVjdElEIjoiMTExMTExMTEtMTExMS00MTExLTgxMTEtMTExMTExMTExMTExIiwiZ3JhbnRJRCI6IjIyMjIyMjIyLTIyMjItNDIyMi04MjIyLTIyMjIyMjIyMjIyMiIsInBsYW5JRCI6IjMzMzMzMzMzLTMzMzMtNDMzMy04MzMzLTMzMzMzMzMzMzMzMyIsIm9wZXJhdGlvbklEIjoiNTU1NTU1NTUtNTU1NS00NTU1LTg1NTUtNTU1NTU1NTU1NTU1IiwiYWN0aW9uIjoicmVzdW1lIiwicmV2aXNpb24iOjJ9"
+      },
+      "response": {
+        "version": 2,
+        "operation": "followControl",
+        "receipt": {
+          "operationID": "55555555-5555-4555-8555-555555555555",
+          "state": "accepted",
+          "planID": "33333333-3333-4333-8333-333333333333"
+        }
+      },
+      "wireResponse": {
+        "version": 1,
+        "remotePayload": "eyJ2ZXJzaW9uIjoyLCJvcGVyYXRpb24iOiJmb2xsb3dDb250cm9sIiwicmVjZWlwdCI6eyJvcGVyYXRpb25JRCI6IjU1NTU1NTU1LTU1NTUtNDU1NS04NTU1LTU1NTU1NTU1NTU1NSIsInN0YXRlIjoiYWNjZXB0ZWQiLCJwbGFuSUQiOiIzMzMzMzMzMy0zMzMzLTQzMzMtODMzMy0zMzMzMzMzMzMzMzMifX0="
+      }
+    },
+    {
+      "name": "active",
+      "request": {
+        "version": 2,
+        "operation": "followStatus",
+        "projectID": "11111111-1111-4111-8111-111111111111",
+        "grantID": "22222222-2222-4222-8222-222222222222",
+        "planID": "33333333-3333-4333-8333-333333333333",
+        "after": "a2"
+      },
+      "wireRequest": {
+        "version": 1,
+        "operation": "deviceTask",
+        "remotePayload": "eyJ2ZXJzaW9uIjoyLCJvcGVyYXRpb24iOiJmb2xsb3dTdGF0dXMiLCJwcm9qZWN0SUQiOiIxMTExMTExMS0xMTExLTQxMTEtODExMS0xMTExMTExMTExMTEiLCJncmFudElEIjoiMjIyMjIyMjItMjIyMi00MjIyLTgyMjItMjIyMjIyMjIyMjIyIiwicGxhbklEIjoiMzMzMzMzMzMtMzMzMy00MzMzLTgzMzMtMzMzMzMzMzMzMzMzIiwiYWZ0ZXIiOiJhMiJ9"
+      },
+      "response": {
+        "version": 2,
+        "operation": "followStatus",
+        "nextCursor": "a3",
+        "changed": true,
+        "plan": {
+          "planID": "33333333-3333-4333-8333-333333333333",
+          "folder": "notes",
+          "kind": "quote",
+          "revision": 3,
+          "state": "active",
+          "checks": [
+            {
+              "at": 1800000000,
+              "outcome": "draft",
+              "draft": "报价草稿\n材料.md · 钢材 5 件，单价待确认"
+            }
+          ],
+          "nextAt": 1800000420
+        }
+      },
+      "wireResponse": {
+        "version": 1,
+        "remotePayload": "eyJ2ZXJzaW9uIjoyLCJvcGVyYXRpb24iOiJmb2xsb3dTdGF0dXMiLCJuZXh0Q3Vyc29yIjoiYTMiLCJjaGFuZ2VkIjp0cnVlLCJwbGFuIjp7InBsYW5JRCI6IjMzMzMzMzMzLTMzMzMtNDMzMy04MzMzLTMzMzMzMzMzMzMzMyIsImZvbGRlciI6Im5vdGVzIiwia2luZCI6InF1b3RlIiwicmV2aXNpb24iOjMsInN0YXRlIjoiYWN0aXZlIiwiY2hlY2tzIjpbeyJhdCI6MTgwMDAwMDAwMCwib3V0Y29tZSI6ImRyYWZ0IiwiZHJhZnQiOiLmiqXku7fojYnnqL9cbuadkOaWmS5tZCDCtyDpkqLmnZAgNSDku7bvvIzljZXku7flvoXnoa7orqQifV0sIm5leHRBdCI6MTgwMDAwMDQyMH19"
+      }
+    },
+    {
+      "name": "stop",
+      "request": {
+        "version": 2,
+        "operation": "followControl",
+        "projectID": "11111111-1111-4111-8111-111111111111",
+        "grantID": "22222222-2222-4222-8222-222222222222",
+        "planID": "33333333-3333-4333-8333-333333333333",
+        "operationID": "66666666-6666-4666-8666-666666666666",
+        "action": "stop",
+        "revision": 3
+      },
+      "wireRequest": {
+        "version": 1,
+        "operation": "deviceTask",
+        "remotePayload": "eyJ2ZXJzaW9uIjoyLCJvcGVyYXRpb24iOiJmb2xsb3dDb250cm9sIiwicHJvamVjdElEIjoiMTExMTExMTEtMTExMS00MTExLTgxMTEtMTExMTExMTExMTExIiwiZ3JhbnRJRCI6IjIyMjIyMjIyLTIyMjItNDIyMi04MjIyLTIyMjIyMjIyMjIyMiIsInBsYW5JRCI6IjMzMzMzMzMzLTMzMzMtNDMzMy04MzMzLTMzMzMzMzMzMzMzMyIsIm9wZXJhdGlvbklEIjoiNjY2NjY2NjYtNjY2Ni00NjY2LTg2NjYtNjY2NjY2NjY2NjY2IiwiYWN0aW9uIjoic3RvcCIsInJldmlzaW9uIjozfQ=="
+      },
+      "response": {
+        "version": 2,
+        "operation": "followControl",
+        "receipt": {
+          "operationID": "66666666-6666-4666-8666-666666666666",
+          "state": "accepted",
+          "planID": "33333333-3333-4333-8333-333333333333"
+        }
+      },
+      "wireResponse": {
+        "version": 1,
+        "remotePayload": "eyJ2ZXJzaW9uIjoyLCJvcGVyYXRpb24iOiJmb2xsb3dDb250cm9sIiwicmVjZWlwdCI6eyJvcGVyYXRpb25JRCI6IjY2NjY2NjY2LTY2NjYtNDY2Ni04NjY2LTY2NjY2NjY2NjY2NiIsInN0YXRlIjoiYWNjZXB0ZWQiLCJwbGFuSUQiOiIzMzMzMzMzMy0zMzMzLTQzMzMtODMzMy0zMzMzMzMzMzMzMzMifX0="
+      }
+    },
+    {
+      "name": "stopped",
+      "request": {
+        "version": 2,
+        "operation": "followStatus",
+        "projectID": "11111111-1111-4111-8111-111111111111",
+        "grantID": "22222222-2222-4222-8222-222222222222",
+        "planID": "33333333-3333-4333-8333-333333333333",
+        "after": "a3"
+      },
+      "wireRequest": {
+        "version": 1,
+        "operation": "deviceTask",
+        "remotePayload": "eyJ2ZXJzaW9uIjoyLCJvcGVyYXRpb24iOiJmb2xsb3dTdGF0dXMiLCJwcm9qZWN0SUQiOiIxMTExMTExMS0xMTExLTQxMTEtODExMS0xMTExMTExMTExMTEiLCJncmFudElEIjoiMjIyMjIyMjItMjIyMi00MjIyLTgyMjItMjIyMjIyMjIyMjIyIiwicGxhbklEIjoiMzMzMzMzMzMtMzMzMy00MzMzLTgzMzMtMzMzMzMzMzMzMzMzIiwiYWZ0ZXIiOiJhMyJ9"
+      },
+      "response": {
+        "version": 2,
+        "operation": "followStatus",
+        "nextCursor": "a4",
+        "changed": true,
+        "plan": {
+          "planID": "33333333-3333-4333-8333-333333333333",
+          "folder": "notes",
+          "kind": "quote",
+          "revision": 4,
+          "state": "stopped",
+          "checks": [
+            {
+              "at": 1800000000,
+              "outcome": "draft",
+              "draft": "报价草稿\n材料.md · 钢材 5 件，单价待确认"
+            }
+          ]
+        }
+      },
+      "wireResponse": {
+        "version": 1,
+        "remotePayload": "eyJ2ZXJzaW9uIjoyLCJvcGVyYXRpb24iOiJmb2xsb3dTdGF0dXMiLCJuZXh0Q3Vyc29yIjoiYTQiLCJjaGFuZ2VkIjp0cnVlLCJwbGFuIjp7InBsYW5JRCI6IjMzMzMzMzMzLTMzMzMtNDMzMy04MzMzLTMzMzMzMzMzMzMzMyIsImZvbGRlciI6Im5vdGVzIiwia2luZCI6InF1b3RlIiwicmV2aXNpb24iOjQsInN0YXRlIjoic3RvcHBlZCIsImNoZWNrcyI6W3siYXQiOjE4MDAwMDAwMDAsIm91dGNvbWUiOiJkcmFmdCIsImRyYWZ0Ijoi5oql5Lu36I2J56i/XG7mnZDmlpkubWQgwrcg6ZKi5p2QIDUg5Lu277yM5Y2V5Lu35b6F56Gu6K6kIn1dfX0="
+      }
+    },
+    {
+      "name": "revoked",
+      "request": {
+        "version": 2,
+        "operation": "followStatus",
+        "projectID": "11111111-1111-4111-8111-111111111111",
+        "grantID": "22222222-2222-4222-8222-222222222222",
+        "planID": "33333333-3333-4333-8333-333333333333"
+      },
+      "wireRequest": {
+        "version": 1,
+        "operation": "deviceTask",
+        "remotePayload": "eyJ2ZXJzaW9uIjoyLCJvcGVyYXRpb24iOiJmb2xsb3dTdGF0dXMiLCJwcm9qZWN0SUQiOiIxMTExMTExMS0xMTExLTQxMTEtODExMS0xMTExMTExMTExMTEiLCJncmFudElEIjoiMjIyMjIyMjItMjIyMi00MjIyLTgyMjItMjIyMjIyMjIyMjIyIiwicGxhbklEIjoiMzMzMzMzMzMtMzMzMy00MzMzLTgzMzMtMzMzMzMzMzMzMzMzIn0="
+      },
+      "failure": "notShared",
+      "wireResponse": {
+        "version": 1,
+        "failure": "notShared"
+      }
+    },
+    {
+      "name": "once",
+      "request": {
+        "version": 2,
+        "operation": "followStart",
+        "projectID": "11111111-1111-4111-8111-111111111111",
+        "grantID": "22222222-2222-4222-8222-222222222222",
+        "operationID": "77777777-7777-4777-8777-777777777777",
+        "folder": ".",
+        "kind": "brief",
+        "once": true
+      },
+      "wireRequest": {
+        "version": 1,
+        "operation": "deviceTask",
+        "remotePayload": "eyJ2ZXJzaW9uIjoyLCJvcGVyYXRpb24iOiJmb2xsb3dTdGFydCIsInByb2plY3RJRCI6IjExMTExMTExLTExMTEtNDExMS04MTExLTExMTExMTExMTExMSIsImdyYW50SUQiOiIyMjIyMjIyMi0yMjIyLTQyMjItODIyMi0yMjIyMjIyMjIyMjIiLCJvcGVyYXRpb25JRCI6Ijc3Nzc3Nzc3LTc3NzctNDc3Ny04Nzc3LTc3Nzc3Nzc3Nzc3NyIsImZvbGRlciI6Ii4iLCJraW5kIjoiYnJpZWYiLCJvbmNlIjp0cnVlfQ=="
+      },
+      "response": {
+        "version": 2,
+        "operation": "followStart",
+        "receipt": {
+          "operationID": "77777777-7777-4777-8777-777777777777",
+          "state": "accepted",
+          "planID": "77777777-7777-4777-8777-777777777777"
+        }
+      },
+      "wireResponse": {
+        "version": 1,
+        "remotePayload": "eyJ2ZXJzaW9uIjoyLCJvcGVyYXRpb24iOiJmb2xsb3dTdGFydCIsInJlY2VpcHQiOnsib3BlcmF0aW9uSUQiOiI3Nzc3Nzc3Ny03Nzc3LTQ3NzctODc3Ny03Nzc3Nzc3Nzc3NzciLCJzdGF0ZSI6ImFjY2VwdGVkIiwicGxhbklEIjoiNzc3Nzc3NzctNzc3Ny00Nzc3LTg3NzctNzc3Nzc3Nzc3Nzc3In19"
+      }
+    },
+    {
+      "name": "onceConflict",
+      "request": {
+        "version": 2,
+        "operation": "followStart",
+        "projectID": "11111111-1111-4111-8111-111111111111",
+        "grantID": "22222222-2222-4222-8222-222222222222",
+        "operationID": "77777777-7777-4777-8777-777777777777",
+        "folder": ".",
+        "kind": "brief",
+        "once": false
+      },
+      "wireRequest": {
+        "version": 1,
+        "operation": "deviceTask",
+        "remotePayload": "eyJ2ZXJzaW9uIjoyLCJvcGVyYXRpb24iOiJmb2xsb3dTdGFydCIsInByb2plY3RJRCI6IjExMTExMTExLTExMTEtNDExMS04MTExLTExMTExMTExMTExMSIsImdyYW50SUQiOiIyMjIyMjIyMi0yMjIyLTQyMjItODIyMi0yMjIyMjIyMjIyMjIiLCJvcGVyYXRpb25JRCI6Ijc3Nzc3Nzc3LTc3NzctNDc3Ny04Nzc3LTc3Nzc3Nzc3Nzc3NyIsImZvbGRlciI6Ii4iLCJraW5kIjoiYnJpZWYiLCJvbmNlIjpmYWxzZX0="
+      },
+      "failure": "conflict",
+      "wireResponse": {
+        "version": 1,
+        "failure": "conflict"
+      }
+    },
+    {
+      "name": "onceStopped",
+      "request": {
+        "version": 2,
+        "operation": "followStatus",
+        "projectID": "11111111-1111-4111-8111-111111111111",
+        "grantID": "22222222-2222-4222-8222-222222222222",
+        "planID": "77777777-7777-4777-8777-777777777777"
+      },
+      "wireRequest": {
+        "version": 1,
+        "operation": "deviceTask",
+        "remotePayload": "eyJ2ZXJzaW9uIjoyLCJvcGVyYXRpb24iOiJmb2xsb3dTdGF0dXMiLCJwcm9qZWN0SUQiOiIxMTExMTExMS0xMTExLTQxMTEtODExMS0xMTExMTExMTExMTEiLCJncmFudElEIjoiMjIyMjIyMjItMjIyMi00MjIyLTgyMjItMjIyMjIyMjIyMjIyIiwicGxhbklEIjoiNzc3Nzc3NzctNzc3Ny00Nzc3LTg3NzctNzc3Nzc3Nzc3Nzc3In0="
+      },
+      "response": {
+        "version": 2,
+        "operation": "followStatus",
+        "nextCursor": "b1",
+        "changed": true,
+        "plan": {
+          "planID": "77777777-7777-4777-8777-777777777777",
+          "folder": ".",
+          "kind": "brief",
+          "once": true,
+          "revision": 1,
+          "state": "stopped",
+          "checks": [
+            {
+              "at": 1800000500,
+              "outcome": "empty"
+            }
+          ]
+        }
+      },
+      "wireResponse": {
+        "version": 1,
+        "remotePayload": "eyJ2ZXJzaW9uIjoyLCJvcGVyYXRpb24iOiJmb2xsb3dTdGF0dXMiLCJuZXh0Q3Vyc29yIjoiYjEiLCJjaGFuZ2VkIjp0cnVlLCJwbGFuIjp7InBsYW5JRCI6Ijc3Nzc3Nzc3LTc3NzctNDc3Ny04Nzc3LTc3Nzc3Nzc3Nzc3NyIsImZvbGRlciI6Ii4iLCJraW5kIjoiYnJpZWYiLCJvbmNlIjp0cnVlLCJyZXZpc2lvbiI6MSwic3RhdGUiOiJzdG9wcGVkIiwiY2hlY2tzIjpbeyJhdCI6MTgwMDAwMDUwMCwib3V0Y29tZSI6ImVtcHR5In1dfX0="
+      }
+    }
+  ]
+}
