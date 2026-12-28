@@ -371,11 +371,7 @@ public extension FloeBuildingCADSession {
                 throw FloeBuildingCADError.externalModification(
                     "Furniture instance \(instanceID.uuidString) is missing, hidden or replaced.")
             }
-            guard FloeBuildingCADGeometry.approxEqual(row.position, binding.instanceTransform.position,
-                                                      tolerance: 1e-6),
-                  FloeBuildingCADGeometry.quaternionDot(row.rotation, binding.instanceTransform.rotation) > 1 - 1e-7,
-                  FloeBuildingCADGeometry.approxEqual(row.scale, binding.instanceTransform.scale,
-                                                      tolerance: 1e-9) else {
+            guard row.matchesFurniturePose(binding.instanceTransform) else {
                 throw FloeBuildingCADError.externalModification(
                     "Furniture instance \(instanceID.uuidString) was moved after the binding was written.")
             }
@@ -412,6 +408,35 @@ public extension FloeBuildingCADSession {
             throw FloeBuildingCADError.externalModification(
                 "The live furniture geometry no longer matches its bound native envelope.")
         }
+    }
+}
+
+private extension FloeBuildingCADInstanceRow {
+    func matchesFurniturePose(_ pose: FloeBuildingCADTransformBinding) -> Bool {
+        FloeBuildingCADGeometry.approxEqual(position, pose.position, tolerance: 1e-6)
+            && FloeBuildingCADGeometry.quaternionDot(rotation, pose.rotation) > 1 - 1e-7
+            && FloeBuildingCADGeometry.approxEqual(scale, pose.scale, tolerance: 1e-9)
+    }
+}
+
+extension FloeBuildingCADSession {
+    /// A planar move edits top-level occurrences. Check those exact pairs without
+    /// imposing import-time bounds, visibility or exclusive ownership on a later CAD save.
+    package func movedFurniturePosesMatch(_ ids: Set<UUID>) throws -> Bool {
+        guard !ids.isEmpty else { return true }
+        let bindings = manifest.furniture.filter { ids.contains($0.instanceID) }
+        guard !bindings.isEmpty else { return true } // removed or placement undone
+        let live = try nativeInstances()
+        for binding in bindings {
+            guard !binding.bodyIDs.isEmpty,
+                  binding.assemblyInstanceIDs.count == binding.bodyIDs.count else { return false }
+            for (instance, body) in zip(binding.assemblyInstanceIDs, binding.bodyIDs) {
+                guard let row = live[instance], row.parentID == nil, !row.isSubassembly,
+                      row.bodyID == body, row.effectiveBodyID == body,
+                      row.matchesFurniturePose(binding.instanceTransform) else { return false }
+            }
+        }
+        return true
     }
 }
 

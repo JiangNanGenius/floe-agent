@@ -100,6 +100,14 @@ import FloeInteriorCore
                 }
                 items.append(rendered)
             }
+            // Pair every panel with its occurrence so that room filtering
+            // removes source geometry and never exposes a single draggable board.
+            for cabinet in project.cad.manifest.cabinets {
+                guard let pose = cabinet.placement else { continue }
+                items.append(CADRoomItem(id: cabinet.cabinetID, sources: cabinet.panelBindings.map(\.bodyID),
+                                         occurrences: cabinet.panelBindings.map(\.instanceID),
+                                         selectable: false, storeyID: pose.storeyID))
+            }
             if snapshot.storeys.count < 2 { overview = false }
             storeyID = floor.id
             if let selectedID, picks[selectedID] == nil { self.selectedID = nil }
@@ -119,6 +127,7 @@ import FloeInteriorCore
 
     private func report(_ error: Error) {
         if let problem = error as? BuildingPlanEdit.Problem { message = problem.message(chinese: zh) }
+        else if let problem = error as? CabinetPositionError { message = problem.localizedDescription }
         else if error is BuildingRoomTopology.Issue { message = t("家具超过房间净高。","This item is taller than the clear height.") }
         else if let conflict = error as? BuildingRoomClearance.Conflict { message = conflict.message(zh) }
         else if let problem = error as? BuildingFurnitureMove.Problem { message = problem.message(zh) }
@@ -179,15 +188,16 @@ import FloeInteriorCore
         placedCopyID = nil
         guard let scene, current(scene), copying == nil else { return }
         let s = scene.snapshot
-        do {
-            if undo {
-                _ = try project.undoWallChange(expectedChangeCount: s.changeCount, expectedWallRevision: s.wallRevision)
-            } else {
-                _ = try project.redoWallChange(expectedChangeCount: s.changeCount, expectedWallRevision: s.wallRevision)
+        Task { @MainActor in
+            do {
+                try await project.checkedPlanHistory(undo: undo, expectedChangeCount: s.changeCount,
+                    expectedWallRevision: s.wallRevision, active: { current(scene) && copying == nil })
+                message = nil
+                refresh()
+            } catch {
+                if active, scene.mount == project.mountID, scene.floor == storeyID { report(error) }
             }
-            message = nil
-            refresh()
-        } catch { report(error) }
+        }
     }
 
     private func cancelCopy() {

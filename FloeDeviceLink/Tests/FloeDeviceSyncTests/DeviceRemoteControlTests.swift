@@ -594,3 +594,96 @@ func pairedDraftsRequireAnIndependentGrantAndRotateOnReauthorization() async thr
     await mac.remove(client)
     #expect(mac.activeDraftGrants.isEmpty)
 }
+
+@Test("Remote approval previews preserve both received texts and respect host limits")
+func remoteApprovalReviewBoundaries() throws {
+    try checkRemoteApprovalReview { passed, name in
+        #expect(passed, "\(name)")
+    }
+}
+
+private func checkRemoteApprovalReview(_ check: (Bool, String) -> Void) throws {
+    typealias Review = DeviceRemoteApprovalReview
+    let base = DeviceRemoteApproval(conversationID: UUID(), runID: UUID(), workspaceID: UUID(),
+                                    callID: "review-a", toolName: "workspace.replaceText", path: "report.txt")
+    func card(_ old: String?, _ new: String?) -> DeviceRemoteApproval {
+        var value = base
+        value.previousText = old
+        value.text = new
+        return value
+    }
+    func checkedPair(_ old: String, _ new: String, _ name: String) throws {
+        let actual = try card(old, new).validated()
+        let review = Review(actual)
+        check(review.original?.utf8.elementsEqual(old.utf8) == true &&
+              review.proposed?.utf8.elementsEqual(new.utf8) == true &&
+              review.canAllow && Review.permits(.allow(), shown: actual, current: actual), name)
+    }
+    let at = String(repeating: "a", count: 23_999) + "Z"
+    let over = at + "!"
+    try checkedPair(at, over, "24000 original / 24001 replacement")
+    try checkedPair(over, at, "24001 original / 24000 replacement")
+    try checkedPair(over + "\r\n旧👩🏽‍💻", over + "\n新e\u{301}", "Unicode tails")
+    try checkedPair("", "insert", "empty original")
+    try checkedPair(over, "", "clear value")
+    let full = String(repeating: "中", count: 10_921) + "a🧭"
+    check(full.utf8.count == 32_768, "UTF-8 boundary")
+    try checkedPair(full, String(repeating: "x", count: 32_768), "exact byte limit both sides")
+    let replacement = Review(card(nil, over))
+    check(replacement.replacementOnly && replacement.proposed == over && replacement.canAllow, "host sent replacement only")
+    var create = card(nil, over)
+    create.toolName = "workspace.createFile"
+    create.rememberFileScopes = [.task]
+    let file = Review(try create.validated())
+    check(file.canAllow && !file.replacementOnly && file.proposed == over, "single field")
+    let unsupported = DeviceRemoteApprovalDecision.allow(rememberFile: .workspace)
+    check((try? unsupported.validated(for: create)) == nil, "scope still validated")
+    for (name, invalid) in [("original too large", card(full + "!", "new")),
+                            ("replacement too large", card("old", full + "!")),
+                            ("missing replacement", card(over, nil))] {
+        check(Review(invalid).restriction == .incomplete &&
+              !Review.permits(.allow(), shown: invalid, current: invalid) &&
+              Review.permits(.deny, shown: invalid, current: invalid), name)
+    }
+    var oversized = card("before", full + "!")
+    oversized.canAllow = false
+    let limited = try oversized.validated()
+    check(limited.text == full && Review(limited).restriction == .host &&
+          !Review.permits(.allow(), shown: limited, current: limited) &&
+          Review.permits(.deny, shown: limited, current: limited), "host denied before clamp")
+    var restricted = card(nil, "short")
+    restricted.canAllow = false
+    check(!Review(restricted).canAllow && Review.permits(.deny, shown: restricted, current: restricted), "short host denial")
+    let shown = card(at, over)
+    var other = shown
+    other.callID = "review-b"
+    check(!Review.permits(.allow(), shown: shown, current: other) &&
+          !Review.permits(.deny, shown: shown, current: other), "same text different card")
+    check(!Review.permits(.allow(), shown: shown, current: nil), "card removed")
+    check(!Review.permits(.allow(), shown: shown, current: card(at, at)), "changed replacement")
+    check(!Review.permits(.allow(), shown: shown, current: card(over, over)), "changed original")
+    var revoked = shown
+    revoked.canAllow = false
+    check(!Review.permits(.allow(), shown: shown, current: revoked), "approval withdrawn")
+}
+
+@Test("Remote approval path limits apply to the actual display value, independently of the payload")
+func remoteApprovalDisplayPathLimit() {
+    let at = String(repeating: "路", count: 340) + "🧭"
+    #expect(at.utf8.count == 1_024)
+    var card = DeviceRemoteApproval(conversationID: UUID(), runID: UUID(), workspaceID: UUID(),
+                                    callID: "review-path", toolName: "workspace.createFile", path: at,
+                                    text: "new", rememberFileScopes: [.task])
+    #expect(DeviceRemoteApprovalReview(card).canAllow)
+    let previous = card
+    card.path = at + "a"
+    #expect(!DeviceRemoteApprovalReview.pathFits(card.path))
+    #expect(!DeviceRemoteApprovalReview(card).canAllow)
+    #expect(!DeviceRemoteApprovalReview.permits(.allow(rememberFile: .task), shown: card, current: card))
+    #expect(DeviceRemoteApprovalReview.permits(.deny, shown: card, current: card))
+    #expect(!DeviceRemoteApprovalReview.permits(.allow(), shown: previous, current: card))
+    card.path = nil
+    #expect(DeviceRemoteApprovalReview(card).canAllow)
+    card.canAllow = false
+    #expect(!DeviceRemoteApprovalReview(card).canAllow)
+}

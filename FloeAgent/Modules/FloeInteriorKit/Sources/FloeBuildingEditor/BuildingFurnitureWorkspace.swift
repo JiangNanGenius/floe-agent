@@ -8,6 +8,7 @@ import FloeBuildingAssets
 struct BuildingFurnitureKey: Hashable {
     let assetID: String
     let version: String
+    init(assetID: String, version: String) { self.assetID = assetID; self.version = version }
     init(_ item: FurnitureAssetSummary) {assetID=item.assetID;version=item.version}
 }
 
@@ -16,15 +17,17 @@ enum BuildingPlanItem: Sendable {
     case basic(BuildingEssential)
     case fixture(BuildingLocalModel)
     case collection(BuildingFurnitureCollection.Item)
-    case catalog(BuildingOpenAsset)
+    case openModel(BuildingOpenModel)
     case duplicate(FurniturePlacementInput, FurnitureDimensions)
+
+    static func catalog(_ asset: BuildingOpenAsset) -> Self { .openModel(BuildingOpenModel(asset)) }
 
     var key: (assetID: String, version: String) {
         switch self {
         case .basic(let item): (item.assetID, item.version)
         case .collection(let item): (item.assetID, item.version)
         case .fixture(let item): (item.assetID, item.version)
-        case .catalog(let item): (item.assetID, item.version)
+        case .openModel(let item): (item.assetID, item.version)
         case .duplicate(let input, _): (input.assetID, input.assetVersion)
         }
     }
@@ -33,7 +36,7 @@ enum BuildingPlanItem: Sendable {
         case .basic(let item): item.name(chinese: zh)
         case .collection(let item): zh ? item.zh : item.en
         case .fixture(let item): zh ? item.zh : item.en
-        case .catalog(let item): item.name(chinese: zh)
+        case .openModel(let item): item.name(chinese: zh)
         case .duplicate: zh ? "家具副本" : "Furniture copy"
         }
     }
@@ -42,14 +45,14 @@ enum BuildingPlanItem: Sendable {
         case .basic(let item): item.dimensions
         case .collection(let item): item.dimensions
         case .fixture(let item): item.dimensions
-        case .catalog(let item): item.dimensions
+        case .openModel(let item): item.asset.dimensions
         case .duplicate(_, let size): SIMD3(size.widthMM, size.depthMM, size.heightMM)
         }
     }
     var sizing: FurnitureSizing {
         switch self {
         case .basic, .fixture, .collection: .sourceUnits(millimetresPerUnit: 1)
-        case .catalog: .sourceUnits(millimetresPerUnit: 1000)
+        case .openModel: .sourceUnits(millimetresPerUnit: 1000)
         case .duplicate(let input, _): input.sizing
         }
     }
@@ -62,13 +65,7 @@ enum BuildingPlanItem: Sendable {
         case .basic(let item): try item.validate(bundle)
         case .collection(let item): try item.validate(bundle)
         case .fixture(let item): try item.validate(bundle)
-        case .catalog(let item):
-            let extent = file.sourceBounds.extent
-            guard item.isModel, file.sourceBoundsUnit == .metre, file.dependencies.isEmpty,
-                  file.sourceOrientation == item.modelOrientation, file.provenance == item.modelProvenance,
-                  file.format == .obj, file.mainFile.sourceRelativePath == item.id + ".obj",
-                  file.declaredDimensions == nil, item.matchesModelSize(.init(extent.x, extent.y, extent.z))
-            else { throw BuildingFurnitureInputError.wrongOfflinePin }
+        case .openModel(let item): try item.validate(bundle)
         case .duplicate(let input, _):
             guard file.mainFile.sha256 == input.sourceSHA256,
                   file.dependencySHA256 == input.dependencySHA256,
@@ -128,8 +125,30 @@ final class BuildingFurnitureWorkspace {
     typealias Place = @MainActor (URL, FurniturePlacementInput, FurnitureAssetPin) async throws -> Void
     let library: FurnitureAssetLibrary
     let resourcesDirectory: URL
+    let copyLedger: BuildingFurnitureCopyLedger?
     private let placeNative: Place
-    var rows: [FurnitureAssetSummary] = []
+    @ObservationIgnored private var listing: UUID?
+    var rows: [FurnitureAssetSummary] = [] {
+        didSet { listing = nil }
+    }
+    var projectPlacements: @MainActor () -> [FurniturePlacementInput] = { [] }
+    var collectionInventory: BuildingCollectionInventory {
+        BuildingCollectionInventory(rows: rows, pins: projectPins(), placements: projectPlacements())
+    }
+    var visibleProjectCollection: [BuildingCollectionInventory.Entry] {
+        collectionInventory.projectEntries(in: BuildingFurnitureCollection.bundled?.items ?? [], search: search)
+    }
+
+    /// Reading the picker must not clear a placement notice or own an import.
+    /// A newer list, remount or cancelled picker invalidates this result.
+    func refreshPickerRows() async {
+        guard !closed, !Task.isCancelled else { return }
+        let token = UUID()
+        listing = token
+        defer { if listing == token { listing = nil } }
+        guard let snapshot = try? await library.list(), listing == token, !closed, !Task.isCancelled else { return }
+        if snapshot != rows { rows = snapshot }
+    }
     var selection: BuildingFurnitureKey?
     var projectPins: @MainActor () -> [FurnitureAssetPin] = { [] }
     private var selectedProjectPin: FurnitureAssetPin?
@@ -138,6 +157,7 @@ final class BuildingFurnitureWorkspace {
     var selectedBundle: FurnitureAssetBundle? {
         didSet {
             selectedProjectPin = nil
+            ceilingEligible = false
             fitWidth = false
             widthText = ""
             sourceSize = selectedBundle.flatMap { try? Self.orientedSize($0.manifest) }
@@ -177,7 +197,33 @@ final class BuildingFurnitureWorkspace {
     var search = ""
     var xText = "0"
     var yText = "0"
-    var elevationText = "0"
+    var elevationText = "0" { didSet { manualLift = true } }
+    var ceilingLayout: @MainActor () -> BuildingCeilingPlacement? = { nil }
+    private(set) var ceilingEligible = false
+    var manualLift = false
+
+    // The panel also serves the built-in picker. Never apply this derived
+    // field to a built-in choice, copy, move, or previously persisted pose.
+    private func ceilingLift(_ pose: FurniturePose) -> Double? {
+        guard ceilingEligible, !manualLift, let size = proposedSize else { return nil }
+        return ceilingLayout()?.lift(floorID: nil, roomID: roomID, pose: pose,
+                                     size: SIMD3(size.widthMM, size.depthMM, size.heightMM))
+    }
+
+    var panelLiftText: String {
+        get {
+            guard ceilingEligible, !manualLift, let current = try? pose(), let lift = ceilingLift(current)
+            else { return elevationText }
+            return String(format: "%.3f", lift)
+        }
+        set { elevationText = newValue }
+    }
+
+    func panelPose() throws -> FurniturePose {
+        var result = try pose()
+        if let lift = ceilingLift(result) { result.elevationAboveFloorMM = lift }
+        return result
+    }
     var yawText = "0"
     var floorElevationMM = 0.0
     var roomID: UUID?
@@ -192,30 +238,54 @@ final class BuildingFurnitureWorkspace {
     private var operationID: UUID?
     private var closed = false
 
-    init(library: FurnitureAssetLibrary, resourcesDirectory: URL, place: @escaping Place) {
+    init(library: FurnitureAssetLibrary, resourcesDirectory: URL,
+         copyLedger: BuildingFurnitureCopyLedger? = nil, place: @escaping Place) {
+        self.copyLedger = copyLedger
         self.library=library;self.resourcesDirectory=resourcesDirectory;self.placeNative=place
     }
+    private func createProjectCopy(_ pin: FurnitureAssetPin, at url: URL) async throws -> FurnitureAssetOfflineCopy {
+        if let copyLedger {
+            return try await copyLedger.makeOfflineCopy(library: library, pin: pin, to: url)
+        }
+        return try await library.makeOfflineCopy(pin: pin, to: url)
+    }
+
     var busy: Bool {operation != .idle}
     // A retained pin is still reusable after removing the last instance.
     // Never enumerate the working directory: it can contain uncommitted copies.
     func hasProjectCopy(_ item: BuildingOpenAsset) -> Bool {
-        item.isModel && projectPins().contains { $0.assetID == item.assetID && $0.version == item.version }
+        item.isModel && hasProjectEdition(BuildingOpenModel(item))
     }
-    var projectModels: [BuildingOpenAsset] {
-        BuildingOpenAsset.allCases.filter { hasProjectCopy($0) }
+    func hasProjectEdition(_ item: BuildingOpenModel) -> Bool {
+        projectPins().contains { $0.assetID == item.assetID && $0.version == item.version }
     }
-    var visibleProjectModels: [BuildingOpenAsset] {
+    func isAvailable(_ item: BuildingOpenModel) -> Bool {
+        hasProjectEdition(item) || rows.contains {
+            $0.assetID == item.assetID && $0.version == item.version && $0.admission == .ready
+        }
+    }
+    var projectModels: [BuildingOpenModel] {
+        let pins = projectPins()
+        return BuildingOpenAsset.allCases.flatMap { $0.editions }.filter { item in
+            pins.contains { $0.assetID == item.assetID && $0.version == item.version }
+        }
+    }
+    var visibleProjectModels: [BuildingOpenModel] {
         let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
         return projectModels.filter { item in
-            item.matches(query) || [item.assetID, item.version, item.category]
+            item.asset.matches(query) || [item.assetID, item.version, item.asset.category]
                 .contains { $0.localizedCaseInsensitiveContains(query) }
         }
     }
     var visibleRows: [FurnitureAssetSummary] {
         let q=search.trimmingCharacters(in: .whitespacesAndNewlines)
         let saved = projectModels
+        let savedCollection = Set(collectionInventory.projectEntries(
+            in: BuildingFurnitureCollection.bundled?.items ?? [], search: "").map {
+                BuildingFurnitureKey(assetID: $0.item.assetID, version: $0.item.version)
+            })
         return rows.filter { row in
-            guard !saved.contains(where: { $0.assetID == row.assetID && $0.version == row.version }) else { return false }
+            guard !savedCollection.contains(BuildingFurnitureKey(row)), !saved.contains(where: { $0.assetID == row.assetID && $0.version == row.version }) else { return false }
             if q.isEmpty { return true }
             if [row.name, row.assetID, row.category ?? ""].contains(where: { $0.localizedCaseInsensitiveContains(q) }) {
                 return true
@@ -225,9 +295,7 @@ final class BuildingFurnitureWorkspace {
             }) {
                 return [item.zh, item.en, item.collection].contains { $0.localizedCaseInsensitiveContains(q) }
             }
-            return BuildingOpenAsset.allCases.contains {
-                $0.isModel && $0.assetID == row.assetID && $0.version == row.version && $0.matches(q)
-            }
+            return BuildingOpenModel.installed(row)?.asset.matches(q) == true
         }
     }
     private func launch(_ next: Operation, work: @escaping @MainActor () async throws -> Void) {
@@ -262,19 +330,21 @@ final class BuildingFurnitureWorkspace {
         projectCopyUnavailable = false
     }
 
-    func isAvailable(_ item: BuildingFurnitureCollection.Item) -> Bool {
-        projectPins().contains { $0.assetID == item.assetID && $0.version == item.version } ||
-            rows.contains { $0.assetID == item.assetID && $0.version == item.version }
+    func isSelectedProjectCopy(_ pin: FurnitureAssetPin) -> Bool {
+        selectedProjectPin == pin && selectedBundle?.manifestSHA256 == pin.manifestSHA256
     }
 
-    func selectCollectionItem(_ item: BuildingFurnitureCollection.Item) {
+    func selectCollectionItem(_ item: BuildingFurnitureCollection.Item, expected: FurnitureAssetPin? = nil) {
         guard BuildingFurnitureCollection.bundled != nil else { return }
+        let requested = projectPins().filter { $0.assetID == item.assetID && $0.version == item.version }
         let target = capturePlacement?()
         launch(.loading) {
             try self.requireActive()
             try target?()
             let pins = self.projectPins().filter { $0.assetID == item.assetID && $0.version == item.version }
-            guard pins.count <= 1 else { throw BuildingFurnitureInputError.wrongOfflinePin }
+            guard pins.count <= 1, pins == requested, expected == nil || pins.first == expected else {
+                throw BuildingFurnitureInputError.wrongOfflinePin
+            }
             let bundle: FurnitureAssetBundle
             if let pin = pins.first {
                 guard pin.manifestSHA256.utf8.count == 64,
@@ -294,6 +364,7 @@ final class BuildingFurnitureWorkspace {
             guard self.projectPins().filter({ $0.assetID == item.assetID && $0.version == item.version }) == pins
             else { throw BuildingFurnitureInputError.wrongOfflinePin }
             self.selectModel(bundle)
+            self.ceilingEligible = item.mountsOnCeiling
             self.selectedProjectPin = pins.first
         }
     }
@@ -306,12 +377,15 @@ final class BuildingFurnitureWorkspace {
             return
         }
         if let saved = projectModels.first(where: { $0.assetID == row.assetID && $0.version == row.version }) {
-            selectProjectModel(saved)
+            selectProjectEdition(saved)
             return
         }
         launch(.loading){
             let bundle=try await self.library.open(assetID:row.assetID,version:row.version)
             try self.requireActive()
+            if let edition = BuildingOpenModel.installed(row) {
+                try edition.validate(bundle)
+            }
             // Redo may have restored the project row while the library opened.
             guard !self.projectModels.contains(where: { $0.assetID == row.assetID && $0.version == row.version }) else { return }
             self.selection = .init(row);self.selectedBundle=bundle
@@ -345,9 +419,9 @@ final class BuildingFurnitureWorkspace {
         }
     }
 
-    private func projectPin(for item: BuildingOpenAsset) throws -> FurnitureAssetPin {
+    private func projectPin(for item: BuildingOpenModel) throws -> FurnitureAssetPin {
         let matches = projectPins().filter { $0.assetID == item.assetID && $0.version == item.version }
-        guard item.isModel, matches.count == 1, let pin = matches.first,
+        guard item.asset.isModel, matches.count == 1, let pin = matches.first,
               pin.manifestSHA256.utf8.count == 64,
               pin.manifestSHA256.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) }) else {
             throw BuildingFurnitureInputError.wrongOfflinePin
@@ -368,22 +442,78 @@ final class BuildingFurnitureWorkspace {
               try projectPin(for: item) == saved, bundle.manifestSHA256 == saved.manifestSHA256 else {
             throw BuildingFurnitureInputError.wrongOfflinePin
         }
+        try item.validate(bundle)
+    }
+
+    /// Check the project record and its exact directory. Reading the thumbnail
+    /// must not repeatedly hash the full OBJ and textures while scrolling.
+    private nonisolated static func openProjectCopy(_ pin: FurnitureAssetPin, in root: URL) throws -> FurnitureAssetOfflineCopy {
+        try Task.checkCancellation()
+        guard pin.manifestSHA256.utf8.count == 64,
+              pin.manifestSHA256.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) })
+        else { throw BuildingFurnitureInputError.wrongOfflinePin }
+        let parent = root.deletingLastPathComponent().resolvingSymlinksInPath()
+        let expected = parent.appendingPathComponent(root.lastPathComponent, isDirectory: true)
+            .appendingPathComponent(pin.manifestSHA256, isDirectory: true)
+        guard expected.resolvingSymlinksInPath().path == expected.path else {
+            throw BuildingFurnitureInputError.wrongOfflinePin
+        }
+        let copy = try FurnitureAssetOfflineCopy(rootURL: expected)
+        guard copy.rootURL.path == expected.path, copy.pin == pin else {
+            throw BuildingFurnitureInputError.wrongOfflinePin
+        }
+        return copy
+    }
+
+    // Compare just this card's storage identity. Changing the number of
+    // placements never changes the bytes of a pinned thumbnail.
+    private func matchesPreview(_ item: BuildingFurnitureCollection.Item,
+                                _ location: BuildingCollectionInventory.Location) -> Bool {
+        let pins = projectPins().filter { $0.assetID == item.assetID && $0.version == item.version }
+        if case .project(let pin, _) = location { return pins == [pin] }
+        guard pins.isEmpty, location != .conflict else { return false }
+        let ready = rows.contains {
+            $0.assetID == item.assetID && $0.version == item.version && $0.admission == .ready
+        }
+        return location == (ready ? .library : .remote)
+    }
+
+    func collectionPreview(_ item: BuildingFurnitureCollection.Item,
+                           location: BuildingCollectionInventory.Location) async throws -> Data {
+        let bad = BuildingFurnitureInputError.wrongOfflinePin
+        try requireActive()
+        guard matchesPreview(item, location) else { throw bad }
+        let root = resourcesDirectory, library = self.library
+        let job = Task.detached(priority: .utility) { () async throws -> Data in
+            try Task.checkCancellation()
+            let bundle: FurnitureAssetBundle
+            switch location {
+            case .project(let pin, _):
+                bundle = try Self.openProjectCopy(pin, in: root).bundle
+            case .library:
+                bundle = try await library.open(assetID: item.assetID, version: item.version, verifyFiles: false)
+            case .remote:
+                return try await BuildingAssetTransport.shared.preview(item)
+            case .conflict:
+                throw BuildingFurnitureInputError.wrongOfflinePin
+            }
+            try Task.checkCancellation()
+            try item.validate(bundle)
+            guard let bytes = try bundle.verifiedThumbnail(maximumBytes: item.icon.size),
+                  item.icon.accepts(bytes) else { throw BuildingFurnitureInputError.wrongOfflinePin }
+            return bytes
+        }
+        let data = try await withTaskCancellationHandler { try await job.value } onCancel: { job.cancel() }
+        try requireActive()
+        guard matchesPreview(item, location) else { throw bad }
+        return data
     }
 
     private func verifiedCopy(_ pin: FurnitureAssetPin) async throws -> FurnitureAssetOfflineCopy {
         let root = resourcesDirectory
         let verify = Task.detached {
-            try Task.checkCancellation()
-            let parent = root.deletingLastPathComponent().resolvingSymlinksInPath()
-            let expected = parent.appendingPathComponent(root.lastPathComponent, isDirectory: true)
-                .appendingPathComponent(pin.manifestSHA256, isDirectory: true)
-            guard expected.resolvingSymlinksInPath().path == expected.path else {
-                throw BuildingFurnitureInputError.wrongOfflinePin
-            }
-            let copy = try FurnitureAssetOfflineCopy(rootURL: expected)
-            guard copy.rootURL.path == expected.path, copy.pin == pin, try copy.bundle.pin() == pin else {
-                throw BuildingFurnitureInputError.wrongOfflinePin
-            }
+            let copy = try Self.openProjectCopy(pin, in: root)
+            guard try copy.bundle.pin() == pin else { throw BuildingFurnitureInputError.wrongOfflinePin }
             try Task.checkCancellation()
             return copy
         }
@@ -396,6 +526,10 @@ final class BuildingFurnitureWorkspace {
     }
 
     func selectProjectModel(_ item: BuildingOpenAsset) {
+        selectProjectEdition(BuildingOpenModel(item))
+    }
+
+    func selectProjectEdition(_ item: BuildingOpenModel) {
         let target = capturePlacement?()
         launch(.loading) {
             try self.requireActive()
@@ -404,17 +538,10 @@ final class BuildingFurnitureWorkspace {
             let copy = try await self.verifiedCopy(pin)
             try self.requireActive()
             try target?()
-            let manifest = copy.manifest
-            let extent = manifest.sourceBounds.extent
-            guard try self.projectPin(for: item) == pin,
-                  manifest.provenance == item.modelProvenance, manifest.dependencies.isEmpty,
-                  manifest.format == .obj, manifest.sourceBoundsUnit == .metre,
-                  manifest.mainFile.sourceRelativePath == item.id + ".obj",
-                  manifest.declaredDimensions == nil,
-                  manifest.sourceOrientation == item.modelOrientation,
-                  item.matchesModelSize(.init(extent.x, extent.y, extent.z)) else {
+            guard try self.projectPin(for: item) == pin else {
                 throw BuildingFurnitureInputError.wrongOfflinePin
             }
+            try item.validate(copy.bundle)
             self.selectModel(copy.bundle)
             self.selectedProjectPin = pin
         }
@@ -550,10 +677,14 @@ final class BuildingFurnitureWorkspace {
                         }
                         throw error
                     }
-                case .catalog(let remote):
+                case .openModel(let edition) where edition.legacy:
+                    // A retired edition may only be read from the project above
+                    // or from this exact local library version.
+                    bundle = try await self.library.open(assetID: edition.assetID, version: edition.version)
+                case .openModel(let edition):
                     self.planProgress = 0
                     do {
-                        bundle = try await self.openAssets.importModel(remote, into: self.library, chinese: chinese) {
+                        bundle = try await self.openAssets.importModel(edition.asset, into: self.library, chinese: chinese) {
                             [weak observer = self] value in
                             guard let observer, observer.planRequest?.id == id, !observer.closed else { return }
                             observer.planProgress = value
@@ -574,7 +705,7 @@ final class BuildingFurnitureWorkspace {
                 if FileManager.default.fileExists(atPath: dest.path) {
                     offline = try await self.verifiedCopy(pin)
                 } else {
-                    offline = try await self.library.makeOfflineCopy(pin: pin, to: dest)
+                    offline = try await self.createProjectCopy(pin, at: dest)
                 }
             }
             try self.requireActive()
@@ -615,7 +746,7 @@ final class BuildingFurnitureWorkspace {
             try self.requireActive()
             try validateTarget?()
             guard let bundle=self.selectedBundle else{throw BuildingFurnitureInputError.selectionRequired}
-            let pose=try self.pose()
+            let pose=try self.panelPose()
             let sizing=try self.sizing(bundle.manifest)
             let room=self.roomID,id=UUID()
             let saved = self.selectedProjectPin
@@ -625,7 +756,9 @@ final class BuildingFurnitureWorkspace {
             let offline: FurnitureAssetOfflineCopy
             if saved != nil || FileManager.default.fileExists(atPath: destination.path) {
                 offline = try await self.verifiedCopy(pin)
-            } else {offline=try await self.library.makeOfflineCopy(pin:pin,to:destination)}
+            } else {
+                offline = try await self.createProjectCopy(pin, at: destination)
+            }
             try self.requireActive()
             if let saved { try self.requireCurrentCopy(saved, bundle: offline.bundle) }
             let input=try offline.placementInput(instanceID:id,roomID:room,pose:pose,sizing:sizing)

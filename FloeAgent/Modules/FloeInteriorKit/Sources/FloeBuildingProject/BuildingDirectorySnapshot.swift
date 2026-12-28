@@ -50,6 +50,28 @@ extension BuildingProjectRepository {
         cancellation: BuildingProjectCancellation? = nil,
         progress: (@Sendable (BuildingDirectorySnapshotProgress) -> Void)? = nil
     ) throws -> BuildingDirectorySnapshot {
+        try captureSnapshot(source: source, to: destination, limits: limits,
+                            cancellation: cancellation, progress: progress, select: nil)
+    }
+
+    /// The selector only receives validated file identities. Reuse inspected
+    /// source URLs, never manufacture filesystem paths from its response.
+    package static func captureResourceSnapshot(
+        source: URL, to destination: URL, limits: BuildingProjectLimits = BuildingProjectLimits(),
+        cancellation: BuildingProjectCancellation? = nil,
+        progress: (@Sendable (BuildingDirectorySnapshotProgress) -> Void)? = nil,
+        select: @escaping @Sendable ([BuildingFileRecord]) -> [BuildingFileRecord]
+    ) throws -> BuildingDirectorySnapshot {
+        try captureSnapshot(source: source, to: destination, limits: limits,
+                            cancellation: cancellation, progress: progress, select: select)
+    }
+
+    private static func captureSnapshot(
+        source: URL, to destination: URL, limits: BuildingProjectLimits,
+        cancellation: BuildingProjectCancellation?,
+        progress: (@Sendable (BuildingDirectorySnapshotProgress) -> Void)?,
+        select: (@Sendable ([BuildingFileRecord]) -> [BuildingFileRecord])?
+    ) throws -> BuildingDirectorySnapshot {
         try limits.validate()
         if let cancellation { try cancellation.check() }
         guard source.isFileURL, destination.isFileURL else {
@@ -89,12 +111,29 @@ extension BuildingProjectRepository {
             throw BuildingProjectError.outputExists(temporary.path)
         }
         let isCancelled: @Sendable () -> Bool = { cancellation?.isCancelled ?? false }
-        let inspected = try BuildingProjectFileSystem.inspectTree(
+        let section: BuildingFileSection = select == nil ? .cad : .assetResources
+        var inspected = try BuildingProjectFileSystem.inspectTree(
             root: sourceRoot,
-            section: .cad,
+            section: section,
             limits: limits,
             isCancelled: isCancelled
         )
+        var entire: [BuildingFileRecord]?
+        var included: [BuildingFileRecord]?
+        if let select {
+            let sourceFiles = try BuildingProjectFileSystem.hashInspected(
+                inspected, section: section, limits: limits, isCancelled: isCancelled)
+            let chosen = select(sourceFiles)
+            let allowed = Set(chosen)
+            guard chosen.count == allowed.count, sourceFiles.filter({ allowed.contains($0) }) == chosen else {
+                throw BuildingProjectError.ioFailure("Invalid resource snapshot selection")
+            }
+            inspected = zip(inspected, sourceFiles).compactMap { entry, file in
+                allowed.contains(file) ? entry : nil
+            }
+            entire = sourceFiles
+            included = chosen
+        }
         let totalFiles = inspected.count
         let totalBytes = inspected.reduce(0) { $0 + $1.byteCount }
         guard totalBytes <= limits.maxTotalBytes else {
@@ -113,10 +152,11 @@ extension BuildingProjectRepository {
         let records = try BuildingProjectFileSystem.copyTree(
             from: sourceRoot,
             to: temporary,
-            section: .cad,
+            section: section,
             inspected: inspected,
             limits: limits,
             isCancelled: isCancelled,
+            fullResourceSource: entire,
             progress: { completed in
                 progress?(BuildingDirectorySnapshotProgress(
                     completedFiles: completed,
@@ -124,6 +164,12 @@ extension BuildingProjectRepository {
                 ))
             }
         )
+        if let included {
+            guard records == included else {
+                throw BuildingProjectError.sourceChangedDuringCommit(section.rawValue)
+            }
+            try cancellation?.check()
+        }
         let files = records
             .map {
                 ProjectFileDigest(

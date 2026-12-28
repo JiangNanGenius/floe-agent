@@ -280,6 +280,15 @@ enum BuildingProjectFileSystem {
             limits: limits,
             isCancelled: isCancelled
         )
+        return try hashInspected(inspected, section: section, limits: limits, isCancelled: isCancelled)
+    }
+
+    static func hashInspected(
+        _ inspected: [BuildingInspectedFile],
+        section: BuildingFileSection,
+        limits: BuildingProjectLimits,
+        isCancelled: @Sendable () -> Bool
+    ) throws -> [BuildingFileRecord] {
         var records: [BuildingFileRecord] = []
         records.reserveCapacity(inspected.count)
         for entry in inspected {
@@ -331,8 +340,12 @@ enum BuildingProjectFileSystem {
         inspected: [BuildingInspectedFile],
         limits: BuildingProjectLimits,
         isCancelled: @Sendable () -> Bool,
+        fullResourceSource: [BuildingFileRecord]? = nil,
         progress: (@Sendable (Int) -> Void)? = nil
     ) throws -> [BuildingFileRecord] {
+        guard fullResourceSource == nil || section == .assetResources else {
+            throw BuildingProjectError.ioFailure("Only resource snapshots support selection")
+        }
         guard kind(of: destinationRoot) == .missing else {
             throw BuildingProjectError.ioFailure("the staging \(section.rawValue) directory already exists")
         }
@@ -391,7 +404,9 @@ enum BuildingProjectFileSystem {
         } catch {
             throw BuildingProjectError.sourceChangedDuringCommit(section.rawValue)
         }
-        guard sourceAfter == destinationHashes else {
+        // A selected snapshot still fences the entire source, including files
+        // retained solely in the working copy for local redo.
+        guard sourceAfter == (fullResourceSource ?? destinationHashes) else {
             throw BuildingProjectError.sourceChangedDuringCommit(section.rawValue)
         }
         return destinationHashes

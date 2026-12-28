@@ -214,7 +214,18 @@ public struct FurnitureAssetBundle: Sendable {
         return files
     }
 
-    private func verify(_ file: FurnitureAssetFile, source: FurnitureAssetSourceAccess) throws {
+    /// Preview only. This does not admit an asset or replace verify()/pin().
+    /// Read through the same bounded, no-follow descriptor path as placement.
+    public func verifiedThumbnail(maximumBytes: Int) throws -> Data? {
+        guard let file = manifest.thumbnail, file.role == .thumbnail, file.byteCount > 0,
+              file.byteCount <= min(maximumBytes, limits.maximumMetadataBytes) else { return nil }
+        let source = try FurnitureAssetSourceAccess(rootURL: rootURL)
+        defer { source.close() }
+        return try verify(file, source: source)
+    }
+
+    @discardableResult
+    private func verify(_ file: FurnitureAssetFile, source: FurnitureAssetSourceAccess) throws -> Data {
         let readLimit: Int
         if file.byteCount == Int.max {
             readLimit = Int.max
@@ -231,6 +242,7 @@ public struct FurnitureAssetBundle: Sendable {
               FurnitureAssetHashing.sha256Hex(data) == file.sha256 else {
             throw FurnitureAssetLibraryError.hashMismatch(file.relativePath)
         }
+        return data
     }
 }
 

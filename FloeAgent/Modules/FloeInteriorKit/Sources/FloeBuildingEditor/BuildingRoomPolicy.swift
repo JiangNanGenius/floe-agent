@@ -466,13 +466,18 @@ struct BuildingRoomPolicy {
     let barriers: [(UUID, G.Wall)]
     private var panels: BuildingFurnitureContact.Panels
     private let surfaces: [UUID: CADRoomSurface.Placed]
+    private let cabinetParts: [G.Part]
     private let occupied: [(UUID, [G.Part], [G.Part])]
     let envelope: BuildingRoomOutline?
     let overhead: [G.Part]
 
     init(floor: UUID, snapshot: BuildingWallSnapshot, building: CADBuildingDocument?,
          furniture: [FloeBuildingCADFurnitureBinding], rooms: [FloeBuildingCADRoomBinding], joint: CADWallJoints,
-         panels: BuildingFurnitureContact.Panels = [:]) throws {
+         panels: BuildingFurnitureContact.Panels = [:],
+         cabinets: [FloeBuildingCADCabinetBinding] = []) throws {
+        cabinetParts = try cabinets.filter { $0.placement?.storeyID == floor }.flatMap {
+            try G.parts($0.roomCorners().flatMap { $0 })
+        }
         self.panels = panels
         self.floor = floor
         guard let level = snapshot.storeys.first(where: { $0.id == floor }) else { throw G.Conflict.geometry }
@@ -521,6 +526,10 @@ struct BuildingRoomPolicy {
         for ceiling in overhead where parts.contains(where: { $0.overlaps(ceiling) }) {
             throw BuildingRoomTopology.Issue.contents
         }
+        // Use the oriented boards, never a solid box spanning the empty bays.
+        if !cabinetParts.isEmpty, parts.contains(where: { body in
+            cabinetParts.contains { body.overlaps($0, from: delta) }
+        }) { throw G.Conflict.occupied }
         var returning = [UUID: Set<Int>]()
         if let room = envelope {
             for k in 0...1 {
@@ -546,6 +555,64 @@ struct BuildingRoomPolicy {
         }
         try BuildingFurnitureContact.validate(parts: parts, cores: cores, moving: moving, occupied: occupied,
                                                surface: surface, surfaces: surfaces)
+    }
+
+    static func containedPanels(_ pose: FloeBuildingCADCabinetPlacement, corners: [[[Double]]],
+                                in model: CADBuildingDocument) throws -> [G.Part] {
+        guard let level = model.storeys.first(where: { $0.id == pose.storeyID }),
+              let room = model.elements.first(where: {
+                  $0.id == pose.roomID && $0.kind == .space && $0.storeyID == level.id
+              }), room.a.count == 2, room.b.count == 2,
+              abs(pose.floorMM - (level.elevationMM + room.baseOffsetMM)) <= G.epsilon,
+              !corners.isEmpty, corners.allSatisfy({ $0.count == 8 }) else { throw G.Conflict.geometry }
+        let top = BuildingRoomTopology.overhead(room, floor: level).lower
+        let parts = try G.parts(corners.flatMap { $0 })
+        for part in parts {
+            guard part.lower >= pose.floorMM - G.epsilon, part.upper <= top + G.epsilon else {
+                throw BuildingRoomTopology.Issue.contents
+            }
+            for axis in 0...1 {
+                let low = min(room.a[axis], room.b[axis]), high = max(room.a[axis], room.b[axis])
+                guard part.points.allSatisfy({ $0[axis] >= low - G.epsilon && $0[axis] <= high + G.epsilon })
+                else { throw G.Conflict.outside }
+            }
+        }
+        return parts
+    }
+
+    func validateCabinet(_ pose: FloeBuildingCADCabinetPlacement, corners: [[[Double]]],
+                         in model: CADBuildingDocument, from source: FloeBuildingCADCabinetBinding? = nil) throws {
+        guard floor == pose.storeyID else { throw G.Conflict.geometry }
+        let final = try Self.containedPanels(pose, corners: corners, in: model)
+        if let source, let prior = source.placement {
+            guard prior.storeyID == pose.storeyID, prior.floorMM == pose.floorMM,
+                  prior.roomID == pose.roomID || (prior.liftMM == pose.liftMM &&
+                     (prior.yawDegrees - pose.yawDegrees).truncatingRemainder(dividingBy: 360) == 0)
+            else { throw G.Conflict.crossing }
+            // Translate the original measured boards before any in-place change.
+            // Travel depends on XY alone, never on recipe, lift or angle equality.
+            let delta = V(prior.xMM - pose.xMM, prior.yMM - pose.yMM)
+            if delta != .zero {
+                let original = try G.parts(source.roomCorners().flatMap { $0 })
+                let arrival = original.map { part in
+                    G.Part(part.points.map { $0 - delta }, part.lower, part.upper)
+                }
+                for ceiling in overhead where arrival.contains(where: { $0.overlaps(ceiling, from: delta) }) {
+                    throw BuildingRoomTopology.Issue.contents
+                }
+                try validateBoards(arrival, from: delta)
+            }
+        }
+        try validateBoards(final, from: .zero)
+    }
+
+    private func validateBoards(_ parts: [G.Part], from delta: V) throws {
+        // Same conservative per-body rule in both directions, including
+        // external meshes for which no solid decomposition was certified.
+        for (_, bodies, _) in occupied where parts.contains(where: { board in
+            bodies.contains { board.overlaps($0, from: delta) }
+        }) { throw G.Conflict.occupied }
+        try validate(parts: parts, cores: parts, from: delta)
     }
 
     // The new source bodies do not exist until import. Only read them
@@ -652,13 +719,13 @@ struct BuildingRoomPolicy {
 
 @MainActor extension BuildingEditorProjectSession {
     func roomPolicy(floor: UUID, snapshot: BuildingWallSnapshot,
-                    building: CADBuildingDocument?) throws -> BuildingRoomPolicy {
+                    building: CADBuildingDocument?, excludingCabinet: UUID? = nil) throws -> BuildingRoomPolicy {
         try .init(floor: floor, snapshot: snapshot, building: building,
             furniture: cad.manifest.furniture, rooms: cad.manifest.building?.rooms ?? [],
             joint: building.map { try nativeDocument.authoredBuildingJoints($0) } ?? CADWallJoints([]),
             panels: BuildingFurnitureContact.panels(cad.manifest.furniture.filter {
                 $0.onFloor(floor, in: building, snapshot: snapshot)
-            }, in: nativeDocument))
+            }, in: nativeDocument), cabinets: cad.manifest.cabinets.filter { $0.cabinetID != excludingCabinet })
     }
 }
 #endif

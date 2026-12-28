@@ -111,6 +111,12 @@ extension FloeBuildingCADSession {
             sketches[id] = FloeBuildingCADSketchRow(id: id, entities: entities)
         }
 
+        return FloeBuildingCADNativeState(features: features, sketches: sketches, instances: try nativeInstances())
+    }
+
+    // A pose check only needs occurrences. Avoid re-reading sketches and features for each item.
+    func nativeInstances() throws -> [UUID: FloeBuildingCADInstanceRow] {
+        guard !document.isClosed else { throw FloeBuildingCADError.documentClosed }
         let assembly = CADAssemblyService(document: document)
         let instancesReply = assembly.handle(action: "instances", args: [:])
         guard instancesReply["ok"] as? Bool == true,
@@ -136,7 +142,7 @@ extension FloeBuildingCADSession {
                 rotation: FloeBuildingCADGeometry.doubleArray(transform["rotation"]) ?? [],
                 scale: FloeBuildingCADGeometry.doubleArray(transform["scale"]) ?? [])
         }
-        return FloeBuildingCADNativeState(features: features, sketches: sketches, instances: instances)
+        return instances
     }
 
     func measureNativeBody(_ bodyID: UUID) throws -> FloeBuildingCADMeasurement {

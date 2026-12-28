@@ -47,6 +47,9 @@ struct BuildingCornerPreview: Identifiable {
 
     func cornerPreview(_ mode: CADBuildingCornerCopy.Mode) throws -> BuildingCornerPreview? {
         guard !closed, !busy, furniture?.busy != true else { throw BuildingEditorProjectError.busy }
+        if case .previousVersion = mode, state.schemaVersion != 1 {
+            throw CabinetPositionError.previousVersion
+        }
         guard let plan = try nativeDocument.previewBuildingCorners(mode) else { return nil }
         return .init(mount: mountID, revision: nativeDocument.buildingChangeCount,
                      generation: published?.generationID, plan: plan)
@@ -57,6 +60,9 @@ struct BuildingCornerPreview: Identifiable {
     func saveCornerCopy(_ preview: BuildingCornerPreview, title: String) async throws -> BuildingProjectCopyReceipt {
         guard !busy, let generation = preview.generation else { throw BuildingEditorProjectError.busy }
         let plan = preview.plan
+        if case .previousVersion = plan.mode, state.schemaVersion != 1 {
+            throw CabinetPositionError.previousVersion
+        }
         func check() throws {
             try Task.checkCancellation()
             guard !closed, mountID == preview.mount, !hasUnpublishedChanges, furniture?.busy != true,

@@ -15,6 +15,7 @@ import FloeBuildingCAD
 public enum BuildingEditorProjectError: Error {
     case closed, busy, missingIdentity, changedDuringCapture, projectMismatch, missingResource
     case staleBuilding
+    case furniturePoseConflict
     case importSourceUnavailable
     case roomNameConflict(RoomID),missingRoomReference(RoomID)
 }
@@ -31,6 +32,7 @@ extension BuildingEditorProjectError: LocalizedError {
         case .projectMismatch: return text("工程身份不一致，请关闭后重新打开。", "The project identity does not match. Close and reopen it.")
         case .missingResource: return text("工程的固定资源缺失，请从备份恢复。", "A pinned project resource is missing. Restore it from a backup.")
         case .staleBuilding: return text("建筑模型已被其他操作修改，请刷新后重试。", "The building model changed in another operation. Refresh and retry.")
+        case .furniturePoseConflict: return text("家具在平面与三维中的位置不一致，工程未保存。请在高级工具中撤销或重做最近的操作，核对位置后再保存。", "Furniture positions differ between the plan and 3D. The project was not saved. Undo or redo recent changes in Advanced tools, check the positions and save again.")
         case .importSourceUnavailable: return text("无法复制所选 CAD 图形。请先保存文件，并确认它可以读取。", "The selected CAD drawing could not be copied. Save it first and confirm the file is readable.")
         case .roomNameConflict: return text("房间名称有两种修改。请在“关联房间资料”中选择采用哪一边。", "Both room names changed. Choose one in Link room records.")
         case .missingRoomReference: return text("关联的房间已不存在。请在“关联房间资料”中重新关联或解除关联。", "A linked room is missing. Relink or unlink it in Link room records.")
@@ -58,6 +60,8 @@ public final class BuildingEditorProjectSession {
     var state: BuildingEditorProjectState
     private(set) var published: BuildingProjectGeneration?
     private(set) var recordsRevision: Int
+    var applyingCabinet = false
+    var checkedCabinetStep: UUID?
     var busy=false
     private(set) var closed=false
     private(set) var mountID=UUID()
@@ -74,6 +78,8 @@ public final class BuildingEditorProjectSession {
     var wallUndoRecords:[BuildingWallHistoryEntry]=[]
     var wallRedoRecords:[BuildingWallHistoryEntry]=[]
     var lastObservedWallChangeCount:Int?
+    // Unrelated CAD commands can invalidate the plan history while native moves remain undoable.
+    @ObservationIgnored var movedFurnitureIDs = Set<UUID>()
     var canUndoWallChange:Bool { !wallUndoRecords.isEmpty }
     var canRedoWallChange:Bool { !wallRedoRecords.isEmpty }
     func clearWallHistory() {
@@ -269,6 +275,7 @@ public final class BuildingEditorProjectSession {
                 library:FurnitureAssetLibrary(rootURL:assetLibraryDirectory),state:state,
                 published:generation,recordsRevision:metadata.project.revision,
                 spaceRecordID:spaceRecordID)
+            try session.verifyCabinetRooms(cad.building())
             if let model=try cad.building() {
                 session.pruneWallFinishes(validWalls:Set(model.elements.filter{$0.kind == .wall}.map(\.id)))
             } else {session.pruneWallFinishes(validWalls:[])}
@@ -479,6 +486,12 @@ public final class BuildingEditorProjectSession {
         try await withTaskCancellationHandler {try await task.value} onCancel:{task.cancel()}
     }
 
+    private func verifyMovedFurniture() throws {
+        guard try cad.movedFurniturePosesMatch(movedFurnitureIDs) else {
+            throw BuildingEditorProjectError.furniturePoseConflict
+        }
+    }
+
     /// Publish a captured CAD/Records/resource generation. Subsequent edits
     /// remain in the same working mount and are not acknowledged by this save.
     public func checkpoint(expectedRecordsRevision:Int?=nil) async throws {
@@ -487,6 +500,10 @@ public final class BuildingEditorProjectSession {
         guard cad.document.buildingPlacementHistoryMatches(instances: Set(cad.manifest.furniture.map(\.instanceID))) else {
             throw BuildingEditorProjectError.staleBuilding
         }
+        // First reconcile an exact single-step undo/redo. Presence tokens alone
+        // cannot prove the current pose after a burst of native edits.
+        try verifyMovedFurniture()
+        let checkedChange = cad.document.buildingChangeCount
         busy=true;publicationWarning=nil;let cancel=BuildingProjectCancellation();cancellation=cancel
         defer{busy=false;cancellation=nil}
         let nativeDraftingCheckpoint = try cad.document.beginBuildingDraftingCheckpoint()
@@ -506,9 +523,16 @@ public final class BuildingEditorProjectSession {
             }
             recordsRevision=max(recordsRevision,starting.project.revision)
             let capturedRecordsRevision=try await reconcileRoomNames(from:starting)
+            try verifyCabinetRooms(cad.building())
+            let savingChange = cad.document.buildingChangeCount
+            if savingChange != checkedChange { try verifyMovedFurniture() }
             let identity=try await cad.save()
+            guard movedFurnitureIDs.isEmpty || cad.document.buildingChangeCount == savingChange else {
+                throw BuildingEditorProjectError.changedDuringCapture
+            }
             try refreshBuildingReferences()
             state.native=cad.manifest
+            state.schemaVersion = state.native.cabinets.contains { $0.placement != nil } ? 2 : 1
             let capture=state;capturedState=capture
             let bytes=try capture.encoded()
             try bytes.write(to:workingCopy.editorStateURL,options:.atomic)
@@ -528,7 +552,18 @@ public final class BuildingEditorProjectSession {
             try await verifyPinnedResources()
             let sourceResources=workingCopy.assetResourcesDirectoryURL
             let frozenResources=captureRoot.appendingPathComponent("Resources",isDirectory:true)
-            _=try await Task.detached{try BuildingProjectRepository.captureDirectorySnapshot(source:sourceResources,to:frozenResources,cancellation:cancel)}.value
+            let selection = furniture?.copyLedger?.selection(mountID: mountID, workingCopy: workingCopy,
+                published: published, pins: capture.assetPins,
+                placements: capture.native.furniture.map(\.placementInput)) ?? .keepAll
+            _ = try await Task.detached {
+                if selection.needsInventory {
+                    return try BuildingProjectRepository.captureResourceSnapshot(
+                        source: sourceResources, to: frozenResources, cancellation: cancel
+                    ) { selection.project($0).included }
+                }
+                return try BuildingProjectRepository.captureDirectorySnapshot(
+                    source: sourceResources, to: frozenResources, cancellation: cancel)
+            }.value
             let finishes = Set(capture.wallFinishes.flatMap { [$0.left, $0.right].compactMap { $0 } })
                 .union((capture.floorFinishes ?? [:]).values)
             if BuildingOpenAsset.allCases.contains(where: { !$0.isModel && finishes.contains($0.assetID) }) {
@@ -617,11 +652,16 @@ public final class BuildingEditorProjectSession {
 
     func retainNativeReferences() throws {
         try requireOpen();state.native=cad.manifest;stateChanged=true
+        state.schemaVersion = state.native.cabinets.contains { $0.placement != nil } ? 2 : 1
         try state.encoded().write(to:workingCopy.editorStateURL,options:.atomic)
     }
 
     private func prepareFurnitureWorkspace() {
-        furniture=BuildingFurnitureWorkspace(library:assetLibrary,resourcesDirectory:workingCopy.assetResourcesDirectoryURL) { [weak self] url,input,pin in
+        let resources = workingCopy.assetResourcesDirectoryURL
+        let ledger = BuildingFurnitureCopyLedger(scope: .init(mountID: mountID,
+            workingCopyID: workingCopy.workingCopyID, resources: resources))
+        furniture = BuildingFurnitureWorkspace(library: assetLibrary, resourcesDirectory: resources,
+            copyLedger: ledger) { [weak self] url,input,pin in
             guard let self else{throw BuildingEditorProjectError.closed}
             try await self.placeFurniture(url:url,input:input,pin:pin)
         }
@@ -629,6 +669,22 @@ public final class BuildingEditorProjectSession {
         furniture?.projectPins = { [weak self] in
             guard let self, !self.closed, self.mountID == mounted else { return [] }
             return self.state.assetPins
+        }
+        furniture?.projectPlacements = { [weak self] in
+            guard let self, !self.closed, self.mountID == mounted else { return [] }
+            return self.state.native.furniture.map(\.placementInput)
+        }
+        // Keep only the room geometry for this mount and revision. Editing
+        // X/Y in the furniture form must not decode the document per digit.
+        var cached: (revision: Int, change: Int, layout: BuildingCeilingPlacement)?
+        furniture?.ceilingLayout = { [weak self] in
+            guard let self, !self.closed, self.mountID == mounted else { return nil }
+            let revision = self.state.wallRevision, change = self.cad.document.buildingChangeCount
+            if let cached, cached.revision == revision, cached.change == change { return cached.layout }
+            guard let model = try? self.cad.building() else { return nil }
+            let result = BuildingCeilingPlacement(model)
+            cached = (revision, change, result)
+            return result
         }
         furniture?.capturePlacement = { [weak self] in
             let mount = self?.mountID, revision = self?.state.wallRevision
@@ -745,11 +801,22 @@ public final class BuildingEditorProjectSession {
     }
 
     public func applyCabinet(_ request:BuildingWorkbenchCheckpoint) async throws {
+        try await applyCabinet(request, placement: nil, mount: mountID, snapshot: nil)
+    }
+
+    func applyCabinet(_ request: BuildingWorkbenchCheckpoint, placement: FloeBuildingCADCabinetPlacement?,
+                      mount: UUID, snapshot: BuildingWallSnapshot?,
+                      reinstall: CabinetReinstallation? = nil) async throws {
         try requireOpen();guard !busy,furniture?.busy != true else{throw BuildingEditorProjectError.busy}
         guard request.projectID==projectID else{throw BuildingEditorProjectError.projectMismatch}
         busy=true;defer{busy=false}
         let current=try await workspace.snapshot()
         guard current.project.revision==request.recordsRevision else{throw BuildingWorkspaceError.concurrentSnapshot}
+        if let pose = placement ?? cad.manifest.cabinet(id: request.cabinetRecipe.id)?.placement {
+            guard placement == nil || snapshot != nil else { throw BuildingEditorProjectError.staleBuilding }
+            try await commitPositionedCabinet(request, pose: pose, expected: snapshot, mount: mount, reinstall: reinstall)
+            return
+        }
         var changed=false
         if let binding=cad.manifest.cabinet(id:request.cabinetRecipe.id) {
             let built=try CabinetBuilder.build(request.cabinetRecipe)
@@ -773,7 +840,19 @@ public final class BuildingEditorProjectSession {
     func checkpoint(_ request:BuildingWorkbenchCheckpoint) async throws {
         guard request.projectID==projectID else{throw BuildingEditorProjectError.projectMismatch}
         // Saving the default cabinet form does not place unsolicited geometry.
-        if cad.manifest.cabinet(id:request.cabinetRecipe.id) != nil {
+        // Saving a design must not silently replay an undone room placement
+        // or an unaccepted size change. Keep draft and actual model distinct.
+        if let existing = cad.manifest.cabinet(id:request.cabinetRecipe.id),
+           existing.placement == nil || existing.recipe == request.cabinetRecipe,
+           !wallRedoRecords.contains(where: { $0.cabinet != nil }) {
+            // Applying a cabinet may itself add a CAD command and drop native redo.
+            // Resolve an outstanding move before that happens, then check again at capture.
+            if !movedFurnitureIDs.isEmpty {
+                try requireOpen()
+                guard !busy, furniture?.busy != true else { throw BuildingEditorProjectError.busy }
+                try reconcileFurnitureHistory()
+                try verifyMovedFurniture()
+            }
             try await applyCabinet(request)
         }
         try await checkpoint(expectedRecordsRevision:request.recordsRevision)
@@ -967,7 +1046,6 @@ public final class BuildingEditorProjectSession {
     func reopenSavedMount() async throws {
         try requireOpen();guard !busy,furniture?.busy != true else{throw BuildingEditorProjectError.busy}
         busy=true;defer{busy=false}
-        clearWallHistory()
         let fresh=try await Self.open(at:projectDirectory,assetLibraryDirectory:assetLibrary.rootURL,
             spaceRecordID:spaceRecordID)
         let previous=workingCopy
@@ -981,6 +1059,10 @@ public final class BuildingEditorProjectSession {
         await fresh.deliveries?.stop()
         workingCopy=fresh.workingCopy;workspace=fresh.workspace;cad=fresh.cad;state=fresh.state
         published=fresh.published;recordsRevision=fresh.recordsRevision;stateChanged=false
+        // The replacement has been verified and installed. A failed open leaves
+        // the current mount, both history stacks and their observed count intact.
+        clearWallHistory()
+        movedFurnitureIDs.removeAll()
         mountID=UUID();prepareFurnitureWorkspace()
         let repository=self.repository
         if recordsRetired {

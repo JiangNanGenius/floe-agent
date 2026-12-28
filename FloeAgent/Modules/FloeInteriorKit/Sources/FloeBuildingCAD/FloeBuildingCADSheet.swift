@@ -19,7 +19,7 @@ public extension FloeBuildingCADSession {
         try validateCabinetGeometry(cabinet, assembly: assembly)
         let extra = try extraAssemblyInstanceIDs(cabinet: cabinet)
         let existingSheet = manifest.sheet(cabinetID: cabinet.cabinetID)
-        if extra.isEmpty {
+        if extra.isEmpty && cabinet.placement == nil {
             if existingSheet != nil {
                 throw FloeBuildingCADError.duplicateBinding(
                     "a sheet already exists for cabinet \(cabinet.cabinetID.uuidString); refresh it instead.")
@@ -135,7 +135,7 @@ public extension FloeBuildingCADSession {
         var workingSheet = sheet
         workingSheet.manualNotes = manualNotes ?? sheet.manualNotes
         let extra = try extraAssemblyInstanceIDs(cabinet: cabinet)
-        if sheet.documentScope == "project" && !extra.isEmpty {
+        if sheet.documentScope == "project" && (!extra.isEmpty || cabinet.placement != nil) {
             // The project assembly gained another object after the project
             // page was authored. Switch the binding to an instance-scoped
             // verified snapshot; do not refresh the unfiltered project page.
@@ -187,7 +187,8 @@ public extension FloeBuildingCADSession {
         // Preferred route: update the SAME verified snapshot in place. The
         // page, views, dimensions, annotations and their native ids stay
         // stable; only the cabinet geometry and dimension values change.
-        if let oldBinding = sheet.snapshotCabinetBinding,
+        // Never overwrite a drawing still referenced by a previous room edit.
+        if cabinet.placement == nil, let oldBinding = sheet.snapshotCabinetBinding,
            let path = sheet.snapshotRelativePath,
            let url = try? snapshotURL(for: path),
            FileManager.default.fileExists(atPath: url.path) {
@@ -465,9 +466,10 @@ public extension FloeBuildingCADSession {
                     throw FloeBuildingCADError.unsupportedFeature(
                         "The snapshot contains a nested non-cabinet instance or is missing a cabinet panel.")
                 }
-                try copySession.validateCabinetBinding(cabinet)
+                let localCabinet = try copySession.drawingFrame(cabinet)
+                try copySession.validateCabinetBinding(localCabinet)
                 let builder = FloeBuildingCADSheetBuilder(
-                    document: copy, cabinet: cabinet, assembly: assembly,
+                    document: copy, cabinet: localCabinet, assembly: assembly,
                     options: options)
                 let page = try builder.createNewPage(
                     includeNotes: true, previousLayout: previousLayout,
@@ -499,7 +501,7 @@ public extension FloeBuildingCADSession {
                     excludedInstanceIDs: removedInstanceIDs,
                     sourceCabinetIdentity: cabinet.updatedAtIdentity,
                     manualNotes: options.manualNotes,
-                    snapshotCabinetBinding: cabinet)
+                    snapshotCabinetBinding: localCabinet)
             } catch {
                 copy.close()
                 throw error

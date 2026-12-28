@@ -9,7 +9,7 @@ public extension FloeBuildingCADSession {
     /// panel has one owned rectangle sketch, one extrude feature, an optional
     /// owned move feature and one assembly instance; the returned binding
     /// records all of those identities.
-    func createCabinet(_ recipe: CabinetRecipe) async throws -> FloeBuildingCADCabinetBinding {
+    func createCabinet(_ recipe: CabinetRecipe, placement: FloeBuildingCADCabinetPlacement? = nil) async throws -> FloeBuildingCADCabinetBinding {
         guard !document.isClosed else { throw FloeBuildingCADError.documentClosed }
         guard !document.isReadOnly else { throw FloeBuildingCADError.readOnly }
         guard manifest.cabinet(id: recipe.id) == nil else {
@@ -30,9 +30,13 @@ public extension FloeBuildingCADSession {
                 panels.append(try withOwnedWrite(lease) { try createCabinetPanel(panel) })
                 if index == 0 { try testMutationCheckpoint("cabinet.create.afterFirstPanel") }
             }
+            if let placement {
+                try withOwnedWrite(lease) { try setCabinetFrame(panels, to: placement.frame(for: recipe)) }
+            }
             try testMutationCheckpoint("cabinet.create.afterPanels")
             let provisional = FloeBuildingCADCabinetBinding(
-                cabinetID: recipe.id, name: recipe.name, recipe: recipe,
+                schemaVersion: placement == nil ? 1 : 2,
+                cabinetID: recipe.id, name: recipe.name, recipe: recipe, placement: placement,
                 geometryFingerprint: assembly.geometryFingerprint,
                 scheduleFingerprint: assembly.scheduleFingerprint,
                 panelBindings: panels,
@@ -42,8 +46,9 @@ public extension FloeBuildingCADSession {
             let identity = try await saveUnlocked()
             try lease.verifyOwnership()
             let binding = FloeBuildingCADCabinetBinding(
+                schemaVersion: provisional.schemaVersion,
                 cabinetID: provisional.cabinetID, name: provisional.name,
-                recipe: provisional.recipe,
+                recipe: provisional.recipe, placement: provisional.placement,
                 geometryFingerprint: provisional.geometryFingerprint,
                 scheduleFingerprint: provisional.scheduleFingerprint,
                 panelBindings: provisional.panelBindings,
@@ -59,12 +64,14 @@ public extension FloeBuildingCADSession {
     /// only this batch back to the captured native change count.
     func updateCabinet(recipe: CabinetRecipe,
                        binding: FloeBuildingCADCabinetBinding,
+                       placement requested: FloeBuildingCADCabinetPlacement? = nil,
                        refreshSheet: Bool = true) async throws -> FloeBuildingCADCabinetUpdate {
         guard !document.isClosed else { throw FloeBuildingCADError.documentClosed }
         guard !document.isReadOnly else { throw FloeBuildingCADError.readOnly }
         let oldAssembly = try CabinetBuilder.build(binding.recipe)
         try validateCabinetGeometry(binding, assembly: oldAssembly)
         let newAssembly = try CabinetBuilder.build(recipe)
+        let placement = requested ?? binding.placement
         guard newAssembly.recipe.id == oldAssembly.recipe.id else {
             throw FloeBuildingCADError.identityNotPreserved("The cabinet id changed.")
         }
@@ -93,9 +100,16 @@ public extension FloeBuildingCADSession {
                 })
                 if index == 0 { try testMutationCheckpoint("cabinet.update.afterFirstPanel") }
             }
+            if let placement {
+                let frame = try placement.frame(for: recipe)
+                if try binding.placement?.frame(for: binding.recipe) != frame {
+                    try withOwnedWrite(lease) { try setCabinetFrame(updatedPanels, to: frame) }
+                }
+            }
             try testMutationCheckpoint("cabinet.update.afterPanels")
             let provisional = FloeBuildingCADCabinetBinding(
-                cabinetID: binding.cabinetID, name: recipe.name, recipe: recipe,
+                schemaVersion: placement == nil ? 1 : 2,
+                cabinetID: binding.cabinetID, name: recipe.name, recipe: recipe, placement: placement,
                 geometryFingerprint: newAssembly.geometryFingerprint,
                 scheduleFingerprint: newAssembly.scheduleFingerprint,
                 panelBindings: updatedPanels,
@@ -108,7 +122,9 @@ public extension FloeBuildingCADSession {
             var notes: [String] = []
             if let existing = manifest.sheet(cabinetID: binding.cabinetID) {
                 let extraInstances = try extraAssemblyInstanceIDs(cabinet: binding)
-                if refreshSheet, existing.documentScope == "project", extraInstances.isEmpty {
+                if placement != nil {
+                    sheetRefreshRequired = true
+                } else if refreshSheet, existing.documentScope == "project", extraInstances.isEmpty {
                     refreshedSheet = try withOwnedWrite(lease) {
                         try refreshProjectSheet(cabinet: provisional, sheet: existing)
                     }
@@ -125,8 +141,9 @@ public extension FloeBuildingCADSession {
             let identity = try await saveUnlocked()
             try lease.verifyOwnership()
             let final = FloeBuildingCADCabinetBinding(
+                schemaVersion: provisional.schemaVersion,
                 cabinetID: provisional.cabinetID, name: provisional.name,
-                recipe: provisional.recipe,
+                recipe: provisional.recipe, placement: provisional.placement,
                 geometryFingerprint: provisional.geometryFingerprint,
                 scheduleFingerprint: provisional.scheduleFingerprint,
                 panelBindings: provisional.panelBindings,
@@ -157,7 +174,11 @@ public extension FloeBuildingCADSession {
 
     func validateCabinetGeometry(_ binding: FloeBuildingCADCabinetBinding,
                                  assembly: CabinetAssembly) throws {
-        guard binding.cabinetID == assembly.recipe.id,
+        let frame = try binding.placement?.frame(for: binding.recipe) ?? CADTransform.identity
+        let position = [frame.position.x, frame.position.y, frame.position.z]
+        let rotation = [frame.rotation.x, frame.rotation.y, frame.rotation.z, frame.rotation.w]
+        guard binding.schemaVersion == (binding.placement == nil ? 1 : 2),
+              binding.cabinetID == assembly.recipe.id,
               binding.recipe == assembly.recipe,
               binding.geometryFingerprint == assembly.geometryFingerprint,
               binding.scheduleFingerprint == assembly.scheduleFingerprint else {
@@ -237,6 +258,14 @@ public extension FloeBuildingCADSession {
                     "Panel \(panelBinding.panelID): its recorded body is missing and cannot be measured.")
             }
             let expected = FloeBuildingCADCabinetRules.worldBounds(panel)
+            if binding.placement != nil {
+                guard FloeBuildingCADGeometry.approxEqual(measured.boundsMinimum, panelBinding.worldBoundsMin,
+                                                          tolerance: FloeBuildingCADGeometry.linearToleranceMM),
+                      FloeBuildingCADGeometry.approxEqual(measured.boundsMaximum, panelBinding.worldBoundsMax,
+                                                          tolerance: FloeBuildingCADGeometry.linearToleranceMM) else {
+                    throw FloeBuildingCADError.invalidBinding("The placed panel bounds changed.")
+                }
+            }
             guard measured.analyticBRep,
                   FloeBuildingCADGeometry.approxEqual(measured.boundsMinimum, expected.minimum,
                                                       tolerance: FloeBuildingCADGeometry.linearToleranceMM),
@@ -253,8 +282,8 @@ public extension FloeBuildingCADSession {
                   instance.bodyID == panelBinding.bodyID,
                   instance.effectiveBodyID == panelBinding.bodyID,
                   !instance.hidden, !instance.isSubassembly, instance.parentID == nil,
-                  FloeBuildingCADGeometry.approxEqual(instance.position, [0, 0, 0], tolerance: 1e-9),
-                  FloeBuildingCADGeometry.quaternionDot(instance.rotation, [0, 0, 0, 1]) > 1 - 1e-9,
+                  FloeBuildingCADGeometry.approxEqual(instance.position, position, tolerance: 1e-9),
+                  FloeBuildingCADGeometry.quaternionDot(instance.rotation, rotation) > 1 - 1e-9,
                   FloeBuildingCADGeometry.approxEqual(instance.scale, [1, 1, 1], tolerance: 1e-9) else {
                 throw FloeBuildingCADError.externalModification(
                     "Panel \(panelBinding.panelID): its assembly instance is missing, hidden or moved.")

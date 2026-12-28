@@ -669,6 +669,29 @@ struct ExternalDocumentIntakeQueueTests {
 @Suite("External document intake center")
 @MainActor
 struct ExternalDocumentIntakeCenterTests {
+    @Test func completeProjectSharingRequiresReviewOfThatCopy() throws {
+        let now = Date()
+        for kind in [PersonalContentKind.building, .cad2D, .cad3D] {
+            let record = PersonalContentRecord(id: UUID(), kind: kind, title: "Room",
+                createdAt: now, modifiedAt: now, folders: [], relativePath: "Room")
+            var other = record
+            other.id = UUID()
+            var moved = record
+            moved.relativePath = "Archive/Room"
+            var changed = record
+            changed.modifiedAt = now.addingTimeInterval(1)
+            for previous in [nil, other, moved, changed] as [PersonalContentRecord?] {
+                do {
+                    try PersonalLibraryFileActions.checkPackageReview(record, reviewedPackage: previous)
+                    Issue.record("A missing or stale review authorized a project share")
+                } catch PersonalFileActionError.changed {}
+            }
+            try PersonalLibraryFileActions.checkPackageReview(record, reviewedPackage: record)
+        }
+        #expect(!PersonalLibraryFileActions.needsPackageReview(.document))
+        #expect(!PersonalLibraryFileActions.needsPackageReview(.electronics))
+    }
+
     @Test func savesWallAsIndependentBuildingPlanAndModelInSpace() async throws {
         let root = intakeRoot("building-save-as")
         defer { try? FileManager.default.removeItem(at: root) }

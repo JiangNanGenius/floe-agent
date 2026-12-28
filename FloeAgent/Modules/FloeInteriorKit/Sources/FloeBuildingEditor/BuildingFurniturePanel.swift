@@ -73,6 +73,27 @@ struct BuildingFurniturePanel: View {
         }
     }
 
+    @ViewBuilder private var projectCollection: some View {
+        ForEach(workspace.visibleProjectCollection) { entry in
+            Button {
+                workspace.selectCollectionItem(entry.item, expected: entry.pin)
+            } label: {
+                HStack {
+                    Image(systemName: "cube")
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(copy(entry.item.zh, entry.item.en))
+                        Text(entry.location.label(chinese: chinese) + " · " + entry.item.collection)
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    if workspace.isSelectedProjectCopy(entry.pin) { Image(systemName: "checkmark") }
+                }
+            }
+            .disabled(workspace.busy)
+            .accessibilityIdentifier("building.furniture.project." + entry.item.id)
+        }
+    }
+
     @ViewBuilder private var librarySections: some View {
         Group {
             Section(copy("家具库","Furniture library")) {
@@ -82,13 +103,16 @@ struct BuildingFurniturePanel: View {
                 TextField(copy("搜索名称或分类","Search names or categories"),text:$workspace.search)
                     .accessibilityIdentifier("building.furniture.search")
                 builtInList
+                projectCollection
                 ForEach(workspace.visibleProjectModels) { item in
-                    Button { workspace.selectProjectModel(item) } label: {
+                    Button { workspace.selectProjectEdition(item) } label: {
                         HStack {
                             Image(systemName: "cube")
                             VStack(alignment: .leading, spacing: 4) {
                                 Text(item.name(chinese: locale.language.languageCode?.identifier == "zh"))
-                                Text(copy("本工程 · ", "In this project · ") + item.version)
+                                let label = item.textured ? copy("本工程 · 含贴图 · ", "In project · Textured · ")
+                                                          : copy("本工程 · ", "In this project · ")
+                                Text(label + item.version)
                                     .font(.caption).foregroundStyle(.secondary)
                             }
                             Spacer()
@@ -118,8 +142,23 @@ struct BuildingFurniturePanel: View {
                                 let model = BuildingFurnitureCollection.bundled?.items.first {
                                     $0.assetID == row.assetID && $0.version == row.version
                                 }
-                                Text(model.map { copy($0.zh, $0.en) } ?? row.name)
-                                Text(row.assetID.hasPrefix("user.") ? copy("已导入 · ", "Imported · ") + row.version : row.version).font(.caption).foregroundStyle(.secondary)}
+                                if let edition = BuildingOpenModel.installed(row), edition.asset.baseColor != nil {
+                                    Text(edition.name(chinese: chinese))
+                                    Text(edition.textured ? copy("Poly Haven · 含贴图", "Poly Haven · Textured")
+                                                          : copy("Poly Haven · 仅几何", "Poly Haven · Geometry only"))
+                                        .font(.caption).foregroundStyle(.secondary)
+                                } else if let model {
+                                    Text(copy(model.zh, model.en))
+                                    let status = row.admission == .ready
+                                        ? copy("已下载 · ", "Downloaded · ") : copy("待检查 · ", "Needs attention · ")
+                                    Text(status + model.collection)
+                                        .font(.caption).foregroundStyle(.secondary)
+                                } else {
+                                    Text(row.name)
+                                    Text(row.assetID.hasPrefix("user.") ? copy("已导入 · ", "Imported · ") + row.version : row.version)
+                                        .font(.caption).foregroundStyle(.secondary)
+                                }
+                            }
                             Spacer()
                             if workspace.selection == BuildingFurnitureKey(row) {Image(systemName:"checkmark")}
                         }
@@ -139,7 +178,7 @@ struct BuildingFurniturePanel: View {
                         .accessibilityIdentifier("building.furniture.open." + item.id)
                     }
                 } header: { Text(copy("开放模型", "Open models")) }
-                  footer: { Text(copy("Poly Haven · CC0。点按下载模型，仅导入几何。", "Poly Haven · CC0. Tap to download geometry only.")) }
+                  footer: { Text(copy("Poly Haven · CC0。标有“含贴图”的模型会同时下载基色图。", "Poly Haven · CC0. Textured models include the base color image.")) }
             }
         }
     }
@@ -199,7 +238,21 @@ struct BuildingFurniturePanel: View {
                         .font(.footnote).foregroundStyle(.secondary)
                     position("X", $workspace.xText, "x")
                     position("Y", $workspace.yText, "y")
-                    position(copy("距楼面高度", "Height above floor"), $workspace.elevationText, "elevation")
+                    if builtIn == nil && workspace.ceilingEligible {
+                        position(copy("距楼面高度", "Height above floor"), $workspace.panelLiftText, "elevation")
+                        if workspace.manualLift {
+                            Button(copy("恢复按房间净顶定位", "Use room ceiling again")) {
+                                workspace.elevationText = "0"
+                                workspace.manualLift = false
+                            }
+                        } else {
+                            Text(copy("选定房间内的位置后自动贴顶。输入高度可手动调整。",
+                                      "Choose a position within a room to mount at the ceiling. Type a height to override."))
+                                .font(.footnote).foregroundStyle(.secondary)
+                        }
+                    } else {
+                        position(copy("距楼面高度", "Height above floor"), $workspace.elevationText, "elevation")
+                    }
                     position(copy("旋转角度", "Rotation (degrees)"), $workspace.yawText, "yaw")
                     Picker(copy("定位点","Anchor"),selection:$workspace.anchor) {
                         Text(copy("底面中心","Bottom center")).tag(FurnitureAnchor.bottomCenter)
@@ -222,6 +275,14 @@ struct BuildingFurniturePanel: View {
                 DisclosureGroup(copy("来源与版本","Source and version")) {
                     LabeledContent(copy("来源","Source"),value:bundle.manifest.provenance.source)
                     LabeledContent(copy("许可","License"),value:bundle.manifest.provenance.license.identifier)
+                    if let edition = BuildingOpenModel.installed(.init(manifest: bundle.manifest)), edition.textured {
+                        LabeledContent(copy("版本", "Version"), value: edition.version)
+                        if let author = bundle.manifest.provenance.attribution?.author {
+                            LabeledContent(copy("作者", "Author"), value: author)
+                        }
+                        Text(edition.asset.source.absoluteString).font(.caption).textSelection(.enabled)
+                        Text(edition.asset.colorURL.absoluteString).font(.caption).textSelection(.enabled)
+                    }
                     Text(bundle.manifest.provenance.license.basis).font(.caption).textSelection(.enabled)
                 }
             }

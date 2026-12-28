@@ -355,6 +355,9 @@ private final class DeviceRemoteTaskDetailModel: ObservableObject {
     }
 
     func resolveApproval(_ approval: DeviceRemoteApproval, decision: DeviceRemoteApprovalDecision) async {
+        guard !isStopping, approval.conversationID == taskID,
+              DeviceRemoteApprovalReview.permits(decision, shown: approval, current: detail?.pendingApproval)
+        else { return }
         let label = decision.allow ? deviceSyncLabel("审批", "Approval") : deviceSyncLabel("拒绝", "Denial")
         await runCommand(label, reconciled: { [weak self] in
             self?.detail?.pendingApproval?.id != approval.id
@@ -656,6 +659,104 @@ public struct DeviceRemoteTaskDetailView: View {
 
 // MARK: - Approval card
 
+/// Review the two received fields independently. The wire limit is in UTF-8
+/// bytes. A short preview never overrides a refusal from the sending host.
+public struct DeviceRemoteApprovalReview {
+    enum Restriction { case incomplete, host }
+    let original: String?
+    let proposed: String?
+    let restriction: Restriction?
+    let replacementOnly: Bool
+    public var canAllow: Bool { restriction == nil }
+
+    /// Check the actual display path after redaction, before wire clamping.
+    public static func pathFits(_ displayPath: String?) -> Bool {
+        (displayPath?.utf8.count ?? 0) <= DeviceRemoteControlLimits.maximumTitleBytes
+    }
+
+    public init(_ card: DeviceRemoteApproval) {
+        let limit = DeviceRemoteControlLimits.maximumApprovalTextBytes
+        let oldFits = (card.previousText?.utf8.count ?? 0) <= limit
+        let newFits = (card.text?.utf8.count ?? 0) <= limit
+        original = oldFits ? card.previousText : nil
+        proposed = newFits ? card.text : nil
+        let replacing = card.toolName == "workspace.replaceText" || card.toolName == "workspace_replaceText"
+        replacementOnly = replacing && card.previousText == nil && newFits && card.text != nil
+        if !Self.pathFits(card.path) || !oldFits || !newFits || ((replacing || card.previousText != nil) && card.text == nil) {
+            restriction = .incomplete
+        } else {
+            restriction = card.canAllow ? nil : .host
+        }
+    }
+
+    public static func permits(_ decision: DeviceRemoteApprovalDecision, shown: DeviceRemoteApproval,
+                        current: DeviceRemoteApproval?) -> Bool {
+        guard let current, current == shown else { return false }
+        return !decision.allow || Self(current).canAllow
+    }
+}
+
+@MainActor
+public extension DeviceRemoteApprovalReview {
+    /// Keep project approvals expanded, and retain the existing disclosure on remote control.
+    @ViewBuilder
+    func preview(disclose: Bool) -> some View {
+        if let restriction = self.restriction {
+            Label(restriction == .incomplete
+                  ? deviceSyncLabel("无法完整显示审批内容。请在执行设备上核对，或在此拒绝。",
+                                    "The full request cannot be shown. Review it on the host or deny it here.")
+                  : deviceSyncLabel("执行设备不允许远程批准。预览可能不完整，可在此拒绝。",
+                                    "The host does not allow remote approval. The preview may be incomplete. You can deny it here."),
+                  systemImage: "exclamationmark.triangle")
+                .font(.callout)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("deviceRemoteControl.reviewUnavailable")
+        }
+        if original != nil || proposed != nil {
+            if disclose {
+                DisclosureGroup(original != nil
+                                ? deviceSyncLabel("查看替换内容", "Review Replacement")
+                                : deviceSyncLabel("查看详情", "Review Details")) {
+                    fields
+                }
+            } else {
+                fields
+            }
+        }
+    }
+
+    @ViewBuilder private var fields: some View {
+        if let original {
+            previewBlock(deviceSyncLabel("原文", "Original"), original)
+        }
+        if let proposed {
+            let title = replacementOnly
+                ? deviceSyncLabel("替换为（执行设备未提供原文）", "Replacement (original not provided by host)")
+                : original == nil ? nil : deviceSyncLabel("替换为", "Replacement")
+            previewBlock(title, proposed)
+        }
+    }
+
+    @ViewBuilder
+    private func previewBlock(_ title: String?, _ text: String) -> some View {
+        if let title { Text(title).font(.caption.weight(.semibold)) }
+        if text.isEmpty {
+            Text(deviceSyncLabel("（空文本）", "(Empty text)"))
+                .font(.caption).foregroundStyle(.secondary)
+        } else {
+            ScrollView {
+                Text(verbatim: text)
+                    .font(.caption.monospaced())
+                    .lineLimit(nil)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .textSelection(.enabled)
+            }
+            .frame(minHeight: 44, maxHeight: 180)
+        }
+    }
+}
+
 private struct DeviceRemoteApprovalCard: View {
     let approval: DeviceRemoteApproval
     let isBusy: Bool
@@ -664,6 +765,7 @@ private struct DeviceRemoteApprovalCard: View {
     @State private var rememberTool: DeviceRemoteToolGrantScope?
 
     var body: some View {
+        let review = DeviceRemoteApprovalReview(approval)
         Section {
             VStack(alignment: .leading, spacing: 6) {
                 Text(approval.actionTitle ?? defaultActionTitle)
@@ -673,20 +775,12 @@ private struct DeviceRemoteApprovalCard: View {
                     Text(approval.reason).font(.callout).foregroundStyle(.secondary)
                 }
                 if let path = approval.path, !path.isEmpty {
-                    Text(path).font(.caption.monospaced()).textSelection(.enabled)
+                    Text(verbatim: path).font(.caption.monospaced()).lineLimit(nil)
+                        .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
                 }
             }
-            if let previous = approval.previousText, let replacement = approval.text {
-                DisclosureGroup(deviceSyncLabel("查看替换内容", "Review Replacement")) {
-                    previewBlock(deviceSyncLabel("原文", "Original"), previous)
-                    previewBlock(deviceSyncLabel("替换为", "Replacement"), replacement)
-                }
-            } else if let text = approval.text, !text.isEmpty {
-                DisclosureGroup(deviceSyncLabel("查看详情", "Review Details")) {
-                    previewBlock(nil, text)
-                }
-            }
-            if !approval.rememberFileScopes.isEmpty {
+            review.preview(disclose: true)
+            if review.canAllow && !approval.rememberFileScopes.isEmpty {
                 Picker(deviceSyncLabel("记住文件访问", "Remember File Access"), selection: $rememberFile) {
                     Text(deviceSyncLabel("仅此一次", "Just Once")).tag(nil as DeviceRemoteFileGrantScope?)
                     if approval.rememberFileScopes.contains(.task) {
@@ -698,7 +792,7 @@ private struct DeviceRemoteApprovalCard: View {
                 }
                 .accessibilityIdentifier("deviceRemoteControl.rememberFile")
             }
-            if !approval.rememberToolScopes.isEmpty {
+            if review.canAllow && !approval.rememberToolScopes.isEmpty {
                 Picker(deviceSyncLabel("记住此工具", "Remember This Tool"), selection: $rememberTool) {
                     Text(deviceSyncLabel("仅此一次", "Just Once")).tag(nil as DeviceRemoteToolGrantScope?)
                     if approval.rememberToolScopes.contains(.task) {
@@ -724,7 +818,7 @@ private struct DeviceRemoteApprovalCard: View {
                     onResolve(.allow(rememberFile: rememberFile, rememberTool: rememberTool))
                 }
                 .buttonStyle(.borderedProminent)
-                .disabled(isBusy || !approval.canAllow)
+                .disabled(isBusy || !review.canAllow)
                 .accessibilityIdentifier("deviceRemoteControl.allow")
             }
         } header: {
@@ -743,18 +837,6 @@ private struct DeviceRemoteApprovalCard: View {
         case "agent.delegate", "delegate": deviceSyncLabel("启动子任务", "Start Subtask")
         default: deviceSyncLabel("允许此操作？", "Allow This Action?")
         }
-    }
-
-    @ViewBuilder
-    private func previewBlock(_ title: String?, _ text: String) -> some View {
-        if let title { Text(title).font(.caption.weight(.semibold)) }
-        ScrollView {
-            Text(text.prefix(24_000))
-                .font(.caption.monospaced())
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .textSelection(.enabled)
-        }
-        .frame(maxHeight: 150)
     }
 }
 

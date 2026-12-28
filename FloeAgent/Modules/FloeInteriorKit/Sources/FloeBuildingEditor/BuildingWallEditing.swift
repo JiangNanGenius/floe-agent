@@ -77,6 +77,7 @@ struct BuildingWallHistoryEntry: Equatable {
     let beforeRooms: [FloeBuildingCADRoomBinding]
     let afterRooms: [FloeBuildingCADRoomBinding]
     let geometryChanged: Bool
+    var cabinet: BuildingCabinetHistory? = nil
     var furniture: BuildingFurnitureHistory? = nil
     var floorBefore: [String:String]? = nil
     var floorAfter: [String:String]? = nil
@@ -104,7 +105,7 @@ public extension BuildingEditorProjectSession {
         guard !closed else { throw BuildingEditorProjectError.closed }
         // SwiftUI can read the plan while the owned native save is suspended.
         // Do not mistake that generation for an external edit and drop prior history.
-        let placing = busy && furniture?.operation == .placing
+        let placing = applyingCabinet || (busy && furniture?.operation == .placing)
         if !placing { try reconcileFurnitureHistory() }
         let currentChange = cad.document.buildingChangeCount
         if !placing {
@@ -190,6 +191,17 @@ public extension BuildingEditorProjectSession {
             }
         }
         for cabinet in manifest.cabinets {
+            if cabinet.placement != nil {
+                if verifyNative { try cad.validateCabinetBinding(cabinet) }
+                for corners in try cabinet.roomCorners() {
+                    switch try sweep.furniture(corners, bodies: 1) {
+                    case .crosses: throw BuildingPlanEdit.Problem.panelClearance
+                    case .separates: separates = true
+                    case .clear: break
+                    }
+                }
+                continue
+            }
             var verified = false
             for panel in cabinet.panelBindings {
                 guard try sweep.nearby(minimum: panel.worldBoundsMin, maximum: panel.worldBoundsMax) else { continue }
@@ -277,12 +289,20 @@ public extension BuildingEditorProjectSession {
     }
 
     private func checkPanels(against obstacle: BuildingRoomClearance.Part, collision: BuildingRoomTopology.Issue) throws {
-        for panel in cad.manifest.cabinets.flatMap(\.panelBindings) {
+        for panel in cad.manifest.cabinets.filter({ $0.placement == nil }).flatMap(\.panelBindings) {
             let a = panel.worldBoundsMin, b = panel.worldBoundsMax
             guard a.count == 3, b.count == 3 else { throw BuildingRoomTopology.Issue.unknownBounds }
             let part = BuildingRoomClearance.Part([.init(a[0],-a[2]), .init(b[0],-a[2]),
                                                   .init(b[0],-b[2]), .init(a[0],-b[2])],a[1],b[1])
             if part.overlaps(obstacle) { throw collision }
+        }
+        for cabinet in cad.manifest.cabinets where cabinet.placement != nil {
+            try cad.validateCabinetBinding(cabinet)
+            for corners in try cabinet.roomCorners() {
+                if try BuildingRoomClearance.parts(corners).contains(where: { $0.overlaps(obstacle) }) {
+                    throw collision
+                }
+            }
         }
     }
 
@@ -625,6 +645,7 @@ public extension BuildingEditorProjectSession {
                     try cad.document.setBuilding(beforeBuilding, expectedChangeCount: actual)
                 }
                 try cad.document.setBuilding(model, expectedChangeCount: cad.document.buildingChangeCount)
+                try verifyCabinetRooms(cad.building())
                 try refreshBuildingReferences(rooms: rooms)
                 model = try cad.building() ?? model
             }
@@ -673,7 +694,7 @@ public extension BuildingEditorProjectSession {
             try? cad.installManifest(manifestBefore)
             state = stateBefore
             stateChanged = stateChangedBefore
-            lastObservedWallChangeCount = actual
+            lastObservedWallChangeCount = cad.document.buildingChangeCount
             throw error
         }
         return BuildingWallEditResult(
@@ -710,12 +731,15 @@ public extension BuildingEditorProjectSession {
             throw FloeBuildingCADError.invalidInput("This wall history is stale; no earlier wall change was undone.")
         }
         try checkRoomHistory(record, redo: false)
+        var inverse = record
         let checkpoint = cad.document.captureEditCheckpoint()
         let manifestBefore = cad.manifest
         let stateBefore = state
         let stateChangedBefore = stateChanged
         do {
-            if record.geometryChanged {
+            if let history = record.cabinet {
+                inverse.cabinet = try restoreCabinet(history)
+            } else if record.geometryChanged {
                 guard cad.document.buildingPlacementStep(redo: false) == record.furniture?.placementID else {
                     throw BuildingEditorProjectError.staleBuilding
                 }
@@ -753,7 +777,7 @@ public extension BuildingEditorProjectSession {
         }
         clearPlacementNotice(record)
         wallUndoRecords.removeLast()
-        wallRedoRecords.append(record)
+        wallRedoRecords.append(inverse)
         return BuildingWallEditResult(
             changeCount: cad.document.buildingChangeCount,
             wallRevision: state.wallRevision,
@@ -782,12 +806,15 @@ public extension BuildingEditorProjectSession {
             throw FloeBuildingCADError.invalidInput("This wall history is stale; no later wall change was redone.")
         }
         try checkRoomHistory(record, redo: true)
+        var inverse = record
         let checkpoint = cad.document.captureEditCheckpoint()
         let manifestBefore = cad.manifest
         let stateBefore = state
         let stateChangedBefore = stateChanged
         do {
-            if record.geometryChanged {
+            if let history = record.cabinet {
+                inverse.cabinet = try restoreCabinet(history)
+            } else if record.geometryChanged {
                 guard cad.document.buildingPlacementStep(redo: true) == record.furniture?.placementID else {
                     throw BuildingEditorProjectError.staleBuilding
                 }
@@ -822,7 +849,7 @@ public extension BuildingEditorProjectSession {
             throw error
         }
         wallRedoRecords.removeLast()
-        wallUndoRecords.append(record)
+        wallUndoRecords.append(inverse)
         return BuildingWallEditResult(
             changeCount: cad.document.buildingChangeCount,
             wallRevision: state.wallRevision,

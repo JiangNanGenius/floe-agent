@@ -56,7 +56,9 @@ struct BuildingEditorProjectState: Codable, Equatable, Sendable {
     }
 
     func validate(expectedProjectID: ProjectID) throws {
-        guard schemaVersion==1,native.schemaVersion==1,projectID==expectedProjectID else {
+        guard schemaVersion == (native.cabinets.contains { $0.placement != nil } ? 2 : 1),
+              native.cabinets.allSatisfy({ $0.schemaVersion == ($0.placement == nil ? 1 : 2) }),
+              native.schemaVersion==1,projectID==expectedProjectID else {
             throw BuildingProjectStateError.identityOrSchema
         }
         guard roomLinks.count<=10_000,assetPins.count<=2048,native.cabinets.count<=1024,

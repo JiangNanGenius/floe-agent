@@ -63,7 +63,7 @@ struct FloeBuildingCADDetailSheetBuilder {
                 explodedViewName: explodedViewName,
                 dimensionBindings: dimensionBindings,
                 annotationBindings: annotationBindings,
-                snapshotCabinetBinding: cabinet,
+                snapshotCabinetBinding: cabinet.inDrawingCoordinates,
                 sourceCabinetUpdatedAtIdentity: sourceCabinetIdentity,
                 createdAtIdentity: snapshotIdentity,
                 updatedAtIdentity: snapshotIdentity)
@@ -731,7 +731,7 @@ extension FloeBuildingCADSession {
                 sourceCabinetIdentity: cabinet.updatedAtIdentity))
 
             let internalDetail = try await createInternalSnapshot(
-                cabinet: cabinet, assembly: assembly, options: options,
+                cabinet: cabinet.inDrawingCoordinates, assembly: assembly, options: options,
                 sourceIdentity: sourceIdentity,
                 detailURL: detail.url,
                 detailIdentity: detail.identity,
@@ -823,9 +823,10 @@ extension FloeBuildingCADSession {
                     throw FloeBuildingCADError.invalidNativeState(
                         "The detail snapshot still contains copied project drawing pages.")
                 }
-                try validateCabinetBindingInSnapshot(session, cabinet: cabinet)
+                let localCabinet = try session.drawingFrame(cabinet)
+                try validateCabinetBindingInSnapshot(session, cabinet: localCabinet)
                 let builder = FloeBuildingCADDetailSheetBuilder(
-                    document: copy, cabinet: cabinet, assembly: assembly, options: options)
+                    document: copy, cabinet: localCabinet, assembly: assembly, options: options)
                 let assemblyPage = try builder.createAssemblyPage(
                     previousLayout: previousLayouts[FloeBuildingCADDetailSheet.Role.assembly.rawValue] ?? [:],
                     migratedAnnotations: migratedAnnotations[FloeBuildingCADDetailSheet.Role.assembly.rawValue] ?? [])

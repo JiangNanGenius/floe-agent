@@ -520,7 +520,19 @@ final class PredevelopmentWorkspaceEntryUITests: XCTestCase {
         let saveCopy = app.buttons["building.copy.confirm"]
         XCTAssertTrue(saveCopy.waitForExistence(timeout: 8))
         saveCopy.tap()
-        XCTAssertTrue(app.buttons["分享或存储到文件"].waitForExistence(timeout: 25))
+        let shareCopy = app.buttons["分享或存储到文件"]
+        XCTAssertTrue(shareCopy.waitForExistence(timeout: 25))
+        for _ in 0..<2 {
+            XCTAssertFalse(app.buttons["building.share.continue"].exists)
+            shareCopy.tap()
+            let warning = app.staticTexts["building.share.warning"]
+            XCTAssertTrue(warning.waitForExistence(timeout: 8))
+            XCTAssertTrue(warning.label.contains("已撤销或移除"))
+            XCTAssertTrue(app.buttons["building.share.continue"].exists)
+            app.buttons["building.share.cancel"].tap()
+            XCTAssertTrue(warning.waitForNonExistence(timeout: 8))
+            XCTAssertTrue(shareCopy.waitForExistence(timeout: 8))
+        }
         let done = app.navigationBars["另存为"].buttons["完成"]
         XCTAssertTrue(done.waitForExistence(timeout: 8))
         done.tap()

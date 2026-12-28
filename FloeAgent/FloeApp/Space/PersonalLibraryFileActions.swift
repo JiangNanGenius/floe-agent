@@ -688,11 +688,28 @@ nonisolated struct PersonalLibraryTrashRestoreResult: Sendable {
         return result
     }
 
-    static func share(_ selection: PersonalContentRecord) async throws -> PersonalShareArtifact {
+    static func needsPackageReview(_ kind: PersonalContentKind) -> Bool {
+        kind == .building || kind == .cad2D || kind == .cad3D
+    }
+
+    static func checkPackageReview(_ selection: PersonalContentRecord,
+                                   reviewedPackage: PersonalContentRecord?) throws {
+        guard !needsPackageReview(selection.kind) || reviewedPackage == selection else {
+            throw PersonalFileActionError.changed
+        }
+    }
+
+    static func share(_ selection: PersonalContentRecord,
+                      reviewedPackage: PersonalContentRecord? = nil) async throws -> PersonalShareArtifact {
         guard supports(.share, kind: selection.kind) else { throw PersonalFileActionError.unsupported }
+        try checkPackageReview(selection, reviewedPackage: reviewedPackage)
         try begin(selection.id); defer { active.remove(selection.id) }
         let library = try await PersonalContentService.shared.library(), source = try await library.resolve(selection.id)
         guard source.record.relativePath == selection.relativePath, source.record.kind == selection.kind else { throw PersonalFileActionError.changed }
+        if needsPackageReview(selection.kind) {
+            guard source.record.id == selection.id, source.record.title == selection.title,
+                  source.record.modifiedAt == selection.modifiedAt else { throw PersonalFileActionError.changed }
+        }
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("floe-personal-share-" + UUID().uuidString, isDirectory: true)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
         var adopted = false

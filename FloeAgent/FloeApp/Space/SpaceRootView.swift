@@ -3,6 +3,7 @@
 import SwiftUI
 import UIKit
 import FloeBuildingProject
+import struct FloeBuildingEditor.ProjectPackageShareNotice
 import FloeCore
 import FloeNotes
 import FloePersistence
@@ -140,6 +141,7 @@ struct SpaceRootView: View {
     @State private var fileActionRequest: PersonalFileActionRequest?
     @State private var fileActionEditor: PersonalContentRecord?
     @State private var shareArtifact: PersonalShareArtifact?
+    @State private var packageForReview: PersonalContentRecord?
     @State private var shareCleanup: PersonalShareArtifact?
     @State private var libraryRefresh = SpaceLibraryRefresh()
     @State private var showingResults = false
@@ -379,6 +381,9 @@ struct SpaceRootView: View {
                 fileActionEditor = record; fileActionRequest = nil
             })
         }
+        .modifier(PackageShareReview(selection: $packageForReview) { reviewed in
+            Task { await share(reviewed, reviewedPackage: reviewed) }
+        })
         .sheet(item: $shareArtifact, onDismiss: {
             shareCleanup?.finish(); shareCleanup = nil
         }) { artifact in
@@ -1163,7 +1168,8 @@ struct SpaceRootView: View {
                 fileActionRequest = .init(record: record, action: .duplicate)
             }.disabled(busy).accessibilityIdentifier("space.files.duplicate")
             Button(IDELanguageRunText.t("分享", "Share"), systemImage: "square.and.arrow.up") {
-                if PersonalLibraryFileActions.supports(.share, kind: record.kind) { Task { await share(record) } }
+                if PersonalLibraryFileActions.needsPackageReview(record.kind) { packageForReview = record }
+                else if PersonalLibraryFileActions.supports(.share, kind: record.kind) { Task { await share(record) } }
                 else { fileActionRequest = .init(record: record, action: .share) }
             }.disabled(busy).accessibilityIdentifier("space.files.share")
             Divider()
@@ -1203,10 +1209,31 @@ struct SpaceRootView: View {
         } catch { busy = false; notice = SpaceLibraryRefresh.message(error) }
     }
 
-    @MainActor private func share(_ record: PersonalContentRecord) async {
+    private struct PackageShareReview: ViewModifier {
+        @Binding var selection: PersonalContentRecord?
+        let proceed: (PersonalContentRecord) -> Void
+
+        func body(content: Content) -> some View {
+            let copy = ProjectPackageShareNotice(chinese: IDELanguageRunText.isChinese)
+            return content.alert(copy.title, isPresented: Binding(
+                get: { selection != nil },
+                set: { if !$0 { selection = nil } }
+            ), presenting: selection) { record in
+                Button(copy.cancel, role: .cancel) { selection = nil }
+                Button(copy.proceed, role: .destructive) {
+                    selection = nil
+                    proceed(record)
+                }
+            } message: { record in
+                Text(verbatim: record.title + "\n\n" + copy.message)
+            }
+        }
+    }
+
+    @MainActor private func share(_ record: PersonalContentRecord, reviewedPackage: PersonalContentRecord? = nil) async {
         guard !busy else { return }; busy = true; defer { busy = false }
         do {
-            let artifact = try await PersonalLibraryFileActions.share(record)
+            let artifact = try await PersonalLibraryFileActions.share(record, reviewedPackage: reviewedPackage)
             shareCleanup?.finish(); shareCleanup = artifact; shareArtifact = artifact
         } catch { notice = SpaceLibraryRefresh.message(error) }
     }

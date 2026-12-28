@@ -9,6 +9,7 @@ import FloeBuildingRecords
 import FloeBuildingProject
 import FloeBuildingWorkspace
 import FloeBuildingUI
+import FloeBuildingAssets
 import FloeBuildingCAD
 @testable import FloeBuildingEditor
 
@@ -559,6 +560,182 @@ final class BuildingEditorProjectIntegrationTests:XCTestCase {
             XCTAssertEqual(try session.cad.building()?.elements[index].name,"Record choice")
         }
     }
+
+    // Start with a persisted instance. Its original placement must not be present
+    // in either undo stack when testing later moves through the advanced editor.
+    private func savedBed(_ p: BuildingEditorProjectSession) async throws -> UUID {
+        let snapshot = try p.wallSnapshot()
+        let floor = try XCTUnwrap(snapshot.storeys.first?.id)
+        try await p.createPresetRoom(.init(), floor: floor, name: "Room", finish: "wood-oak",
+                                     chinese: false, mount: p.mountID, snapshot: snapshot)
+        let workspace = try XCTUnwrap(p.furniture)
+        let id = UUID()
+        workspace.confirmPlan(.basic(.bed), id: id,
+            pose: .init(planXMM: 2000, planYMM: 1500, floorElevationMM: 0,
+                        elevationAboveFloorMM: 0, yawDegrees: 0, anchor: .bottomCenter),
+            room: nil, chinese: false, validate: {})
+        await workspace.waitForIdle()
+        XCTAssertEqual(workspace.completedPlacementID, id)
+        try await p.checkpoint()
+        try await p.reopenSavedMount()
+        XCTAssertFalse(p.canUndoWallChange)
+        XCTAssertFalse(p.canRedoWallChange)
+        try checkBed(p, id, x: 2000)
+        return id
+    }
+
+    private func checkBed(_ p: BuildingEditorProjectSession, _ id: UUID, x: Double) throws {
+        let items = p.cad.manifest.furniture
+        XCTAssertEqual(items.map(\.instanceID), [id])
+        let bed = try XCTUnwrap(items.first)
+        XCTAssertEqual(p.state.native.furniture, items)
+        XCTAssertEqual(bed.placementInput.pose.planXMM, x, accuracy: 1e-6)
+        XCTAssertEqual(bed.placementInput.pose.planYMM, 1500, accuracy: 1e-6)
+        let footprint = try XCTUnwrap(BuildingFurnitureFootprint(bed))
+        XCTAssertEqual(footprint.center.x, x, accuracy: 0.05)
+        XCTAssertEqual(footprint.center.y, 1500, accuracy: 0.05)
+        // Read back actual assembly transforms and the measured native envelope.
+        try p.cad.validateFurnitureBinding(bed)
+    }
+
+    private func selectedBed(_ p: BuildingEditorProjectSession) throws -> BuildingFurnitureSelection {
+        let snapshot = try p.wallSnapshot()
+        let item = try XCTUnwrap(p.cad.manifest.furniture.first)
+        return BuildingFurnitureSelection(item: item, number: 1,
+            floor: try XCTUnwrap(snapshot.storeys.first?.id), snapshot: snapshot,
+            mount: p.mountID, preferredWall: nil)
+    }
+
+    private func moveBed(_ p: BuildingEditorProjectSession, x: Double) throws {
+        try p.applyFurnitureMove(.absolute(x: x, y: 1500, yaw: 0), selection: selectedBed(p))
+    }
+
+    private func failSavedOpen(_ p: BuildingEditorProjectSession) async throws {
+        // Match the workbench's temporary Records close. A foreign entry invalidates
+        // only the disposable fixture's generation inventory, leaving every file intact.
+        try await p.workspace.close()
+        let saved = try XCTUnwrap(p.published)
+        let unexpected = saved.directoryURL.appendingPathComponent(UUID().uuidString)
+        try Data([1]).write(to: unexpected, options: .withoutOverwriting)
+        do {
+            try await p.reopenSavedMount()
+            XCTFail("A generation with an unexpected entry was opened")
+        } catch BuildingProjectError.generationCorrupted(let id, _) {
+            XCTAssertEqual(id, saved.generationID)
+        }
+        try FileManager.default.removeItem(at: unexpected)
+    }
+
+    func testFailedReopenKeepsBothPlanStacksUntilSuccessfulSwap() async throws {
+        try await fixture { p, _, _ in
+            let id = try await savedBed(p)
+            try moveBed(p, x: 2300)
+            try moveBed(p, x: 2600)
+            let last = try p.wallSnapshot()
+            _ = try p.undoWallChange(expectedChangeCount: last.changeCount, expectedWallRevision: last.wallRevision)
+            let before = try p.wallSnapshot(), mount = p.mountID, document = p.nativeDocument
+            let model = try document.building(), directory = p.workingCopy.directoryURL
+            let undo = p.wallUndoRecords, redo = p.wallRedoRecords, observed = p.lastObservedWallChangeCount
+            let prior = p.state, workspace = try XCTUnwrap(p.furniture)
+            XCTAssertEqual(undo.count, 1)
+            XCTAssertEqual(redo.count, 1)
+            try await failSavedOpen(p)
+            XCTAssertEqual(p.mountID, mount)
+            XCTAssertTrue(document === p.nativeDocument)
+            XCTAssertTrue(p.furniture === workspace)
+            XCTAssertFalse(document.isClosed)
+            XCTAssertEqual(p.workingCopy.directoryURL, directory)
+            XCTAssertEqual(p.wallUndoRecords, undo)
+            XCTAssertEqual(p.wallRedoRecords, redo)
+            XCTAssertEqual(p.lastObservedWallChangeCount, observed)
+            XCTAssertEqual(p.state, prior)
+            XCTAssertEqual(try p.wallSnapshot(), before)
+            XCTAssertEqual(try document.building(), model)
+            try checkBed(p, id, x: 2300)
+            let back = try p.undoWallChange(expectedChangeCount: before.changeCount, expectedWallRevision: before.wallRevision)
+            try checkBed(p, id, x: 2000)
+            let again = try p.redoWallChange(expectedChangeCount: back.changeCount, expectedWallRevision: back.wallRevision)
+            try checkBed(p, id, x: 2300)
+            _ = try p.redoWallChange(expectedChangeCount: again.changeCount, expectedWallRevision: again.wallRevision)
+            try checkBed(p, id, x: 2600)
+            try await p.reopenSavedMount()
+            XCTAssertNotEqual(p.mountID, mount)
+            XCTAssertTrue(document.isClosed)
+            XCTAssertFalse(p.canUndoWallChange)
+            XCTAssertFalse(p.canRedoWallChange)
+            XCTAssertNil(p.lastObservedWallChangeCount)
+            XCTAssertTrue(p.movedFurnitureIDs.isEmpty)
+            try checkBed(p, id, x: 2000)
+        }
+    }
+
+    func testNativeUndoAfterFailedReopenPublishesMatchingFurniturePose() async throws {
+        try await fixture { p, _, _ in
+            let id = try await savedBed(p)
+            try moveBed(p, x: 2250)
+            try moveBed(p, x: 2500)
+            try await failSavedOpen(p)
+            XCTAssertTrue(p.nativeDocument.canUndo)
+            p.nativeDocument.undo()
+            // No intermediate wallSnapshot. Checkpoint itself must reconcile the move.
+            try await p.checkpoint()
+            try checkBed(p, id, x: 2250)
+            XCTAssertTrue(p.canRedoWallChange)
+            try await p.reopenSavedMount()
+            try checkBed(p, id, x: 2250)
+        }
+    }
+
+    func testUnmatchedNativeMovesCannotPublishAfterPlanHistoryExpires() async throws {
+        try await fixture { p, _, _ in
+            let id = try await savedBed(p)
+            let baseline = try XCTUnwrap(p.published)
+            let original = try XCTUnwrap(p.cad.manifest.furniture.first)
+            try moveBed(p, x: 2250)
+            try moveBed(p, x: 2500)
+            let moved = try XCTUnwrap(p.cad.manifest.furniture.first)
+            p.nativeDocument.undo()
+            p.nativeDocument.undo()
+            try p.cad.validateFurnitureBinding(original)
+            XCTAssertThrowsError(try p.cad.validateFurnitureBinding(moved))
+            _ = try p.wallSnapshot()
+            XCTAssertFalse(p.canUndoWallChange)
+            XCTAssertFalse(p.canRedoWallChange)
+            do {
+                try await p.checkpoint()
+                XCTFail("Saved a stale pose after two native undos")
+            } catch BuildingEditorProjectError.furniturePoseConflict {}
+            XCTAssertEqual(p.published?.generationID, baseline.generationID)
+            XCTAssertEqual(try p.repository.currentGeneration()?.generationID, baseline.generationID)
+            XCTAssertEqual(p.cad.manifest.furniture, [moved])
+            XCTAssertTrue(p.hasUnpublishedChanges)
+            XCTAssertTrue(p.nativeDocument.canRedo)
+            p.nativeDocument.redo()
+            p.nativeDocument.redo()
+            try checkBed(p, id, x: 2500)
+            try await p.checkpoint()
+            try await p.reopenSavedMount()
+            try checkBed(p, id, x: 2500)
+        }
+    }
+
+    func testRemovedMovedFurnitureDoesNotBlockCheckpointOrLosePin() async throws {
+        try await fixture { p, _, _ in
+            let id = try await savedBed(p)
+            let pins = p.state.assetPins
+            XCTAssertFalse(pins.isEmpty)
+            try moveBed(p, x: 2250)
+            try p.removeFurniture(selection: selectedBed(p))
+            XCTAssertTrue(p.movedFurnitureIDs.contains(id))
+            XCTAssertTrue(p.cad.manifest.furniture.isEmpty)
+            try await p.checkpoint()
+            try await p.reopenSavedMount()
+            XCTAssertTrue(p.cad.manifest.furniture.isEmpty)
+            XCTAssertTrue(p.state.native.furniture.isEmpty)
+            XCTAssertEqual(p.state.assetPins, pins)
+        }
+    }
+
     func testOldAssistantContextCannotFollowReopenedMountAndOldRevisionCannotHideDirtyWork() async throws {
         try await fixture {session,_,_ in
             let old=session.assistantContext(),oldDirectory=session.workingCopy.directoryURL

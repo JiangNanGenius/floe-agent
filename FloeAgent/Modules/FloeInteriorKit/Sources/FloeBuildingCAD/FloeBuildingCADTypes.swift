@@ -149,6 +149,7 @@ public nonisolated struct FloeBuildingCADCabinetBinding: Codable, Equatable, Sen
     public var cabinetID: UUID
     public var name: String
     public var recipe: CabinetRecipe
+    public var placement: FloeBuildingCADCabinetPlacement?
     public var geometryFingerprint: String
     public var scheduleFingerprint: String
     public var panelBindings: [FloeBuildingCADPanelBinding]
@@ -156,7 +157,7 @@ public nonisolated struct FloeBuildingCADCabinetBinding: Codable, Equatable, Sen
     public var updatedAtIdentity: FloeBuildingCADNativeIdentity
 
     public init(schemaVersion: Int = 1, cabinetID: UUID, name: String,
-                recipe: CabinetRecipe, geometryFingerprint: String,
+                recipe: CabinetRecipe, placement: FloeBuildingCADCabinetPlacement? = nil, geometryFingerprint: String,
                 scheduleFingerprint: String,
                 panelBindings: [FloeBuildingCADPanelBinding],
                 createdAtIdentity: FloeBuildingCADNativeIdentity,
@@ -165,6 +166,7 @@ public nonisolated struct FloeBuildingCADCabinetBinding: Codable, Equatable, Sen
         self.cabinetID = cabinetID
         self.name = name
         self.recipe = recipe
+        self.placement = placement
         self.geometryFingerprint = geometryFingerprint
         self.scheduleFingerprint = scheduleFingerprint
         self.panelBindings = panelBindings

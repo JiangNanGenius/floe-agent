@@ -283,22 +283,29 @@ struct RemoteProjectView: View {
     }
 
     private func approvalCard(_ card: DeviceRemoteApproval) -> some View {
-        Section(remoteLabel("需要批准", "Approval requested")) {
+        let review = DeviceRemoteApprovalReview(card)
+        return Section(remoteLabel("需要批准", "Approval requested")) {
             Text(card.actionTitle ?? card.toolName).font(.headline)
             if !card.reason.isEmpty { Text(card.reason) }
-            if let path = card.path { Text(path).textSelection(.enabled) }
-            if let text = card.text { Text(text).textSelection(.enabled) }
+            if let path = card.path {
+                Text(verbatim: path).lineLimit(nil).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+            }
+            review.preview(disclose: false)
             if !card.riskLabels.isEmpty { Text(card.riskLabels.joined(separator: " · ")).foregroundStyle(.orange) }
             if let data = card.argumentsJSON, let text = String(data: data, encoding: .utf8) {
                 DisclosureGroup(remoteLabel("操作详情", "Action details")) { Text(text).font(.caption.monospaced()) }
             }
-            if card.canAllow { Button(remoteLabel("仅允许这次", "Allow once")) { decide(card, .allow()) } }
+            Button(remoteLabel("仅允许这次", "Allow once")) { decide(card, .allow()) }
+                .disabled(!review.canAllow)
             Button(remoteLabel("拒绝", "Deny"), role: .destructive) { decide(card, .deny) }
         }
     }
 
     private func decide(_ card: DeviceRemoteApproval, _ decision: DeviceRemoteApprovalDecision) {
         Task {
+            guard active, canSend,
+                  DeviceRemoteApprovalReview.permits(decision, shown: card, current: session.detail?.pendingApproval)
+            else { return }
             await session.control(.resolveApproval(operationID: UUID(), conversationID: card.conversationID,
                                                    runID: card.runID, callID: card.callID, decision: decision))
             await session.refresh()

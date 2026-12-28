@@ -229,6 +229,7 @@ enum BuildingFurnitureHistory: Equatable {
             wallUndoRecords.append(.init(beforeFinishes: state.wallFinishes, afterFinishes: state.wallFinishes,
                 beforeBuilding: building, afterBuilding: building, beforeRooms: rooms, afterRooms: rooms,
                 geometryChanged: true, furniture: .move(before: selection.item, after: moved)))
+            movedFurnitureIDs.insert(moved.instanceID)
             if wallUndoRecords.count > 256 { wallUndoRecords.removeFirst(wallUndoRecords.count - 256) }
             wallRedoRecords.removeAll()
         } catch {

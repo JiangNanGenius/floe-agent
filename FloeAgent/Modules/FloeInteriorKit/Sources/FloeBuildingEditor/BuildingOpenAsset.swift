@@ -86,7 +86,6 @@ enum BuildingOpenAsset: String, CaseIterable, Identifiable, Sendable {
         return URL(string: "https://dl.polyhaven.org/file/ph-assets/\(folder)/\(id)/\(id)\(suffix)")!
     }
     var assetID: String { "floe.polyhaven." + id }
-    var version: String { "1-" + String(pin.hash.prefix(12)) }
     var tileFile: String { "surface-" + pin.hash + ".jpg" }
     var dimensions: SIMD3<Double> {
         switch self {
@@ -241,7 +240,7 @@ enum BuildingOpenAsset: String, CaseIterable, Identifiable, Sendable {
         return isModel && (0..<3).allSatisfy { abs(measured[$0] - dimensions[$0]) < 0.1 }
     }
 
-    var modelProvenance: FurnitureAssetProvenance {
+    var geometryProvenance: FurnitureAssetProvenance {
         FurnitureAssetProvenance(
             source: "Poly Haven", sourceReference: "https://polyhaven.com/a/" + id,
             license: .init(identifier: "CC0-1.0", evidence: .recordedStatement, mayHost: .allowed,
@@ -261,16 +260,22 @@ actor BuildingOpenAssetStore {
     static let shared = BuildingOpenAssetStore()
     private let directory: URL
     private let transport: BuildingAssetTransport
+    private let offlineOnly: Bool
     init(directory: URL = URL.applicationSupportDirectory.appending(path: "Building/OpenAssets"),
-         configuration: URLSessionConfiguration = .ephemeral) {
+         configuration: URLSessionConfiguration = .ephemeral, offlineOnly: Bool = false) {
+        self.offlineOnly = offlineOnly
         self.directory = directory
         self.transport = BuildingAssetTransport(configuration: configuration)
     }
 
     private func read(_ item: BuildingOpenAsset, at url: URL) -> Data? {
+        read(.init(size: item.pin.size, hash: item.pin.hash), at: url)
+    }
+
+    private func read(_ pin: BuildingFurnitureCollection.Pin, at url: URL) -> Data? {
         guard let info = try? url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey, .isSymbolicLinkKey]),
-              info.isRegularFile == true, info.isSymbolicLink != true, info.fileSize == item.pin.size,
-              let data = try? Data(contentsOf: url), item.accepts(data) else { return nil }
+              info.isRegularFile == true, info.isSymbolicLink != true, info.fileSize == pin.size,
+              let data = try? Data(contentsOf: url), pin.accepts(data) else { return nil }
         return data
     }
 
@@ -314,11 +319,18 @@ actor BuildingOpenAssetStore {
         if !item.isModel, let project, let bytes = read(item, at: project.appendingPathComponent(item.tileFile)) {
             return bytes
         }
-        let file = directory.appendingPathComponent(item.pin.hash)
-        if let data = read(item, at: file) { return data }
-        guard !offline else { throw CocoaError(.fileNoSuchFile) }
-        let data = try await transport.download(item.source, size: item.pin.size, progress: progress)
-        guard item.accepts(data) else { throw CocoaError(.fileReadCorruptFile) }
+        return try await loadPinned(item.source, pin: .init(size: item.pin.size, hash: item.pin.hash),
+                                    offline: offline, progress: progress)
+    }
+
+    private func loadPinned(_ url: URL, pin: BuildingFurnitureCollection.Pin, offline: Bool,
+                            progress: (@MainActor @Sendable (Double) -> Void)?) async throws -> Data {
+        try Task.checkCancellation()
+        let file = directory.appendingPathComponent(pin.hash)
+        if let data = read(pin, at: file) { return data }
+        guard !offline, !offlineOnly else { throw CocoaError(.fileNoSuchFile) }
+        let data = try await transport.download(url, size: pin.size, progress: progress)
+        guard pin.accepts(data) else { throw CocoaError(.fileReadCorruptFile) }
         try Task.checkCancellation()
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         try data.write(to: file, options: .atomic)
@@ -329,30 +341,45 @@ actor BuildingOpenAssetStore {
                      chinese: Bool, progress: (@MainActor @Sendable (Double) -> Void)? = nil)
         async throws -> FurnitureAssetBundle {
         guard item.isModel else { throw CocoaError(.fileReadUnsupportedScheme) }
-        if try await library.list().contains(where: { $0.assetID == item.assetID && $0.version == item.version }) {
-            return try await library.open(assetID: item.assetID, version: item.version)
+        let edition = BuildingOpenModel(item)
+        if try await library.versions(for: item.assetID).contains(where: { $0.version == item.version }) {
+            let saved = try await library.open(assetID: item.assetID, version: item.version)
+            try edition.validate(saved)
+            return saved
         }
-        let data = try await load(item, progress: progress)
-        await progress?(1)
+        let fraction = Double(item.pin.size) / Double(item.downloadSize)
+        let data = try await load(item) { value in progress?(value * fraction) }
+        var jpeg: Data?
+        if let color = item.baseColor {
+            await progress?(fraction)
+            jpeg = try await loadPinned(item.colorURL, pin: color.pin, offline: false) { value in
+                progress?(fraction + (1 - fraction) * value)
+            }
+        }
         try Task.checkCancellation()
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
         defer { try? FileManager.default.removeItem(at: folder) }
-        let obj = try Self.convert(item, data: data, in: folder)
+        let (obj, mainSHA) = try Self.convert(item, data: data, jpeg: jpeg, in: folder)
         try Task.checkCancellation()
-        _ = try await library.importOBJ(sourceRootURL: folder, relativePath: obj.lastPathComponent,
+        let published = try await library.importOBJ(sourceRootURL: folder, relativePath: obj.lastPathComponent,
                                     assetID: item.assetID, version: item.version, name: item.name(chinese: chinese),
-                                    category: item.category, provenance: item.modelProvenance,
+                                    category: item.category, provenance: edition.provenance(mainSHA: mainSHA),
                                     sourceBoundsUnit: .metre, sourceOrientation: item.modelOrientation)
-        return try await library.open(assetID: item.assetID, version: item.version)
+        let bundle = try await library.open(assetID: item.assetID, version: item.version)
+        guard bundle.manifestSHA256 == published.manifestSHA256,
+              bundle.manifest.mainFile.sha256 == mainSHA else { throw CocoaError(.fileReadCorruptFile) }
+        try edition.validate(bundle)
+        try Task.checkCancellation()
+        await progress?(1)
+        return bundle
     }
 
     /// Only the reviewed single-mesh Z-up originals are admitted. Keep the
     /// source in metres. The existing placement planner converts units once.
-    private static func convert(_ item: BuildingOpenAsset, data: Data, in folder: URL) throws -> URL {
+    private static func convert(_ item: BuildingOpenAsset, data: Data, jpeg: Data?, in folder: URL) throws -> (URL, String) {
         let bad = CocoaError(.fileReadCorruptFile)
-        guard item.isModel, item.accepts(data), MDLAsset.canImportFileExtension("usdc"),
-              MDLAsset.canExportFileExtension("obj") else { throw bad }
+        guard item.isModel, item.accepts(data), MDLAsset.canImportFileExtension("usdc") else { throw bad }
         let input = folder.appendingPathComponent(item.id + "_1k.usdc")
         try data.write(to: input, options: .withoutOverwriting)
         let asset = MDLAsset(url: input)
@@ -363,6 +390,17 @@ actor BuildingOpenAssetStore {
               groups[0].geometryType == .triangles, groups[0].indexCount == 3 * faces,
               mesh.vertexCount > 0, mesh.vertexCount <= 3 * faces else { throw bad }
         try Task.checkCancellation()
+        if let color = item.baseColor {
+            guard let jpeg, color.pin.accepts(jpeg) else { throw bad }
+            let bytes = try BuildingOpenTextureOBJ.make(item, mesh: mesh, group: groups[0])
+            try Task.checkCancellation()
+            let output = folder.appendingPathComponent(item.id + ".obj")
+            try jpeg.write(to: folder.appendingPathComponent(item.colorFile), options: .withoutOverwriting)
+            try item.materialData.write(to: folder.appendingPathComponent(item.id + ".mtl"), options: .withoutOverwriting)
+            try bytes.write(to: output, options: .withoutOverwriting)
+            return (output, BuildingFurnitureCollection.digest(bytes))
+        }
+        guard jpeg == nil, MDLAsset.canExportFileExtension("obj") else { throw bad }
         let exported = folder.appendingPathComponent("mesh.obj")
         try asset.export(to: exported)
         guard let length = try exported.resourceValues(forKeys: [.fileSizeKey]).fileSize,
@@ -393,8 +431,9 @@ actor BuildingOpenAssetStore {
         guard triangles == faces, item.matchesModelSize(hi - lo)
         else { throw bad }
         let output = folder.appendingPathComponent(item.id + ".obj")
-        try Data(obj.utf8).write(to: output, options: .withoutOverwriting)
-        return output
+        let bytes = Data(obj.utf8)
+        try bytes.write(to: output, options: .withoutOverwriting)
+        return (output, BuildingFurnitureCollection.digest(bytes))
     }
 }
 #endif

@@ -25,13 +25,16 @@ struct BuildingOpenAssetRow: View {
             }
             VStack(alignment: .leading, spacing: 4) {
                 Text(item.name(chinese: chinese)).foregroundStyle(.primary)
+                if item.baseColor != nil {
+                    Text(chinese ? "含贴图" : "Textured").font(.caption).foregroundStyle(.secondary)
+                }
                 Text(dimensions).font(.caption).monospacedDigit().foregroundStyle(.secondary)
             }
             Spacer()
             if !installed {
                 VStack {
                     Image(systemName: "arrow.down.circle")
-                    Text(ByteCountFormatter.string(fromByteCount: Int64(item.pin.size), countStyle: .file))
+                    Text(ByteCountFormatter.string(fromByteCount: Int64(item.downloadSize), countStyle: .file))
                         .font(.caption2)
                 }
             } else {

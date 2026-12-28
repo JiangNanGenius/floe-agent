@@ -4,6 +4,24 @@ import SwiftUI
 import FloeCAD
 import FloeBuildingCAD
 
+/// Native documents can retain older CAD content even when the plan looks empty.
+/// This notice applies to the package, independent of selection or visible objects.
+public struct ProjectPackageShareNotice: Sendable {
+    public let title: String
+    public let message: String
+    public let proceed: String
+    public let cancel: String
+
+    public init(chinese: Bool) {
+        title = chinese ? "分享完整工程？" : "Share the entire project?"
+        message = chinese
+            ? "工程可能包含私人模型、贴图和 CAD 恢复记录，包括已撤销或移除的内容。仅需图纸时，请取消并单独导出图纸。"
+            : "The project may include private models, textures and CAD recovery data, even for items you undid or removed. If you only need the drawing, cancel and export it separately."
+        proceed = chinese ? "继续分享完整工程" : "Continue sharing the entire project"
+        cancel = chinese ? "取消" : "Cancel"
+    }
+}
+
 @MainActor
 struct BuildingSaveAsForm: View {
     @Bindable var project: BuildingEditorProjectSession
@@ -22,6 +40,7 @@ struct BuildingSaveAsForm: View {
     @State private var working = false
     @State private var receipt: BuildingProjectCopyReceipt?
     @State private var output: URL?
+    @State private var reviewingPackage = false
     @State private var formatNotes: [String] = []
     @State private var recentExports: [URL] = []
     @State private var error: String?
@@ -52,7 +71,16 @@ struct BuildingSaveAsForm: View {
                                 ForEach(formatNotes, id: \.self) { Text($0).font(.footnote) }
                             }
                         }
-                        ShareLink(item: output) { Label(label("分享或存储到文件", "Share or Save to Files"), systemImage: "square.and.arrow.up") }
+                        if receipt != nil {
+                            // Only native packages have a receipt. Create the system share
+                            // link inside the review so a tap cannot present it first.
+                            Button { reviewingPackage = true } label: {
+                                Label(label("分享或存储到文件", "Share or Save to Files"), systemImage: "square.and.arrow.up")
+                            }
+                            .sheet(isPresented: $reviewingPackage) { packageReview(output) }
+                        } else {
+                            ShareLink(item: output) { Label(label("分享或存储到文件", "Share or Save to Files"), systemImage: "square.and.arrow.up") }
+                        }
                     }
                 } else {
                     Group {
@@ -104,6 +132,30 @@ struct BuildingSaveAsForm: View {
                 if storeyID == nil { storeyID = building?.storeys.first?.id }
             }
             .interactiveDismissDisabled(working)
+        }
+    }
+
+    private func packageReview(_ file: URL) -> some View {
+        let notice = ProjectPackageShareNotice(chinese: locale.language.languageCode?.identifier == "zh")
+        return NavigationStack {
+            Form {
+                Section {
+                    Text(verbatim: file.lastPathComponent)
+                    Text(notice.message).fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("building.share.warning")
+                }
+                ShareLink(item: file) {
+                    Label(notice.proceed, systemImage: "square.and.arrow.up")
+                }.accessibilityIdentifier("building.share.continue")
+            }
+            .navigationTitle(notice.title)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button(notice.cancel, role: .cancel) { reviewingPackage = false }
+                        .accessibilityIdentifier("building.share.cancel")
+                }
+            }
         }
     }
 

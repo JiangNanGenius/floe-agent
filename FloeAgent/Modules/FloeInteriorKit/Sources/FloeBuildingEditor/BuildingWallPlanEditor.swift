@@ -51,8 +51,11 @@ struct BuildingWallPlanEditor: View {
             extended: BuildingRoomTopology.hasHeightOptions(building?.elements ?? []), mount: project.mountID)
     }
     @State private var showingLibrary = false
+    @State private var cabinetTarget: BuildingCabinetTarget?
+    @State private var cabinetBoards: [UUID: [BuildingRoomClearance.Part]] = [:]
     @State private var drop: PlanDrop?
     @State private var dropHeight = "0"
+    @State private var ceilings: BuildingCeilingPlacement?
     @State private var placingID: UUID?
     @State private var planSelection: BuildingPlanSelection?
     @State private var building: CADBuildingDocument?
@@ -291,6 +294,9 @@ struct BuildingWallPlanEditor: View {
                 PlanFurniturePicker(workspace: workspace, chinese: chinese, choose: beginDrop)
             }
         }
+        .sheet(item: $cabinetTarget, onDismiss: reload) { target in
+            BuildingCabinetPlacementSheet(project: project, target: target, chinese: chinese)
+        }
         .sheet(item: $adjustingRoom) { item in
             let zh = locale.language.languageCode?.identifier == "zh"
             RoomHeightSheet(room: item.room, floor: item.level, extended: item.extended, chinese: zh) { height, drop, confirmed in
@@ -345,6 +351,7 @@ struct BuildingWallPlanEditor: View {
             newRoom = nil
             selectedWallID = nil
             showingLibrary = false
+            cabinetTarget = nil
             showingWallProperties = false
             viewport = nil
             reload()
@@ -455,7 +462,8 @@ struct BuildingWallPlanEditor: View {
         switch item {
         case .collection(let model):
             height = min(model.elevation, max(0, floor.heightMM - model.dimensions.z))
-        case .catalog(let model):
+        case .openModel(let edition):
+            let model = edition.asset
             if model.category == "lighting" { height = max(0, min(floor.heightMM, floorWalls.map(\.heightMM).min() ?? floor.heightMM) - model.dimensions.z) }
             if model.category == "kitchen" { height = 750 }
         case .duplicate(let input, let size):
@@ -484,6 +492,7 @@ struct BuildingWallPlanEditor: View {
         furnitureChoices = nil
         drop = PlanDrop(item: item, mount: project.mountID, snapshot: snapshot, floor: floor,
                         room: room, yaw: yaw, height: height)
+        if case .collection(let model) = item { drop?.followsCeiling = model.mountsOnCeiling }
         dropHeight = String(format: "%.3f", height)
     }
 
@@ -497,8 +506,9 @@ struct BuildingWallPlanEditor: View {
         failure = nil
     }
 
-    private func dropConflict(_ draft: PlanDrop, at point: [Double],
+    private func dropConflict(_ pending: PlanDrop, at point: [Double],
                               preview: BuildingPlanDragPolicy? = nil) -> String? {
+        let draft = pending.resolved(at: point, in: ceilings)
         do {
             let policy: BuildingRoomPolicy
             if let preview {
@@ -549,7 +559,10 @@ struct BuildingWallPlanEditor: View {
         case .duplicate:
             return chinese ? "未能复制家具，请检查位置和可用空间后重试。"
                            : "Couldn’t copy this item. Check its position and available storage, then retry."
-        case .catalog, .collection:
+        case .openModel(let edition) where edition.legacy:
+            return chinese ? "未能放置旧版模型，请检查本地文件和摆放位置。"
+                           : "Couldn’t place the legacy model. Check the local files and placement."
+        case .openModel, .collection:
             if let download, download.id == id {
                 switch download.code {
                 case .notConnectedToInternet, .networkConnectionLost, .cannotFindHost, .cannotConnectToHost,
@@ -566,7 +579,8 @@ struct BuildingWallPlanEditor: View {
         }
     }
 
-    private func confirmDrop(_ draft: PlanDrop) {
+    private func confirmDrop(_ pending: PlanDrop) {
+        let draft = pending.resolved(at: pending.point, in: ceilings)
         guard let workspace = project.furniture, !workspace.busy, !project.busy,
               placingID == nil, drop?.id == draft.id, draft.snapshot.generationID == project.published?.generationID,
               let point = draft.point, draft.fits else { return }
@@ -609,7 +623,8 @@ struct BuildingWallPlanEditor: View {
                    currentStorey == draft.floor, !project.closed, !drawing,
                    (try? project.wallSnapshot()) == fresh {
                     drop = PlanDrop(item: draft.item, mount: draft.mount, snapshot: fresh,
-                                    floor: draft.floor, room: draft.room, yaw: draft.yaw, height: draft.height)
+                                    floor: draft.floor, room: draft.room, yaw: draft.yaw, height: pending.height,
+                                    followsCeiling: pending.followsCeiling)
                 }
                 if !repeatPlacement { picked = placements.first { $0.id == id } }
             } else if let collision = workspace.roomConflict {
@@ -625,7 +640,8 @@ struct BuildingWallPlanEditor: View {
         }
     }
 
-    private func dropBar(_ draft: PlanDrop) -> some View {
+    private func dropBar(_ pending: PlanDrop) -> some View {
+        let draft = pending.resolved(at: pending.point, in: ceilings)
         let issue = draft.point.flatMap { dropConflict(draft, at: $0, preview: stroke?.preview) }
         return VStack(alignment: .leading, spacing: 6) {
             if placingID != nil {
@@ -654,11 +670,15 @@ struct BuildingWallPlanEditor: View {
                             .toggleStyle(.button)
                             .accessibilityIdentifier("building.plan.repeat")
                         Text(copy("离地 mm", "Lift mm"))
-                    TextField("mm", text: $dropHeight)
+                        TextField("mm", text: Binding(get: {
+                            draft.followsCeiling ? String(format: "%.3f", draft.height) : dropHeight
+                        }, set: { value in
+                            guard drop?.id == draft.id, placingID == nil else { return }
+                            dropHeight = value
+                            drop?.editLift(value)
+                        }))
                         .focused($numericFocus).keyboardType(.decimalPad).textFieldStyle(.roundedBorder).frame(maxWidth: 74)
-                        .onChange(of: dropHeight) { _, value in
-                            drop?.height = Double(value.replacingOccurrences(of: ",", with: ".")) ?? .nan
-                        }
+                        .accessibilityIdentifier("building.plan.lift")
                     } else {
                         Label(copy("移动家具", "Move item"), systemImage: "arrow.up.and.down.and.arrow.left.and.right")
                     }
@@ -675,7 +695,7 @@ struct BuildingWallPlanEditor: View {
                     .frame(minHeight: 44).accessibilityIdentifier("building.plan.cancel")
                 Spacer()
                 Text(draft.item.name(chinese)).lineLimit(1)
-                Button(draft.moving == nil ? copy("放置", "Place") : copy("应用", "Apply")) { confirmDrop(draft) }
+                Button(draft.moving == nil ? copy("放置", "Place") : copy("应用", "Apply")) { confirmDrop(pending) }
                     .buttonStyle(.borderedProminent)
                     .disabled(issue != nil || draft.point == nil || placingID != nil || !draft.fits || project.busy || project.furniture?.busy != false)
                     .accessibilityIdentifier("building.plan.confirm")
@@ -829,7 +849,7 @@ struct BuildingWallPlanEditor: View {
                 }
                 .accessibilityIdentifier("building.plan.lockWalls")
             }
-            if !placements.isEmpty {
+            if !placements.isEmpty || storeyID.flatMap({ cabinetBoards[$0] })?.isEmpty == false {
                 Toggle(isOn: Binding(get: { showFurniture }, set: { visible in
                     showFurniture = visible
                     if !visible {
@@ -853,6 +873,15 @@ struct BuildingWallPlanEditor: View {
                 .disabled(operation != nil || project.busy)
             }
             if !drawing, !heightTargets.isEmpty {
+                Button {
+                    guard let snapshot, let level = building?.storeys.first(where: { $0.id == storeyID }) else { return }
+                    cabinetTarget = .init(mount: project.mountID, snapshot: snapshot, level: level,
+                                          rooms: heightTargets, selected: selectedRoomID)
+                } label: {
+                    Label(copy("柜体定位","Position cabinet"), systemImage: "cabinet")
+                }
+                .accessibilityIdentifier("building.cabinet.position")
+                .disabled(operation != nil || project.busy || drop != nil || project.furniture?.busy == true)
                 Menu {
                     ForEach(heightTargets) { room in
                         Button(room.name + " · " + BuildingRoomOutline.mm(room.areaM2) + " m²") { inspectRoom(room) }
@@ -892,8 +921,9 @@ struct BuildingWallPlanEditor: View {
             Button {
                 run {
                     let state = try currentWallState()
-                    _ = try project.undoWallChange(expectedChangeCount: state.changeCount,
-                        expectedWallRevision: state.wallRevision)
+                    let floor = storeyID
+                    try await project.checkedPlanHistory(undo: true, expectedChangeCount: state.changeCount,
+                        expectedWallRevision: state.wallRevision, active: { storeyID == floor })
                     resetChain()
                 }
             } label: {
@@ -905,8 +935,9 @@ struct BuildingWallPlanEditor: View {
             Button {
                 run {
                     let state = try currentWallState()
-                    _ = try project.redoWallChange(expectedChangeCount: state.changeCount,
-                        expectedWallRevision: state.wallRevision)
+                    let floor = storeyID
+                    try await project.checkedPlanHistory(undo: false, expectedChangeCount: state.changeCount,
+                        expectedWallRevision: state.wallRevision, active: { storeyID == floor })
                     resetChain()
                 }
             } label: {
@@ -1331,6 +1362,16 @@ struct BuildingWallPlanEditor: View {
     private func drawFurniture(_ projection: WallPlanProjection, movingID: UUID?, context: inout GraphicsContext) -> [CGRect] {
         let reserve = displayingSizes
         var occupied: [CGRect] = []
+        if let floor = storeyID, let parts = cabinetBoards[floor] {
+            var outline = Path()
+            for board in parts {
+                outline.addLines(board.points.map { projection.screen([$0.x, $0.y]) })
+                outline.closeSubpath()
+            }
+            context.fill(outline, with: .color(.brown.opacity(0.22)))
+            context.stroke(outline, with: .color(.brown), lineWidth: 1)
+            if reserve { occupied.append(outline.boundingRect) }
+        }
         var marks = Path()
         var captions = Path()
         func caption(_ text: String, at point: CGPoint) {
@@ -2384,6 +2425,7 @@ struct BuildingWallPlanEditor: View {
 
     private func reload() {
         furnitureChoices = nil
+        cabinetBoards = [:]
         do {
             let value = try project.wallSnapshot()
             if let draft = drop, draft.snapshot != value, placingID == nil {
@@ -2396,6 +2438,14 @@ struct BuildingWallPlanEditor: View {
                 }
             }
             building = try project.nativeDocument.building()
+            var boards: [UUID: [BuildingRoomClearance.Part]] = [:]
+            for item in project.state.native.cabinets {
+                guard let pose = item.placement else { continue }
+                let parts = try BuildingRoomClearance.parts(item.roomCorners().flatMap { $0 })
+                boards[pose.storeyID, default: []].append(contentsOf: parts)
+            }
+            cabinetBoards = boards
+            ceilings = building.map(BuildingCeilingPlacement.init)
             joined = try building.map { try project.nativeDocument.authoredBuildingJoints($0) } ?? CADWallJoints([])
             teeFaces = Self.resolvedTeeFaces(value.walls, joined: joined, elements: building?.elements ?? [])
             floorTargets = building.map { CADBuildingPalette.floorSurfaces(in: $0) } ?? []
@@ -2719,7 +2769,7 @@ struct PlanDrop {
             selection = current
         }
         return Self(item: item, mount: mount, snapshot: live, floor: floor, room: room,
-                    moving: selection, point: point, yaw: yaw, height: height)
+                    moving: selection, point: point, yaw: yaw, height: height, followsCeiling: followsCeiling)
     }
 
     let id = UUID()
@@ -2732,6 +2782,26 @@ struct PlanDrop {
     var point: [Double]?
     var yaw: Double
     var height: Double
+    var followsCeiling = false
+
+    mutating func editLift(_ value: String) {
+        followsCeiling = false
+        height = Double(value.replacingOccurrences(of: ",", with: ".")) ?? .nan
+    }
+
+    /// Resolve a transient preview from the original draft. Never carry one
+    /// room's computed lift into the next point or rewrite a saved instance.
+    func resolved(at point: [Double]?, in ceilings: BuildingCeilingPlacement?) -> Self {
+        guard followsCeiling, moving == nil, case .collection(let model) = item,
+              model.mountsOnCeiling, let point, point.count == 2, let ceilings else { return self }
+        let pose = FurniturePose(planXMM: point[0], planYMM: point[1], floorElevationMM: floor.elevationMM,
+                                 elevationAboveFloorMM: height, yawDegrees: yaw, anchor: .bottomCenter)
+        guard let lift = ceilings.lift(floorID: floor.id, roomID: room, pose: pose, size: model.dimensions)
+        else { return self }
+        var result = self
+        result.height = lift
+        return result
+    }
 
     var fits: Bool {
         moving != nil || (height.isFinite && height >= 0 && height + item.dimensions.z <= floor.heightMM + 0.1)
@@ -2761,6 +2831,8 @@ struct PlanFurniturePicker: View {
     @State private var query = ""
     @State private var filter = ""
     @State private var source = ""
+    @State private var localFavorites = false
+    @State private var listedOwner: ObjectIdentifier?
     @State private var showCredits = false
     // Only IDs of the built-in catalogue are stored. Never persist project or user filenames here.
     @AppStorage("building.collection.favorites") private var saved = ""
@@ -2791,6 +2863,7 @@ struct PlanFurniturePicker: View {
     private func sourceTitle(_ value: String) -> String {
         switch value {
         case "local": copy("本地可用", "On device")
+        case "project": copy("本工程的目录款", "Catalog items in project")
         case "favorites": copy("收藏", "Favorites")
         case "basic": copy("基础模型", "Basics")
         case "poly": "Poly Haven"
@@ -2807,7 +2880,7 @@ struct PlanFurniturePicker: View {
         return featured.compactMap { id in all.first { $0.id == id } } + all.filter { !priority.contains($0.id) }
     }()
 
-    private var results: [BuildingPlanItem] {
+    private func results(_ inventory: BuildingCollectionInventory) -> [BuildingPlanItem] {
         let words = query.split(whereSeparator: \.isWhitespace).map(String.init)
         let stars = favorites
         func matches(_ category: String, _ names: [String]) -> Bool {
@@ -2817,21 +2890,21 @@ struct PlanFurniturePicker: View {
         }
         var items: [BuildingPlanItem] = []
         if source != "basic" && source != "poly" {
-            for x in Self.entries where source.isEmpty || source == "favorites" || source == "local" || x.id.hasPrefix(source) {
-                guard source != "favorites" || stars.contains(x.id) else { continue }
-                guard source != "local" || workspace.isAvailable(x) else { continue }
+            for x in Self.entries {
+                guard inventory.location(x).includes(x, source: source, favorites: stars,
+                                                     localFavorites: localFavorites) else { continue }
                 if matches(x.category, [x.zh, x.en, x.sourceTitle, x.collection, x.artist]) { items.append(.collection(x)) }
             }
         }
-        if !libraryOnly && (source.isEmpty || source == "poly" || source == "local") {
+        if !libraryOnly && !localFavorites && (source.isEmpty || source == "poly" || source == "local") {
             for x in BuildingOpenAsset.allCases where x.isModel && matches(x.category, [x.name(chinese: true), x.name(chinese: false), "Poly Haven"]) {
-                if source != "local" || workspace.hasProjectCopy(x) ||
-                    workspace.rows.contains(where: { $0.assetID == x.assetID && $0.version == x.version }) {
-                    items.append(.catalog(x))
+                for edition in x.editions {
+                    if (source == "local" || edition.legacy) && !workspace.isAvailable(edition) { continue }
+                    items.append(.openModel(edition))
                 }
             }
         }
-        if !libraryOnly && (source.isEmpty || source == "basic" || source == "local") {
+        if !libraryOnly && !localFavorites && (source.isEmpty || source == "basic" || source == "local") {
             for x in BuildingEssential.allCases where matches(x.category, [x.name(chinese: true), x.name(chinese: false)]) {
                 items.append(.basic(x))
             }
@@ -2859,26 +2932,31 @@ struct PlanFurniturePicker: View {
 
     private func pick(_ item: BuildingPlanItem) { choose(item); dismiss() }
 
-    @ViewBuilder private func card(_ item: BuildingPlanItem) -> some View {
+    @ViewBuilder private func card(_ item: BuildingPlanItem, inventory: BuildingCollectionInventory) -> some View {
         let size = item.dimensions
         let measure = [size.x, size.y, size.z].map { String(Int($0.rounded())) }.joined(separator: " × ") + " mm"
         let name = item.name(chinese)
         switch item {
         case .collection(let model):
+            let location = inventory.location(model)
             VStack(alignment: .leading, spacing: 2) {
                 Button { pick(item) } label: {
                     VStack(alignment: .leading, spacing: 6) {
-                        CollectionThumbnail(model: model)
+                        CollectionThumbnail(model: model, workspace: workspace, location: location,
+                                            ready: listedOwner == ObjectIdentifier(workspace) || location.projectPin != nil)
                         Text(name).font(.subheadline.weight(.semibold)).lineLimit(2, reservesSpace: true)
                         Text(measure).font(.caption).monospacedDigit().foregroundStyle(.secondary).minimumScaleFactor(0.8)
                     }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
-                }.accessibilityIdentifier("building.collection." + model.id)
+                }.disabled(location == .conflict)
+                .accessibilityIdentifier("building.collection." + model.id)
                 HStack(spacing: 2) {
-                    let available = workspace.isAvailable(model)
-                    Label(available ? copy("本地", "On device") :
-                          ByteCountFormatter.string(fromByteCount: Int64(model.model.size), countStyle: .file),
-                          systemImage: available ? "checkmark.circle" : "arrow.down.circle")
+                    let download = ByteCountFormatter.string(fromByteCount: Int64(model.model.size), countStyle: .file)
+                    Label(location == .remote ? download : location.label(chinese: chinese),
+                          systemImage: location == .conflict ? "exclamationmark.triangle" :
+                            (location.local ? "checkmark.circle" : "arrow.down.circle"))
                         .font(.caption2).foregroundStyle(.secondary)
+                        .accessibilityLabel(location.label(chinese: chinese))
+                        .accessibilityIdentifier("building.collection.status." + model.id)
                     Spacer()
                     let starred = favorites.contains(model.id)
                     Button {
@@ -2895,6 +2973,7 @@ struct PlanFurniturePicker: View {
             }
             .contextMenu {
                 Button { pick(item) } label: { Label(name, systemImage: "plus") }
+                    .disabled(location == .conflict)
                 Text(model.artist + " · " + model.license)
             }
         case .basic(let basic):
@@ -2917,7 +2996,8 @@ struct PlanFurniturePicker: View {
                     Text(copy("基础 · 离线", "Basic · Offline")).foregroundStyle(.secondary).font(.caption)
                 }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
             }.accessibilityIdentifier("building.plan.fixture." + fixture.id)
-        case .catalog(let model):
+        case .openModel(let edition):
+            let model = edition.asset
             Button { pick(item) } label: {
                 VStack(alignment: .leading, spacing: 6) {
                     if let image = BuildingResourceCatalog.openAssetPreview(model.id) {
@@ -2925,26 +3005,28 @@ struct PlanFurniturePicker: View {
                     }
                     Text(name).font(.headline)
                     Text(measure).font(.caption)
-                    let available = workspace.hasProjectCopy(model) ||
-                        workspace.rows.contains { $0.assetID == model.assetID && $0.version == model.version }
-                    Text(copy("Poly Haven · 仅几何", "Poly Haven · Geometry only"))
+                    let available = workspace.isAvailable(edition)
+                    Text(edition.textured ? copy("Poly Haven · 含贴图", "Poly Haven · Textured")
+                                          : copy("Poly Haven · 仅几何", "Poly Haven · Geometry only"))
                         .font(.caption2).foregroundStyle(.secondary)
-                    Label(available ? copy("已可用", "Available") : ByteCountFormatter.string(fromByteCount: Int64(model.pin.size), countStyle: .file),
+                    Label(available ? copy("已可用", "Available") : ByteCountFormatter.string(fromByteCount: Int64(model.downloadSize), countStyle: .file),
                           systemImage: available ? "checkmark.circle" : "arrow.down.circle").font(.caption).foregroundStyle(.secondary)
                 }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
-            }.accessibilityIdentifier("building.plan.model." + model.id)
+            }.accessibilityIdentifier("building.plan.model." + edition.id)
         case .duplicate: EmptyView()
         }
     }
 
     var body: some View {
-        let items = results
+        let inventory = workspace.collectionInventory
+        let items = results(inventory)
+        let localSource = source == "local" || source == "project"
         NavigationStack {
             VStack(spacing: 0) {
                 HStack {
                     Menu {
-                        ForEach(libraryOnly ? ["", "local", "s", "b", "favorites"] : ["", "local", "s", "b", "poly", "basic", "favorites"], id: \.self) { id in
-                            Button { source = id } label: {
+                        ForEach(libraryOnly ? ["", "local", "project", "s", "b", "favorites"] : ["", "local", "project", "s", "b", "poly", "basic", "favorites"], id: \.self) { id in
+                            Button { source = id; localFavorites = false } label: {
                                 if id == source { Label(sourceTitle(id), systemImage: "checkmark") }
                                 else { Text(sourceTitle(id)) }
                             }.accessibilityIdentifier("building.library.source." + (id.isEmpty ? "all" : id))
@@ -2954,9 +3036,15 @@ struct PlanFurniturePicker: View {
                     }.accessibilityIdentifier("building.library.source")
                     Spacer()
                     Text(copy("\(items.count) 款", "\(items.count) items")).font(.subheadline).foregroundStyle(.secondary)
-                    Button { source = source == "favorites" ? "" : "favorites" } label: {
-                        Image(systemName: source == "favorites" ? "heart.fill" : "heart").frame(width: 44, height: 44)
-                    }.accessibilityLabel(copy("收藏夹", "Favorites"))
+                    Button {
+                        if localSource { localFavorites.toggle() }
+                        else { source = source == "favorites" ? "" : "favorites" }
+                    } label: {
+                        Image(systemName: source == "favorites" || localFavorites ? "heart.fill" : "heart")
+                            .frame(width: 44, height: 44)
+                    }
+                    .accessibilityLabel(localSource ? copy("仅看此处收藏", "Favorites in this list") : copy("收藏夹", "Favorites"))
+                    .accessibilityValue(source == "favorites" || localFavorites ? copy("已开启", "On") : copy("已关闭", "Off"))
                 }.padding(.horizontal)
                 filters
                 Divider()
@@ -2964,35 +3052,44 @@ struct PlanFurniturePicker: View {
                     if Self.entries.isEmpty {
                         Text(copy("家具目录无法读取。", "The furniture catalog could not be read.")).foregroundStyle(.secondary)
                     }
-                    if source != "basic" && source != "poly" && source != "local" && !Self.entries.isEmpty {
+                    if source == "project" {
+                        Text(copy("当前工程保存的 Scopia 和 Blend Swap 家具，移除最后一件后仍可再次摆放。",
+                                  "Scopia and Blend Swap copies kept in this project can be placed again after removal."))
+                            .font(.footnote).foregroundStyle(.secondary).padding(.horizontal)
+                    }
+                    if source != "basic" && source != "poly" && !localSource && !Self.entries.isEmpty {
                         Text(libraryOnly
                              ? copy("选择后按需下载，放入工程后可离线使用。", "Select to download. Placed items stay with the project offline.")
                              : copy("确认放置时按需下载，已放家具随工程保存。", "Downloads on placement. Placed items stay with the project."))
                             .font(.footnote).foregroundStyle(.secondary).padding(.horizontal)
                     }
                     if source == "poly" {
-                        Text(copy("确认放置时下载几何模型，不含原贴图。", "Placement downloads geometry without the original textures."))
+                        Text(copy("确认放置时按需下载。标有“含贴图”的模型包含基色图。", "Downloads on placement. Textured models include the base color image."))
                             .font(.footnote).foregroundStyle(.secondary).padding(.horizontal)
                     }
                     if items.isEmpty {
                         ContentUnavailableView {
                             Label(copy("暂无匹配的家具", "No matching furniture"), systemImage: "magnifyingglass")
                         } actions: {
-                            Button(copy("查看全部", "Show all")) { filter = ""; source = ""; query = "" }
+                            Button(copy("查看全部", "Show all")) { filter = ""; source = ""; query = ""; localFavorites = false }
                         }
                     } else {
                         LazyVGrid(columns: [GridItem(.adaptive(minimum: 148), spacing: 12, alignment: .top)], spacing: 12) {
                             ForEach(items, id: \.catalogueKey) { item in
-                                card(item).buttonStyle(.plain).padding(10)
+                                card(item, inventory: inventory).buttonStyle(.plain).padding(10)
                                     .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14))
                             }
                         }.padding(12)
                     }
                 }
-                .id([filter, source, query])
+                .id([filter, source, query, String(localFavorites)])
                 .background(Color(uiColor: .systemGroupedBackground))
             }
             .navigationTitle(copy("家具与陈设", "Furniture & decor"))
+            .task(id: ObjectIdentifier(workspace)) {
+                await workspace.refreshPickerRows()
+                if !Task.isCancelled { listedOwner = ObjectIdentifier(workspace) }
+            }
             .task {
                 if let catalog = BuildingFurnitureCollection.bundled {
                     await BuildingAssetTransport.shared.refreshAddressesIfNeeded(for: catalog)
@@ -3026,23 +3123,39 @@ struct PlanFurniturePicker: View {
 }
 
 private extension BuildingPlanItem {
-    var catalogueKey: String { key.assetID }
+    var catalogueKey: String {
+        if case .openModel(let edition) = self { return edition.assetID + "@" + edition.version }
+        return key.assetID
+    }
 }
 
 private struct CollectionThumbnail: View {
     let model: BuildingFurnitureCollection.Item
-    @State private var image: UIImage?
+    let workspace: BuildingFurnitureWorkspace
+    let location: BuildingCollectionInventory.Location
+    let ready: Bool
+    private struct Request: Equatable {
+        let owner: ObjectIdentifier
+        let id: String
+        let version: String
+        let location: BuildingCollectionInventory.Location
+        let ready: Bool
+    }
+    @State private var loaded: (Request, UIImage)?
     var body: some View {
+        let request = Request(owner: ObjectIdentifier(workspace), id: model.id, version: model.version,
+                              location: location, ready: ready)
         Group {
-            if let image { Image(uiImage: image).resizable().scaledToFit() }
+            if let loaded, loaded.0 == request { Image(uiImage: loaded.1).resizable().scaledToFit() }
             else { Image(systemName: "cube").foregroundStyle(.secondary) }
         }
         .frame(maxWidth: .infinity).frame(height: 108)
         .accessibilityHidden(true)
-        .task(id: model.id) {
-            image = nil
-            guard let data = try? await BuildingAssetTransport.shared.preview(model), !Task.isCancelled else { return }
-            image = UIImage(data: data)
+        .task(id: request) {
+            loaded = nil
+            guard ready, let data = try? await workspace.collectionPreview(model, location: location),
+                  !Task.isCancelled, let image = UIImage(data: data) else { return }
+            loaded = (request, image)
         }
     }
 }

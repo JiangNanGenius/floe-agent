@@ -57,6 +57,13 @@ struct CabinetWorkbenchPanel:BuildingLocalizedView {
                 if let warning = editWarning { Text(warning).foregroundStyle(.orange) }
                 if let error=session.panelErrors[.cabinet]{Text(error).foregroundStyle(.red)}
                 if session.projectActions != nil {
+                    Button(buildingText("保存入室方案","Save design for placement")) {
+                        guard session.numberInputs.commit(prefix:"cabinet"), !incompatible, rebuild() else { return }
+                        session.saveDesign(.cabinet)
+                    }.disabled(incompatible).accessibilityIdentifier("building.cabinet.saveForPlan")
+                    Text(buildingText("保存方案后，在二维平面选择楼层，打开“柜体定位”。修改尺寸后请更新模型，再保存工程。",
+                                      "Save the design, select a floor in the plan and choose Position cabinet. Apply size changes before saving the project."))
+                        .font(.footnote).foregroundStyle(.secondary)
                     if placed == nil {
                         Text(buildingText("请先定好列、层板和门板。放入后只能调整尺寸和板厚。",
                                           "Set bays, shelves and doors before placing. After placement you can change size and thickness only."))
@@ -65,7 +72,7 @@ struct CabinetWorkbenchPanel:BuildingLocalizedView {
                     Button {
                         guard session.numberInputs.commit(prefix:"cabinet"), !incompatible, rebuild() else { return }
                         session.applyCabinet()
-                    } label: { Label(buildingText("放入或更新模型","Place or update model"),systemImage:"cube") }
+                    } label: { Label(placed == nil ? buildingText("放在原点","Place at origin") : buildingText("更新模型","Update model"),systemImage:"cube") }
                     .disabled(incompatible).buttonStyle(.borderedProminent).accessibilityIdentifier("building.cabinet.apply")
                 }
                 if let assembly=session.editors.cabinetAssembly,assembly.recipe == recipe,
