@@ -121,7 +121,8 @@ def labels(node,mapped=True):
             if isinstance(x,Gtk.Label) and (not mapped or x.get_mapped())]
 def matches(d,r):
     return [b for b in children(d) if isinstance(b,Gtk.Button) and b.get_mapped()
-            and b.get_tooltip_text()=="Linked" and any(r["conversationID"][-8:] in s
+            and "Linked" in labels(b) and b.get_tooltip_text()==ui.tr("View device task","查看设备任务")
+            and any(r["conversationID"][-8:] in s
                 and r["runID"][-8:] in s for s in labels(b.get_parent()))]
 def row(d,r):
     result=matches(d,r)
@@ -317,7 +318,8 @@ def work():
     follow_title=tr("Project Follow-ups","项目跟进")
     yield from wait(lambda:dialog(w,follow_title))
     plan=dialog(w,follow_title)
-    yield from wait(lambda:find(plan,"Linked"))
+    yield from wait(lambda:find(plan,tr("View follow-up","查看跟进详情")))
+    assert "Linked" in labels(find(plan,tr("View follow-up","查看跟进详情")))
     assert tr("Project brief","项目简报") in " ".join(labels(plan))
     assert not any(r["conversationID"][-8:] in " ".join(labels(plan)) for r in records)
     escape(plan)
@@ -358,6 +360,12 @@ def work():
         assert "Inspect the same document" in view
         assert "UNPUBLISHED_DETAIL" not in " ".join(view)
         assert [x for x in children(d.get_child()) if isinstance(x,Gtk.Button) and x.get_mapped()]==[find(d,back)]
+        return b
+    def detached(d,b):
+        assert b.get_root() is None and not b.get_mapped() and d.get_focus()!=b
+        assert b.get_tooltip_text()==tr("View device task","查看设备任务")
+        assert all(x!=b and "Linked" not in (x.get_tooltip_text() or "") for x in children(d))
+        assert "Linked" not in " ".join(labels(d,False))
     hold.append("filter")
     d=yield from enter()
     yield from wait(lambda:held)
@@ -466,7 +474,7 @@ def work():
                                                 operationID=ops[1]["operationID"]))
     assert recovered["receipt"]==target
     d=yield from enter()
-    yield from open_row(d,target)
+    detail_button=yield from open_row(d,target)
     assert completed() and snapshot()==expected
     print("TRACE return_identity=1 moved=2_to_1 reopened=1 preview=4096 withheld=1",flush=True)
 
@@ -477,11 +485,13 @@ def work():
     start=time.monotonic()
     stale=["Linked","First line","Inspect the same document",target["conversationID"][-8:]]
     yield from clear_time(d,start,"detail_revoke",stale)
+    detached(d,detail_button)
     with store.tx() as db:
         fresh=authorize(db)
     assert fresh!=base["grantID"]
     start=time.monotonic()
     yield from clear_time(d,start,"regrant",stale)
+    detached(d,detail_button)
     yield 1400
     assert not matches(d,target) and not find(d,back) and "Linked" not in labels(d,False)
     assert snapshot()[:2]==expected[:2]
@@ -498,12 +508,17 @@ def work():
     assert newest not in (base["grantID"],fresh)
     start=time.monotonic()
     yield from clear_time(d,start,"visible_list_regrant",["Linked",new["conversationID"][-8:]])
+    detached(d,old_button)
     before=time.monotonic()
     release("regrant")
     old_button.emit("clicked")
     yield from clear_time(d,before,"late_regrant",["Linked",new["conversationID"][-8:]])
+    detached(d,old_button)
     yield 1350
     assert d.get_mapped() and "Linked" not in labels(d,False) and not find(d,back)
+    detached(d,old_button)
+    detached(d,detail_button)
+    print("TRACE project_tooltips=0 detached=2 revoked=1 regranted=1",flush=True)
     assert snapshot()[:2]==expected[:2] and not snapshot()[3]
     escape(d)
     yield from wait(lambda:not d.get_mapped())

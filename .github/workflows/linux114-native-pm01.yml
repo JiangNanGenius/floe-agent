@@ -1,4 +1,4 @@
-name: Linux 1.1.4 GTK revocation diagnostic only
+name: Linux 1.1.4 native Desktop and CLI qualification
 on:
   push:
     branches: ["codex/qa-linux114-hosted99-pm01"]
@@ -16,12 +16,12 @@ jobs:
       github.repository == 'JiangNanGenius/floe-agent' &&
       github.ref == 'refs/heads/codex/qa-linux114-hosted99-pm01' &&
       github.event.created == false && github.event.deleted == false && github.event.forced == false &&
-      github.event.before == '4716984dcbed36158a5fd374385813a97a4ef629' && github.event.after == github.sha &&
+      github.event.before == 'fe04ebadb459baf8b1452118905d99f6bba67ea2' && github.event.after == github.sha &&
       github.run_attempt == 1
     runs-on: ubuntu-24.04
-    timeout-minutes: 55
+    timeout-minutes: 210
     steps:
-      - name: Check pinned application files and exercise GTK offline
+      - name: Verify public inputs, build offline and exercise both packages
         shell: bash
         env:
           FLOE_RUNNER_CLASS: ${{ runner.environment }}
@@ -41,7 +41,7 @@ jobs:
           readonly mode=native
           [[ ! -e /.dockerenv && ! -e /run/.containerenv && ! -e /run/credentials/ssh-agent.socket ]]
           # A single pushed commit can itself be a merge. Require its only parent independently.
-          parent=4716984dcbed36158a5fd374385813a97a4ef629
+          parent=fe04ebadb459baf8b1452118905d99f6bba67ea2
           [[ $GITHUB_RUN_ATTEMPT == 1 ]]
           /usr/bin/python3 -IB - "$GITHUB_EVENT_PATH" "$repo" "$GITHUB_SHA" "$parent" <<'PY'
           import json,sys
@@ -117,8 +117,8 @@ jobs:
           }
           public=https://raw.githubusercontent.com/$repo/$GITHUB_SHA
           [[ ! -e "$RUNNER_TEMP/native114" && ! -L "$RUNNER_TEMP/native114" ]]
-          fetch "$public/$prefix/SHA256SUMS" data/SHA256SUMS 05b52a7475d1f1a1d5b5374167c6b5ee1d3bbeb70d2646c8a0b0e1e7a7d54d9d 16384
-          [[ $(wc -l <data/SHA256SUMS) == 46 ]]
+          fetch "$public/$prefix/SHA256SUMS" data/SHA256SUMS 85c94c96ca077a51a62934cc6232e861f9b1ef1b8f6eb715e4a60ee24f76a1b2 16384
+          [[ $(wc -l <data/SHA256SUMS) == 47 ]]
           while read -r sha name;do
             [[ $name =~ ^[A-Za-z0-9][A-Za-z0-9_./-]+$ && $name != *..* ]]
             fetch "$public/$prefix/$name" "data/$name" "$sha" 2097152
@@ -216,7 +216,7 @@ jobs:
             find "$r/suite" -type d -exec chmod 0555 {} +
             find "$r/suite" -type f -exec chmod 0444 {} +
           }
-          echo '05b52a7475d1f1a1d5b5374167c6b5ee1d3bbeb70d2646c8a0b0e1e7a7d54d9d  suite/SHA256SUMS' | (cd "$r"; sha256sum --strict --quiet -c -)
+          echo '85c94c96ca077a51a62934cc6232e861f9b1ef1b8f6eb715e4a60ee24f76a1b2  suite/SHA256SUMS' | (cd "$r"; sha256sum --strict --quiet -c -)
           (cd "$r/suite";sha256sum --strict --quiet -c SHA256SUMS)
           [[ -z $(find "$lab/tasks" -mindepth 1 -print -quit) ]]
           for phase in online offline;do
@@ -259,5 +259,41 @@ jobs:
             awk -v r="$lab" '$5==r || index($5,r"/")==1 {bad=1} END{exit bad+0}' /proc/self/mountinfo
             echo "PHASE_EXIT $phase"
           done
+          # Both PID namespaces have exited. Only the four audited regular files may leave the lab.
+          work=$lab/tasks/floe-native114/work
+          [[ $(realpath -e "$work") == "$work" && $(stat -c %u "$work/../audited") == 0 ]]
+          mkdir -m755 "$t/export"
+          cd "$work"
+          for kind in desktop cli;do
+            d=cli
+            if [[ $kind == desktop ]];then d=gui;fi
+            name=floe-linux-$kind-1.1.4-x86_64.tar.gz
+            for f in "$d/$name"{,.sha256};do
+              [[ -f $f && $(realpath -e "$f") == "$work/$f" && $(stat -c '%u:%h' "$f") == 61921:1 ]]
+            done
+            (cd "$d";sha256sum "$name" | cmp - "$name.sha256")
+            install -m0444 "$d/$name"{,.sha256} "$t/export/"
+          done
+          [[ $(wc -l <../audited) == 4 ]]
+          sha256sum --strict -c ../audited
+          # Only this freshly created directory needs to be removable by the runner.
+          chown --reference="$t" "$t/export"
           BOOT
-          echo GTK_08_FINISHED
+          mkdir -m700 "$RUNNER_TEMP/native114"
+          cp export/* "$RUNNER_TEMP/native114/"
+          cd "$RUNNER_TEMP/native114"
+          [[ $(find . -mindepth 1 -maxdepth 1 -type f|wc -l) == 4 ]]
+          for k in desktop cli;do
+            n=floe-linux-$k-1.1.4-x86_64.tar.gz
+            sha256sum "$n" | cmp - "$n.sha256"
+            sha256sum "$n" "$n.sha256"
+          done
+          echo NATIVE_114_VERIFIED
+      - name: Retain the four verified release candidates
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: floe-linux-1.1.4-x86_64-${{ github.sha }}
+          path: ${{ runner.temp }}/native114/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7

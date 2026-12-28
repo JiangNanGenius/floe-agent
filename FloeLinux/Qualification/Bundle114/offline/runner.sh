@@ -46,11 +46,14 @@ if [[ $1 == online ]];then
   grep -Fx inputs-ok "$W/verify.out"
   step system "$W/dl" bash /suite/deps/system
   step extra "$W/dl" bash /suite/deps/extra
+  step tools "$W/inputs" bash /suite/deps/tools
+  step asn "$W/inputs" bash /suite/deps/get-asn1
+  step packages "$W/inputs" bash /suite/deps/rust-packages
   guard
   echo SIGNED_DEPENDENCIES_READY
 else
   [[ $1 == offline && $# == 1 && $(ip -o link|wc -l) == 1 && -z $(ip route show) ]]
-  [[ $(cat "$W"/{source,verify,system,extra}.rc|tr -d '\n') == 0000 ]]
+  [[ $(cat "$W"/{source,verify,system,extra,tools,asn,packages}.rc|tr -d '\n') == 0000000 ]]
   step unpack "$W/inputs" bash /suite/deps/unpack
   grep -Fx READY "$W/unpack.out"
   guard

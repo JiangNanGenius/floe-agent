@@ -6,17 +6,17 @@ cd work
 test -d repo && test -d prior && test -d qa && test -d check
 umask 022
 test "$(stat -c %s ../transfer.tgz)" = @NEW_ARCHIVE_SIZE@
-echo 'c65bf656aa164883a4ba68970193ec9b94d48aca223cf195c83ef5a179121361  check/full.sha256'|sha256sum -c -
+echo 'a1083f9e31d49d0515a7c6165e031935ce796e8f28c99b0092153fb849b214cb  check/full.sha256'|sha256sum -c -
 test "$(wc -l < check/full.sha256)" = 1980
 echo 'f361ca6aab96577f0facc1916db73db7d4ca414313d14db7b9b00243ebb8795a  check/links.tsv'|sha256sum -c -
 test "$(wc -l < check/links.tsv)" = 14
-echo 'f152f388a5466512355d1c4dc31dd68eb0dfa4adea20f7dd140ce7cb2d3dd4cb  check/expected-input.sha256'|sha256sum -c -
+echo '98f37206b46c65d47f0c5a935c7fca4cd2195f5f4b8fbfcae38da59aa9d8f3d4  check/expected-input.sha256'|sha256sum -c -
 test "$(wc -l < check/expected-input.sha256)" = 35
-echo '19f787d9c2aaf83c00956b98c3741dfdb4abf73ce5bb7bbb91ddc8f44162f635  check/integrated.sha256'|sha256sum -c -
+echo '02cd634dae09f910426cb4115dedf6d0809556c9a673bcf7f6c113f1a8384820  check/integrated.sha256'|sha256sum -c -
 test "$(wc -l < check/integrated.sha256)" = 151
-echo '2b9b01ab2056ac6d7b34b2f5e1e4567a00069581407ea1912c9cb974cdbb37e0  check/qa-inputs.sha256'|sha256sum -c -
+echo '78a644eaf35af7dbcb167f94a6314c6a0527fe7db815da4d00b2c1a8e335a44c  check/qa-inputs.sha256'|sha256sum -c -
 test "$(wc -l < check/qa-inputs.sha256)" = 14
-echo '47497669b9b442c5dc1e07c1ab2b5a9f5898d5516515e7083bf3622e7595cf21  check/repo.tsv'|sha256sum -c -
+echo '07c7364b1ab776046de7e03285bf3abee85e3dfdc3c7c2d7f46e12f82865eb56  check/repo.tsv'|sha256sum -c -
 test "$(wc -l < check/repo.tsv)" = 1994
 python3 -IB - <<'PY'
 import pathlib,hashlib,os

@@ -25,66 +25,13 @@ print('gtk tooling',Gtk.get_major_version(),Gtk.get_minor_version())
 PY
 echo GTK_PREPARED
 
-# Only the Python application and its data. This does not produce release assets.
-cd /work/prior
-sha256sum --strict --quiet -c /work/qa/prior.sha256
-cd /work
-python3 -IB - <<'PY'
-from pathlib import Path, PurePosixPath
-import hashlib, tarfile, os
-assert __debug__ and os.geteuid()==61921
-sha=lambda data:hashlib.sha256(data).hexdigest()
-prior="floe-linux-desktop-1.1.3-x86_64"
-app=Path("unpack/floe-linux-desktop-1.1.4-x86_64")
-archive=Path("prior")/(prior+".tar.gz")
-assert not archive.is_symlink()
-with archive.open("rb") as f:
-    assert hashlib.file_digest(f,"sha256").hexdigest()=="57fc99d4f1efdf4296112643f43ebaa8420c5158e29361465842ee2855182485"
-script=Path("controllers/audit2").read_text()
-entries=script.split("<<'LOCKED_APPLICATION'\n",1)[1].split("\nLOCKED_APPLICATION",1)[0].splitlines()
-locked={s[66:]:s[:64] for s in entries}
-assert len(locked)==len(entries)==94
-locked.update({
-    "Desktop/FloeHolidays/ornaments.png":"f9e97cbe66b51c71e9aeecf0775a07411315f1b746bfc47a072084337910f8cc",
-    "Desktop/FloeHolidays/ribbons.png":"999f107c14729a9bae803dcc9c1138e8db3bae98972900c1f6447475cc5c2d32",
-})
-assert len(locked)==96
-delta={line[66:][10:]:line[:64] for line in Path("check/expected-input.sha256").read_text().splitlines()
-       if line[66:].startswith(("FloeLinux/Desktop/","FloeLinux/Device/"))}
-assert len(delta)==18 and delta.items()<=locked.items()
-assert all(n.startswith(("Desktop/","Device/","Tools/")) and ".." not in Path(n).parts for n in locked)
-app.mkdir(parents=True)
-def install(n,b):
-    assert sha(b)==locked[n]
-    p=app/n
-    p.parent.mkdir(parents=True,exist_ok=True)
-    with p.open("xb") as f:
-        assert f.write(b)==len(b)
-    p.chmod(0o755 if n=="Tools/floe_tools.py" else 0o644)
-seen=set()
-old=set()
-with tarfile.open(archive,"r:gz") as t:
-    for m in t:
-        p=PurePosixPath(m.name)
-        assert str(p)==m.name and p.parts[0]==prior and ".." not in p.parts and p not in seen
-        seen.add(p)
-        n=str(p.relative_to(prior))
-        if m.isdir():
-            continue
-        if m.issym():
-            assert n=="floe-tools" and m.linkname=="Tools/floe_tools.py"
-            continue
-        assert m.isfile() and not m.mode&0o6002
-        if n.startswith(("Desktop/","Device/","Tools/")):
-            assert n in locked and n not in old
-            old.add(n)
-            if n not in delta:
-                install(n,t.extractfile(m).read())
-assert len(seen)==142 and old==set(locked)-{"Desktop/project_compare.py"} and len(old-set(delta))==78
-for n in sorted(delta):
-    p=Path("repo/FloeLinux")/n
-    assert p.is_file() and not p.is_symlink()
-    install(n,p.read_bytes())
-assert {str(p.relative_to(app)):sha(p.read_bytes()) for p in app.rglob("*") if p.is_file()}==locked
-print("OVERLAY_OK")
-PY
+swift --version
+rustc --version
+cargo --version
+git --version
+test -f /work/mirror/swift-asn1.git/HEAD
+test "$(git --git-dir=/work/mirror/swift-asn1.git rev-parse 'refs/tags/1.7.4^{commit}')" = 917b472dbe53ba699cbb0495f9a95a084bc6364d
+cd /work/repo
+bash FloeLinux/Scripts/verify-upstream.sh
+python3 -IB FloeWindows/Core/prepare.py --check
+echo CHECK_PASS

@@ -27,7 +27,7 @@ def index(commit):
     return out
 
 selection = (suite/"check/repo.tsv").read_bytes() + (suite/"inputs.tsv").read_bytes()
-assert sha(selection) == "b72deef2dc633bc06fa5749fe6a2e95c9a3279a54486a7c984e45b5fc10b20ea"
+assert sha(selection) == "a4325fc160c86087d23bf3a072770faea57409cb1a88276a481da02f55d19897"
 rows = [s.split("\t") for s in selection.decode().splitlines()]
 plan = [s.split("\t") for s in (suite/"plan.tsv").read_text().splitlines()[1:]]
 assert len(rows)==len({r[2] for r in rows})==2014 and len(plan)==35
@@ -40,7 +40,7 @@ git("config","remote.origin.partialclonefilter","blob:none")
 git("fetch","--no-tags","--depth=1","--filter=blob:none","origin",ref,tip)
 assert git("rev-parse",ref+"^{tree}").decode().strip()==tree
 assert [x for x in git("cat-file","commit",tip).split(b"\n\n",1)[0].splitlines()
-        if x.startswith(b"parent ")] == [b"parent 4716984dcbed36158a5fd374385813a97a4ef629"]
+        if x.startswith(b"parent ")] == [b"parent fe04ebadb459baf8b1452118905d99f6bba67ea2"]
 old, now = index(ref), index(tip)
 need = {}
 taken = set()
@@ -51,7 +51,11 @@ for mode,h,name in rows[:1994]:
         op,m,digest = changes[p]
         assert (m,digest)==(mode,h) and ((op=="A" and p not in old) or (op=="M" and old[p][0]==m))
         snap = "FloeLinux/Qualification/Hosted99/snapshot/"+p
-        if snap in now:
+        if p=="FloeLinux/Desktop/schedule_panel.py":
+            assert now[snap]==(mode,"f41dab1bb2d6a600009cf0e0beb4a9c9c7c0f776")
+            assert now["FloeLinux/Qualification/Bundle114/delta/"+p]==(mode,"68e490cb3101f99106f417103c4b880c2bd8dd7d")
+            taken.add(p)
+        elif snap in now:
             assert now[snap][0] == mode
             need[name] = now[snap][1]
         else:
@@ -59,7 +63,7 @@ for mode,h,name in rows[:1994]:
     else:
         assert old[p][0] == mode
         need[name] = old[p][1]
-assert len(taken)==7 and len(need)==1987
+assert len(taken)==8 and len(need)==1986
 oids = sorted(set(need.values()))
 blobs = {}
 for start in range(0,len(oids),256):
@@ -75,7 +79,7 @@ for start in range(0,len(oids),256):
         assert stream.read(1)==b"\n" and len(body)==int(length)
         blobs[oid]=body
     assert not stream.read(1)
-print("PUBLIC_SOURCE base=1959 snapshot=28 delta=7",flush=True)
+print("PUBLIC_SOURCE base=1959 snapshot=27 delta=8",flush=True)
 def payload(name):
     if name in need:
         return blobs[need[name]]

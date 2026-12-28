@@ -49,6 +49,7 @@ for stage in zh en; do
     for tag in filter_close late_page detail_revoke regrant visible_list_regrant late_regrant;do
       test "$(grep -Ec "^FRAME $tag clear_ms [0-9]+$" "$before.raw")" = 1
     done
+    grep -Fxq 'TRACE project_tooltips=0 detached=2 revoked=1 regranted=1' "$before.raw"
     grep -Fxq 'ACTION schedules=0 controls=0 late_button_signal=1 stale_visible=0' "$before.raw"
     grep -Fxq 'RETURN grant=1 task=0 attachments=1 cursor=1 anchor=5 original=1' "$before.raw"
   if grep -Eqi 'symbolic\.svg|unrecognized image file format|failed to load.*(icon|svg)|CRITICAL|Traceback|UNPUBLISHED_DETAIL|UNSHOWN_SUFFIX|UNCONFIRMED_OUTPUT|Inspect the same document' "$before.raw";then
