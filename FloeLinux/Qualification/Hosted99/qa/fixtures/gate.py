@@ -94,9 +94,9 @@ assert all(not (app/"Desktop"/n).is_symlink() and (app/"Desktop"/n).read_bytes()
 sys.path.insert(0,str(qa))
 sys.argv=["case"]
 try:
-    runpy.run_path(str(qa/("cases.py" if stage=="unit" else "gtk.py")),init_globals={"language":stage})
+    runpy.run_path(str(qa/("cases.py" if stage=="unit" else "gtk.py")),init_globals={"language":stage,"qa_first":qa_first})
     assert not blocked and len(children_started)==int(stage=='unit') and len(binds)==(9 if stage=='unit' else 1)
     print("PASS",stage,"unexpected=0",flush=True)
 except BaseException as exc:
-    print("FIRST",type(exc).__name__,[(Path(f.filename).name,f.lineno) for f in traceback.extract_tb(exc.__traceback__)],flush=True)
+    qa_first(type(exc).__name__,exc.__traceback__)
     raise SystemExit(81) from None

@@ -27,9 +27,12 @@ class Device(ns["DeviceCenter"]):
 
 class Log(unittest.TestResult):
     def addError(self,test,err):
-        print("FIRST",test._testMethodName,err[0].__name__,
-              [(Path(f.filename).name,f.lineno) for f in traceback.extract_tb(err[2])],flush=True)
+        qa_first(err[0].__name__,err[2],test)
         super().addError(test,err)
+    def addSubTest(self,test,subtest,err):
+        if err:
+            qa_first(err[0].__name__,err[2],test)
+        super().addSubTest(test,subtest,err)
     def addFailure(self,test,err):
         self.addError(test,err)
     def addSuccess(self,test):

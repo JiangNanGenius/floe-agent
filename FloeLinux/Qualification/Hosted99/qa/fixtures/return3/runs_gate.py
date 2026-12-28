@@ -103,9 +103,12 @@ try:
 
     class Stop(unittest.TestResult):
         def addError(self,test,err):
-            print("FIRST",test._testMethodName,err[0].__name__,
-                  [(Path(f.filename).name,f.lineno) for f in traceback.extract_tb(err[2])],flush=True)
+            qa_first(err[0].__name__,err[2],test)
             super().addError(test,err)
+        def addSubTest(self,test,subtest,err):
+            if err:
+                qa_first(err[0].__name__,err[2],test)
+            super().addSubTest(test,subtest,err)
         def addFailure(self,test,err):
             self.addError(test,err)
 
@@ -128,5 +131,5 @@ try:
     print("TRACE runs=2 child=2/2 bind=0 origin=1 reopen_source=1 dispatch_on_view=0",flush=True)
     print("PASS runs unexpected=0",flush=True)
 except BaseException as exc:
-    print("FIRST",type(exc).__name__,[(Path(f.filename).name,f.lineno) for f in traceback.extract_tb(exc.__traceback__)],flush=True)
+    qa_first(type(exc).__name__,exc.__traceback__)
     raise SystemExit(81) from None

@@ -15,10 +15,10 @@ os.umask(0o077)
 mode,=sys.argv[1:]
 assert mode in ("receive","before","follow","read","unit","runs","labels","pdf","after")
 data=Path(__file__).with_name("input-110.lock").read_bytes()
-assert hashlib.sha256(data).hexdigest()=="8858b6b2df09c01f5cf86935473ef00c4379979edf21e987dc8559e389d1ad1a"
+assert hashlib.sha256(data).hexdigest()=="b8cb0d0189b6f6fce1f9c9ae61803c0221f75f469f2a057e8a8fc001b2830a6b"
 rows=[s.split("\t") for s in data.decode("ascii").splitlines()]
 wanted={k:(h,int(n),int(m,8)) for h,n,m,k in rows}
-assert len(wanted)==len(rows)==110 and sum(v[1] for v in wanted.values())==1935101
+assert len(wanted)==len(rows)==110 and sum(v[1] for v in wanted.values())==1935051
 work=Path.cwd() if mode=="receive" else Path("/work")
 orig=work/"before"
 app=work/"app"
@@ -133,6 +133,42 @@ for sub in ("Device","Desktop","Tools"):
     assert os.readlink(driver/sub)=="../app/"+sub and (driver/sub).resolve(strict=True)==app/sub
 print("MANIFEST",mode,"base=76 overlay=18 app=94 inputs=34 driver=8 follow=13",flush=True)
 
+# Report a single bounded code location. Never serialize exceptions, arguments or paths.
+_reported = False
+def qa_first(kind, tb, test=None):
+    global _reported
+    if _reported:
+        return
+    _reported = True
+    names = {s for s in inputs if s.startswith("test-") and s.endswith(".py")}
+    allowed = {str(folder / s):s for folder in (scripts, driver/"c1/FloeLinux/Scripts") for s in names}
+    helper = {str(qa/s):s for s in ("cases.py","gate.py","runs_gate.py")}
+    helper["/work/control/subset.py"] = "subset.py"
+    method = "none"
+    owner = getattr(test, "_testMethodName", None)
+    code = getattr(getattr(type(test), owner, None), "__code__", None) if type(owner) is str else None
+    if code and code.co_filename in allowed and owner == code.co_name:
+        method = owner
+    site = fallback = tail = None
+    while tb:
+        code = tb.tb_frame.f_code
+        path = code.co_filename
+        if path in allowed:
+            site = (allowed[path],tb.tb_lineno)
+            if code.co_name.startswith("test_") and method == "none":
+                method = code.co_name
+        elif path in helper:
+            fallback = (helper[path],tb.tb_lineno)
+        elif path == "/usr/lib/python3.11/unittest/case.py":
+            tail = ("case.py",tb.tb_lineno)
+        tb = tb.tb_next
+    if not (method.startswith("test_") and method.isascii() and method.isidentifier() and len(method)<=100):
+        method = "none"
+    if kind not in ("AssertionError","ValueError","KeyError","TimeoutError","RuntimeError","PermissionError",
+                    "TypeError","AttributeError","IndexError","FileNotFoundError","OSError","OperationalError"):
+        kind = "Exception"
+    print("FIRST", mode, kind, method, *(site or fallback or ("none",0)), *(tail or ()), flush=True)
+
 if mode in ("unit","runs"):
     assert Path.cwd()==app and not os.access(engine,os.W_OK)
     assert not any(name in sys.modules for name in ("desktop","tasks","store","agent","gi"))
@@ -141,7 +177,7 @@ if mode in ("unit","runs"):
     # The historic gate prepends inputs for run_path. Never import a product from it.
     sys.path_importer_cache[str(qa)]=None
     sys.argv=[str(entry),mode]
-    runpy.run_path(str(entry),run_name="__main__")
+    runpy.run_path(str(entry),run_name="__main__",init_globals={"qa_first":qa_first})
     assert "gi" not in sys.modules
     need={"Device":("agent","tasks","files","conversation_mode","continuation","desktop_ops","host","store","link","models","workbench","task_schedule","follow","network","routes","quote"),
           "Desktop":("desktop","schedule_runs","schedule_panel","task_selection","task_inspector")}
@@ -213,15 +249,13 @@ def audit(name,args):
         blocked.append(name)
         raise PermissionError(name)
 sys.addaudithook(audit)
-def fail(kind,tb):
-    frame=traceback.extract_tb(tb)[-1] if tb else None
-    print("FIRST",stage,kind,Path(frame.filename).name if frame else "none",
-          frame.lineno if frame else 0,flush=True)
+def fail(kind,tb,test=None):
+    qa_first(kind,tb,test)
     raise SystemExit(81)
 class Result(unittest.TestResult):
     failfast=True
     def addError(self,test,err):
-        fail(err[0].__name__,err[2])
+        fail(err[0].__name__,err[2],test)
     addFailure=addError
     def addSubTest(self,test,subtest,err):
         if err:

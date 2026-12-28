@@ -18,16 +18,16 @@ BOOT = b"""925b854d9734219d16324f2112125dd1d671b5f7a5e611bc696bade1ccbf3b42	727	
 c646e343ffdb5e1b248dd8f46316d1f2ef3e45e80b8785072773182a088714a8	1122	isolateD
 2ca1e385b870296bc776e3968b92527456d239645681bf2bb99f4077566afb2b	2133	probe.py
 71748ee69dbd628cad70626373b8b8128c750033376eafd51e36c0fcf74e2a19	4669	sysroot.py
-9cfb425cb42a2e6574cc3d48e433be362d6bf98e6b93985781d64952a9826d5b	1731	receive.py
+1c39704ba0650d935113b111f368ff6daf5f7449850e52cc8a92bd895d3b35f1	1731	receive.py
 fef4b2b9382298b18255c97915af91c1b16a934c34f1e3147002893892c74db9	1099	lane.sh
-c28299c11a2c2cc22e0015968cd94e8fa28c1b59a9d4921cfa13336062d2657f	8996	subset.py
-28e480741421d5d016a4748f3cea0ff7051e44e4dad9aa2e862f5da7beff0685	11545	input-110.lock
+2839b11fa4da0d6428ab2bdd70bd1bdd48f58ad13dd0b5e4ce128e33edc56f00	10817	subset.py
+ab055809b38bbff5660a45e873b71e753ae52e0b37e3fc49e82ec662b89b0779	11545	input-110.lock
 675c05170699ec6e3bbe7641156366517f415ab8076a79df6ca1eaac10ba176d	2632	unit.sh
 690fc51ca2371609509d41e1b97d5347a51b8c136e20a14638f2b54bfc5f08a3	3343	ctrl/precheck.sh
 a05d841da0722c693bd6878ae332f9307016c43646c04b3624e9bb85f9f9b0e6	440	ctrl/compare.guard
-75e2990b2d2d2a7032d14ee6f4a8dce44ad946d5f99f20249b049233081b4c52	755	wrap.sha256
+4ac87e68aa5dfc1e4ddf6710f67f5f4d5503fd03032f214e779575b52bd1f3b2	755	wrap.sha256
 """
-PIN = "72acbadc58bcb67740bef03bcef430d865934bd6cc27cfde546bac354ef988b2"
+PIN = "e64a6ac07525ea7424e4efcaa86b3f17a82e6fac50e895d67743744022dcc21d"
 TOP = Path("/var/tmp")
 PROC = Path("/proc")
 UID = 61921
@@ -96,7 +96,7 @@ def quiet():
 def intake():
     need(hashlib.sha256(BOOT).hexdigest()==PIN)
     rows=[line.split("\t") for line in BOOT.decode("ascii").splitlines()]
-    need(len(rows)==13 and sum(int(r[1]) for r in rows)==41302)
+    need(len(rows)==13 and sum(int(r[1]) for r in rows)==43123)
     last=CLOCK()
     os.set_blocking(0,False)
     for h,n,path in rows:

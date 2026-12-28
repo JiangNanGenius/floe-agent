@@ -5,7 +5,7 @@ assert __debug__ and os.getresuid()==os.getresgid()==(61921,)*3 and not os.getgr
 base=Path.cwd()
 assert base.parent==Path("/var/tmp") and base.name.startswith("floe-dc-")
 assert base.resolve()==base and not os.access(base,os.W_OK)
-size=1941305
+size=1941648
 limit=65536
 assert os.write(1,b"READY\n")==6
 consumer=subprocess.Popen([sys.executable,"-IB",str(base/"subset.py"),"receive"],

@@ -79,7 +79,18 @@ try:
     method="test_device_detail_before_next_refresh"
     mod=runpy.run_path(str(scripts/"test-reopen.py"))
     assert mod["__file__"]==str(scripts/"test-reopen.py")
-    r=unittest.TestResult()
+    class Located(unittest.TestResult):
+        def addError(self,test,err):
+            qa_first(err[0].__name__,err[2],test)
+            super().addError(test,err)
+        def addFailure(self,test,err):
+            qa_first(err[0].__name__,err[2],test)
+            super().addFailure(test,err)
+        def addSubTest(self,test,subtest,err):
+            if err:
+                qa_first(err[0].__name__,err[2],test)
+            super().addSubTest(test,subtest,err)
+    r=Located()
     r.failfast=True
     mod["Reopen"](method).run(r)
     assert r.testsRun==1 and r.wasSuccessful() and not r.skipped and not r.expectedFailures and not r.unexpectedSuccesses
@@ -89,5 +100,5 @@ try:
     print("TRACE reopen_device=1 bind=1 child=0",flush=True)
     print("PASS",stage,"unexpected=0",flush=True)
 except BaseException as exc:
-    print("FIRST",type(exc).__name__,[(Path(f.filename).name,f.lineno) for f in traceback.extract_tb(exc.__traceback__)],flush=True)
+    qa_first(type(exc).__name__,exc.__traceback__)
     raise SystemExit(81) from None

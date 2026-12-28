@@ -14,21 +14,21 @@ def checked(f,h):
 
 def prepare(repo):
     assert __debug__ and (sys.platform=="linux" and os.uname().machine=="x86_64" and os.geteuid()==0 and os.environ.get("FLOE_DISPOSABLE_QA")=="1" and os.statvfs(HERE).f_flag & os.ST_RDONLY) and sys.flags.isolated and sys.dont_write_bytecode
-    script=checked(HERE/"guardian.py","57e1822b4731de59b13bf8514a8d8e2427dc10e78187049d807e776453b47074")
-    origin=checked(HERE/"origin.tsv","ef322239fc40a018c75f25d1cb91c33190fd62d365b9ce83e2cae197e3ccd2ca")
+    script=checked(HERE/"guardian.py","859c92e1797ba03eca3bc42b367634e7511c7387f3153102f7cc3f65476a0af4")
+    origin=checked(HERE/"origin.tsv","cb7c26a41307d217883ae2fb67d9c13dae714fc542874c9de4f8b6b756225a6c")
     rows=[x.split("\t") for x in origin.decode("ascii").splitlines()]
-    lock=checked(HERE/"boot.lock","72acbadc58bcb67740bef03bcef430d865934bd6cc27cfde546bac354ef988b2")
+    lock=checked(HERE/"boot.lock","e64a6ac07525ea7424e4efcaa86b3f17a82e6fac50e895d67743744022dcc21d")
     assert lock==b"".join(("\t".join(x[:3])+"\n").encode() for x in rows) and lock in script
     data=[checked(HERE/f,h) for h,n,name,f in rows]
-    assert len(rows)==13 and sum(map(len,data))==41302 and all(int(r[1])==len(f) for r,f in zip(rows,data))
-    checked(STATIC/"select_source.py","8ac147ce3d05eb3526164544edcb8ab72cddd618f44abffadac623a6233ca437")
+    assert len(rows)==13 and sum(map(len,data))==43123 and all(int(r[1])==len(f) for r,f in zip(rows,data))
+    checked(STATIC/"select_source.py","51f56448ae1cecdf8ad2de1143d77d7e669e5d9ac0a46fae9a95e7d5d1ff0bd7")
     checked(WIRE/"wire.py","b63b198414d0751d46af8c48ea95fa009ed2ef6fba3b8a12e2794359a241f3b8")
     assert not {"select_source","wire"}.intersection(sys.modules)
     sys.path[:0]=[str(STATIC),str(WIRE)]
     import select_source,wire
     assert Path(select_source.__file__)==STATIC/"select_source.py" and Path(wire.__file__)==WIRE/"wire.py"
     payload=select_source.take(repo)
-    assert len(payload)==110 and sum(map(len,payload))==1941305
+    assert len(payload)==110 and sum(map(len,payload))==1941648
     return script,(b"".join(data),b"".join(payload),wire.Pipe)
 
 def consume(session,prepared,record_root,report):

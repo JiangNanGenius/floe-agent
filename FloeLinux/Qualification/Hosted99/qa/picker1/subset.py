@@ -157,15 +157,49 @@ def audit(name,args):
         blocked.append(name)
         raise PermissionError(name)
 sys.addaudithook(audit)
-def fail(kind,tb):
-    frame=traceback.extract_tb(tb)[-1] if tb else None
-    print("FIRST",stage,kind,Path(frame.filename).name if frame else "none",
-          frame.lineno if frame else 0,flush=True)
+# Report a single bounded code location. Never serialize exceptions, arguments or paths.
+_reported = False
+def qa_first(kind, tb, test=None):
+    global _reported
+    if _reported:
+        return
+    _reported = True
+    names = {s for s in inputs if s.startswith("test-") and s.endswith(".py")}
+    allowed = {str(folder / s):s for folder in (scripts, driver/"c1/FloeLinux/Scripts") for s in names}
+    helper = {str(qa/s):s for s in ("cases.py","gate.py","runs_gate.py")}
+    helper["/work/control/subset.py"] = "subset.py"
+    method = "none"
+    owner = getattr(test, "_testMethodName", None)
+    code = getattr(getattr(type(test), owner, None), "__code__", None) if type(owner) is str else None
+    if code and code.co_filename in allowed and owner == code.co_name:
+        method = owner
+    site = fallback = tail = None
+    while tb:
+        code = tb.tb_frame.f_code
+        path = code.co_filename
+        if path in allowed:
+            site = (allowed[path],tb.tb_lineno)
+            if code.co_name.startswith("test_") and method == "none":
+                method = code.co_name
+        elif path in helper:
+            fallback = (helper[path],tb.tb_lineno)
+        elif path == "/usr/lib/python3.11/unittest/case.py":
+            tail = ("case.py",tb.tb_lineno)
+        tb = tb.tb_next
+    if not (method.startswith("test_") and method.isascii() and method.isidentifier() and len(method)<=100):
+        method = "none"
+    if kind not in ("AssertionError","ValueError","KeyError","TimeoutError","RuntimeError","PermissionError",
+                    "TypeError","AttributeError","IndexError","FileNotFoundError","OSError","OperationalError"):
+        kind = "Exception"
+    print("FIRST", mode, kind, method, *(site or fallback or ("none",0)), *(tail or ()), flush=True)
+
+def fail(kind,tb,test=None):
+    qa_first(kind,tb,test)
     raise SystemExit(81)
 class Result(unittest.TestResult):
     failfast=True
     def addError(self,test,err):
-        fail(err[0].__name__,err[2])
+        fail(err[0].__name__,err[2],test)
     addFailure=addError
     def addSubTest(self,test,subtest,err):
         if err:
