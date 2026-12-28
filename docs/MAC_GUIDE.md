@@ -1,7 +1,7 @@
 <!-- docs-updated: 2026-12-29 -->
 # Using Floe Agent on Mac
 
-[简体中文](MAC_GUIDE.zh-CN.md) · [Models and files](SHARED_GUIDE.md) · [Mac 1.11.40 (70) download and release notes](https://github.com/JiangNanGenius/floe-agent/releases/tag/floe-mac-v1.11.40)
+[简体中文](MAC_GUIDE.zh-CN.md) · [Models and files](SHARED_GUIDE.md) · [Mac 1.11.42 (72) download and release notes](https://github.com/JiangNanGenius/floe-agent/releases/tag/floe-mac-v1.11.42)
 
 You need an Apple silicon Mac running macOS 15 or later. Start with an empty folder and a short sample that contains no private data.
 
