@@ -17,8 +17,8 @@ def take(repo):
     assert repo == HERE.parent.parent/"src"
     assert repo.resolve(strict=True)==repo and repo.is_dir()
     assert __debug__ and (sys.platform=="linux" and os.uname().machine=="x86_64" and os.geteuid()==0 and os.environ.get("FLOE_DISPOSABLE_QA")=="1" and os.statvfs(HERE).f_flag & os.ST_RDONLY) and sys.flags.isolated and sys.dont_write_bytecode
-    lock=checked(HERE/"input-110.lock","b8cb0d0189b6f6fce1f9c9ae61803c0221f75f469f2a057e8a8fc001b2830a6b")
-    orig=checked(HERE/"origin-34.tsv","45f5d73d01774395577788534079b603c9fe4887d5090b523ccd3caba17475e8")
+    lock=checked(HERE/"input-110.lock","60d8e320b6f83f7b607b981b5bdaeb67eb85d3faed5cc6c9bb9d331cf6d02c63")
+    orig=checked(HERE/"origin-34.tsv","dc9aef2efcc44a37592f238ce89f33b460144ba39093bc2dd5c2a28a2bea88b8")
     cells=[v.split("\t") for v in lock.decode("ascii").splitlines()]
     want={name:(h,int(n),int(m,8)) for h,n,m,name in cells}
     keep={}
@@ -76,7 +76,7 @@ def take(repo):
                     keep[key]=bytes(data)
         assert os.path.samestat(before,path.lstat()) and os.fstat(src.fileno()).st_ctime_ns==before.st_ctime_ns
     assert seen==set(original) and len(keep)==len(want)==len(cells)==110
-    assert set(keep)==set(want) and sum(map(len,keep.values()))==1935051
+    assert set(keep)==set(want) and sum(map(len,keep.values()))==1935285
     for name,(h,size,_) in want.items():
         assert len(keep[name])==size and hashlib.sha256(keep[name]).hexdigest()==h
     return tuple(keep[name] for name in want)

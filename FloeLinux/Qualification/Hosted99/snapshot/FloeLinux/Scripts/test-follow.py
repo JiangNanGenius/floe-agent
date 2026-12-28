@@ -458,6 +458,7 @@ class Follow(unittest.TestCase):
         source = self._start_note()
         new = self.root / "incoming"
         new.write_text("new")
+        incoming = self._key(new)
         scan = os.scandir
         calls, entries = [], []
 
@@ -473,6 +474,8 @@ class Follow(unittest.TestCase):
         with self._reads(calls), patch("quote.os.scandir", lambda fd: closing(swap_before_stat(fd))):
             self.assertTrue(self.run_one())
         self.assertEqual(len(entries), 1)
+        self.assertEqual(self._key(source), incoming)
+        self.assertNotEqual(entries[0], incoming[1])
         self.assertEqual(calls, [])
         self._assert_scan_failed()
 
@@ -493,6 +496,8 @@ class Follow(unittest.TestCase):
             hook.assert_called_once()
         self.assertEqual(calls, [])
         self._assert_scan_failed()
+        self.assertEqual(self._key(source), incoming)
+        self.assertFalse(new.exists())
         self.now += follow.DAY
         with self._reads(calls):
             self.assertTrue(self.run_one())

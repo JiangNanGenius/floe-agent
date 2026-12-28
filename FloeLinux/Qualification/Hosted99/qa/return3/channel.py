@@ -14,21 +14,21 @@ def checked(f,h):
 
 def prepare(repo):
     assert __debug__ and (sys.platform=="linux" and os.uname().machine=="x86_64" and os.geteuid()==0 and os.environ.get("FLOE_DISPOSABLE_QA")=="1" and os.statvfs(HERE).f_flag & os.ST_RDONLY) and sys.flags.isolated and sys.dont_write_bytecode
-    script=checked(HERE/"guardian.py","859c92e1797ba03eca3bc42b367634e7511c7387f3153102f7cc3f65476a0af4")
-    origin=checked(HERE/"origin.tsv","cb7c26a41307d217883ae2fb67d9c13dae714fc542874c9de4f8b6b756225a6c")
+    script=checked(HERE/"guardian.py","c16350b864e13018224f650091a851e3a7f4bdd1ad1c9c038a65536bb4245eca")
+    origin=checked(HERE/"origin.tsv","769976778ac4a820b1debbf8a56a6db94669fe699c0bcd1c5507460f0bc370f4")
     rows=[x.split("\t") for x in origin.decode("ascii").splitlines()]
-    lock=checked(HERE/"boot.lock","e64a6ac07525ea7424e4efcaa86b3f17a82e6fac50e895d67743744022dcc21d")
+    lock=checked(HERE/"boot.lock","a6e77803833d7157b411ab77bd5d4e29a6a3c1dddf137014815004cbe3f50eee")
     assert lock==b"".join(("\t".join(x[:3])+"\n").encode() for x in rows) and lock in script
     data=[checked(HERE/f,h) for h,n,name,f in rows]
     assert len(rows)==13 and sum(map(len,data))==43123 and all(int(r[1])==len(f) for r,f in zip(rows,data))
-    checked(STATIC/"select_source.py","51f56448ae1cecdf8ad2de1143d77d7e669e5d9ac0a46fae9a95e7d5d1ff0bd7")
+    checked(STATIC/"select_source.py","a4208ad1c91a9bb3e256f50d13029c3560729dba8620f65c0c6194a767dd837d")
     checked(WIRE/"wire.py","b63b198414d0751d46af8c48ea95fa009ed2ef6fba3b8a12e2794359a241f3b8")
     assert not {"select_source","wire"}.intersection(sys.modules)
     sys.path[:0]=[str(STATIC),str(WIRE)]
     import select_source,wire
     assert Path(select_source.__file__)==STATIC/"select_source.py" and Path(wire.__file__)==WIRE/"wire.py"
     payload=select_source.take(repo)
-    assert len(payload)==110 and sum(map(len,payload))==1941648
+    assert len(payload)==110 and sum(map(len,payload))==1941882
     return script,(b"".join(data),b"".join(payload),wire.Pipe)
 
 def consume(session,prepared,record_root,report):

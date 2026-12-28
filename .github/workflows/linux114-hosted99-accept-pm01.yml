@@ -16,7 +16,7 @@ jobs:
       github.repository == 'JiangNanGenius/floe-agent' &&
       github.ref == 'refs/heads/codex/qa-linux114-hosted99-pm01' &&
       github.event.created == false && github.event.deleted == false && github.event.forced == false &&
-      github.event.before == 'b46c547b447f53c01a4843b5763bc9cc0f3fe471' && github.event.after == github.sha &&
+      github.event.before == 'b15bfc398caca873149c9c94462ab7d94140f63d' && github.event.after == github.sha &&
       github.run_attempt == 1
     runs-on: ubuntu-24.04
     timeout-minutes: 55
@@ -43,7 +43,7 @@ jobs:
           readonly mode=all99
           [[ ! -e /.dockerenv && ! -e /run/.containerenv && ! -e /run/credentials/ssh-agent.socket ]]
           # A single pushed commit can itself be a merge. Require its only parent independently.
-          parent=b46c547b447f53c01a4843b5763bc9cc0f3fe471
+          parent=b15bfc398caca873149c9c94462ab7d94140f63d
           [[ $GITHUB_RUN_ATTEMPT == 1 ]]
           /usr/bin/python3 -IB - "$GITHUB_EVENT_PATH" "$repo" "$GITHUB_SHA" "$parent" <<'PY'
           import json,sys
@@ -122,9 +122,9 @@ jobs:
           {
             # No user-controlled URL, overlay, checkout, artifact id, token or secret.
             f=data/$base
-            fetch "$public/$prefix/source.sha256" sources 054e62ee232e8f92bda6ec1d3e3e4fd98e9996cfb654d2bb2831f404716f69de 8192
-            fetch "$public/$prefix/qa/accept.sha256" "$f/accept.sha256" dc99431b9326bf8aece2b70566baea623900325292e16ed8b15ddc7d54bb6675 16384
-            fetch "$public/$prefix/qa/offline/accept.py" "$f/offline/accept.py" aa3d497b5d768bca812a676f85a6b1caea8aa607c65d20c5c6f1cb86f6a7fbe4 8192
+            fetch "$public/$prefix/source.sha256" sources ef1d38022693cbbf0828e28425db0a9c5ae07290d32c17b807e9cc25275c5976 8192
+            fetch "$public/$prefix/qa/accept.sha256" "$f/accept.sha256" 0da427b2b27438587affe64b131c3c8894f51e4f2d848d6c325cb120d68df419 16384
+            fetch "$public/$prefix/qa/offline/accept.py" "$f/offline/accept.py" 4252b412757555d00316f759ed9baadc0b60d391060573b1a4e8c703321c33fd 8192
             [[ $(wc -l < sources) == 34 && $(wc -l < "$f/accept.sha256") == 95 ]]
             while read -r sha name;do
               [[ $name == FloeLinux/* && $name != *..* ]]
@@ -265,8 +265,8 @@ jobs:
           {
             f=/suite/qa
             (cd "$f"
-              echo 'aa3d497b5d768bca812a676f85a6b1caea8aa607c65d20c5c6f1cb86f6a7fbe4  offline/accept.py' | sha256sum --strict --quiet -c -
-              echo 'dc99431b9326bf8aece2b70566baea623900325292e16ed8b15ddc7d54bb6675  accept.sha256' | sha256sum --strict --quiet -c -
+              echo '4252b412757555d00316f759ed9baadc0b60d391060573b1a4e8c703321c33fd  offline/accept.py' | sha256sum --strict --quiet -c -
+              echo '0da427b2b27438587affe64b131c3c8894f51e4f2d848d6c325cb120d68df419  accept.sha256' | sha256sum --strict --quiet -c -
               sha256sum --strict --quiet -c accept.sha256)
             for g in core65 copy19 return3 picker1 save3 reply8;do
               /usr/bin/python3 -IB "$f/offline/accept.py" "$g" </dev/null

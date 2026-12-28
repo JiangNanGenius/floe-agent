@@ -6,7 +6,7 @@ import subprocess
 import sys
 
 HERE = Path(__file__).resolve().parents[1]
-LOCK = "dc99431b9326bf8aece2b70566baea623900325292e16ed8b15ddc7d54bb6675"
+LOCK = "0da427b2b27438587affe64b131c3c8894f51e4f2d848d6c325cb120d68df419"
 GROUPS = ("core65", "copy19", "return3", "picker1", "save3", "reply8")
 
 

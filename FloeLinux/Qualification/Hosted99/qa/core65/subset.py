@@ -15,10 +15,10 @@ os.umask(0o077)
 mode,=sys.argv[1:]
 assert mode in ("receive","before","follow","read","unit","runs","labels","pdf","after")
 data=Path(__file__).with_name("input-110.lock").read_bytes()
-assert hashlib.sha256(data).hexdigest()=="b8cb0d0189b6f6fce1f9c9ae61803c0221f75f469f2a057e8a8fc001b2830a6b"
+assert hashlib.sha256(data).hexdigest()=="60d8e320b6f83f7b607b981b5bdaeb67eb85d3faed5cc6c9bb9d331cf6d02c63"
 rows=[s.split("\t") for s in data.decode("ascii").splitlines()]
 wanted={k:(h,int(n),int(m,8)) for h,n,m,k in rows}
-assert len(wanted)==len(rows)==110 and sum(v[1] for v in wanted.values())==1935051
+assert len(wanted)==len(rows)==110 and sum(v[1] for v in wanted.values())==1935285
 work=Path.cwd() if mode=="receive" else Path("/work")
 orig=work/"before"
 app=work/"app"
@@ -117,7 +117,7 @@ for rel in ["FloeLinux/Device/files.py","FloeLinux/Device/follow.py","FloeLinux/
     if mode=="receive":
         write(c1/rel,source.read_bytes(),0o444)
 pin13="".join(f"{h}\t{n}\t0444\tapp/{rel}\n" for rel,(h,n,_) in narrow.items())
-assert len(narrow)==13 and hashlib.sha256(pin13.encode()).hexdigest()=="88469cb6e629a54654de5719606b9bc90e1ee6997491e6dbebec3b3d947d55f4"
+assert len(narrow)==13 and hashlib.sha256(pin13.encode()).hexdigest()=="a25197f83aff7589170391d916d393c5f92b9289497bdb6e4bd96d403c76f84b"
 verify(c1,narrow)
 nodes=[n.value for n in ast.parse((scripts/"test-conversation-modes.py").read_text()).body
        if isinstance(n,ast.Assign) and len(n.targets)==1 and isinstance(n.targets[0],ast.Name) and n.targets[0].id=="ENGINE"]
@@ -222,11 +222,31 @@ assert not any(os.path.islink("/proc/self/fd/"+n) and os.readlink("/proc/self/fd
                for n in os.listdir("/proc/self/fd"))
 assert not os.environ.get("DISPLAY") and not os.environ.get("WAYLAND_DISPLAY")
 lib = c.CDLL(None, use_errno=True)
-rule = c.c_uint64(1)
+# Since ABI 1, Landlock denies cross-directory moves and hard links by
+# default, even on an EXECUTE-only ruleset. Never grant execution. Only
+# follow/read need REFER between siblings in their fresh synthetic TMPDIR.
+refer = (1 << 13) if stage in ("follow", "read") else 0
+if refer:
+    assert lib.syscall(444, None, 0, 1) >= 2
+rule = c.c_uint64(1 | refer)
 fd = lib.syscall(444, c.byref(rule), c.sizeof(rule), 0)
 assert fd >= 0
-assert lib.syscall(446, fd, 0) == 0
-os.close(fd)
+try:
+    if refer:
+        import struct
+        scratch = root / "t"
+        handle = os.open(scratch, os.O_PATH | os.O_DIRECTORY | os.O_CLOEXEC | os.O_NOFOLLOW)
+        try:
+            st = os.fstat(handle)
+            assert os.path.samestat(st, scratch.lstat()) and st.st_uid == os.geteuid()
+            assert stat.S_IMODE(st.st_mode) == 0o700 and not any(scratch.iterdir())
+            item = c.create_string_buffer(struct.pack("=Qi", refer, handle))
+            assert lib.syscall(445, fd, 1, c.byref(item), 0) == 0
+        finally:
+            os.close(handle)
+    assert lib.syscall(446, fd, 0) == 0
+finally:
+    os.close(fd)
 # Deny new sockets, process/thread creation and exec after the isolated interpreter starts.
 class I(c.Structure):
     _fields_ = [("code",c.c_ushort),("jt",c.c_ubyte),("jf",c.c_ubyte),("k",c.c_uint32)]
@@ -249,6 +269,35 @@ def audit(name,args):
         blocked.append(name)
         raise PermissionError(name)
 sys.addaudithook(audit)
+if refer:
+    # Verify both directions at the actual boundary before loading any tests.
+    import errno
+    import tempfile
+    assert Path(tempfile.gettempdir()) == scratch
+    with tempfile.TemporaryDirectory(dir=scratch) as sample:
+        inside = Path(sample)
+        sibling = inside / "nested"
+        sibling.mkdir()
+        original = inside / "source"
+        original.touch(exist_ok=False)
+        moved = sibling / "moved"
+        original.replace(moved)
+        os.link(moved, original)
+        assert moved.samefile(original) and moved.stat().st_nlink == 2
+        with tempfile.TemporaryDirectory(dir=root / "h") as outside:
+            edge = Path(outside) / "other"
+            edge.touch(exist_ok=False)
+            assert edge.stat().st_dev == original.stat().st_dev
+            for src, dst in ((original, edge.with_name("out")), (edge, sibling / "in")):
+                for operation in (os.rename, os.link):
+                    try:
+                        operation(src, dst)
+                    except OSError as exc:
+                        assert exc.errno == errno.EXDEV
+                    else:
+                        raise AssertionError("unexpected cross-boundary reference")
+                    assert src.exists() and not dst.exists()
+    assert not any(scratch.iterdir()) and not any((root / "h").iterdir())
 def fail(kind,tb,test=None):
     qa_first(kind,tb,test)
     raise SystemExit(81)

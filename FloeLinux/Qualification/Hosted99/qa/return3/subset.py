@@ -15,10 +15,10 @@ os.umask(0o077)
 mode,=sys.argv[1:]
 assert mode in ("receive","before","unit","runs","after")
 data=Path(__file__).with_name("input-110.lock").read_bytes()
-assert hashlib.sha256(data).hexdigest()=="ab055809b38bbff5660a45e873b71e753ae52e0b37e3fc49e82ec662b89b0779"
+assert hashlib.sha256(data).hexdigest()=="2cecee74b0bad2fac6ab9dfeba5f4fd163483ae90ea7a872626395af95958d9f"
 rows=[s.split("\t") for s in data.decode("ascii").splitlines()]
 wanted={k:(h,int(n),int(m,8)) for h,n,m,k in rows}
-assert len(wanted)==len(rows)==110 and sum(v[1] for v in wanted.values())==1941648
+assert len(wanted)==len(rows)==110 and sum(v[1] for v in wanted.values())==1941882
 work=Path.cwd() if mode=="receive" else Path("/work")
 orig=work/"before"
 app=work/"app"
@@ -117,7 +117,7 @@ for rel in ["FloeLinux/Device/files.py","FloeLinux/Device/follow.py","FloeLinux/
     if mode=="receive":
         write(c1/rel,source.read_bytes(),0o444)
 pin13="".join(f"{h}\t{n}\t0444\tapp/{rel}\n" for rel,(h,n,_) in narrow.items())
-assert len(narrow)==13 and hashlib.sha256(pin13.encode()).hexdigest()=="88469cb6e629a54654de5719606b9bc90e1ee6997491e6dbebec3b3d947d55f4"
+assert len(narrow)==13 and hashlib.sha256(pin13.encode()).hexdigest()=="a25197f83aff7589170391d916d393c5f92b9289497bdb6e4bd96d403c76f84b"
 verify(c1,narrow)
 nodes=[n.value for n in ast.parse((scripts/"test-conversation-modes.py").read_text()).body
        if isinstance(n,ast.Assign) and len(n.targets)==1 and isinstance(n.targets[0],ast.Name) and n.targets[0].id=="ENGINE"]
