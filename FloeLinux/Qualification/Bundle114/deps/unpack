@@ -1,0 +1,33 @@
+set -euo pipefail
+test "$(id -u)" = 61921
+cd "$W"
+test "$(cat tools.rc system.rc packages.rc asn.rc extra.rc|tr -d '\n')" = 00000
+(cd inputs; test $(wc -l <tools-lock) = 4;sha256sum --strict -c tools-lock)
+(cd dl;sha256sum -c --strict debs.sha256|wc -l;cd extra;sha256sum -c extra.sha256)
+umask 022
+mkdir -p work/{cli-build,controllers,repo/FloeLinux/.build,schemas}
+mkdir -p rootfs/dev rootfs/proc rootfs/tmp rootfs/work rootfs/home/build rootfs/opt/swift rootfs/opt/rust rootfs/etc/ssl/certs work/home work/tmp
+printf 'build:x:61921:61921:Build:/work/home:/bin/bash\n' > rootfs/etc/passwd
+printf 'build:x:61921:\n' > rootfs/etc/group
+printf 'hosts: files dns\npasswd: files\ngroup: files\n' >rootfs/etc/nsswitch.conf
+printf '127.0.0.1 localhost\n::1 localhost\n' > rootfs/etc/hosts
+test -e rootfs/bin/sh || ln -s dash rootfs/bin/sh
+test -e rootfs/usr/bin/cc || ln -s gcc rootfs/usr/bin/cc
+test -e rootfs/usr/bin/c++ || ln -s g++ rootfs/usr/bin/c++
+test -e rootfs/usr/bin/python3 || ln -s python3.11 rootfs/usr/bin/python3
+test -e rootfs/usr/bin/awk || ln -s mawk rootfs/usr/bin/awk
+test -e rootfs/usr/bin/which || ln -s which.debianutils rootfs/usr/bin/which
+mkdir -p work/log work/tmp work/home
+tar --no-same-owner -xzf inputs/swift.tgz --strip-components=1 -C rootfs/opt/swift
+for i in rustc cargo rust-std;do case $i in rust-std) sub=rust-std-x86_64-unknown-linux-gnu;; *) sub=$i;;esac;tar --no-same-owner -xJf inputs/$i.tar.xz -C rootfs/opt/rust --strip-components=2 "$i-1.96.0-x86_64-unknown-linux-gnu/$sub";done
+cd rootfs
+for p in bin sbin lib lib64;do mkdir -p "usr/$p";test ! -e "$p" || cp -a -n "$p/." "usr/$p/"; test ! -e "$p" || mv "$p" "$p.origdeb";ln -s usr/"$p" "$p";done
+test -x usr/bin/bwrap && test -x usr/bin/sh && test -x opt/rust/bin/cargo && test -x opt/swift/usr/bin/swift
+touch etc/resolv.conf etc/ssl/certs/ca-certificates.crt
+mkdir -p var/tmp var/cache/fontconfig sys
+for f in null random urandom zero full;do touch "dev/$f";done
+mkdir -p dev/shm
+ln -s /proc/self/fd dev/fd; ln -s /proc/self/fd/0 dev/stdin;ln -s /proc/self/fd/1 dev/stdout;ln -s /proc/self/fd/2 dev/stderr
+test -e usr/bin/cmp && test -x usr/bin/ldd
+mkdir -p ../work/home/.cache ../work/home/.config ../work/home/.local/share ../work/mirror
+cd ..; echo READY

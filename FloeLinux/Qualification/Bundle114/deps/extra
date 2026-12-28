@@ -1,0 +1,13 @@
+set -euo pipefail
+cd "$HOME";export APT_CONFIG="$HOME/config"
+mkdir extra;cd extra
+apt-get download patchelf
+sha256sum *.deb > extra.sha256
+awk 'NR==FNR{a[$1]=1;next}!($1 in a){exit 11}' ../list extra.sha256
+cat extra.sha256
+umask 022
+for d in *.deb;do dpkg-deb --fsys-tarfile "$d"|tar --no-same-owner --no-same-permissions --skip-old-files -xf - -C "$W/rootfs";done
+test -x "$W/rootfs/usr/bin/patchelf"
+test -x "$W/rootfs/usr/bin/git"
+test -x "$W/rootfs/usr/lib/git-core/git-remote-https"
+echo done

@@ -1,0 +1,58 @@
+#!/bin/bash
+# Run ONLY from the assigned disposable namespace after the isolated Debian root is locked.
+set -euo pipefail
+umask 077
+[[ $EUID != 0 && ${FLOE_DISPOSABLE_QA:-} = 1 && ! -e /work/lab/unit ]]
+cd /work
+[[ -z ${DISPLAY:-} && -z ${WAYLAND_DISPLAY:-} && -z ${SSH_AUTH_SOCK:-} ]]
+mkdir -m700 lab
+[[ ! -w unpack && ! -w controllers && -d log && -d lab ]]
+export PATH=/usr/bin:/bin LANG=C.UTF-8 LC_ALL=C.UTF-8
+export GSETTINGS_SCHEMA_DIR=/work/schemas GDK_PIXBUF_MODULE_FILE=/work/loaders
+export GDK_BACKEND=x11 GTK_A11Y=none GSK_RENDERER=cairo GSETTINGS_BACKEND=memory GTK_USE_PORTAL=0
+export NO_AT_BRIDGE=1 FLOE_XVFB_QA=1 FLOE_DISPOSABLE_QA=1
+export DBUS_SESSION_BUS_ADDRESS=unix:path=/tmp/nonexistent DBUS_SYSTEM_BUS_ADDRESS=unix:path=/tmp/nonexistent
+[[ -s /usr/share/mime/mime.cache && -s /work/schemas/gschemas.compiled ]]
+grep -q 'image/svg+xml' "$GDK_PIXBUF_MODULE_FILE"
+ulimit -c 0
+for stage in zh en; do
+  before=/work/log/$stage
+  [[ ! -e "$before.raw" && ! -e "$before.guard" ]]
+  box=/work/lab/$stage
+  mkdir -m 700 "$box" "$box"/{h,t,d,c,k,r}
+  cd /work/unpack/floe-linux-desktop-1.1.4-x86_64
+    prefix=(xvfb-run -a -e "$before.display" -s "-screen 0 1440x930x24 -nolisten tcp")
+  timeout -k 4 110 "${prefix[@]}" env HOME="$box/h" TMPDIR="$box/t" XDG_DATA_HOME="$box/d" XDG_CONFIG_HOME="$box/c" XDG_CACHE_HOME="$box/k" XDG_RUNTIME_DIR="$box/r" python3 -IB /work/controllers/gate.py "$stage" >"$before.raw" 2>&1 &
+  job=$!
+  result=0
+  while kill -0 "$job" 2>/dev/null; do
+    mem=$(awk '/^MemAvailable:/{print $2}' /proc/meminfo)
+    disk=$(df -Pk /work | awk 'END{print $4}')
+    echo "$(date -u +%H%M%S) $mem $disk" >>"$before.guard"
+    if (( ${mem:-0}<420000 || ${disk:-0}<4194304 )); then
+      kill -TERM "$job" 2>/dev/null || :
+      result=88
+      break
+    fi
+    sleep 2
+  done
+  wait "$job" || result=$?
+  sha256sum "$before.raw"
+  grep -E '^(TRACE |UNIT |FRAME |RANGE |GATE |SVG |START |ACTION |RETURN |PASS |VECTOR |DISPLAY |FIRST )' "$before.raw" || :
+  if [[ $result != 0 ]] || ! grep -Fxq "PASS $stage unexpected=0" "$before.raw"; then
+    echo "STOP $stage exit=$result"; exit 81
+  fi
+    grep -Fxq 'SVG decode=3 nonempty=3' "$before.raw"
+    grep -Fxq 'TRACE scope=1 archived=1 multi_controlled=1 follow=1 late_filter=1 late_page=1 failed=1 waiting=1' "$before.raw"
+    grep -Fxq 'TRACE return_identity=1 moved=2_to_1 reopened=1 preview=4096 withheld=1' "$before.raw"
+    test "$(grep -Ec '^FRAME preview bytes=262144 chars=4096 withheld=1 scrolled=1 max_gap_ms [0-9]+$' "$before.raw")" = 1
+    for tag in filter_close late_page detail_revoke regrant visible_list_regrant late_regrant;do
+      test "$(grep -Ec "^FRAME $tag clear_ms [0-9]+$" "$before.raw")" = 1
+    done
+    grep -Fxq 'ACTION schedules=0 controls=0 late_button_signal=1 stale_visible=0' "$before.raw"
+    grep -Fxq 'RETURN grant=1 task=0 attachments=1 cursor=1 anchor=5 original=1' "$before.raw"
+  if grep -Eqi 'symbolic\.svg|unrecognized image file format|failed to load.*(icon|svg)|CRITICAL|Traceback|UNPUBLISHED_DETAIL|UNSHOWN_SUFFIX|UNCONFIRMED_OUTPUT|Inspect the same document' "$before.raw";then
+    echo "STOP $stage diagnostic"; exit 82
+  fi
+done
+echo GUI_COMPLETE

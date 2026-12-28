@@ -1,0 +1,52 @@
+set -euo pipefail
+cd "$W/work"
+umask 022
+python3 -IB - <<'PY'
+import tomllib,tarfile,hashlib,pathlib,subprocess,os,json,re,shutil
+P=pathlib.Path
+lock=P('repo/FloeWindows/Link/native/floe-link-native/Cargo.lock').read_bytes()
+assert hashlib.sha256(lock).hexdigest()=='ee37dd827d58cb18a7b9aa3ae5b1f70c8fc75e5e869ebdad0da3e043c79b0fae'
+deps=[c for c in tomllib.loads(lock.decode())['package'] if 'source' in c]
+assert len(deps)==371
+vendor=P('mirror/cargo')
+vendor.mkdir(parents=True,exist_ok=True)
+for i,c in enumerate(deps):
+ n,v,h=c['name'],c['version'],c['checksum']
+ assert c['source']=='registry+https://github.com/rust-lang/crates.io-index'
+ assert re.fullmatch('[a-zA-Z0-9_-]+',n) and re.fullmatch('[a-zA-Z0-9._+-]+',v)
+ label=n+'-'+v
+ dest=vendor/label
+ if (dest/'.cargo-checksum.json').exists():
+  assert json.loads((dest/'.cargo-checksum.json').read_bytes())['package']==h
+  continue
+ tmp=P('mirror/pkg.crate')
+ subprocess.run(['curl','-q','-fsS','--proto','=https','--connect-timeout','20','--max-time','90','--retry','3','-o',str(tmp),'https://static.crates.io/crates/'+n+'/'+label+'.crate'],check=True)
+ assert tmp.stat().st_size<128*1024**2 and hashlib.sha256(tmp.read_bytes()).hexdigest()==h
+ dest.mkdir()
+ members={}
+ with tarfile.open(tmp,'r:gz') as t:
+  for raw in t:
+   p=P(raw.name)
+   assert not p.is_absolute() and p.parts[0]==label and '..' not in p.parts
+   if raw.isdir():continue
+   assert raw.isfile() and raw.size<128*1024**2
+   f=vendor/p
+   f.parent.mkdir(parents=True,exist_ok=True)
+   with t.extractfile(raw) as inp,f.open('xb') as out:shutil.copyfileobj(inp,out)
+   f.chmod(0o755 if raw.mode&0o111 else 0o644)
+   members[str(f.relative_to(dest))]=hashlib.sha256(f.read_bytes()).hexdigest()
+ assert 'Cargo.toml' in members
+ with (dest/'.cargo-checksum.json').open('x') as out:json.dump(dict(package=h,files=members),out)
+ tmp.unlink()
+ if (i+1)%25==0:print(i+1,flush=True)
+print('lock verified',len(deps))
+PY
+mkdir -p home/.cargo
+cat >home/.cargo/config.toml <<'END'
+[source.crates-io]
+replace-with = "locked-vendor"
+[source.locked-vendor]
+directory = "/work/mirror/cargo"
+[net]
+offline = true
+END

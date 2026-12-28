@@ -1,0 +1,152 @@
+set -euo pipefail
+cd "$W/inputs"
+set -euo pipefail
+test "$(id -u)" = 61921
+download(){ curl -q -fsSL --proto '=https' --proto-redir '=https' --connect-timeout 25 --max-time 2200 --speed-time 90 --speed-limit 2048 -o "$2" "$1"; }
+key(){
+  # Limit raw body even when the server does not send Content-Length.
+  local source=$1
+  python3 -IB - "$source" <<'ARMOR'
+import base64, binascii, gzip, hashlib, pathlib, re, sys, zlib
+MAX_IN = 128 * 1024
+MAX_OUT = 256 * 1024
+BEGIN = b"-----BEGIN PGP PUBLIC KEY BLOCK-----"
+END = b"-----END PGP PUBLIC KEY BLOCK-----"
+def require(ok):
+    if not ok:
+        raise ValueError("key data rejected")
+def unpack(raw):
+    require(0 < len(raw) <= MAX_IN)
+    if raw.startswith(b"\x1f\x8b"):
+        z=zlib.decompressobj(16+zlib.MAX_WBITS)
+        out=z.decompress(raw,MAX_OUT+1)
+        require(z.eof and not z.unused_data and not z.unconsumed_tail)
+    else:
+        out=raw
+    require(0 < len(out) <= MAX_OUT)
+    return out
+def checksum(data):
+    c=0xb704ce
+    for v in data:
+        c ^= v << 16
+        for _ in range(8):
+            c <<= 1
+            if c & 0x1000000:
+                c ^= 0x1864cfb
+    return c.to_bytes(3,"big")
+def armor(text):
+    rows=text.replace(b"\r\n",b"\n").split(b"\n")
+    out=[]
+    i=0
+    while i<len(rows):
+        if not rows[i]:
+            i+=1
+            continue
+        require(rows[i]==BEGIN)
+        i+=1
+        while i<len(rows) and re.fullmatch(rb"[A-Za-z0-9-]+: [\t -~]*",rows[i]):
+            i+=1
+        require(i<len(rows) and not rows[i])
+        i+=1
+        start=i
+        while i<len(rows) and re.fullmatch(rb"[A-Za-z0-9+/]{1,76}={0,2}",rows[i]):
+            i+=1
+        require(i>start)
+        encoded=b"".join(rows[start:i])
+        part=base64.b64decode(encoded,validate=True)
+        require(part and base64.b64encode(part)==encoded and part[0] in (0x98,0x99,0x9a,0xc6))
+        if i<len(rows) and rows[i].startswith(b"="):
+            require(rows[i]==b"="+base64.b64encode(checksum(part)))
+            i+=1
+        require(i<len(rows) and rows[i]==END)
+        i+=1
+        out.append(part)
+    require(out)
+    return b"".join(out),len(out)
+def parse(raw):
+    return armor(unpack(raw))
+if sys.argv[1]=="synthetic":
+    # Envelope examples only. No synthetic key ever enters the verifier.
+    require(checksum(b"123456789")==bytes.fromhex("21cf02"))
+    body=b"\xc6\x03QA!"
+    encoded=base64.b64encode(body)
+    crc=base64.b64encode(checksum(body))
+    good=BEGIN+b"\n\n"+encoded+b"\n="+crc+b"\n"+END+b"\n"
+    zipped=gzip.compress(good,mtime=0)
+    require(parse(good)==parse(zipped)==(body,1))
+    require(parse((good+good).replace(b"\n",b"\r\n"))==(body*2,2))
+    bad=[b"",b"html",b"\x1f\x8b",zipped[:-1],zipped[:-8]+bytes([zipped[-8]^1])+zipped[-7:],
+         zipped[:-1]+b"\x01",zipped+zipped,zipped+b"\x00",zipped+b"tail",gzip.compress(b""),
+         good+b"x",good[:-8],good.replace(encoded,b""),good.replace(encoded,b"$"),
+         good.replace(crc,b"----"),good.replace(b"PUBLIC",b"PRIVATE"),
+         good.replace(encoded,b"YQ=="),gzip.compress(good+b"extra"),good+b"\n"*MAX_IN,
+         gzip.compress(good+b"\n"*MAX_OUT),zlib.compress(good)]
+    for item in bad:
+        try:
+            parse(item)
+        except (ValueError,binascii.Error,zlib.error):
+            continue
+        raise RuntimeError("accepted malformed envelope")
+    print("GATE key-envelope valid=3 reject="+str(len(bad)),flush=True)
+else:
+    require(sys.argv[1]=="official")
+    with open(3,"rb") as stream:
+        raw=stream.read(MAX_IN+1)
+    data=unpack(raw)
+    ring,blocks=armor(data)
+    with pathlib.Path("swift.gpg").open("xb") as fp:
+        fp.write(ring)
+    print("GATE official key blocks=%d raw=%d decoded=%d compressed=%d" %
+          (blocks,len(raw),len(data),int(raw.startswith(b"\x1f\x8b"))),flush=True)
+    print(hashlib.sha256(data).hexdigest()," swift.asc")
+ARMOR
+}
+swift=https://download.swift.org/swift-6.2.3-release/debian12/swift-6.2.3-RELEASE/swift-6.2.3-RELEASE-debian12.tar.gz
+key synthetic
+curl -q -fsSL --proto '=https' --proto-redir '=https' --connect-timeout 25 --max-time 90 --max-filesize 131072 https://www.swift.org/keys/all-keys.asc | key official 3<&0
+download "$swift.sig" swift.tgz.sig
+download "$swift" swift.tgz
+echo 'd47b7416f68e75b3b8ed538c939dc6e5a9e9a8de2d605389661d2ef31e75b772  swift.tgz'|sha256sum -c -
+gpgv --keyring "$PWD/swift.gpg" --status-fd 1 swift.tgz.sig swift.tgz >swift.status
+grep 'VALIDSIG 52BB7E3DE28A71BE22EC05FFEF80A866B47A981F ' swift.status
+key(){ download "$1" "$2.asc"; python3 -IB - "$2" <<'PY'
+import sys,base64,re,pathlib
+p=pathlib.Path(sys.argv[1])
+keys=re.findall(br"-----BEGIN PGP PUBLIC KEY BLOCK-----\s*\r?\n(?:[^\r\n]*:[^\r\n]*\r?\n)*\s*([A-Za-z0-9+/=\s]+?)\r?\n(?:=[^\n]+\n)?-----END PGP PUBLIC KEY BLOCK-----",p.with_suffix(".asc").read_bytes())
+assert keys
+p.with_suffix(".gpg").write_bytes(b''.join(base64.b64decode(b"".join(k.split()),validate=True) for k in keys))
+PY
+}
+test "$(stat -c %s swift.tgz)" = 1007997754
+key https://static.rust-lang.org/rust-key.gpg.ascii rust
+export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_TERMINAL_PROMPT=0
+git -c transfer.fsckObjects=true clone -q --bare --branch 1.25.2 --single-branch --depth 1 https://github.com/rust-lang/rustup.git rustup.git
+git --git-dir=rustup.git cat-file blob 93e2282c7ad3cdab6812a51118103ceb85c29e5c >rustup.asc
+python3 -IB - <<'PY'
+from pathlib import Path
+import base64,hashlib
+k=Path('rustup.asc').read_bytes()
+assert hashlib.sha1(b'blob '+str(len(k)).encode()+b'\0'+k).hexdigest()=='93e2282c7ad3cdab6812a51118103ceb85c29e5c'
+data=base64.b64decode(b''.join(s for s in k.splitlines() if s and not s.startswith((b'-',b'=')) and b':' not in s))
+pk=data[:3+int.from_bytes(data[1:3],'big')]
+assert data[0]==0x99 and Path('rust.gpg').read_bytes().startswith(pk)
+assert hashlib.sha1(pk).hexdigest().upper()=='108F66205EAEB0AAA8DD5E1C85AB96E6FA1BE5FE'
+print('primary public key matches rustup 1.25.2',flush=True)
+PY
+for c in rustc cargo rust-std;do
+ url=https://static.rust-lang.org/dist/$c-1.96.0-x86_64-unknown-linux-gnu.tar.xz
+ download "$url.asc" "$c.asc"
+ download "$url.sha256" "$c.sum"
+ download "$url" "$c.tar.xz"
+ echo "$(cut -c1-64 "$c.sum")  $c.tar.xz" | sha256sum -c -
+ gpgv --keyring "$PWD/rust.gpg" --status-fd 1 "$c.asc" "$c.tar.xz" >"$c.status"
+ grep 'VALIDSIG 108F66205EAEB0AAA8DD5E1C85AB96E6FA1BE5FE .* 108F66205EAEB0AAA8DD5E1C85AB96E6FA1BE5FE$' "$c.status"
+done
+sha256sum *.tar.xz swift.tgz > tools-lock
+echo verified
+cmp tools-lock - <<'LOCK'
+dee75c3c8f9f600ad75bc0c93249e767d3047845a4dd668327ce43ab039ba266  cargo.tar.xz
+c09c7c646248f14f473f5f7a029af15ee57c3a9f9bc93dfa72d9621938586b82  rust-std.tar.xz
+7d7fa1d0cfb0fab71a956bb78f41107202c17f30ab56c45288e869a37fd9633d  rustc.tar.xz
+d47b7416f68e75b3b8ed538c939dc6e5a9e9a8de2d605389661d2ef31e75b772  swift.tgz
+LOCK

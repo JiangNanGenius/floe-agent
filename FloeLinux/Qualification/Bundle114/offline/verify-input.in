@@ -1,0 +1,41 @@
+set -euo pipefail
+test "$(id -u)" = 61921
+cd "$W"
+echo '@NEW_ARCHIVE_SHA256@  transfer.tgz'|sha256sum -c -
+cd work
+test -d repo && test -d prior && test -d qa && test -d check
+umask 022
+test "$(stat -c %s ../transfer.tgz)" = @NEW_ARCHIVE_SIZE@
+echo 'c65bf656aa164883a4ba68970193ec9b94d48aca223cf195c83ef5a179121361  check/full.sha256'|sha256sum -c -
+test "$(wc -l < check/full.sha256)" = 1980
+echo 'f361ca6aab96577f0facc1916db73db7d4ca414313d14db7b9b00243ebb8795a  check/links.tsv'|sha256sum -c -
+test "$(wc -l < check/links.tsv)" = 14
+echo 'f152f388a5466512355d1c4dc31dd68eb0dfa4adea20f7dd140ce7cb2d3dd4cb  check/expected-input.sha256'|sha256sum -c -
+test "$(wc -l < check/expected-input.sha256)" = 35
+echo '19f787d9c2aaf83c00956b98c3741dfdb4abf73ce5bb7bbb91ddc8f44162f635  check/integrated.sha256'|sha256sum -c -
+test "$(wc -l < check/integrated.sha256)" = 151
+echo '2b9b01ab2056ac6d7b34b2f5e1e4567a00069581407ea1912c9cb974cdbb37e0  check/qa-inputs.sha256'|sha256sum -c -
+test "$(wc -l < check/qa-inputs.sha256)" = 14
+echo '47497669b9b442c5dc1e07c1ab2b5a9f5898d5516515e7083bf3622e7595cf21  check/repo.tsv'|sha256sum -c -
+test "$(wc -l < check/repo.tsv)" = 1994
+python3 -IB - <<'PY'
+import pathlib,hashlib,os
+P=pathlib.Path
+rows=[line.split('\t') for line in P('check/repo.tsv').read_text().splitlines()]
+assert len(rows)==1994
+names={p for _,_,p in rows}
+assert len(names)==1994 and names=={str(f) for f in P('repo').rglob('*') if f.is_symlink() or not f.is_dir()}
+for m,h,name in rows:
+ f=P(name)
+ assert f.lstat().st_uid==61921 and f.lstat().st_mode==(0o120777 if m=='120000' else int(m,8))
+ val=os.readlink(f).encode() if m=='120000' else f.read_bytes()
+ assert hashlib.sha256(val).hexdigest()==h
+for row in P('check/links.tsv').read_text().splitlines():
+ a,b,h=row.split('\t')
+ assert (P('repo')/a).resolve(strict=True)==(P('repo')/b).resolve(strict=True)
+ assert hashlib.sha256((P('repo')/b).read_bytes()).hexdigest()==h
+print('verified 1994 paths and modes, links checked')
+PY
+(cd repo;for lock in full integrated expected-input;do sha256sum --strict -c ../check/$lock.sha256|wc -l;done)
+sha256sum -c --strict check/qa-inputs.sha256 | wc -l
+echo inputs-ok

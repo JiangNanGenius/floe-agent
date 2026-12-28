@@ -1,0 +1,11 @@
+set -euo pipefail
+export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0='url.file:///work/mirror/swift-asn1.git.insteadOf' GIT_CONFIG_VALUE_0=https://github.com/apple/swift-asn1.git
+export GIT_TERMINAL_PROMPT=0 CARGO_NET_OFFLINE=true GSETTINGS_BACKEND=memory TZ=UTC
+export CHECK=/work/check QA=/work/qa STAGE=/work/stage OUT_GUI=/work/gui OUT_CLI=/work/cli
+cd /work/repo; unset FLOE_DEVICE_BIN
+FLOE_DEVICE_BIN=/work/stage/bin bash FloeLinux/Scripts/package-linux.sh --release-names /work/gui
+bash FloeLinux/Scripts/package-linux.sh --release-names /work/cli
+cd /work
+export FLOE_DISPOSABLE_QA=1
+bash /work/qa/verify-new.sh
+echo ASSEMBLY_OK

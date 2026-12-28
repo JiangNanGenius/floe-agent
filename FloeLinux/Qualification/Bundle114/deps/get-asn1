@@ -1,0 +1,12 @@
+set -euo pipefail
+test "$(id -u)" = 61921
+cd "$W/work"
+echo 'a557ead1905d9c256669655af830b58d9ef9a0ee97fd28cc511b0e81b83cba9c  repo/FloeLinux/Package.resolved' |sha256sum -c -
+mkdir -p mirror
+export GIT_CONFIG_NOSYSTEM=1 GIT_TERMINAL_PROMPT=0 GIT_CONFIG_GLOBAL=/dev/null GIT_EXEC_PATH="$W/rootfs/usr/lib/git-core" GIT_TEMPLATE_DIR="$W/rootfs/usr/share/git-core/templates"
+git_exe="$W/rootfs/usr/bin/git"
+"$git_exe" -c protocol.version=2 -c credential.helper= -c transfer.fsckObjects=true clone -q --bare --single-branch --branch 1.7.4 https://github.com/apple/swift-asn1.git mirror/swift-asn1.git
+cd mirror/swift-asn1.git
+test "$("$git_exe" rev-parse 'refs/tags/1.7.4^{commit}')" = 917b472dbe53ba699cbb0495f9a95a084bc6364d
+"$git_exe" fsck --strict --no-progress
+echo 'asn1 1.7.4 OK'

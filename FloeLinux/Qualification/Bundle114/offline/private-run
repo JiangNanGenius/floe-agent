@@ -1,0 +1,21 @@
+set -euo pipefail
+cd "$1";phase=$2
+[[ "$phase" =~ ^(prep|engine|stage|apply|gui|audit)[0-9]*$ && ! -e "$phase.out" ]]
+check(){
+ read -r mem free < <(echo "$(awk '/MemAvailable/{print $2}' /proc/meminfo)" "$(df -Pk .|awk 'END{print $4}')")
+ echo "$(date -u +%T)" "$mem" "$free" >>"$phase.res"
+}
+check
+((mem>=2097152 && free>=10485760))
+if pgrep -u 61921 >/dev/null;then exit 71;fi
+timeout -k 6 5500 unshare --mount --pid --fork --net --ipc --uts --kill-child=KILL /bin/bash "$1/private-isolate" "$1" "$phase" "$(readlink /proc/self/ns/net)" </dev/null >"$phase.out" 2>&1 &
+pid=$!
+while kill -0 "$pid" 2>/dev/null; do
+ check
+ if ((mem<420000 || free<4194304));then kill -TERM "$pid" || :;wait "$pid"||:;exit 72;fi
+ sleep 5
+done
+rc=0;wait "$pid"||rc=$?
+echo "$phase status=$rc"
+check
+exit "$rc"

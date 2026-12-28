@@ -1,0 +1,42 @@
+set -euo pipefail
+cd "$1"
+r="$1/rootfs"
+p="$2"
+[[ $p =~ ^(prep|engine|stage|apply|gui|audit)[0-9]*$ ]]
+mount --make-rprivate /
+mount --bind "$r" "$r"
+mount -o remount,bind,ro,nosuid,nodev "$r"
+mount -t proc -o ro,nosuid,nodev,noexec proc "$r/proc"
+mount -t tmpfs -o mode=1777,nosuid,nodev,noexec,size=300m tmpfs "$r/tmp"
+mount -t tmpfs -o mode=755,nosuid,noexec,size=32m tmpfs "$r/dev"
+mkdir "$r/dev/shm"
+mount -t tmpfs -o mode=1777,nosuid,nodev,noexec,size=64m tmpfs "$r/dev/shm"
+for name in null zero full random urandom;do touch "$r/dev/$name";mount --bind "/dev/$name" "$r/dev/$name";done
+ln -s /proc/self/fd "$r/dev/fd"
+i=0;for f in stdin stdout stderr;do ln -s /proc/self/fd/$((i++)) "$r/dev/$f";done
+
+mount --bind "$1/work" "$r/work"
+mount -o remount,bind,rw,nodev,nosuid,exec "$r/work"
+for sub in check qa repo mirror controllers;do
+ mount --bind "$1/$([ "$sub" = controllers ] && echo "$sub" || echo work/"$sub")" "$r/work/$sub"
+ mount -o remount,bind,ro,nodev,nosuid,exec "$r/work/$sub"
+done
+if [[ $p == stage* ]];then
+ mount --bind "$1/work/cli-build" "$r/work/repo/FloeLinux/.build"
+ mount -o remount,bind,rw,nodev,nosuid,exec "$r/work/repo/FloeLinux/.build"
+fi
+if [[ $p == prep* ]];then
+ mount --bind "$r/usr/share/mime" "$r/usr/share/mime"
+ mount -o remount,bind,rw,nodev,nosuid,noexec "$r/usr/share/mime"
+fi
+if [[ $p == apply* ]];then
+ [[ "$(readlink /proc/self/ns/net)" != "$3" && "$(ip -o link | wc -l)" == 1 ]]
+ ip link set lo up
+ for tool in swift rust;do mount -t tmpfs -o ro,nodev,noexec,nosuid,size=1m tmpfs "$r/opt/$tool";done
+fi
+if [[ $p == gui* ]];then
+ mount --bind "$1/work/unpack" "$r/work/unpack"
+ mount -o remount,bind,ro,nodev,nosuid,exec "$r/work/unpack"
+ for tool in swift rust;do mount -t tmpfs -o ro,nodev,noexec,nosuid,size=1m tmpfs "$r/opt/$tool";done
+fi
+exec python3 -IB "$1/drop.py" "$r" "$p"

@@ -1,0 +1,37 @@
+set -euo pipefail
+export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0='url.file:///work/mirror/swift-asn1.git.insteadOf' GIT_CONFIG_VALUE_0=https://github.com/apple/swift-asn1.git
+export GIT_TERMINAL_PROMPT=0 CARGO_NET_OFFLINE=true GSETTINGS_BACKEND=memory TZ=UTC
+export CHECK=/work/check QA=/work/qa STAGE=/work/stage OUT_GUI=/work/gui OUT_CLI=/work/cli
+cd /work/repo; unset FLOE_DEVICE_BIN
+set -euo pipefail
+[[ $EUID = 61921 && ! -w /work/qa && -w /work/schemas ]]
+test -d /usr/lib/locale/C.utf8
+test -x /usr/bin/xvfb-run
+test -x /usr/bin/xauth
+test -x /usr/bin/xkbcomp
+test -x /usr/bin/Xvfb
+test -s /usr/share/X11/xkb/rules/evdev
+glib-compile-schemas --targetdir=/work/schemas /usr/share/glib-2.0/schemas
+update-mime-database /usr/share/mime
+/usr/lib/x86_64-linux-gnu/gdk-pixbuf-2.0/gdk-pixbuf-query-loaders >/work/loaders
+grep -q 'image/svg+xml' /work/loaders
+fc-list|grep 'DejaVu' >/dev/null
+python3 -IB - <<'PY'
+import gi,sqlite3,cairo
+gi.require_version('Gtk','4.0')
+gi.require_version('GdkX11','4.0')
+from gi.repository import Gtk,GdkX11
+print('gtk tooling',Gtk.get_major_version(),Gtk.get_minor_version())
+PY
+echo GTK_PREPARED
+
+swift --version
+rustc --version
+cargo --version
+git --version
+test -f /work/mirror/swift-asn1.git/HEAD
+test "$(git --git-dir=/work/mirror/swift-asn1.git rev-parse 'refs/tags/1.7.4^{commit}')" = 917b472dbe53ba699cbb0495f9a95a084bc6364d
+cd /work/repo
+bash FloeLinux/Scripts/verify-upstream.sh
+python3 -IB FloeWindows/Core/prepare.py --check
+echo CHECK_PASS

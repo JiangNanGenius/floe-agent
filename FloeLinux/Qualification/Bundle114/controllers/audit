@@ -1,0 +1,50 @@
+set -euo pipefail
+cd /work
+for f in full integrated expected-input;do (cd repo;sha256sum --strict -c ../check/$f.sha256|wc -l);done
+sha256sum --strict -c check/qa-inputs.sha256|wc -l
+(cd stage/FloeLinux/Engine;sha256sum -c /work/qa/projected.sha256)
+python3 -IB - <<'PY'
+from pathlib import Path as P
+import os,hashlib,stat,tarfile
+def digest(f):return hashlib.sha256(f.read_bytes()).hexdigest()
+rows=[line.split('\t') for line in P('check/repo.tsv').read_text().splitlines()]
+assert len(rows)==1994
+assert {p for m,h,p in rows}=={str(f) for f in P('repo').rglob('*') if f.is_symlink() or not f.is_dir()}
+for m,h,p in rows:
+ f=P(p)
+ if m=='120000':
+  assert f.is_symlink() and hashlib.sha256(os.readlink(f).encode()).hexdigest()==h
+ else:
+  assert f.stat().st_mode==int(m,8) and digest(f)==h
+print('post-build 1994 exact')
+def manifest(name):
+ with tarfile.open(name) as t:
+  ls={}
+  for i in t:
+   n='/'.join(P(i.name).parts[1:])
+   assert n not in ls
+   if i.isdir(): h='dir'
+   elif i.issym(): h='link:'+i.linkname
+   else:
+    assert i.isfile()
+    h=hashlib.sha256(t.extractfile(i).read()).hexdigest()
+   ls[n]=(i.mode,h)
+  return ls
+for k,d in [('desktop','gui'),('cli','cli')]:
+ a=manifest('prior/floe-linux-'+k+'-1.1.3-x86_64.tar.gz')
+ b=manifest(d+'/floe-linux-'+k+'-1.1.4-x86_64.tar.gz')
+ extra={'Desktop/project_compare.py'} if k=='desktop' else set()
+ assert not extra.intersection(a) and set(b)==set(a)|extra
+ if extra:
+  path='Desktop/project_compare.py'
+  assert b[path]==(0o644,digest(P('repo/FloeLinux')/path))
+ assert len(b)==(143 if k=='desktop' else 33)
+ for name in a:
+  if a[name]!=b[name]:
+   print('delta',k,name,oct(a[name][0]),oct(b[name][0]),b[name][1])
+   assert a[name][0]==b[name][0]
+ print(k,len(a),'members; existing names and modes preserved')
+PY
+sha256sum gui/*.tar.gz* cli/*.tar.gz*
+wc -c gui/*.tar.gz cli/*.tar.gz
+echo AUDIT_OK

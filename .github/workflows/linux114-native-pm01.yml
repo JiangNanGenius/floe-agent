@@ -1,0 +1,299 @@
+name: Linux 1.1.4 native Desktop and CLI qualification
+on:
+  push:
+    branches: ["codex/qa-linux114-hosted99-pm01"]
+    paths: [".github/workflows/linux114-native-pm01.yml"]
+
+permissions: {}
+concurrency:
+  group: linux114-native-pm01
+  cancel-in-progress: false
+
+jobs:
+  offline:
+    if: >-
+      github.event_name == 'push' && github.event.repository.private == false &&
+      github.repository == 'JiangNanGenius/floe-agent' &&
+      github.ref == 'refs/heads/codex/qa-linux114-hosted99-pm01' &&
+      github.event.created == false && github.event.deleted == false && github.event.forced == false &&
+      github.event.before == '0ca8310e701f6cf242476b4a8f8935b1eaae8db9' && github.event.after == github.sha &&
+      github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 210
+    steps:
+      - name: Verify public inputs, build offline and exercise both packages
+        shell: bash
+        env:
+          FLOE_RUNNER_CLASS: ${{ runner.environment }}
+        run: |
+          #!/bin/bash
+          # One fast-forward from the approved kernel gate on a GitHub-hosted VM only. The job never checks out a private tree.
+          set -euo pipefail
+          trap 'echo "Bootstrap stopped at line $LINENO" >&2' ERR
+          umask 077
+          prefix=FloeLinux/Qualification/Bundle114
+          repo=JiangNanGenius/floe-agent
+          path=/usr/sbin:/usr/bin:/sbin:/bin
+          export PATH=$path LC_ALL=C
+          [[ $EUID != 0 && $FLOE_RUNNER_CLASS == github-hosted && $RUNNER_OS == Linux && $RUNNER_ARCH == X64 ]]
+          [[ $GITHUB_REPOSITORY == "$repo" && $GITHUB_EVENT_NAME == push && $GITHUB_REF == refs/heads/codex/qa-linux114-hosted99-pm01 && $GITHUB_SHA =~ ^[0-9a-f]{40}$ ]]
+          [[ $(uname -m) == x86_64 ]]
+          readonly mode=native
+          [[ ! -e /.dockerenv && ! -e /run/.containerenv && ! -e /run/credentials/ssh-agent.socket ]]
+          # A single pushed commit can itself be a merge. Require its only parent independently.
+          parent=0ca8310e701f6cf242476b4a8f8935b1eaae8db9
+          [[ $GITHUB_RUN_ATTEMPT == 1 ]]
+          /usr/bin/python3 -IB - "$GITHUB_EVENT_PATH" "$repo" "$GITHUB_SHA" "$parent" <<'PY'
+          import json,sys
+          path,repo,tip,parent=sys.argv[1:]
+          with open(path,'rb') as event:
+              item=json.load(event)
+          assert item['ref']=='refs/heads/codex/qa-linux114-hosted99-pm01'
+          assert item['repository']['full_name']==repo and item['repository']['private'] is False
+          assert item['before']==parent and item['after']==tip and tip!=parent
+          assert all(item[k] is False for k in ('forced','created','deleted'))
+          PY
+          (
+            export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_TERMINAL_PROMPT=0
+            proof=$(mktemp -d "$RUNNER_TEMP/floe-parent-XXXXXXXX")
+            trap 'rm -rf --one-file-system -- "$proof"' EXIT
+            cd "$proof"
+            git init -q --bare
+            timeout 90 git -c protocol.version=2 fetch -q --no-tags --depth=1 --filter=tree:0 "https://github.com/$repo.git" "$GITHUB_SHA"
+            [[ $(git rev-parse --verify FETCH_HEAD) == "$GITHUB_SHA" ]]
+            git --no-replace-objects cat-file commit "$GITHUB_SHA" | /usr/bin/python3 -IB -c 'import sys; header=sys.stdin.buffer.read().partition(b"\n\n")[0].splitlines(); assert [s for s in header if s.startswith(b"parent ")]==[b"parent "+sys.argv[1].encode()]' "$parent"
+          )
+          echo PARENT_VERIFIED
+          sudo -n true
+          [[ $(awk '/MemAvailable:/{print $2}' /proc/meminfo) -ge 2097152 ]]
+          [[ $(df -Pk /var/tmp | awk 'END{print $4}') -ge 10485760 ]]
+          if unshare --user --map-root-user -- /bin/true 2>/dev/null; then
+            echo USERNS_UNPRIVILEGED_AVAILABLE
+          else
+            echo USERNS_UNPRIVILEGED_UNAVAILABLE
+          fi
+          # The original supervisor uses a privileged *outer* mount/pid/net namespace,
+          # then a distinct unprivileged uid. It does not use CLONE_NEWUSER.
+          host_net=$(readlink /proc/self/ns/net)
+          ns=(sudo -n env -i "PATH=$path" HOME=/ LC_ALL=C /usr/bin/unshare --mount --propagation private --pid --fork --kill-child=KILL --ipc --uts)
+          "${ns[@]}" --net --mount-proc /bin/bash -seu -- "$host_net" <<'KERNEL'
+          [[ $$ == 1 && $(readlink /proc/self/ns/net) != "$1" ]]
+          mount -t tmpfs -o nodev,nosuid,noexec,size=1m tmpfs /tmp
+          mount -o remount,ro,nodev,nosuid,noexec tmpfs /tmp
+          unshare --mount --pid --fork --net --ipc --uts --mount-proc \
+            setpriv --reuid=61921 --regid=61921 --clear-groups --no-new-privs --bounding-set=-all --inh-caps=-all --ambient-caps=-all \
+            /usr/bin/python3 -IB - <<'PY'
+          import os, ctypes as c
+          assert os.getresuid()==os.getresgid()==(61921,)*3 and not os.getgroups()
+          assert os.statvfs('/tmp').f_flag & os.ST_RDONLY
+          status=dict(s.split(':',1) for s in open('/proc/self/status') if ':' in s)
+          assert status['NoNewPrivs'].strip()=='1'
+          assert all(int(status['Cap'+n],16)==0 for n in ['Inh','Prm','Eff','Bnd','Amb'])
+          assert [s.split(':')[0].strip() for s in open('/proc/net/dev').readlines()[2:]]==['lo']
+          assert not open('/proc/net/route').readlines()[1:]
+          lib=c.CDLL(None)
+          abi=lib.syscall(444,None,0,1)
+          assert abi>=1
+          mask=c.c_uint64(1)
+          fd=lib.syscall(444,c.byref(mask),c.sizeof(mask),0)
+          assert fd>=0 and lib.syscall(446,fd,0)==0
+          os.close(fd)
+          print('KERNEL_OK landlock_abi=%d uid=61921 no_caps=1 readonly=1 isolated_net=1'%abi)
+          PY
+          KERNEL
+
+          # Never install host packages. A missing signed distro tool or stale index stops the job.
+          t=$(mktemp -d /var/tmp/floe99-public-XXXXXXXX)
+          [[ $t =~ ^/var/tmp/floe99-public-[A-Za-z0-9]{8}$ ]]
+          trap 'rm -rf --one-file-system -- "$t"' EXIT
+          cd "$t"
+          export HOME=$t
+          fetch() {
+            [[ ! -e $2 && ! -L $2 && $3 =~ ^[a-f0-9]{64}$ ]]
+            mkdir -p "$(dirname "$2")"
+            echo "Verifying $2"
+            curl -q --retry 4 --retry-max-time 90 -fsSL --proto '=https' --proto-redir '=https' --connect-timeout 15 --max-time 180 --max-filesize "$4" -o "$2" "$1"
+            printf '%s  %s\n' "$3" "$2" | sha256sum --strict --quiet -c -
+          }
+          public=https://raw.githubusercontent.com/$repo/$GITHUB_SHA
+          [[ ! -e "$RUNNER_TEMP/native114" && ! -L "$RUNNER_TEMP/native114" ]]
+          fetch "$public/$prefix/SHA256SUMS" data/SHA256SUMS 2ad8d43a1488b3c417e21424c810bc75b920c6daa4e63ed5fb1dcb15aec5f0f0 16384
+          [[ $(wc -l <data/SHA256SUMS) == 46 ]]
+          while read -r sha name;do
+            [[ $name =~ ^[A-Za-z0-9][A-Za-z0-9_./-]+$ && $name != *..* ]]
+            fetch "$public/$prefix/$name" "data/$name" "$sha" 2097152
+          done < data/SHA256SUMS
+          (cd data; sha256sum --strict --quiet -c SHA256SUMS)
+          echo SUITE_OK
+          # Use Ubuntu's signed package index for the standard bootstrap helper and
+          # the previously authenticated Bookworm keyring for the Debian base.
+          if [[ ! -x /usr/sbin/debootstrap ]];then
+            apt-get -o Acquire::Retries=0 -o APT::Get::AllowUnauthenticated=false download debootstrap
+            set -- debootstrap_*_all.deb
+            [[ $# == 1 && -f $1 ]]
+            apt-cache show --no-all-versions debootstrap | grep -Fx "SHA256: $(sha256sum "$1"|cut -d' ' -f1)" >/dev/null
+            dpkg-deb -x "$1" helper
+          fi
+          deb=https://deb.debian.org/debian
+          fetch "$deb/pool/main/d/debian-archive-keyring/debian-archive-keyring_2023.3+deb12u2_all.deb" ring.deb f699e2f88dca05212f2a452b58475f2993cb6993dfbafb1d0205a3291eb8b4b8 178572
+          dpkg-deb -x ring.deb keys
+          ring=$t/keys/usr/share/keyrings/debian-archive-keyring.gpg
+          fetch "$deb/dists/bookworm/InRelease" InRelease 77737fa4b34f2693e982cc9ee35736816c35a7778fc2d326cc1bbf5b301fe1aa 1048576
+          gpgv --keyring "$ring" --status-fd 1 --output Release InRelease >status
+          awk '$1=="[GNUPG:]" && $2=="VALIDSIG"{print $3}' status |sort |cmp - <(printf '%s\n' 4CB50190207B4758A3F73A796ED0E7B82643E131 4D64FEC119C2029067D6E791F8D2585B8783D481 B8E5F13176D2A7A75220028078DBA3BC47EF2265)
+          if grep -Eq '^\[GNUPG:\] (BADSIG|ERRSIG|EXPKEYSIG|EXPSIG|REVKEYSIG|KEYEXPIRED|SIGEXPIRED|KEYREVOKED|NO_PUBKEY|NODATA|FAILURE)( |$)' status;then exit 18;fi
+          /usr/bin/python3 -IB - <<'PY'
+          import datetime, email.utils
+          lines=open("Release",encoding="ascii").read().splitlines()
+          for key,value in [('Origin','Debian'),('Codename','bookworm'),('Version','12.15'),('Suite','oldstable')]:
+              assert [s for s in lines if s.startswith(key+':')]==[key+': '+value]
+          now=datetime.datetime.now(datetime.timezone.utc)
+          for name in ('Date','Valid-Until'):
+              a=[email.utils.parsedate_to_datetime(s.partition(': ')[2]) for s in lines if s.startswith(name+':')]
+              if name=='Date':assert len(a)==1 and a[0]<=now
+              else:assert len(a)<=1 and (not a or now<=a[0])
+          PY
+
+          # Keep all package configuration inside a new, disposable tree. Never use
+          # a job container, a host Docker socket, the live checkout or a persistent cache.
+          "${ns[@]}" --mount-proc /bin/bash -seu -- "$t" "$mode" "$host_net" "$GITHUB_SHA" <<'BOOT'
+          set -o pipefail
+          umask 022
+          t=$1
+          mode=$2
+          lab=$(mktemp -d /var/tmp/floe99-system-XXXXXXXX)
+          [[ $lab =~ ^/var/tmp/floe99-system-[A-Za-z0-9]{8}$ ]]
+          id=$(stat -c %d:%i "$lab")
+          retire(){
+            cd /
+            if [[ -d $lab && ! -L $lab && $(stat -c %d:%i "$lab") == "$id" ]] && awk -v r="$lab" '$5==r || index($5,r"/")==1 {bad=1} END{exit bad+0}' /proc/self/mountinfo;then
+              rm -rf --one-file-system -- "$lab"
+              [[ ! -e $lab ]] || exit 87
+              echo LAB_REMOVED
+            else
+              echo LAB_CLEANUP_UNCONFIRMED >&2
+              exit 86
+            fi
+          }
+          trap retire EXIT
+          r=$lab/debian
+          boot=/usr/sbin/debootstrap
+          if [[ ! -x $boot ]];then
+            export DEBOOTSTRAP_DIR=$t/helper/usr/share/debootstrap
+            boot=$t/helper/usr/sbin/debootstrap
+          fi
+          [[ -x $boot ]]
+          cd "$lab"
+          # Only the archive prep has access to the distribution mirror. The suite is staged only after bootstrap,
+          # no package is installed on the host.
+          unshare --mount --propagation private --pid --fork --kill-child=KILL --mount-proc \
+            "$boot" --variant=minbase --arch=amd64 --merged-usr --force-check-gpg --keep-debootstrap-dir \
+            --keyring="$t/keys/usr/share/keyrings/debian-archive-keyring.gpg" \
+            --include=git,curl,ca-certificates,iproute2,gpgv,apt,debian-archive-keyring,xz-utils,python3,python3.11,procps,util-linux,mawk,mount,libsqlite3-0,libssl3,libffi8,libuuid1,libexpat1,liblzma5,libbz2-1.0,libtinfo6,libpcre2-8-0,zlib1g,libselinux1 \
+            bookworm "$r" https://deb.debian.org/debian </dev/null
+          if [[ -f $r/debootstrap/InRelease ]];then
+            cmp "$t/InRelease" "$r/debootstrap/InRelease"
+          elif [[ -f $r/debootstrap/Release ]];then
+            cmp "$t/Release" "$r/debootstrap/Release"
+          else
+            lists=("$r"/var/lib/apt/lists/*_dists_bookworm_InRelease)
+            [[ ${#lists[@]} == 1 ]]
+            if [[ -f ${lists[0]} ]];then
+              cmp "$t/InRelease" "${lists[0]}"
+            else
+              lists=("$r"/var/lib/apt/lists/*_dists_bookworm_Release)
+              [[ ${#lists[@]} == 1 ]]
+              cmp "$t/Release" "${lists[0]}"
+            fi
+          fi
+          install -d -m 0755 "$lab/tasks"
+          install -d -m 0755 "$r/suite"
+          [[ $mode == native ]]
+          {
+            [[ -z $(find "$t/data" ! -type f ! -type d -print -quit) ]]
+            cp -R --no-preserve=ownership "$t/data/." "$r/suite/"
+            chown -R 0:0 "$r/suite"
+            find "$r/suite" -type d -exec chmod 0555 {} +
+            find "$r/suite" -type f -exec chmod 0444 {} +
+          }
+          echo '2ad8d43a1488b3c417e21424c810bc75b920c6daa4e63ed5fb1dcb15aec5f0f0  suite/SHA256SUMS' | (cd "$r"; sha256sum --strict --quiet -c -)
+          (cd "$r/suite";sha256sum --strict --quiet -c SHA256SUMS)
+          [[ -z $(find "$lab/tasks" -mindepth 1 -print -quit) ]]
+          for phase in online offline;do
+            opts=()
+            if [[ $phase == offline ]];then opts=(--net);fi
+            unshare --mount --propagation private --pid --fork --kill-child=KILL "${opts[@]}" --ipc --uts \
+             /bin/bash -seu -- "$r" "$phase" "$3" "$lab/tasks" "$4" <<'ISOLATE'
+          set -o pipefail
+          r=$1
+          mount --bind "$r" "$r"
+          mount -o remount,bind,ro,nosuid,nodev "$r"
+          mount -t proc -o ro,nodev,nosuid,noexec proc "$r/proc"
+          if [[ $2 == offline ]];then [[ $(readlink "$r/proc/self/ns/net") != "$3" ]];fi
+          mount -t tmpfs -o nosuid,noexec,size=4m tmpfs "$r/dev"
+          for x in null random urandom zero full; do
+            touch "$r/dev/$x"
+            mount --bind "/dev/$x" "$r/dev/$x"
+          done
+          ln -s /proc/self/fd "$r/dev/fd"
+          mount --bind "$4" "$r/var/tmp"
+          mount -o remount,bind,rw,nodev,nosuid,exec "$r/var/tmp"
+          mount -t tmpfs -o mode=1777,nodev,nosuid,noexec,size=160m tmpfs "$r/tmp"
+          test -r "$r/etc/resolv.conf"
+          args=("$2")
+          if [[ $2 == online ]];then args+=("$5");fi
+          chroot "$r" /usr/bin/env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin HOME=/ LC_ALL=C FLOE_DISPOSABLE_QA=1 \
+           /bin/bash -seu -- "${args[@]}" <<'CHECK'
+          set -o pipefail
+          [[ $(cat /etc/debian_version) == 12.* && $(dpkg --print-architecture) == amd64 ]]
+          for tool in ip unshare mount setpriv chroot ps timeout sha256sum python3 git curl gpgv apt-get; do command -v "$tool" >/dev/null;done
+          python3 -IB - <<'PY'
+          import os,sys,sqlite3,ssl,ctypes,hashlib,tomllib
+          assert sys.version_info[:2]==(3,11) and os.statvfs('/suite').f_flag & os.ST_RDONLY
+          assert ctypes.CDLL(None).syscall(444,None,0,1)>=1
+          PY
+          exec /bin/bash /suite/offline/runner.sh "$@"
+          CHECK
+          ISOLATE
+            if pgrep -u 61921 >/dev/null;then exit 71;fi
+            awk -v r="$lab" '$5==r || index($5,r"/")==1 {bad=1} END{exit bad+0}' /proc/self/mountinfo
+            echo "PHASE_EXIT $phase"
+          done
+          # Both PID namespaces have exited. Only the four audited regular files may leave the lab.
+          work=$lab/tasks/floe-native114/work
+          [[ $(realpath -e "$work") == "$work" && $(stat -c %u "$work/../audited") == 0 ]]
+          mkdir -m755 "$t/export"
+          cd "$work"
+          for kind in desktop cli;do
+            d=cli
+            if [[ $kind == desktop ]];then d=gui;fi
+            name=floe-linux-$kind-1.1.4-x86_64.tar.gz
+            for f in "$d/$name"{,.sha256};do
+              [[ -f $f && $(realpath -e "$f") == "$work/$f" && $(stat -c '%u:%h' "$f") == 61921:1 ]]
+            done
+            (cd "$d";sha256sum "$name" | cmp - "$name.sha256")
+            install -m0444 "$d/$name"{,.sha256} "$t/export/"
+          done
+          [[ $(wc -l <../audited) == 4 ]]
+          sha256sum --strict -c ../audited
+          # Only this freshly created directory needs to be removable by the runner.
+          chown --reference="$t" "$t/export"
+          BOOT
+          mkdir -m700 "$RUNNER_TEMP/native114"
+          cp export/* "$RUNNER_TEMP/native114/"
+          cd "$RUNNER_TEMP/native114"
+          [[ $(find . -mindepth 1 -maxdepth 1 -type f|wc -l) == 4 ]]
+          for k in desktop cli;do
+            n=floe-linux-$k-1.1.4-x86_64.tar.gz
+            sha256sum "$n" | cmp - "$n.sha256"
+            sha256sum "$n" "$n.sha256"
+          done
+          echo NATIVE_114_VERIFIED
+      - name: Retain the four verified release candidates
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: floe-linux-1.1.4-x86_64-${{ github.sha }}
+          path: ${{ runner.temp }}/native114/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
