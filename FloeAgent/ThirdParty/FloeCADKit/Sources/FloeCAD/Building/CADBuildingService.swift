@@ -14,7 +14,7 @@ struct SetBuildingFeaturesCommand: DocumentCommand {
 }
 
 nonisolated enum CADBuildingGeometry {
-    static func recipe(_ model: CADBuildingDocument) throws -> [FeatureNode] {
+    static func recipe(_ model: CADBuildingDocument, joined: Bool = true) throws -> [FeatureNode] {
         try model.validate()
         if let context = model.exportContext, !context.references.isEmpty {
             var expanded = model; expanded.exportContext = nil; expanded.elements += context.references
@@ -22,10 +22,11 @@ nonisolated enum CADBuildingGeometry {
             let walls = Set(model.elements.filter { $0.kind == .wall }.map(\.id))
             let cutters = Set(expanded.elements.filter { $0.hostID.map(walls.contains) == true }
                 .map { CADBuildingIdentity.uuid($0.id, "opening-tool") })
-            return try recipe(expanded).filter { node in
+            return try recipe(expanded, joined: joined).filter { node in
                 cutters.contains(node.id.raw) || node.outputBodyIDs.contains { wanted.contains($0.raw) }
             }
         }
+        let joints = CADWallJoints(joined ? model.elements : [])
         var nodes: [FeatureNode] = []
         func primitive(_ element: CADBuildingElement, role: String = "shape", name: String? = nil,
                        spec: PrimitiveSpec, at centre: SIMD3<Double>, rotation: simd_quatd = simd_quatd(angle: 0, axis: SIMD3(0,1,0)),
@@ -64,8 +65,10 @@ nonisolated enum CADBuildingGeometry {
                 nodes.append(primitive(element, spec: .cylinder(radius: element.thicknessMM/2, height: element.lengthMM),
                     at: point(element.a,elevation: elevation), rotation: simd_quatd(from: SIMD3(0,1,0), to: simd_normalize(direction))))
             default:
-                let node = primitive(element, spec: .box(width: element.lengthMM, depth: element.thicknessMM,
-                    height: element.heightMM), at: point(midpoint,elevation: elevation), rotation: rotation)
+                let run = joints.runs[element.id]
+                let bodyCentre = run.map { [($0.a[0]+$0.b[0])/2, ($0.a[1]+$0.b[1])/2] } ?? midpoint
+                let node = primitive(element, spec: .box(width: run?.width ?? element.lengthMM, depth: element.thicknessMM,
+                    height: element.heightMM), at: point(bodyCentre,elevation: elevation), rotation: rotation)
                 nodes.append(node)
                 if element.kind == .wall {
                     var producer = node.id
@@ -114,7 +117,7 @@ public extension FloeCADDocument {
         let before = session.document.features
         let previousRecipe = try previous.map { try CADBuildingGeometry.recipe($0) } ?? []
         let oldIDs = Set(previousRecipe.map(\.id))
-        let replacement = try CADBuildingGeometry.recipe(model)
+        var replacement = try CADBuildingGeometry.recipe(model)
         let encoder=JSONEncoder();encoder.outputFormatting=[.sortedKeys]
         func sameRecipe(_ a:[FeatureNode],_ b:[FeatureNode]) throws -> Bool {
             guard a.map(\.id) == b.map(\.id) else { return false }
@@ -132,8 +135,13 @@ public extension FloeCADDocument {
             return model
         }
         if previous != nil {
-            let existing=before.nodes.filter { oldIDs.contains($0.id) }
-            guard try sameRecipe(previousRecipe,existing) else {
+            // An ordinary dimension edit is not a request to upgrade a file.
+            // Only a verified independent copy may switch an old corner recipe.
+            let matches = try CADBuildingCornerCopy.matches(previousRecipe, in: before)
+            if !matches, let previous,
+               try CADBuildingCornerCopy.matches(CADBuildingGeometry.recipe(previous, joined: false), in: before) {
+                replacement = try CADBuildingGeometry.recipe(model, joined: false)
+            } else if !matches && !previousRecipe.isEmpty {
                 throw CADBuildingError.invalid(FloeCADStrings.text("cad.building.error.buildingGeometryWasChangedInCADRestore","Building geometry was changed in CAD. Restore its building features before changing these dimensions."))
             }
         }

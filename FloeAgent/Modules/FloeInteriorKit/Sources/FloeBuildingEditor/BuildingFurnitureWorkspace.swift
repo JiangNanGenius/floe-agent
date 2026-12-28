@@ -15,12 +15,14 @@ struct BuildingFurnitureKey: Hashable {
 enum BuildingPlanItem: Sendable {
     case basic(BuildingEssential)
     case fixture(BuildingLocalModel)
+    case collection(BuildingFurnitureCollection.Item)
     case catalog(BuildingOpenAsset)
     case duplicate(FurniturePlacementInput, FurnitureDimensions)
 
     var key: (assetID: String, version: String) {
         switch self {
         case .basic(let item): (item.assetID, item.version)
+        case .collection(let item): (item.assetID, item.version)
         case .fixture(let item): (item.assetID, item.version)
         case .catalog(let item): (item.assetID, item.version)
         case .duplicate(let input, _): (input.assetID, input.assetVersion)
@@ -29,6 +31,7 @@ enum BuildingPlanItem: Sendable {
     func name(_ zh: Bool) -> String {
         switch self {
         case .basic(let item): item.name(chinese: zh)
+        case .collection(let item): zh ? item.zh : item.en
         case .fixture(let item): zh ? item.zh : item.en
         case .catalog(let item): item.name(chinese: zh)
         case .duplicate: zh ? "家具副本" : "Furniture copy"
@@ -37,6 +40,7 @@ enum BuildingPlanItem: Sendable {
     var dimensions: SIMD3<Double> {
         switch self {
         case .basic(let item): item.dimensions
+        case .collection(let item): item.dimensions
         case .fixture(let item): item.dimensions
         case .catalog(let item): item.dimensions
         case .duplicate(_, let size): SIMD3(size.widthMM, size.depthMM, size.heightMM)
@@ -44,7 +48,7 @@ enum BuildingPlanItem: Sendable {
     }
     var sizing: FurnitureSizing {
         switch self {
-        case .basic, .fixture: .sourceUnits(millimetresPerUnit: 1)
+        case .basic, .fixture, .collection: .sourceUnits(millimetresPerUnit: 1)
         case .catalog: .sourceUnits(millimetresPerUnit: 1000)
         case .duplicate(let input, _): input.sizing
         }
@@ -56,6 +60,7 @@ enum BuildingPlanItem: Sendable {
         }
         switch self {
         case .basic(let item): try item.validate(bundle)
+        case .collection(let item): try item.validate(bundle)
         case .fixture(let item): try item.validate(bundle)
         case .catalog(let item):
             let extent = file.sourceBounds.extent
@@ -69,6 +74,45 @@ enum BuildingPlanItem: Sendable {
                   file.dependencySHA256 == input.dependencySHA256,
                   file.sourceBounds == input.sourceBounds, file.sourceOrientation == input.orientation
             else { throw BuildingFurnitureInputError.wrongOfflinePin }
+        }
+    }
+}
+
+struct BuildingBuiltInChoice: Identifiable, Sendable {
+    let item: BuildingPlanItem
+    let category: String
+    var id: String { item.key.assetID }
+
+    private init(_ item: BuildingPlanItem, _ category: String) {
+        self.item = item
+        self.category = category
+    }
+
+    static let all: [BuildingBuiltInChoice] = BuildingEssential.allCases.map { BuildingBuiltInChoice(.basic($0), $0.category) }
+        + BuildingLocalModel.all.map { BuildingBuiltInChoice(.fixture($0), $0.category) }
+    static let categories: [String] = all.reduce(into: [String]()) { keys, choice in
+        if !keys.contains(choice.category) { keys.append(choice.category) }
+    }
+
+    static func title(_ key: String, chinese: Bool) -> String {
+        switch key {
+        case "bed": chinese ? "床" : "Beds"
+        case "seating": chinese ? "座椅和沙发" : "Seating"
+        case "table": chinese ? "桌几" : "Tables"
+        case "storage": chinese ? "收纳" : "Storage"
+        case "bathroom": chinese ? "卫浴" : "Bathroom"
+        case "kitchen": chinese ? "厨具" : "Kitchen"
+        default: chinese ? "全部" : "All"
+        }
+    }
+
+    static func matching(_ query: String, category: String) -> [Self] {
+        let text = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        return all.filter { row in
+            guard category.isEmpty || row.category == category else { return false }
+            return text.isEmpty || [row.item.name(true), row.item.name(false), row.category,
+                title(row.category, chinese: true), title(row.category, chinese: false)]
+                .contains { $0.localizedCaseInsensitiveContains(text) }
         }
     }
 }
@@ -90,6 +134,7 @@ final class BuildingFurnitureWorkspace {
     var projectPins: @MainActor () -> [FurnitureAssetPin] = { [] }
     private var selectedProjectPin: FurnitureAssetPin?
     private(set) var projectCopyUnavailable = false
+    private(set) var roomConflict: BuildingRoomClearance.Conflict?
     var selectedBundle: FurnitureAssetBundle? {
         didSet {
             selectedProjectPin = nil
@@ -175,6 +220,11 @@ final class BuildingFurnitureWorkspace {
             if [row.name, row.assetID, row.category ?? ""].contains(where: { $0.localizedCaseInsensitiveContains(q) }) {
                 return true
             }
+            if row.assetID.hasPrefix("floe.sh3d."), let item = BuildingFurnitureCollection.bundled?.items.first(where: {
+                $0.assetID == row.assetID && $0.version == row.version
+            }) {
+                return [item.zh, item.en, item.collection].contains { $0.localizedCaseInsensitiveContains(q) }
+            }
             return BuildingOpenAsset.allCases.contains {
                 $0.isModel && $0.assetID == row.assetID && $0.version == row.version && $0.matches(q)
             }
@@ -184,11 +234,14 @@ final class BuildingFurnitureWorkspace {
         guard !closed,!busy else{return}
         let id=UUID();operationID=id;operation=next;errorDetails=nil;completedPlacementID=nil
         projectCopyUnavailable = false
+        roomConflict = nil
+        planDownloadFailure = nil
         task=Task { @MainActor in
             defer {if operationID==id{operation = .idle;operationID=nil;task=nil}}
             do {try await work()}
             catch {
                 guard !closed,operationID==id,!Task.isCancelled else{return}
+                roomConflict = error as? BuildingRoomClearance.Conflict
                 if case BuildingFurnitureInputError.wrongOfflinePin = error { projectCopyUnavailable = true }
                 errorDetails=error.localizedDescription
             }
@@ -209,7 +262,49 @@ final class BuildingFurnitureWorkspace {
         projectCopyUnavailable = false
     }
 
+    func isAvailable(_ item: BuildingFurnitureCollection.Item) -> Bool {
+        projectPins().contains { $0.assetID == item.assetID && $0.version == item.version } ||
+            rows.contains { $0.assetID == item.assetID && $0.version == item.version }
+    }
+
+    func selectCollectionItem(_ item: BuildingFurnitureCollection.Item) {
+        guard BuildingFurnitureCollection.bundled != nil else { return }
+        let target = capturePlacement?()
+        launch(.loading) {
+            try self.requireActive()
+            try target?()
+            let pins = self.projectPins().filter { $0.assetID == item.assetID && $0.version == item.version }
+            guard pins.count <= 1 else { throw BuildingFurnitureInputError.wrongOfflinePin }
+            let bundle: FurnitureAssetBundle
+            if let pin = pins.first {
+                guard pin.manifestSHA256.utf8.count == 64,
+                      pin.manifestSHA256.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) })
+                else { throw BuildingFurnitureInputError.wrongOfflinePin }
+                bundle = try await self.verifiedCopy(pin).bundle
+            } else {
+                bundle = try await item.open(in: self.library)
+                try self.requireActive()
+                let updated = try await self.library.list()
+                try self.requireActive()
+                self.rows = updated
+            }
+            try self.requireActive()
+            try target?()
+            try item.validate(bundle)
+            guard self.projectPins().filter({ $0.assetID == item.assetID && $0.version == item.version }) == pins
+            else { throw BuildingFurnitureInputError.wrongOfflinePin }
+            self.selectModel(bundle)
+            self.selectedProjectPin = pins.first
+        }
+    }
+
     func select(_ row: FurnitureAssetSummary) {
+        if row.assetID.hasPrefix("floe.sh3d."), let item = BuildingFurnitureCollection.bundled?.items.first(where: {
+            $0.assetID == row.assetID && $0.version == row.version
+        }) {
+            selectCollectionItem(item)
+            return
+        }
         if let saved = projectModels.first(where: { $0.assetID == row.assetID && $0.version == row.version }) {
             selectProjectModel(saved)
             return
@@ -261,6 +356,14 @@ final class BuildingFurnitureWorkspace {
     }
 
     private func requireCurrentCopy(_ saved: FurnitureAssetPin, bundle: FurnitureAssetBundle) throws {
+        if saved.assetID.hasPrefix("floe.sh3d."), let item = BuildingFurnitureCollection.bundled?.items.first(where: {
+            $0.assetID == saved.assetID && $0.version == saved.version
+        }) {
+            guard projectPins().filter({ $0.assetID == item.assetID && $0.version == item.version }) == [saved],
+                  saved.manifestSHA256 == bundle.manifestSHA256 else { throw BuildingFurnitureInputError.wrongOfflinePin }
+            try item.validate(bundle)
+            return
+        }
         guard let item = projectModels.first(where: { $0.assetID == saved.assetID && $0.version == saved.version }),
               try projectPin(for: item) == saved, bundle.manifestSHA256 == saved.manifestSHA256 else {
             throw BuildingFurnitureInputError.wrongOfflinePin
@@ -388,8 +491,17 @@ final class BuildingFurnitureWorkspace {
 
     // A draft owns its own destination. No write to the inspector's current
     // asset, room or coordinate fields, even on a failed import.
-    private var planRequest: (id: UUID, room: UUID?, originalRoom: UUID?)?
+    private var planRequest: (id: UUID, room: UUID?, originalRoom: UUID?, source: FurniturePlacementInput?)?
+    func copySource(for input: FurniturePlacementInput) throws -> FurniturePlacementInput? {
+        guard let request = planRequest, let source = request.source else { return nil }
+        guard acceptsPlacement(input), source.instanceID != input.instanceID,
+              source.roomID == input.roomID, source.pose.floorElevationMM == input.pose.floorElevationMM,
+              source.assetID == input.assetID, source.assetVersion == input.assetVersion,
+              source.sourceSHA256 == input.sourceSHA256 else { throw BuildingEditorProjectError.staleBuilding }
+        return source
+    }
     private(set) var planProgress: Double?
+    private(set) var planDownloadFailure: (id: UUID, code: URLError.Code)?
     func acceptsPlacement(_ input: FurniturePlacementInput) -> Bool {
         guard let request = planRequest else { return roomID == input.roomID }
         return request.id == input.instanceID && request.room == input.roomID && request.originalRoom == roomID
@@ -402,7 +514,9 @@ final class BuildingFurnitureWorkspace {
                      chinese: Bool, validate: @escaping @MainActor () throws -> Void) {
         guard !closed, !busy, planRequest == nil else { return }
         let validateTarget = capturePlacement?()
-        planRequest = (id, room, roomID)
+        let source: FurniturePlacementInput?
+        if case .duplicate(let value, _) = item { source = value } else { source = nil }
+        planRequest = (id, room, roomID, source)
         launch(.placing) {
             defer { self.planRequest = nil; self.planProgress = nil }
             try self.requireActive()
@@ -423,12 +537,32 @@ final class BuildingFurnitureWorkspace {
                 case .duplicate: throw BuildingFurnitureInputError.wrongOfflinePin
                 case .basic(let basic): bundle = try await basic.open(in: self.library)
                 case .fixture(let model): bundle = try await model.open(in: self.library)
+                case .collection(let model):
+                    self.planProgress = 0
+                    do {
+                        bundle = try await model.open(in: self.library) { [weak observer = self] value in
+                            guard let observer, observer.planRequest?.id == id, !observer.closed else { return }
+                            observer.planProgress = value
+                        }
+                    } catch let error as URLError {
+                        if !Task.isCancelled, !self.closed, self.planRequest?.id == id, error.code != .cancelled {
+                            self.planDownloadFailure = (id, error.code)
+                        }
+                        throw error
+                    }
                 case .catalog(let remote):
                     self.planProgress = 0
-                    bundle = try await self.openAssets.importModel(remote, into: self.library, chinese: chinese) {
-                        [weak observer = self] value in
-                        guard let observer, observer.planRequest?.id == id, !observer.closed else { return }
-                        observer.planProgress = value
+                    do {
+                        bundle = try await self.openAssets.importModel(remote, into: self.library, chinese: chinese) {
+                            [weak observer = self] value in
+                            guard let observer, observer.planRequest?.id == id, !observer.closed else { return }
+                            observer.planProgress = value
+                        }
+                    } catch let error as URLError {
+                        if !Task.isCancelled, !self.closed, self.planRequest?.id == id, error.code != .cancelled {
+                            self.planDownloadFailure = (id, error.code)
+                        }
+                        throw error
                     }
                 }
                 try self.requireActive()
@@ -460,6 +594,18 @@ final class BuildingFurnitureWorkspace {
             try self.requireActive()
             try await self.placeNative(url, input, offline.pin)
             if !self.closed { self.completedPlacementID = id }
+        }
+    }
+
+    // Selecting an entry never opens an asset or replaces an imported selection.
+    func placeBuiltIn(_ choice: BuildingBuiltInChoice, id: UUID, chinese: Bool) {
+        guard !closed, !busy else { return }
+        do {
+            let position = try pose()
+            confirmPlan(choice.item, id: id, pose: position, room: roomID, chinese: chinese, validate: {})
+        } catch {
+            completedPlacementID = nil
+            errorDetails = error.localizedDescription
         }
     }
 

@@ -58,7 +58,7 @@ struct ToolboxSpokenAudio: Sendable {
 /// audio-session lease and can continue with the screen locked.
 @MainActor
 final class ToolboxNavigationVoice: NSObject, AVAudioPlayerDelegate, AVSpeechSynthesizerDelegate {
-    static let shared = ToolboxNavigationVoice()
+    static let shared = ToolboxNavigationVoice(center: .default)
 
     private enum Kind { case turn, guide }
     private let ownership = UUID()
@@ -72,25 +72,27 @@ final class ToolboxNavigationVoice: NSObject, AVAudioPlayerDelegate, AVSpeechSyn
     private var rendering: Task<Void, Never>?
     private var onComplete: (() -> Void)?
     private var observations = Set<AnyCancellable>()
-    private var interrupted = false
+    private(set) var interrupted = false
 
-    override init() {
+    init(center: NotificationCenter) {
         super.init()
         synthesizer.delegate = self
-        NotificationCenter.default.publisher(for: AVAudioSession.interruptionNotification)
-            .sink { [weak self] notification in
+        // Route notifications may arrive off the main actor. Read scalar
+        // values on the posting thread and isolate only the playback work.
+        center.publisher(for: AVAudioSession.interruptionNotification)
+            .sink { @Sendable [weak self] notification in
                 guard let type = notification.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt else { return }
-                Task { @MainActor in
+                Task { @MainActor [weak self] in
                     guard let self else { return }
                     self.interrupted = type == AVAudioSession.InterruptionType.began.rawValue
                     if self.interrupted { self.stop() }
                 }
             }.store(in: &observations)
-        NotificationCenter.default.publisher(for: AVAudioSession.routeChangeNotification)
-            .sink { [weak self] notification in
+        center.publisher(for: AVAudioSession.routeChangeNotification)
+            .sink { @Sendable [weak self] notification in
                 guard notification.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt
                     == AVAudioSession.RouteChangeReason.oldDeviceUnavailable.rawValue else { return }
-                Task { @MainActor in self?.stop() }
+                Task { @MainActor [weak self] in self?.stop() }
             }.store(in: &observations)
     }
 

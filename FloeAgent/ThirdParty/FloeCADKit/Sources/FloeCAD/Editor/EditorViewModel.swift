@@ -1851,10 +1851,7 @@ final class EditorViewModel {
         for part in parts where part.mesh.indices.count >= 3 {
             // Pivot at the part's AABB centre, like STL; the file's placement
             // survives in the transform.
-            var mesh = part.mesh
-            let aabb = mesh.localAABB
-            let center = (aabb.min + aabb.max) * 0.5
-            for i in mesh.positions.indices { mesh.positions[i] -= center }
+            let (mesh, center) = ImportedPart.centeredForImport(part)
             var transform = Transform3D.identity
             transform.translation = SIMD3<Double>(center)
             // A part the file never named ("Part", "Part (material)") takes

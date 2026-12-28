@@ -12,6 +12,8 @@
 
 #if canImport(UIKit) && canImport(CoreLocation)
 import CoreLocation
+import FloeToolboxUtilities
+import AVFAudio
 import Foundation
 import Testing
 import FloeCore
@@ -590,6 +592,59 @@ struct LocationServicesCenterTests {
         #expect(driver.cancelledFixIDs.isEmpty)
     }
 
+    @Test("Blank planner and reactivation defer location reads, route work still checks permission")
+    func navigationDefersOnlyEmptyPlanner() {
+        let driver = FakeLocationDriver(status: .denied)
+        let service = LocationServicesCenter(driver: driver)
+        let planner = ToolboxNavigationSession(location: service)
+        let first = UUID()
+        let second = UUID()
+        planner.showPlanner(first)
+        planner.refreshAuthorization()
+        planner.setMode(.walking)
+        planner.hidePlanner(first)
+        planner.showPlanner(second)
+        #expect(driver.authorizationStatusReadCount == 0)
+        #expect(driver.locationServicesEnabledReadCount == 0)
+        #expect(driver.authorizationRequestCount == 0)
+
+        let stop = ToolboxTripStop(place: .init(id: "test", name: "Test", latitude: 1, longitude: 1,
+                                                userPin: true), behavior: .visit)
+        planner.prepare(ToolboxTripDraft(origin: nil, stops: [stop], mode: .walking))
+        #expect(driver.authorizationStatusReadCount > 0)
+        #expect(service.authorizationStatus == .denied)
+        let reads = driver.authorizationStatusReadCount
+        planner.hidePlanner(second)
+        planner.showPlanner(first)
+        #expect(driver.authorizationStatusReadCount > reads)
+        #expect(driver.authorizationRequestCount == 0)
+        #expect(driver.startedFixIDs.isEmpty)
+        planner.hidePlanner(first)
+    }
+
+    @Test("Navigation audio notifications can arrive outside the main actor")
+    func navigationAudioBackgroundNotifications() async throws {
+        let center = NotificationCenter()
+        let voice = ToolboxNavigationVoice(center: center)
+        for began in [true, false] {
+            let postedOffMain = await Task.detached {
+                let offMain = !Thread.isMainThread
+                center.post(name: AVAudioSession.routeChangeNotification, object: nil,
+                            userInfo: [AVAudioSessionRouteChangeReasonKey:
+                                AVAudioSession.RouteChangeReason.oldDeviceUnavailable.rawValue])
+                let type: AVAudioSession.InterruptionType = began ? .began : .ended
+                center.post(name: AVAudioSession.interruptionNotification, object: nil,
+                            userInfo: [AVAudioSessionInterruptionTypeKey: type.rawValue])
+                return offMain
+            }.value
+            #expect(postedOffMain)
+            for _ in 0..<100 where voice.interrupted != began {
+                try await Task.sleep(for: .milliseconds(5))
+            }
+            #expect(voice.interrupted == began)
+        }
+    }
+
     @Test("Construction and idle no-work inputs perform no CoreLocation reads")
     func deferredStartupDoesNotTouchCoreLocation() {
         let driver = FakeLocationDriver(status: .authorizedWhenInUse)
@@ -868,5 +923,67 @@ struct LocationServicesCenterTests {
         #expect(driver.startedFixIDs.isEmpty)
     }
     #endif
+}
+
+@MainActor
+struct ToolboxSpeedometerTests {
+    private let now = Date(timeIntervalSince1970: 1_800_000_000)
+
+    private func reading(_ speed: Double?, age: Double = 0, live: Bool = true, precise: Bool = true,
+                         accuracy: Double = 6, unit: ToolboxSpeedUnit = .metric,
+                         altitude: Double? = nil, vertical: Double? = nil, course: Double? = nil) -> ToolboxSpeedReading {
+        let fix = ToolboxLocationFix(latitude: 0, longitude: 0, horizontalAccuracy: accuracy,
+                                     timestamp: now.addingTimeInterval(-age), altitude: altitude,
+                                     verticalAccuracy: vertical, speed: speed, course: course)
+        return ToolboxSpeedReading(fix: fix, live: live, precise: precise, unit: unit, now: now)
+    }
+
+    @Test func actualSpeedAndUnits() {
+        #expect(reading(0).speed == 0)
+        #expect(reading(10).speed == 36)
+        #expect(reading(10, unit: .metres).speed == 10)
+        #expect(abs((reading(26.8224, unit: .imperial).speed ?? 0) - 60) < 0.00001)
+        #expect(reading(10).accuracy == 6)
+        #expect(reading(60).ceiling == 200)
+        #expect(reading(199.9 / 3.6).dialFraction < reading(200.1 / 3.6).dialFraction)
+        #expect(reading(200.1 / 3.6).dialFraction == 1)
+        #expect(reading(0).dialFraction == 0)
+        #expect(reading(60).speed == 216)
+    }
+
+    @Test func noReadingIsNotStationary() {
+        #expect(reading(nil).speed == nil)
+        #expect(reading(-1).speed == nil)
+        #expect(reading(.nan).speed == nil)
+        #expect(reading(.infinity).speed == nil)
+        #expect(reading(.greatestFiniteMagnitude).speed == nil)
+        #expect(reading(10, age: 5).speed == 36)
+        #expect(reading(10, age: 5.1).speed == nil)
+        #expect(reading(10, age: -2).speed == nil)
+        #expect(reading(10, live: false).speed == nil)
+        #expect(reading(10, precise: false).speed == nil)
+        #expect(reading(10, accuracy: -1).speed == nil)
+        #expect(ToolboxSpeedReading(fix: nil, live: true, precise: true, unit: .metric, now: now).speed == nil)
+    }
+
+    @Test func elevationAndDirection() {
+        let downhill = reading(5, altitude: -25, vertical: 4, course: 45)
+        #expect(downhill.altitude == -25)
+        #expect(downhill.verticalAccuracy == 4)
+        #expect(downhill.courseDegrees == 45)
+        #expect(downhill.compassIndex == 1)
+        #expect(reading(5, course: 359.9).courseDegrees == 0)
+        #expect(reading(5, course: 338).compassIndex == 0)
+        #expect(reading(5, course: 315).compassIndex == 7)
+        #expect(reading(5, course: 360).courseDegrees == nil)
+        #expect(reading(0, course: 75).courseDegrees == nil)
+        #expect(reading(0.2, course: 12).courseDegrees == nil)
+        #expect(reading(5, altitude: 11, vertical: -1).altitude == nil)
+        #expect(reading(5, age: 8, altitude: 3, vertical: 0).altitude == nil)
+        #expect(reading(5, live: false, course: 32).courseDegrees == nil)
+        #expect(reading(5, precise: false, altitude: 3, vertical: 0).altitude == nil)
+        #expect(reading(nil, altitude: 0, vertical: 3).altitude == 0)
+        #expect(abs((reading(5, unit: .imperial, altitude: 30.48, vertical: 2).altitude ?? 0) - 100) < 0.0001)
+    }
 }
 #endif

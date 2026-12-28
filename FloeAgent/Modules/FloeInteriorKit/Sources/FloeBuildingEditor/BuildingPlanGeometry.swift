@@ -37,6 +37,10 @@ struct BuildingRoomOutline: Equatable {
                   space.storeyID == room.storeyID, space.baseOffsetMM == 0,
                   room.wallIDs.count == 4, Set(room.wallIDs).count == 4 else { return nil }
             let walls = room.wallIDs.compactMap { elements[$0] }
+            if let matched = try? BuildingRoomTopology.link(space, in: walls),
+               Set(matched.wallIDs) == Set(room.wallIDs), seen.insert(space.id).inserted {
+                return Self(space: space, link: matched)
+            }
             guard walls.allSatisfy({ $0.storeyID == room.storeyID }),
                   let outline = Self(storeyID: room.storeyID, floor: walls),
                   space.a.count == 2, space.b.count == 2,
@@ -45,6 +49,16 @@ struct BuildingRoomOutline: Equatable {
                   seen.insert(space.id).inserted else { return nil }
             return outline
         }
+    }
+
+    private init(space: CADBuildingElement, link: FloeBuildingCADRoomBinding) {
+        minimum = space.a
+        maximum = space.b
+        storeyID = space.storeyID
+        height = space.heightMM
+        thickness = space.thicknessMM
+        wallIDs = link.wallIDs
+        openingIDs = []
     }
 
     static func mm(_ value: Double) -> String {
@@ -59,7 +73,7 @@ struct BuildingRoomOutline: Equatable {
         let walls = floor.filter { $0.kind == .wall }
         guard walls.count == 4, let first = walls.first, walls.allSatisfy({
             $0.a.count == 2 && $0.b.count == 2 && $0.baseOffsetMM == 0 &&
-            $0.thicknessMM == first.thicknessMM && $0.heightMM == first.heightMM
+            $0.thicknessMM == first.thicknessMM
         }) else { return nil }
 
         // Reject gaps, diagonal edges, duplicated sides and intermediate corner points.
@@ -75,7 +89,7 @@ struct BuildingRoomOutline: Equatable {
         maximum = [x[1] - half, y[1] - half]
         self.storeyID = storeyID
         thickness = first.thicknessMM
-        height = first.heightMM
+        height = walls.map(\.heightMM).min() ?? first.heightMM
         let ids = [horizontal[0].id, vertical[1].id, horizontal[1].id, vertical[0].id]
         wallIDs = ids
         openingIDs = floor.compactMap { item in
@@ -131,6 +145,7 @@ struct BuildingInsideSpan: Equatable {
         let walls = floor.filter { $0.kind == .wall }
         let wallIDs = Set(walls.map(\.id))
         guard wall.kind == .wall, walls.count == 4, walls.contains(wall),
+              walls.allSatisfy({ $0.thicknessMM == wall.thicknessMM }),
               wallIDs.count == 4, !floor.contains(where: { $0.kind == .slab }) else { return nil }
         let spaces = floor.filter { $0.kind == .space }
         let links = rooms.filter { $0.storeyID == wall.storeyID || !wallIDs.isDisjoint(with: $0.wallIDs) }
@@ -601,7 +616,7 @@ enum BuildingPlanEdit {
             case .height: chinese ? "底距不能为负，高度至少 1 毫米，顶部不能超过墙高。" : "Use a nonnegative sill and at least 1 mm of height. Keep the top within the wall."
             case .overlap: chinese ? "与已有门窗重叠，请调整位置或尺寸。" : "This overlaps another opening. Change its position or size."
             case .connection: chinese ? "这个长度会破坏墙体连接或房间边界。请调整长度或先处理相连墙体。" : "This would disrupt a joint or room boundary. Adjust the length or edit adjoining walls first."
-            case .linkedRoom: chinese ? "房间仍关联资料或家具，请先解除关联再撤销建房。" : "This room still has linked records or furniture. Unlink them before undoing room creation."
+            case .linkedRoom: chinese ? "这一步会改变资料或家具所属的房间。请先检查并解除相关绑定。" : "This would change the room assigned to records or furniture. Review and unlink affected items first."
             case .stale: chinese ? "对象已变化，请关闭后重新选择。" : "The model changed. Close and reselect."
             }
         }

@@ -36,6 +36,12 @@ public nonisolated struct CADBuildingElement: Codable, Equatable, Identifiable, 
     public var widthMM: Double?
     public var sourceHandle: String?
     public var stepCount: Int?
+    /// Absent on legacy spaces, whose authored height stays fixed.
+    public var followsStoreyHeight: Bool?
+    public var ceilingDropMM: Double?
+    public func clearHeight(on floor: CADBuildingStorey) -> Double {
+        (followsStoreyHeight == true ? floor.heightMM : heightMM) - (ceilingDropMM ?? 0)
+    }
 
     public init(storeyID: UUID, kind: Kind, name: String, a: [Double], b: [Double],
                 thicknessMM: Double = 200, heightMM: Double = 3000,
@@ -144,6 +150,13 @@ public nonisolated struct CADBuildingDocument: Codable, Equatable, Sendable {
                   element.heightMM.isFinite, (1...100_000).contains(element.heightMM),
                   element.baseOffsetMM.isFinite, abs(element.baseOffsetMM) <= 100_000,
                   (element.sourceHandle?.utf8.count ?? 0) <= 128 else { throw CADBuildingError.invalid(FloeCADStrings.text("cad.building.error.useFinitePositiveBuildingDimensionsInMillimetres","Use finite, positive building dimensions in millimetres.")) }
+            if element.followsStoreyHeight != nil || element.ceilingDropMM != nil {
+                guard element.kind == .space, let level = storeys.first(where: { $0.id == element.storeyID }),
+                      (element.ceilingDropMM ?? 0) >= 0, element.clearHeight(on: level) >= 1,
+                      element.followsStoreyHeight == true || element.heightMM <= level.heightMM else {
+                    throw CADBuildingError.invalid("Invalid room height or ceiling drop.")
+                }
+            }
             if [.slab, .roof, .space].contains(element.kind) {
                 guard abs(element.b[0]-element.a[0]) > 0.1, abs(element.b[1]-element.a[1]) > 0.1 else {
                     throw CADBuildingError.invalid(FloeCADStrings.text("cad.building.error.aFloorRoofOrSpaceNeedsTwo","A floor, roof or space needs two opposite rectangle corners."))
@@ -184,7 +197,7 @@ public nonisolated struct CADBuildingDocument: Codable, Equatable, Sendable {
         let root = try object(raw, ["schemaVersion","id","name","storeys","elements","sources","jurisdiction","rules","exportContext"])
         guard root["schemaVersion"] as? Int == 1 else { throw CADBuildingError.invalid(FloeCADStrings.text("cad.building.error.thisBuildingUsesANewerFormat","This building uses a newer format.")) }
         for row in root["storeys"] as? [Any] ?? [] { _ = try object(row, ["id","name","elevationMM","heightMM"]) }
-        let elementKeys: Set<String> = ["id","storeyID","kind","name","a","b","thicknessMM","heightMM","baseOffsetMM","hostID","offsetMM","widthMM","sourceHandle","stepCount"]
+        let elementKeys: Set<String> = ["id","storeyID","kind","name","a","b","thicknessMM","heightMM","baseOffsetMM","hostID","offsetMM","widthMM","sourceHandle","stepCount","followsStoreyHeight","ceilingDropMM"]
         for row in root["elements"] as? [Any] ?? [] { _ = try object(row, elementKeys) }
         if let context = root["exportContext"] {
             let value = try object(context, ["references","sourceLayers"])

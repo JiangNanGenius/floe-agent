@@ -111,14 +111,18 @@ struct BuildingNativeRoomOption:Identifiable,Equatable {
 }
 
 struct BuildingNativeModelPanel:View {
-    private enum Mode: String { case plan, model, tools }
+    private enum Mode: String { case plan, model }
     @Bindable var project:BuildingEditorProjectSession
     @Environment(\.locale) private var locale
     @State private var choosingRooms=false
+    @State private var advancedTools = false
+    @State private var visitedModel = false
+    @State private var overview = false
     // Preserve the plan camera and floor when visiting the live CAD view.
     @State private var planViewport: WallViewport?
     @State private var planFloor: UUID?
     @State private var editingPlan = false
+    @State private var selectedFurniture: UUID?
     @SceneStorage private var mode: Mode
 
     init(project: BuildingEditorProjectSession) {
@@ -132,35 +136,61 @@ struct BuildingNativeModelPanel:View {
                 Picker(copy("模型工作台","Model workspace"),selection:$mode) {
                     Text(copy("二维平面", "2D Plan")).tag(Mode.plan)
                     Text(copy("三维模型", "3D Model")).tag(Mode.model)
-                    Text(copy("建筑工具", "Building Tools")).tag(Mode.tools)
                 }.pickerStyle(.segmented).frame(maxWidth:380)
                 .disabled(editingPlan || project.busy || project.furniture?.busy == true)
                 .accessibilityIdentifier("building.model.mode")
                 Spacer()
-                Button {choosingRooms=true} label:{Label(copy("关联房间资料","Link room records"),systemImage:"link")}
-                    .labelStyle(.iconOnly).frame(minWidth: 44, minHeight: 44)
-                    .disabled(editingPlan || project.busy)
-                    .accessibilityIdentifier("building.rooms.link")
+                Menu {
+                    Button { choosingRooms = true } label: {
+                        Label(copy("关联房间资料","Link room records"), systemImage: "link")
+                    }.accessibilityIdentifier("building.rooms.link")
+                    Button { advancedTools = true } label: {
+                        Label(copy("高级建筑工具","Advanced building tools"), systemImage: "wrench.and.screwdriver")
+                    }.accessibilityIdentifier("building.model.advanced")
+                } label: {
+                    Label(copy("更多建筑操作","More building actions"), systemImage: "ellipsis.circle")
+                        .labelStyle(.iconOnly).frame(width: 44, height: 44)
+                }
+                .disabled(editingPlan || project.busy || project.furniture?.busy == true)
+                .disabled(overview && mode == .model)
+                .accessibilityIdentifier("building.model.more")
             }.padding(.horizontal,12)
             Divider()
-            Group {
-                switch mode {
-                case .plan:
-                    BuildingWallPlanEditor(project: project, storeyID: $planFloor,
-                                           viewport: $planViewport, editingPlan: $editingPlan)
-                case .model:
-                    FloeCADWorkbenchView(document: project.nativeDocument)
-                        .environment(\.cadBuildingPalette, project.viewportFinishes)
-                        .environment(\.cadBuildingWorkspaceActive, true)
-                        .environment(\.cadHostOwnsProjectSave, true)
+            ZStack {
+                // Mount on first visit. Preserve the renderer's camera across plan edits.
+                if visitedModel || mode == .model {
+                    let visible = mode == .model && !advancedTools
+                    BuildingRoomView(project: project, storeyID: $planFloor,
+                                     selectedID: $selectedFurniture, active: visible, overview: $overview)
                         .accessibilityIdentifier("building.model.3d")
-                case .tools:
-                    FloeBuildingWorkbenchView(document: project.nativeDocument, hostOwnsProjectSave: true, offersModelView: false)
+                        .opacity(visible ? 1 : 0).allowsHitTesting(visible).accessibilityHidden(!visible)
                 }
+                if mode == .plan {
+                    BuildingWallPlanEditor(project: project, storeyID: $planFloor,
+                                           viewport: $planViewport, editingPlan: $editingPlan, selectedFurniture: $selectedFurniture)
+                }
+            }
+            .onChange(of: mode, initial: true) { _, value in
+                if value == .model { visitedModel = true } else { overview = false }
             }
             .disabled(project.busy)
         }
         .task(id: project.mountID) { await project.furniture?.restoreTiles() }
+        .fullScreenCover(isPresented: $advancedTools) {
+            // The cover owns its navigation bar. Keep the same workbench when width changes.
+            NavigationStack {
+                FloeBuildingWorkbenchView(document: project.nativeDocument, hostOwnsProjectSave: true, offersModelView: false)
+                    .navigationBarTitleDisplayMode(.inline)
+                    .toolbar {
+                        ToolbarItem(placement: .topBarLeading) {
+                            Button { advancedTools = false } label: {
+                                Label(copy("返回建筑设计", "Back to building design"), systemImage: "chevron.backward")
+                            }
+                            .disabled(project.busy)
+                        }
+                    }
+            }
+        }
         .sheet(isPresented:$choosingRooms){BuildingRoomLinkSheet(project:project)}
     }
 }

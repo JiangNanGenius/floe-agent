@@ -315,7 +315,7 @@ extension CADBuildingPalette {
         return parts
     }
 
-    private static let block: RenderMesh = {
+    static let block: RenderMesh = {
         var mesh = RenderMesh(positions: [], normals: [], indices: [])
         let x = SIMD3<Float>(1,0,0), y = SIMD3<Float>(0,1,0), z = SIMD3<Float>(0,0,1)
         for (n,u) in [(x,y), (-x,y), (y,z), (-y,z), (z,x), (-z,x)] {

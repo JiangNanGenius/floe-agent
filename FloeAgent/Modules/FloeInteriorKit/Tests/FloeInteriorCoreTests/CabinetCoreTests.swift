@@ -3,6 +3,147 @@ import XCTest
 @testable import FloeInteriorCore
 
 final class CabinetCoreTests: XCTestCase {
+    func testPlacedPanelGuardMatchesBuilderIDsForAllowedResizesAndReplacements() throws {
+        let placed = try InteriorResearchSamples.cabinet().applying(.wardrobe)
+        let ids = try CabinetBuilder.build(placed).panels.map(\.id)
+        var resized = placed
+        resized.widthMM += 100
+        resized.carcassMaterial.thicknessMM = 20
+        XCTAssertTrue(resized.preservesPanelLayout(of: placed))
+        XCTAssertEqual(try CabinetBuilder.build(resized).panels.map(\.id), ids)
+        let bay = placed.bays[1].id
+        let fewer = try placed.settingShelfCount(3, in: bay)
+        let replacement = try fewer.settingShelfCount(4, in: bay)
+        XCTAssertFalse(fewer.preservesPanelLayout(of: placed))
+        XCTAssertFalse(replacement.preservesPanelLayout(of: placed))
+        XCTAssertNotEqual(try CabinetBuilder.build(replacement).panels.map(\.id), ids)
+        XCTAssertFalse(try placed.includingFronts(false).preservesPanelLayout(of: placed))
+        XCTAssertFalse(try placed.settingBayCount(2).preservesPanelLayout(of: placed))
+    }
+
+    func testLayoutsProduceActualPanelsAndSixViewsAfterRecipeRoundTrip() throws {
+        let seed = InteriorResearchSamples.cabinet()
+        let layouts: [(CabinetLayoutPreset, [Int], Int, Int)] = [
+            (.wardrobe, [0,4,0], 3, 14), (.sideboard, [1,2,1], 3, 14),
+            (.bookcase, [5,5,5], 0, 22), (.shoeCabinet, [5,5], 2, 18)
+        ]
+        XCTAssertEqual(layouts.count, CabinetLayoutPreset.allCases.count)
+        for (layout, counts, doors, total) in layouts {
+            let recipe = try seed.applying(layout)
+            let restored = try JSONDecoder().decode(CabinetRecipe.self, from: JSONEncoder().encode(recipe))
+            XCTAssertEqual(restored, recipe)
+            XCTAssertEqual(restored.schemaVersion, 1)
+            XCTAssertEqual(restored.id, seed.id)
+            XCTAssertEqual(restored.bays.map { $0.shelfIDs.count }, counts)
+            let assembly = try CabinetBuilder.build(restored)
+            XCTAssertEqual(assembly.panels.count, total)
+            XCTAssertEqual(assembly.panels.filter { $0.role == .front }.count, doors)
+            for (index, bay) in restored.bays.enumerated() {
+                XCTAssertEqual(assembly.panels.filter { $0.role == .shelf && $0.bayID == bay.id }.count, counts[index])
+            }
+            let sheet = try CabinetSheetPlanner.make(assembly)
+            XCTAssertEqual(sheet.views.count, 6)
+            let interior = try XCTUnwrap(sheet.views.first { $0.kind == .internalElevation })
+            XCTAssertEqual(interior.panelIDs.count, total - doors)
+            let depth = try XCTUnwrap(sheet.dimensions.first { $0.role == "overall-depth" })
+            XCTAssertEqual(depth.valueMM, recipe.carcassDepthMM + (doors == 0 ? 0 : 20), accuracy: 0.001)
+            XCTAssertEqual(try restored.applying(layout), restored)
+        }
+    }
+
+    func testEditingMiddleBayUsesClearDimensionsFromTheGeneratedSheet() throws {
+        var recipe = try InteriorResearchSamples.cabinet().applying(.wardrobe)
+        let middle = recipe.bays[1]
+        let original = recipe
+        recipe = try recipe.settingShelfCount(2, in: middle.id)
+        recipe.carcassMaterial.thicknessMM = 20
+        recipe.backMaterial.thicknessMM = 12
+        recipe.fronts?.material.thicknessMM = 22
+        XCTAssertEqual(recipe.bays[0], original.bays[0])
+        XCTAssertEqual(recipe.bays[2], original.bays[2])
+        XCTAssertEqual(recipe.bays[1].shelfIDs, Array(middle.shelfIDs.prefix(2)))
+        let assembly = try CabinetBuilder.build(recipe)
+        let sheet = try CabinetSheetPlanner.make(assembly)
+        let key = middle.id.uuidString.lowercased()
+        let width = try XCTUnwrap(sheet.dimensions.first { $0.role == "bay-clear-width" && $0.sourceObjectIDs == [key] })
+        XCTAssertEqual(width.valueMM, (1800.0 - 80) / 3, accuracy: 0.001)
+        let gaps = sheet.dimensions.filter { $0.role == "opening-clear-height" && $0.id.contains("/opening/\(key)/") }
+        XCTAssertEqual(gaps.count, 3)
+        for gap in gaps { XCTAssertEqual(gap.valueMM, (2200.0 - 80) / 3, accuracy: 0.001) }
+        let shelf = try XCTUnwrap(assembly.panels.first { $0.role == .shelf && $0.bayID == middle.id })
+        XCTAssertEqual(shelf.sizeMM.y, 548)
+        XCTAssertEqual(assembly.panels.first { $0.role == .front }?.originMM.y, -24)
+        let open = try recipe.includingFronts(false)
+        XCTAssertNil(open.fronts)
+        XCTAssertEqual(open.bays, recipe.bays)
+        let closed = try open.includingFronts(true)
+        XCTAssertEqual(try CabinetBuilder.build(closed).panels.map(\.id), assembly.panels.map(\.id))
+    }
+
+    func testBayResizeRetainsSurvivorsAndNeverReusesDiscardedIDs() throws {
+        let original = InteriorResearchSamples.cabinet()
+        let pair = try original.settingBayCount(2)
+        XCTAssertEqual(pair.bays, Array(original.bays.prefix(2)))
+        let expanded = try pair.settingBayCount(3)
+        XCTAssertEqual(Array(expanded.bays.prefix(2)), pair.bays)
+        XCTAssertNotEqual(expanded.bays[2].id, original.bays[2].id)
+        XCTAssertTrue(expanded.bays[2].shelfIDs.isEmpty)
+        XCTAssertThrowsError(try expanded.settingShelfCount(1, in: original.bays[2].id))
+        let taller = try expanded.settingShelfCount(5, in: pair.bays[0].id)
+        XCTAssertEqual(Array(taller.bays[0].shelfIDs.prefix(3)), pair.bays[0].shelfIDs)
+        XCTAssertEqual(taller.bays[1], pair.bays[1])
+        XCTAssertEqual(taller.bays[2], expanded.bays[2])
+    }
+
+    func testPresetKeepsManualNotesAndDoesNotRebindRemovedShelf() throws {
+        let recipe = InteriorResearchSamples.cabinet()
+        let original = try CabinetBuilder.build(recipe)
+        var sheet = try CabinetSheetPlanner.make(original)
+        let removed = try XCTUnwrap(original.panels.first { $0.role == .shelf && $0.bayID == recipe.bays[0].id })
+        let shelf = try XCTUnwrap(sheet.dimensions.first { $0.role == "panel-thickness" && $0.sourceObjectIDs == [removed.id] })
+        let width = try XCTUnwrap(sheet.dimensions.first { $0.role == "overall-width" })
+        let label = CabinetDimensionPresentation(dimensionID: width.id, additionalText: "现场复尺")
+        let oldShelf = CabinetDimensionPresentation(dimensionID: shelf.id, visible: false)
+        sheet.dimensionPresentation = [label, oldShelf]
+        sheet.manualNotes = [.init(text: "留检修口", positionMM: .init(20, 280))]
+        let changed = try CabinetSheetPlanner.make(CabinetBuilder.build(recipe.applying(.wardrobe)), previous: sheet)
+        XCTAssertEqual(changed.manualNotes, sheet.manualNotes)
+        XCTAssertEqual(changed.dimensionPresentation, [label])
+        XCTAssertEqual(changed.orphanedPresentation, [oldShelf])
+        let undo = try CabinetSheetPlanner.make(original, previous: changed)
+        XCTAssertEqual(undo.dimensionPresentation, sheet.dimensionPresentation)
+        XCTAssertTrue(undo.orphanedPresentation.isEmpty)
+    }
+
+    func testInvalidLayoutEditsRejectBeforeReplacingRecipe() throws {
+        let seed = InteriorResearchSamples.cabinet()
+        for count in [Int.min, 0, 17, Int.max] { XCTAssertThrowsError(try seed.settingBayCount(count)) }
+        for count in [Int.min, -1, 33, Int.max] {
+            XCTAssertThrowsError(try seed.settingShelfCount(count, in: seed.bays[0].id))
+        }
+        var compact = InteriorResearchSamples.cabinet(bayCount: 1, shelvesPerBay: 0)
+        compact.widthMM = 54
+        compact.heightMM = 54
+        try compact.validate()
+        XCTAssertThrowsError(try compact.settingBayCount(2)) {
+            XCTAssertEqual($0 as? InteriorDesignError, .insufficientInternalSpace)
+        }
+        XCTAssertThrowsError(try compact.settingShelfCount(1, in: compact.bays[0].id)) {
+            XCTAssertEqual($0 as? InteriorDesignError, .insufficientInternalSpace)
+        }
+        XCTAssertEqual(compact.bays.count, 1)
+        XCTAssertTrue(compact.bays[0].shelfIDs.isEmpty)
+        var full = InteriorResearchSamples.cabinet(bayCount: 16, shelvesPerBay: 30)
+        full.fronts = nil
+        try full.validate()
+        XCTAssertThrowsError(try full.includingFronts(true)) {
+            XCTAssertEqual($0 as? InteriorDesignError, .researchBudgetExceeded)
+        }
+        var future = seed
+        future.schemaVersion = 2
+        XCTAssertThrowsError(try future.applying(.sideboard))
+    }
+
     func testCarcassDimensionsAndNoPanelVolumeOverlaps() throws {
         let assembly=try CabinetBuilder.build(InteriorResearchSamples.cabinet())
         XCTAssertEqual(assembly.panels.count,19)

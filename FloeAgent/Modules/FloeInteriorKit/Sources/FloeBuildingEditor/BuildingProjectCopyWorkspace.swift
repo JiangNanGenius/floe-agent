@@ -111,12 +111,36 @@ enum BuildingProjectCopyStore {
         return projectDirectory.appendingPathComponent("Copies", isDirectory: true)
     }
 
+    // Portable project packages cannot live below their own repository.
+    // Preserve the existing per-project CAD index and Space's canonical Copies.
+    static func portableRoot(projectDirectory: URL) -> URL {
+        if projectDirectory.lastPathComponent == "Project.floebuilding" {
+            return copiesRoot(projectDirectory: projectDirectory)
+        }
+        return projectDirectory.deletingLastPathComponent()
+            .appendingPathComponent(projectDirectory.lastPathComponent + ".BuildingCopies", isDirectory: true)
+    }
+
+    static func checkedPortableRoot(projectDirectory: URL) throws -> URL {
+        let folder = portableRoot(projectDirectory: projectDirectory)
+        let parent = projectDirectory.deletingLastPathComponent().resolvingSymlinksInPath().standardizedFileURL
+        var isDirectory: ObjCBool = false
+        let exists = FileManager.default.fileExists(atPath: folder.path, isDirectory: &isDirectory)
+        guard (try? FileManager.default.destinationOfSymbolicLink(atPath: folder.path)) == nil,
+              !exists || (isDirectory.boolValue &&
+                folder.resolvingSymlinksInPath().standardizedFileURL.pathComponents == parent.pathComponents + [folder.lastPathComponent]) else {
+            throw BuildingProjectCopyError.verifyFailed("Check the project copy location.")
+        }
+        return folder
+    }
+
     static func cadRoot(projectDirectory: URL) -> URL {
         copiesRoot(projectDirectory: projectDirectory).appendingPathComponent("CAD", isDirectory: true)
     }
 
-    static func indexURL(projectDirectory: URL) -> URL {
-        copiesRoot(projectDirectory: projectDirectory).appendingPathComponent("Index.json", isDirectory: false)
+    static func indexURL(projectDirectory: URL, portable: Bool = false) -> URL {
+        let root = portable ? portableRoot(projectDirectory: projectDirectory) : copiesRoot(projectDirectory: projectDirectory)
+        return root.appendingPathComponent("Index.json", isDirectory: false)
     }
 
     static func sanitizedStem(_ value: String) -> String {
@@ -144,8 +168,9 @@ enum BuildingProjectCopyStore {
         throw BuildingProjectCopyError.destinationExists(stem)
     }
 
-    static func loadIndex(projectDirectory: URL) throws -> BuildingProjectCopyIndex {
-        let url = indexURL(projectDirectory: projectDirectory)
+    static func loadIndex(projectDirectory: URL, portable: Bool = false) throws -> BuildingProjectCopyIndex {
+        if portable { _ = try checkedPortableRoot(projectDirectory: projectDirectory) }
+        let url = indexURL(projectDirectory: projectDirectory, portable: portable)
         guard FileManager.default.fileExists(atPath: url.path) else { return BuildingProjectCopyIndex() }
         let values = try url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey])
         guard values.isRegularFile == true, values.isSymbolicLink != true,
@@ -165,7 +190,8 @@ enum BuildingProjectCopyStore {
     }
 
     static func append(_ receipt: BuildingProjectCopyReceipt, projectDirectory: URL) throws {
-        var index = try loadIndex(projectDirectory: projectDirectory)
+        let portable = receipt.kind == .building
+        var index = try loadIndex(projectDirectory: projectDirectory, portable: portable)
         index.copies.removeAll { $0.id == receipt.id }
         index.copies.insert(receipt, at: 0)
         let encoder = JSONEncoder()
@@ -175,14 +201,14 @@ enum BuildingProjectCopyStore {
         guard data.count <= 4 * 1024 * 1024 else {
             throw BuildingProjectCopyError.verifyFailed("The copy index exceeded its budget.")
         }
-        let url = indexURL(projectDirectory: projectDirectory)
+        let url = indexURL(projectDirectory: projectDirectory, portable: portable)
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         try data.write(to: url, options: .atomic)
     }
 
     static func url(for receipt: BuildingProjectCopyReceipt, projectDirectory: URL) -> URL {
         let root = receipt.kind == .building
-            ? copiesRoot(projectDirectory: projectDirectory)
+            ? portableRoot(projectDirectory: projectDirectory)
             : cadRoot(projectDirectory: projectDirectory)
         return root.appendingPathComponent(receipt.fileName, isDirectory: receipt.kind == .building)
     }
@@ -225,7 +251,9 @@ public extension BuildingEditorProjectSession {
     func publishSavedCopy(_ receipt: BuildingProjectCopyReceipt) async throws {
         try requireOpenForCopy()
         let url = projectCopyURL(receipt)
-        let parent = BuildingProjectCopyStore.copiesRoot(projectDirectory: projectDirectory).standardizedFileURL
+        let parent = receipt.kind == .building
+            ? try BuildingProjectCopyStore.checkedPortableRoot(projectDirectory: projectDirectory).standardizedFileURL
+            : BuildingProjectCopyStore.copiesRoot(projectDirectory: projectDirectory).standardizedFileURL
         guard receipt.projectID == projectID,
               url.standardizedFileURL.pathComponents.starts(with: parent.pathComponents),
               url.resolvingSymlinksInPath().standardizedFileURL.pathComponents.starts(with: parent.resolvingSymlinksInPath().pathComponents),
@@ -236,8 +264,14 @@ public extension BuildingEditorProjectSession {
     }
 
     func listProjectCopies() throws -> [BuildingProjectCopyReceipt] {
-        let index = try BuildingProjectCopyStore.loadIndex(projectDirectory: projectDirectory)
-        return index.copies.filter {
+        let store = BuildingProjectCopyStore.self
+        var copies = try store.loadIndex(projectDirectory: projectDirectory).copies
+        if store.copiesRoot(projectDirectory: projectDirectory) != store.portableRoot(projectDirectory: projectDirectory) {
+            let portable = try store.loadIndex(projectDirectory: projectDirectory, portable: true)
+            copies += portable.copies.filter { $0.kind == .building && $0.projectID == projectID }
+            copies.sort { $0.createdAt > $1.createdAt }
+        }
+        return copies.filter {
             FileManager.default.fileExists(atPath: projectCopyURL($0).path)
         }
     }
@@ -255,7 +289,7 @@ public extension BuildingEditorProjectSession {
         let stem = BuildingProjectCopyStore.sanitizedStem(
             title ?? (cad.document.name.isEmpty ? "Building" : cad.document.name) + " copy"
         )
-        let directory = BuildingProjectCopyStore.copiesRoot(projectDirectory: projectDirectory)
+        let directory = try BuildingProjectCopyStore.checkedPortableRoot(projectDirectory: projectDirectory)
         let destination = try BuildingProjectCopyStore.uniqueURL(
             directory: directory,
             stem: stem,

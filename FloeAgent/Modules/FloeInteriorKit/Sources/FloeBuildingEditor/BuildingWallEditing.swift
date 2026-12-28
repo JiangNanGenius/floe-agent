@@ -251,20 +251,51 @@ public extension BuildingEditorProjectSession {
                                      snapshot.changeCount, snapshot.wallRevision)
     }
 
+    internal func adjustRoomHeight(_ id: UUID, height: Double?, drop: Double, mount: UUID,
+                                   snapshot: BuildingWallSnapshot, confirmUpgrade: Bool = false,
+                                   chinese: Bool = false) async throws {
+        guard mount == mountID, snapshot.recordsProjectID == projectID, furniture?.busy != true,
+              snapshot.generationID == published?.generationID else {
+            throw BuildingEditorProjectError.staleBuilding
+        }
+        let title = chinese ? "房间高度更新前" : "Before room height upgrade"
+        _ = try await commitWallEdit(.roomHeight(id, height, drop, confirmUpgrade ? title : nil),
+                                     snapshot.changeCount, snapshot.wallRevision)
+    }
+
+    internal func drawWall(_ command: BuildingWallCommand, snapshot: BuildingWallSnapshot, chinese: Bool) async throws {
+        guard case .addWall = command, snapshot.recordsProjectID == projectID, furniture?.busy != true else {
+            throw BuildingEditorProjectError.staleBuilding
+        }
+        _ = try await commitWallEdit(.wall(command), snapshot.changeCount, snapshot.wallRevision,
+                                     roomName: chinese ? "房间" : "Room")
+    }
+
     private enum RoomSource {
         case existing(BuildingRoomOutline)
         case preset(BuildingRoomPreset, UUID, Bool)
     }
 
+    private func checkPanels(against obstacle: BuildingRoomClearance.Part, collision: BuildingRoomTopology.Issue) throws {
+        for panel in cad.manifest.cabinets.flatMap(\.panelBindings) {
+            let a = panel.worldBoundsMin, b = panel.worldBoundsMax
+            guard a.count == 3, b.count == 3 else { throw BuildingRoomTopology.Issue.unknownBounds }
+            let part = BuildingRoomClearance.Part([.init(a[0],-a[2]), .init(b[0],-a[2]),
+                                                  .init(b[0],-b[2]), .init(a[0],-b[2])],a[1],b[1])
+            if part.overlaps(obstacle) { throw collision }
+        }
+    }
+
     private enum Edit {
         case room(RoomSource, String, String)
+        case roomHeight(UUID, Double?, Double, String?)
         case floor(CADBuildingElement, String?)
         case wall(BuildingWallCommand)
         case plan(BuildingPlanEdit)
     }
 
     private func commitWallEdit(_ edit: Edit, _ expectedChangeCount: Int,
-                                _ expectedWallRevision: Int, openingFinish: String? = nil) async throws -> BuildingWallEditResult {
+                                _ expectedWallRevision: Int, openingFinish: String? = nil, roomName: String? = nil) async throws -> BuildingWallEditResult {
         guard !closed else { throw BuildingEditorProjectError.closed }
         guard !busy else { throw BuildingEditorProjectError.busy }
         guard !cad.document.isReadOnly else { throw FloeBuildingCADError.readOnly }
@@ -295,6 +326,26 @@ public extension BuildingEditorProjectSession {
         let beforeRooms = cad.manifest.building?.rooms ?? []
         var rooms = beforeRooms
         switch edit {
+        case let .roomHeight(id, height, drop, _):
+            guard let space = model.elements.first(where: { $0.id == id && $0.kind == .space }),
+                  let level = model.storeys.first(where: { $0.id == space.storeyID }) else {
+                throw BuildingRoomTopology.Issue.boundary
+            }
+            try BuildingRoomTopology.setHeight(id, height: height, drop: drop,
+                level: level, elements: &model.elements, rooms: rooms)
+            let revised = model.elements.first { $0.id == id }!
+            if revised.clearHeight(on: level) < space.clearHeight(on: level) {
+                let overhead = BuildingRoomTopology.overhead(revised, floor: level)
+                for item in cad.manifest.furniture {
+                    guard let body = item.placedBodyCorners else { throw BuildingRoomTopology.Issue.unknownBounds }
+                    if try BuildingRoomClearance.parts(body).contains(where: { $0.overlaps(overhead) }) {
+                        throw BuildingRoomTopology.Issue.reducedClearance
+                    }
+                }
+                try checkPanels(against: overhead, collision: .reducedClearance)
+            }
+            changedGeometry = model != beforeBuilding
+            noChange = !changedGeometry
         case let .room(source, name, finish):
             let outline: BuildingRoomOutline
             switch source {
@@ -312,6 +363,8 @@ public extension BuildingEditorProjectSession {
                   let validName = Self.validName(name), BuildingFloorChoices.ids.contains(finish) else {
                 throw BuildingEditorProjectError.staleBuilding
             }
+            guard let level = model.storeys.first(where: { $0.id == outline.storeyID }),
+                  outline.height <= level.heightMM else { throw BuildingRoomTopology.Issue.height }
             let space = CADBuildingElement(storeyID: outline.storeyID, kind: .space, name: validName,
                                            a: outline.minimum, b: outline.maximum,
                                            thicknessMM: outline.thickness, heightMM: outline.height)
@@ -331,9 +384,27 @@ public extension BuildingEditorProjectSession {
             resultWallID = plan.wallID
             model = try plan.evaluated(in: beforeBuilding, rooms: beforeRooms)
             _ = try separatesPlanContents(plan, in: beforeBuilding, after: model.elements, verifyNative: true)
-            if case .opening(_, nil, _, _, _, _, _) = plan, let added = model.elements.last {
+            if case .opening = plan {
+                if let host = model.elements.first(where: { $0.id == plan.wallID }) {
+                    try BuildingPartitionGate.validate(host, against: model.elements)
+                }
+                let openings = model.elements.filter { $0.hostID == plan.wallID }
                 for index in rooms.indices where rooms[index].wallIDs.contains(plan.wallID) {
-                    rooms[index].openingIDs.append(added.id)
+                    guard let space = model.elements.first(where: { $0.id == rooms[index].roomID }),
+                          let level = model.storeys.first(where: { $0.id == space.storeyID }) else {
+                        throw BuildingRoomTopology.Issue.boundary
+                    }
+                    let linked = try BuildingRoomTopology.link(space, in: model.elements)
+                    guard Set(linked.wallIDs) == Set(rooms[index].wallIDs) else {
+                        throw BuildingRoomTopology.Issue.boundary
+                    }
+                    let clearance = space.clearHeight(on: level)
+                    for item in openings where linked.openingIDs.contains(item.id) {
+                        guard item.baseOffsetMM + item.heightMM <= clearance else {
+                            throw BuildingRoomTopology.Issue.openingClearance(clearance)
+                        }
+                    }
+                    rooms[index].openingIDs = linked.openingIDs
                 }
             }
             changedGeometry = model != beforeBuilding
@@ -375,6 +446,33 @@ public extension BuildingEditorProjectSession {
                 heightMM: height
             )
             model.elements.append(element)
+            if let roomName {
+                try BuildingPartitionGate.validate(element, against: model.elements)
+                let start = SIMD2(a[0],a[1]), finish = SIMD2(b[0],b[1])
+                let direction = (finish-start) / element.lengthMM
+                let n = SIMD2(-direction.y,direction.x) * (thickness/2)
+                let solid = BuildingRoomClearance.Part([start+n,finish+n,finish-n,start-n],
+                    storey.elevationMM, storey.elevationMM + height)
+                try checkPanels(against: solid, collision: .partitionPanel)
+                for item in cad.manifest.furniture {
+                    guard let corners = item.placedBodyCorners else { throw BuildingRoomTopology.Issue.unknownBounds }
+                    if try BuildingRoomClearance.parts(corners).contains(where: { $0.overlaps(solid) }) {
+                        throw BuildingRoomTopology.Issue.partitionFurniture
+                    }
+                }
+                let furnitureRooms = Set(cad.manifest.furniture.compactMap { $0.placementInput.roomID })
+                let recordRooms = Set(state.roomLinks.map(\.nativeRoomID))
+                let title = roomName + " " + String(rooms.count + 1)
+                let newID = try BuildingRoomTopology.split(element, elements: &model.elements, rooms: &rooms,
+                    floors: &floors, name: title, furnitureRooms: furnitureRooms, recordRooms: recordRooms)
+                if newID == nil, let (space, binding) = try BuildingRoomTopology.enclosure(
+                    ending: element, in: model.elements, name: title) {
+                    guard space.heightMM <= storey.heightMM else { throw BuildingRoomTopology.Issue.height }
+                    model.elements.append(space)
+                    rooms.append(binding)
+                    floors[space.id.uuidString] = "wood-oak"
+                }
+            }
             resultWallID = element.id
             changedGeometry = true
 
@@ -469,10 +567,43 @@ public extension BuildingEditorProjectSession {
             resultWallID = wallID
         }
 
+        if changedGeometry {
+            try Task.checkCancellation()
+            // Preserve a valid binding or refuse the operation. A partial wall
+            // sketch has no binding and remains editable.
+            for link in rooms where beforeRooms.contains(where: { $0.roomID == link.roomID }) {
+                guard let old = beforeBuilding.elements.first(where: { $0.id == link.roomID }),
+                      let oldLink = try? BuildingRoomTopology.link(old, in: beforeBuilding.elements),
+                      Set(oldLink.wallIDs) == Set(link.wallIDs) || roomName != nil else { continue }
+                guard let space = model.elements.first(where: { $0.id == link.roomID }),
+                      let level = model.storeys.first(where: { $0.id == space.storeyID }),
+                      let refreshed = try? BuildingRoomTopology.link(space, in: model.elements),
+                      Set(refreshed.wallIDs) == Set(link.wallIDs),
+                      model.elements.filter({ refreshed.wallIDs.contains($0.id) }).allSatisfy({
+                          $0.heightMM >= space.clearHeight(on: level) ||
+                          beforeBuilding.elements.contains($0)
+                      }) else { throw BuildingRoomTopology.Issue.boundary }
+            }
+        }
         if noChange {
             return BuildingWallEditResult(changeCount: actual, wallRevision: state.wallRevision,
                 wallID: resultWallID, generationID: published?.generationID,
                 recordsRevision: recordsRevision)
+        }
+
+        if !BuildingRoomTopology.hasHeightOptions(beforeBuilding.elements),
+           BuildingRoomTopology.hasHeightOptions(model.elements) {
+            guard case .roomHeight(_, let height, let drop, let title?) = edit,
+                  BuildingRoomTopology.needsHeightUpgrade(beforeBuilding.elements, height: height, drop: drop) else {
+                throw BuildingRoomTopology.UpgradeIssue.confirmation
+            }
+            try Task.checkCancellation()
+            let originalMount = mountID
+            try await protectHeightSource(title: title)
+            try Task.checkCancellation()
+            guard !closed, mountID == originalMount, !cad.document.isReadOnly, furniture?.busy != true,
+                  actual == cad.document.buildingChangeCount, state.wallRevision == expectedWallRevision,
+                  try cad.building() == nativeBuilding else { throw BuildingEditorProjectError.staleBuilding }
         }
 
         // Geometry, manifest projection and editor-state persistence form one
@@ -578,15 +709,7 @@ public extension BuildingEditorProjectSession {
             clearWallHistory()
             throw FloeBuildingCADError.invalidInput("This wall history is stale; no earlier wall change was undone.")
         }
-        // A room may have been linked after it was created, outside native CAD history.
-        if record.geometryChanged, record.floorBefore != nil {
-            for room in record.afterRooms where !record.beforeRooms.contains(where: { $0.roomID == room.roomID }) {
-                if state.roomLinks.contains(where: { $0.nativeRoomID == room.roomID }) ||
-                    cad.manifest.furniture.contains(where: { $0.placementInput.roomID == room.roomID }) {
-                    throw BuildingPlanEdit.Problem.linkedRoom
-                }
-            }
-        }
+        try checkRoomHistory(record, redo: false)
         let checkpoint = cad.document.captureEditCheckpoint()
         let manifestBefore = cad.manifest
         let stateBefore = state
@@ -658,6 +781,7 @@ public extension BuildingEditorProjectSession {
             clearWallHistory()
             throw FloeBuildingCADError.invalidInput("This wall history is stale; no later wall change was redone.")
         }
+        try checkRoomHistory(record, redo: true)
         let checkpoint = cad.document.captureEditCheckpoint()
         let manifestBefore = cad.manifest
         let stateBefore = state
@@ -706,6 +830,19 @@ public extension BuildingEditorProjectSession {
             generationID: published?.generationID,
             recordsRevision: recordsRevision
         )
+    }
+
+    private func checkRoomHistory(_ record: BuildingWallHistoryEntry, redo: Bool) throws {
+        guard record.geometryChanged, record.furniture == nil else { return }
+        let current = redo ? record.beforeRooms : record.afterRooms
+        let target = redo ? record.afterRooms : record.beforeRooms
+        guard (cad.manifest.building?.rooms ?? []) == current else {
+            throw BuildingPlanEdit.Problem.stale
+        }
+        guard BuildingRoomTopology.preservesOwnership(
+            from: current, to: target, records: state.roomLinks.map(\.nativeRoomID),
+            furniture: cad.manifest.furniture.map(\.placementInput.roomID)
+        ) else { throw BuildingPlanEdit.Problem.linkedRoom }
     }
 
     private static func validPlanPoint(_ point: [Double]) -> Bool {

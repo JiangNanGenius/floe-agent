@@ -16,7 +16,7 @@ enum BuildingSection: String, CaseIterable, Identifiable {
         case .deliverables: BuildingCopy.text("图纸与交付", "Sheets & delivery",locale:locale)
         case .sources: BuildingCopy.text("项目资料", "Project files",locale:locale)
         case .bill: BuildingCopy.text("料单校对", "Bill review",locale:locale)
-        case .cabinet: BuildingCopy.text("柜体与图纸", "Cabinets & sheets",locale:locale)
+        case .cabinet: BuildingCopy.text("定制柜与图纸", "Custom cabinets & sheets",locale:locale)
         case .smartHome: BuildingCopy.text("智能家居", "Smart home",locale:locale)
         case .radio: BuildingCopy.text("无线规划", "Wireless planning",locale:locale)
         case .lighting: BuildingCopy.text("灯光分析", "Lighting analysis",locale:locale)
@@ -146,6 +146,21 @@ public struct BuildingWorkbenchView<ModelContent:View, FurnitureContent:View, De
                     if session.canCancel {Button(buildingText("取消计算","Cancel calculation")){session.cancel()}}
                     else if session.projectActions?.projectOperationBusy()==true,let cancel=session.projectActions?.cancelProjectOperation {
                         Button(buildingText("取消操作","Cancel operation"),action:cancel)
+                    }
+                    if integrated, session.editorsReady, session.section == .model || session.section == .cabinet {
+                        let designing = session.section == .cabinet
+                        Button {
+                            if designing && !session.numberInputs.commit(prefix: "cabinet") { return }
+                            session.section = designing ? .model : .cabinet
+                        } label: {
+                            if designing {
+                                Label(buildingText("返回建筑设计", "Back to design"), systemImage: "square.split.2x2")
+                            } else {
+                                Label(buildingText("定制柜", "Custom cabinets"), systemImage: "cabinet")
+                            }
+                        }
+                        .disabled(session.operationBusy)
+                        .accessibilityIdentifier(designing ? "building.cabinet.return" : "building.cabinet.open")
                     }
                     if session.activeKind != nil,session.editorsReady {
                         Button{session.undo()}label:{Label(buildingText("撤销","Undo"),systemImage:"arrow.uturn.backward")}

@@ -206,6 +206,18 @@ struct BuildingLocalModel: Identifiable, Sendable {
         .init(id: "base_cabinet_800", assetID: "floe.starter.original.base-cabinet-800", zh: "厨房地柜", en: "Kitchen base cabinet",
               category: "kitchen", digest: "947f7abab0f4839be35fa184788fd8366bcd7f20f3c931325a3d8980c1ea9ddd",
               size: 38949, dimensions: .init(800, 600, 900)),
+        .init(id: "writing_desk_1200", assetID: "floe.starter.original.writing-desk-1200", zh: "三抽书桌", en: "Three-drawer writing desk",
+              category: "table", digest: "76afdf4b5cb0f9e9ea1ac44b746ba3ed043e95b9f0b27810fd833feae7dfa00d",
+              size: 51425, dimensions: .init(1200, 600, 750)),
+        .init(id: "nightstand_450", assetID: "floe.starter.original.nightstand-450", zh: "单抽床头柜", en: "One-drawer nightstand",
+              category: "storage", digest: "b6ec34c0060debbfc7ddc1e5f6c4b708efc8cca466ec1f5d6c38081b81ed44f9",
+              size: 40328, dimensions: .init(450, 400, 500)),
+        .init(id: "coffee_table_900", assetID: "floe.starter.original.coffee-table-900", zh: "双层茶几", en: "Two-tier coffee table",
+              category: "table", digest: "eddf5c505e37d1d5785e9154e578a0f57f25affa30c6ccaf6b2a4e07b5e66b0c",
+              size: 37093, dimensions: .init(900, 500, 400)),
+        .init(id: "bookcase_800", assetID: "floe.starter.original.bookcase-800", zh: "五层书架", en: "Five-tier bookcase",
+              category: "storage", digest: "9753143939c90eddb4f8a579b194090cc70102bfc8d4ba4b0d58a7fa0293d0b2",
+              size: 38118, dimensions: .init(800, 300, 1800)),
     ]
 
     var provenance: FurnitureAssetProvenance {

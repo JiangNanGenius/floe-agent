@@ -91,16 +91,18 @@ struct BuildingFurnitureInspector: View {
     let project: BuildingEditorProjectSession
     let selection: BuildingFurnitureSelection
     let completed: () -> Void
+    let canCommit: () -> Bool
     let duplicate: (() -> Void)?
     @Environment(\.locale) private var locale
     @Environment(\.dismiss) private var dismiss
     @State private var draft: BuildingFurnitureDraft
     @State private var issue: String?
     @State private var confirmingRemoval = false
-    @FocusState private var typing: Bool
+    @FocusState private var focusedField: String?
 
     init(project: BuildingEditorProjectSession, selection: BuildingFurnitureSelection, completed: @escaping () -> Void,
-         duplicate: (() -> Void)? = nil) {
+         canCommit: @escaping () -> Bool, duplicate: (() -> Void)? = nil) {
+        self.canCommit = canCommit
         self.duplicate = duplicate
         self.project = project
         self.selection = selection
@@ -161,7 +163,7 @@ struct BuildingFurnitureInspector: View {
                 Section {
                     if let duplicate {
                         Button {
-                            typing = false
+                            focusedField = nil
                             duplicate()
                             dismiss()
                         } label: {
@@ -170,7 +172,7 @@ struct BuildingFurnitureInspector: View {
                         .accessibilityIdentifier("building.furniture.duplicate")
                     }
                     Button(role: .destructive) {
-                        typing = false
+                        focusedField = nil
                         confirmingRemoval = true
                     } label: {
                         Label(copy("移除这件家具", "Remove this item"), systemImage: "trash")
@@ -202,7 +204,7 @@ struct BuildingFurnitureInspector: View {
                 }
                 ToolbarItemGroup(placement: .keyboard) {
                     Spacer()
-                    Button(copy("完成", "Done")) { typing = false }
+                    Button(copy("完成", "Done")) { focusedField = nil }
                 }
             }
         }
@@ -236,7 +238,7 @@ struct BuildingFurnitureInspector: View {
         LabeledContent(title) {
             TextField("0", text: text)
                 .keyboardType(.numbersAndPunctuation).multilineTextAlignment(.trailing)
-                .monospacedDigit().focused($typing)
+                .monospacedDigit().focused($focusedField, equals: key)
                 .accessibilityLabel(title).accessibilityIdentifier("building.move." + key)
         }
     }
@@ -244,7 +246,7 @@ struct BuildingFurnitureInspector: View {
     private func changeReference(_ id: UUID?) {
         do {
             try draft.changeReference(to: id, in: selection)
-            typing = false
+            focusedField = nil
             issue = nil
         } catch let error as BuildingFurnitureMove.Problem {
             issue = error.message(zh)
@@ -255,6 +257,7 @@ struct BuildingFurnitureInspector: View {
 
     private func removeSelectedItem() {
         do {
+            guard canCommit() else { throw BuildingEditorProjectError.staleBuilding }
             try project.removeFurniture(selection: selection)
             completed()
             dismiss()
@@ -267,11 +270,14 @@ struct BuildingFurnitureInspector: View {
     }
 
     private func apply() {
-        typing = false
+        focusedField = nil
         do {
+            guard canCommit() else { throw BuildingEditorProjectError.staleBuilding }
             try project.applyFurnitureMove(draft.move(), selection: selection)
             completed()
             dismiss()
+        } catch let conflict as BuildingRoomClearance.Conflict {
+            issue = conflict.message(zh)
         } catch let error as BuildingFurnitureMove.Problem {
             issue = error.message(zh)
         } catch BuildingEditorProjectError.staleBuilding {

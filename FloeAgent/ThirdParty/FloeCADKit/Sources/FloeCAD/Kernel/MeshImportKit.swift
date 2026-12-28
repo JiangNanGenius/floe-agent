@@ -29,6 +29,15 @@ nonisolated struct ImportedPart: Sendable {
     var name: String
     var mesh: RenderMesh
     var material: BodyMaterialSpec?
+
+    /// Keep the body pivot and the reference check on exactly the same Float path.
+    static func centeredForImport(_ part: ImportedPart) -> (RenderMesh, SIMD3<Float>) {
+        var mesh = part.mesh
+        let aabb = mesh.localAABB
+        let center = (aabb.min + aabb.max) * 0.5
+        for i in mesh.positions.indices { mesh.positions[i] -= center }
+        return (mesh, center)
+    }
 }
 
 nonisolated enum MeshImportError: Error, Equatable {

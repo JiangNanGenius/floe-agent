@@ -131,8 +131,24 @@ import UIKit
             screenshot.lifetime = .keepAlways
             add(screenshot)
         }
-        app.buttons["toolbox.navigation.close"].tap()
+        let close = app.buttons["toolbox.navigation.close"]
+        XCTAssertTrue(close.isHittable)
+        close.tap()
         XCTAssertTrue(entry.waitForExistence(timeout: 10))
+        XCTAssertTrue(entry.wait(for: \.isHittable, equalTo: true, timeout: 5))
+        entry.tap()
+        XCTAssertTrue(search.waitForExistence(timeout: 10))
+        XCTAssertEqual(app.textFields.matching(identifier: "toolbox.navigation.search").count, 1)
+        search.tap()
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 8))
+        search.typeText("Ab")
+        XCTAssertEqual(search.value as? String, "Ab")
+        XCTAssertEqual(app.textFields.matching(identifier: "toolbox.navigation.search").count, 1)
+        XCTAssertTrue(search.isHittable)
+        XCTAssertTrue(close.isHittable)
+        close.tap()
+        XCTAssertTrue(entry.waitForExistence(timeout: 10))
+        XCTAssertTrue(entry.wait(for: \.isHittable, equalTo: true, timeout: 5))
     }
     func testDiagnosticsRefreshExpandAndFeedbackAreIndependent() {
         let settings = app.buttons["sidebar.settings"].firstMatch

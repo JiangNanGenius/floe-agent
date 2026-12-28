@@ -74,11 +74,32 @@ struct BuildingFurnitureFootprint {
 
 extension FloeBuildingCADFurnitureBinding {
     func onFloor(_ id: UUID, in building: CADBuildingDocument?, snapshot: BuildingWallSnapshot) -> Bool {
+        resolvedStorey(in: building, snapshot: snapshot) == id
+    }
+
+    func roomItem(on floor: UUID, in building: CADBuildingDocument?, snapshot: BuildingWallSnapshot) -> CADRoomItem {
+        let level = resolvedStorey(in: building, snapshot: snapshot)
+        return CADRoomItem(id: instanceID, sources: bodyIDs, occurrences: assemblyInstanceIDs,
+                           selectable: level == floor, storeyID: level)
+    }
+
+    func resolvedStorey(in building: CADBuildingDocument?, snapshot: BuildingWallSnapshot) -> UUID? {
         if let room = placementInput.roomID {
-            return building?.elements.contains { $0.kind == .space && $0.id == room && $0.storeyID == id } == true
+            return building?.elements.first { $0.kind == .space && $0.id == room }?.storeyID
         }
         let floors = snapshot.storeys.filter { $0.elevationMM == placementInput.pose.floorElevationMM }
-        return floors.count == 1 && floors.first?.id == id
+        return floors.count == 1 ? floors.first?.id : nil
+    }
+}
+
+/// A sheet or confirmation expires independently of the persistent instance.
+struct BuildingFurniturePrompt: Identifiable {
+    let id = UUID()
+    let selection: BuildingFurnitureSelection
+
+    @MainActor
+    func permits(_ current: Self?, in project: BuildingEditorProjectSession, on floor: UUID?) -> Bool {
+        current?.id == id && selection.isCurrent(in: project, on: floor)
     }
 }
 
@@ -131,8 +152,8 @@ enum BuildingFurnitureMove {
             switch self {
             case .number: zh ? "请输入有效的坐标和角度。" : "Enter valid coordinates and an angle."
             case .wall: zh ? "请重新选择本层的墙。" : "Select a wall on this floor."
-            case .negative: zh ? "起点边距和墙面净距不能为负。" : "The offset and clearance must be nonnegative."
-            case .tooLong: zh ? "旋转后的家具超出墙端，请缩小起点边距或换一面墙。" : "The rotated furniture extends past the wall. Reduce the offset or choose a longer wall."
+            case .negative: zh ? "A 端边距和墙面净距不能为负。" : "Offset from A and clearance must be nonnegative."
+            case .tooLong: zh ? "旋转后的家具超出 B 端，请减小 A 端边距或换一面墙。" : "The rotated furniture extends past B. Reduce the offset from A or choose a longer wall."
             case .unsupported: zh ? "这个角度无法保持原有尺寸，请调整角度。" : "This angle cannot preserve the imported fit. Try a different angle."
             }
         }
@@ -192,6 +213,8 @@ enum BuildingFurnitureHistory: Equatable {
         let old = selection.item.placementInput.pose
         if abs(old.planXMM - pose.planXMM) < 1e-7, abs(old.planYMM - pose.planYMM) < 1e-7,
            abs((old.yawDegrees - pose.yawDegrees).truncatingRemainder(dividingBy: 360)) < 1e-9 { return }
+        let policy = try roomPolicy(floor: selection.floor, snapshot: selection.snapshot, building: building)
+        _ = try policy.resolve(edit, for: selection)
         busy = true
         defer { busy = false }
         let before = cad.manifest, oldState = state, changed = stateChanged

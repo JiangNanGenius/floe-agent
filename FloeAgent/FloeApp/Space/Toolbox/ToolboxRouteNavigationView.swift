@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 #if canImport(UIKit) && canImport(MapKit)
 import MapKit
+import FloeCore
 import SwiftUI
 import UIKit
 import FloeToolboxUtilities
@@ -17,6 +18,8 @@ struct ToolboxRouteNavigationView: View {
     @Environment(\.openURL) private var openURL
     @FocusState private var searching: Bool
     @State private var planner = UUID()
+    @State private var recordedLayout = false
+    @Environment(\.dynamicTypeSize) private var typeSize
     @State private var query = ""
     @State private var camera = MapCameraPosition.automatic
     @State private var following = true
@@ -45,33 +48,21 @@ struct ToolboxRouteNavigationView: View {
                     Divider()
                     VStack(spacing: 0) {
                         if showsPlaceSearch { searchBar.padding(12) }
-                        ScrollView { panel(includeSearch: false).padding(12) }
+                        ScrollView { panel().padding(12) }
                             .scrollDismissesKeyboard(.interactively)
                     }
                         .frame(width: 350)
                         .background(.background)
                 }
             } else {
-                map.safeAreaInset(edge: .top, spacing: 0) {
-                    if session.phase == .guiding, session.mode != .transit { maneuverCard.padding(10) }
-                }
-                .safeAreaInset(edge: .bottom, spacing: 0) {
-                    if searching && showsPlaceSearch {
-                        VStack(spacing: 0) {
-                            searchBar.padding(12)
-                            ScrollView { panel(includeSearch: false).padding(12) }
-                                .scrollDismissesKeyboard(.interactively)
-                        }
-                        .frame(maxHeight: max(118, geometry.size.height * 0.78))
-                        .background(.regularMaterial)
-                    } else if session.active {
+                VStack(spacing: 0) {
+                    map.safeAreaInset(edge: .top, spacing: 0) {
+                        if session.phase == .guiding, session.mode != .transit { maneuverCard.padding(10) }
+                    }
+                    if session.active {
                         compactPanel
                     } else {
-                        ViewThatFits(in: .vertical) {
-                            compactPanel
-                            ScrollView { compactPanel }.background(.regularMaterial)
-                        }
-                        .frame(maxHeight: max(110, geometry.size.height * 0.56))
+                        compactPlanner(height: geometry.size.height)
                     }
                 }
             }
@@ -113,11 +104,16 @@ struct ToolboxRouteNavigationView: View {
         }
         .task { await places.load() }
         .onAppear {
+            FloeLogger(category: .app).info("directions appear")
             session.showPlanner(planner)
             query = session.destination?.name ?? ""
             syncCamera()
         }
-        .onDisappear { session.hidePlanner(planner); search.cancel() }
+        .onDisappear {
+            FloeLogger(category: .app).info("directions disappear")
+            session.hidePlanner(planner)
+            search.cancel()
+        }
         .onChange(of: scenePhase) { _, phase in
             if phase == .active { session.refreshAuthorization() }
         }
@@ -167,6 +163,26 @@ struct ToolboxRouteNavigationView: View {
         }
     }
 
+    private func compactPlanner(height: CGFloat) -> some View {
+        let focused = searching && showsPlaceSearch
+        let simple = showsPlaceSearch && !focused && session.destination == nil
+            && places.places.isEmpty && search.results.isEmpty && search.completions.isEmpty
+            && !session.storageFailed && !typeSize.isAccessibilitySize && height >= 410
+        return VStack(spacing: 0) {
+            // Keep one field mounted as focus and keyboard geometry change.
+            if showsPlaceSearch { searchBar.padding(12) }
+            if simple {
+                modePicker.padding(.horizontal, 12).padding(.bottom, 12)
+            } else {
+                ScrollView { panel().padding(12) }
+                    .scrollDismissesKeyboard(.interactively)
+                    .scrollBounceBehavior(.basedOnSize)
+            }
+        }
+        .frame(maxHeight: simple ? nil : (focused ? max(118, height * 0.78) : max(110, height * 0.56)))
+        .background(.regularMaterial)
+    }
+
     private var compactPanel: some View {
         Group {
             if session.phase == .guiding { guidanceControls }
@@ -209,6 +225,13 @@ struct ToolboxRouteNavigationView: View {
         }
         .mapStyle(.standard(elevation: .flat))
         .accessibilityIdentifier("toolbox.navigation.map")
+        .onGeometryChange(for: Bool.self) { geometry in
+            geometry.size.width > 0 && geometry.size.height > 0
+        } action: { visible in
+            guard visible, !recordedLayout else { return }
+            recordedLayout = true
+            FloeLogger(category: .app).info("directions firstLayout")
+        }
         .overlay(alignment: .bottomTrailing) {
             if let fix = session.fix {
                 Button {
@@ -228,7 +251,7 @@ struct ToolboxRouteNavigationView: View {
 
     private var showsPlaceSearch: Bool { !session.active && session.phase != .arrived && session.resumeCheckpoint == nil }
 
-    private func panel(includeSearch: Bool = true) -> some View {
+    private func panel() -> some View {
         VStack(alignment: .leading, spacing: 12) {
             if let checkpoint = session.resumeCheckpoint, !session.active {
                 Label(checkpoint.draft.stops.last?.place.name ?? t("上次行程", "Previous trip"), systemImage: "location.circle")
@@ -270,7 +293,6 @@ struct ToolboxRouteNavigationView: View {
                     .accessibilityIdentifier("toolbox.navigation.done")
             } else {
                 if !searching { modePicker }
-                if includeSearch { searchBar }
                 if searching || !search.results.isEmpty || !search.completions.isEmpty { searchOptions }
                 else if session.destination == nil { savedPlaces }
                 else { routePreview }

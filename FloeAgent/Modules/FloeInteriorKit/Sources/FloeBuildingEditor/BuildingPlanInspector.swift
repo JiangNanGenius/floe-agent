@@ -391,6 +391,9 @@ struct BuildingPlanInspector: View {
     private func field(_ label: String, _ text: Binding<String>, _ key: String) -> some View {
         LabeledContent(label) {
             TextField("mm", text: text).keyboardType(.numbersAndPunctuation)
+                .onChange(of: text.wrappedValue) { _, _ in
+                    if fields.kind != .wall { issue = nil }
+                }
                 .multilineTextAlignment(.trailing).monospacedDigit()
                 .accessibilityLabel(label).accessibilityIdentifier("building.plan." + key)
         }
@@ -460,12 +463,35 @@ struct BuildingPlanInspector: View {
                                                 openingFinish: fields.changedFinish ? fields.finish : nil)
                 completed()
                 dismiss()
-            } catch let problem as BuildingPlanEdit.Problem {
-                issue = problem.message(chinese: chinese)
-            } catch BuildingEditorProjectError.staleBuilding {
-                issue = BuildingPlanEdit.Problem.stale.message(chinese: chinese)
-            } catch { issue = error.localizedDescription }
+            } catch {
+                issue = Self.submissionMessage(error, chinese: chinese)
+            }
         }
+    }
+
+    static func submissionMessage(_ error: Error, chinese: Bool) -> String {
+        if let problem = error as? BuildingPlanEdit.Problem { return problem.message(chinese: chinese) }
+        if let projectError = error as? BuildingEditorProjectError, case .staleBuilding = projectError {
+            return BuildingPlanEdit.Problem.stale.message(chinese: chinese)
+        }
+        if let gate = error as? BuildingPartitionGate.Issue {
+            if gate == .cross {
+                return chinese ? "墙体交叉，请先检查墙体连接。" : "Walls cross here. Check the wall joints first."
+            }
+            return gate.message(chinese)
+        }
+        if let reason = error as? BuildingRoomTopology.Issue {
+            switch reason {
+            case .opening:
+                return chinese ? "请检查门窗是否在同一段房间边界内，调整位置或净宽。"
+                    : "Keep the opening within one room boundary. Adjust its position or width."
+            case .boundary:
+                return chinese ? "无法确认房间边界。请检查墙体连接后重新选择。"
+                    : "The room boundary is unclear. Check the wall joints and reselect the wall."
+            default: return reason.message(chinese)
+            }
+        }
+        return error.localizedDescription
     }
 }
 #endif

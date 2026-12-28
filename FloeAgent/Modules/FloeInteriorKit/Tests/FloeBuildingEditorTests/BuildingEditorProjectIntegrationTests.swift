@@ -627,4 +627,52 @@ final class BuildingEditorProjectIntegrationTests:XCTestCase {
         }
     }
 }
+
+final class WallPlanNavigationTests: XCTestCase {
+    private let size = CGSize(width: 600, height: 400)
+    private let base = WallViewport(centre: [1000, 2000], mmPerPoint: 10)
+
+    func testPanAndZoomKeepThePlanPointUnderTheMidpoint() throws {
+        var contacts = WallPlanNavigation<Int>()
+        XCTAssertNil(contacts.update([(1, .init(x: 80, y: 120), true)], base: base, size: size))
+        XCTAssertFalse(contacts.navigating)
+        XCTAssertNil(contacts.update([(2, .init(x: 280, y: 120), true)], base: base, size: size))
+        XCTAssertTrue(contacts.navigating)
+        let moved = try XCTUnwrap(contacts.update([(1, .init(x: 130, y: 100), true),
+                                                   (2, .init(x: 330, y: 100), true)], base: base, size: size))
+        XCTAssertEqual(moved, WallViewport(centre: [500, 1800], mmPerPoint: 10))
+        let zoom = try XCTUnwrap(contacts.update([(2, .init(x: 430, y: 100), true),
+                                                  (1, .init(x: 30, y: 100), true)], base: moved, size: size))
+        XCTAssertEqual(zoom.mmPerPoint, 5)
+        let before = WallPlanProjection(size: size, centre: base.centre, mmPerPoint: base.mmPerPoint)
+        let after = WallPlanProjection(size: size, centre: zoom.centre, mmPerPoint: zoom.mmPerPoint)
+        XCTAssertEqual(before.plan(.init(x: 180, y: 120)), after.plan(.init(x: 230, y: 100)))
+        XCTAssertEqual(contacts.update([(1, .init(x: 80, y: 120), true),
+                                        (2, .init(x: 280, y: 120), true)], base: zoom, size: size), base)
+    }
+
+    func testLastFingerCannotBecomeANewEdit() {
+        var contacts = WallPlanNavigation<Int>()
+        _ = contacts.update([(1, .zero, true), (2, .init(x: 80, y: 0), true)], base: base, size: size)
+        XCTAssertNil(contacts.update([(2, .zero, false)], base: base, size: size))
+        XCTAssertNil(contacts.update([(1, .init(x: 600, y: 50), true)], base: base, size: size))
+        XCTAssertTrue(contacts.navigating)
+        XCTAssertNil(contacts.update([(1, .zero, false)], base: base, size: size))
+        XCTAssertTrue(contacts.navigating)
+        contacts = .init()
+        _ = contacts.update([(3, .zero, true)], base: base, size: size)
+        XCTAssertFalse(contacts.navigating)
+    }
+
+    func testReanchorOnReplacementAndResize() {
+        var contacts = WallPlanNavigation<Int>()
+        _ = contacts.update([(1, .zero, true), (2, .init(x: 80, y: 0), true)], base: base, size: size)
+        XCTAssertNil(contacts.update([(3, .init(x: 300, y: 0), true)], base: base, size: size))
+        XCTAssertNil(contacts.update([(2, .zero, false)], base: base, size: size))
+        XCTAssertNil(contacts.update([(1, .zero, true)], base: base, size: .zero))
+        XCTAssertNil(contacts.update([(1, .zero, true)], base: base, size: size))
+        XCTAssertNil(contacts.update([(1, .zero, true)], base: base, size: .init(width: 400, height: 600)))
+        XCTAssertTrue(contacts.navigating)
+    }
+}
 #endif

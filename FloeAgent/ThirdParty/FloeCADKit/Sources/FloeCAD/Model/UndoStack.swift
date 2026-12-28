@@ -164,6 +164,29 @@ fileprivate extension UndoStack {
         return true
     }
 
+    /// A building recipe is independent of a flat mesh placement. Do not infer
+    /// ownership from node names, or allow arbitrary unrecognised CAD features.
+    private static func permitsFurnitureRemoval(_ graph: FeatureGraph, building: CADBuildingDocument?,
+                                                excluding placement: Set<UUID>) throws -> Bool {
+        guard graph.rollbackIndex == nil else { return false }
+        guard let building else { return graph.nodes.isEmpty }
+        guard building.exportContext == nil,
+              !building.elements.contains(where: { !placement.isDisjoint(with: $0.bodyIDs) }),
+              graph.nodes.allSatisfy({ node in
+                  !placement.contains(node.id.raw) &&
+                  !node.outputBodyIDs.contains(where: { placement.contains($0.raw) }) &&
+                  !node.consumedBodyIDs.contains(where: { placement.contains($0.raw) })
+              }) else { return false }
+
+        let current = try CADBuildingGeometry.recipe(building)
+        // matches() verifies an ordered slice. Require the entire graph here.
+        guard current.count == graph.nodes.count else { return false }
+        if current.isEmpty { return true }
+        if try CADBuildingCornerCopy.matches(current, in: graph) { return true }
+        let legacy = try CADBuildingGeometry.recipe(building, joined: false)
+        return try legacy.count == graph.nodes.count && CADBuildingCornerCopy.matches(legacy, in: graph)
+    }
+
     /// Caller owns the edit checkpoint. Only flat, exclusively owned imported meshes
     /// may be removed. Never cascade through constraints, nesting or drawings.
     func removeBuildingPlacement(_ item: UUID, token: UUID, instances: [UUID], bodies: [UUID],
@@ -174,14 +197,15 @@ fileprivate extension UndoStack {
               expectedChange == buildingChangeCount, token != item,
               !ids.isEmpty, instances.count == bodies.count, ids.count == instances.count,
               parts.count == bodies.count, ids.isDisjoint(with: parts),
-              doc.features.nodes.isEmpty, doc.sketches.isEmpty, doc.planes.isEmpty,
+              doc.sketches.isEmpty, doc.planes.isEmpty,
               doc.axes.isEmpty, doc.datumPoints.isEmpty, doc.symbols.isEmpty,
               doc.drawingsData == nil, doc.animationData == nil, doc.scriptsData == nil else {
             throw CADBuildingError.invalid("Cannot isolate this placement from other CAD references.")
         }
         let building = try CADBuildingDocument.decode(doc.buildingData)
-        guard building?.elements.contains(where: { !parts.isDisjoint(with: $0.bodyIDs) }) != true else {
-            throw CADBuildingError.invalid("A body belongs to the building.")
+        let placement = parts.union(ids).union([item])
+        guard try Self.permitsFurnitureRemoval(doc.features, building: building, excluding: placement) else {
+            throw CADBuildingError.invalid("Cannot isolate this placement from building features.")
         }
         var assembly = try CADAssembly.decode(from: doc.assemblyData)
         guard assembly.instances.allSatisfy({ !$0.isSubassembly && $0.children.isEmpty && $0.constraints.isEmpty }),

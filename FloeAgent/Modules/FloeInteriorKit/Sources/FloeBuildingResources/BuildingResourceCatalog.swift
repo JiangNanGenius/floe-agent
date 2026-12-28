@@ -5,11 +5,11 @@ import CryptoKit
 import UIKit
 #endif
 
-/// One bundled, unmodified CC0 source package shared by user imports and the
-/// native admission qualification. Missing resources are errors, never skips.
+/// Bundled models, collection metadata and finishes. Each collection retains its own license.
 public enum BuildingResourceCatalog {
     #if os(iOS)
-    private static let originals = ["toilet_380", "vanity_800", "bathtub_1700", "wardrobe_1200", "base_cabinet_800"]
+    private static let originals = ["toilet_380", "vanity_800", "bathtub_1700", "wardrobe_1200", "base_cabinet_800",
+                                    "writing_desk_1200", "nightstand_450", "coffee_table_900", "bookcase_800"]
 
     public static func fixture(_ id: String) throws -> URL {
         guard originals.contains(id),
@@ -74,6 +74,14 @@ public enum BuildingResourceCatalog {
 
 
     #endif
+    public static func collectionDirectory() throws -> URL {
+        guard let file = Bundle.module.url(forResource: "collection", withExtension: "json",
+                                           subdirectory: "Resources/FurnitureCollection") else {
+            throw CocoaError(.fileNoSuchFile)
+        }
+        return file.deletingLastPathComponent()
+    }
+
     public static func starterArmchairDirectory() throws -> URL {
         guard let directory=Bundle.module.url(forResource:"armchair",withExtension:nil,
             subdirectory:"Resources/StarterFurniture") else{throw CocoaError(.fileNoSuchFile)}

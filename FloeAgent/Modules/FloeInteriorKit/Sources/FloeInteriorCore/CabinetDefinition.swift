@@ -54,6 +54,32 @@ public struct CabinetFronts: Codable, Equatable, Sendable {
     }
 }
 
+/// Starting layouts only. A project keeps the edited recipe, never a preset key.
+public enum CabinetLayoutPreset: String, CaseIterable, Sendable {
+    case wardrobe, sideboard, bookcase, shoeCabinet
+
+    /// Width, height and carcass depth exclude the fronts.
+    public var dimensionsMM: (width: Double, height: Double, depth: Double) {
+        switch self {
+        case .wardrobe: (1800, 2200, 580)
+        case .sideboard: (1500, 850, 420)
+        case .bookcase: (1200, 2000, 320)
+        case .shoeCabinet: (900, 1100, 350)
+        }
+    }
+
+    public var shelvesPerBay: [Int] {
+        switch self {
+        case .wardrobe: [0, 4, 0]
+        case .sideboard: [1, 2, 1]
+        case .bookcase: [5, 5, 5]
+        case .shoeCabinet: [5, 5]
+        }
+    }
+
+    public var includesFronts: Bool { self != .bookcase }
+}
+
 /// First research recipe: between-side top/bottom, inset back between rails,
 /// fixed shelves and optional slab fronts. This is not a manufacturing solver.
 public struct CabinetRecipe: Codable, Equatable, Sendable {
@@ -70,6 +96,9 @@ public struct CabinetRecipe: Codable, Equatable, Sendable {
     public var constructionRule: InteriorRuleReference
     public var bays: [CabinetBay]
     public var fronts: CabinetFronts?
+
+    public static let bayRange = 1...16
+    public static let shelfRange = 0...32
 
     public init(id: UUID, name: String, widthMM: Double, heightMM: Double,
                 carcassDepthMM: Double, carcassMaterial: InteriorPanelMaterial,
@@ -101,7 +130,7 @@ public struct CabinetRecipe: Codable, Equatable, Sendable {
         guard constructionRule.id == "between-sides-inset-back", constructionRule.version == "1" else {
             throw InteriorDesignError.invalidBayConfiguration
         }
-        guard !bays.isEmpty, bays.count<=16, bays.allSatisfy({ $0.shelfIDs.count<=32 }) else {
+        guard Self.bayRange.contains(bays.count), bays.allSatisfy({ Self.shelfRange.contains($0.shelfIDs.count) }) else {
             throw InteriorDesignError.invalidBayConfiguration
         }
         let identities = bays.map(\.id) + bays.flatMap(\.shelfIDs)
@@ -127,5 +156,76 @@ public struct CabinetRecipe: Codable, Equatable, Sendable {
         }
         let count=5+max(0,bays.count-1)+bays.reduce(0){$0+$1.shelfIDs.count}+(fronts == nil ? 0:bays.count)
         guard count<=512 else { throw InteriorDesignError.researchBudgetExceeded }
+    }
+}
+
+extension CabinetRecipe {
+    /// The current CAD adapter updates the existing panels in place. Counts
+    /// alone do not distinguish a new shelf from a removed one at the same Z.
+    public func preservesPanelLayout(of placed: Self) -> Bool {
+        id == placed.id && bays == placed.bays && (fronts == nil) == (placed.fronts == nil)
+    }
+
+    /// Retain bays from the left and shelves from the bottom. Never reassign a
+    /// removed panel's drawing references to a newly created panel.
+    private func arranged(_ counts: [Int]) throws -> [CabinetBay] {
+        guard Self.bayRange.contains(counts.count), counts.allSatisfy({ Self.shelfRange.contains($0) }) else {
+            throw InteriorDesignError.invalidBayConfiguration
+        }
+        return counts.enumerated().map { index, count in
+            var bay = bays.indices.contains(index) ? bays[index] : CabinetBay(id: UUID(), shelfIDs: [])
+            bay.shelfIDs = Array(bay.shelfIDs.prefix(count))
+            while bay.shelfIDs.count < count { bay.shelfIDs.append(UUID()) }
+            return bay
+        }
+    }
+
+    private mutating func setFronts(_ enabled: Bool) {
+        if !enabled { fronts = nil }
+        else if fronts == nil {
+            var board = carcassMaterial
+            board.thicknessMM = 18
+            fronts = CabinetFronts(material: board, revealMM: 2, gapMM: 2, distanceFromCarcassMM: 2)
+        }
+    }
+
+    public func applying(_ layout: CabinetLayoutPreset) throws -> Self {
+        var next = self
+        let size = layout.dimensionsMM
+        next.widthMM = size.width
+        next.heightMM = size.height
+        next.carcassDepthMM = size.depth
+        next.bays = try arranged(layout.shelvesPerBay)
+        next.setFronts(layout.includesFronts)
+        try next.validate()
+        return next
+    }
+
+    public func settingBayCount(_ count: Int) throws -> Self {
+        guard Self.bayRange.contains(count) else { throw InteriorDesignError.invalidBayConfiguration }
+        var next = self
+        let counts = (0..<count).map { bays.indices.contains($0) ? bays[$0].shelfIDs.count : 0 }
+        next.bays = try arranged(counts)
+        try next.validate()
+        return next
+    }
+
+    public func settingShelfCount(_ count: Int, in bayID: UUID) throws -> Self {
+        guard let index = bays.firstIndex(where: { $0.id == bayID }) else {
+            throw InteriorDesignError.invalidBayConfiguration
+        }
+        var counts = bays.map { $0.shelfIDs.count }
+        counts[index] = count
+        var next = self
+        next.bays = try arranged(counts)
+        try next.validate()
+        return next
+    }
+
+    public func includingFronts(_ enabled: Bool) throws -> Self {
+        var next = self
+        next.setFronts(enabled)
+        try next.validate()
+        return next
     }
 }

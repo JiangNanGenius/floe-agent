@@ -1,0 +1,19 @@
+Sweet Home 3D furniture collections 1.9.3
+https://www.sweethome3d.com/free-3d-models/
+https://sourceforge.net/projects/sweethome3d/files/SweetHome3D-models/3DModels-1.9.3/
+
+Scopia (s) — Space Mushrooms and Scopia Visual Interfaces Systems, s.l.
+http://www.scopia.es — CC BY 3.0 https://creativecommons.org/licenses/by/3.0/
+See Scopia-LICENSE.txt for copyrights, models and icons.
+
+Blend Swap public domain collection (b) — CC0
+https://creativecommons.org/publicdomain/zero/1.0/
+Converted to OBJ for Sweet Home 3D by Emmanuel Puybaret.
+See BlendSwap-LICENSE.txt. Artist, source model name and ID for each object
+are in collection.json and displayed in the furniture browser.
+
+Floe adaptations include bilingual names, alignment to published dimensions
+in millimetres, triangulation, material and texture path normalization,
+and an index for reading individual upstream archives. Models and previews
+are retrieved directly from Sweet Home 3D. This directory holds metadata
+and license texts only.

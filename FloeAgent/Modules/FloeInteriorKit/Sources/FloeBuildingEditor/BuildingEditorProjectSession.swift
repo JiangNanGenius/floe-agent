@@ -320,15 +320,27 @@ public final class BuildingEditorProjectSession {
               !state.roomLinks.contains(where:{$0.nativeRoomID==nativeRoomID && $0.recordsRoomID != recordsRoomID}) else {
             throw BuildingEditorProjectError.projectMismatch
         }
-        state.roomLinks.removeAll{$0.recordsRoomID==recordsRoomID}
-        state.roomLinks.append(.init(recordsRoomID:recordsRoomID,nativeRoomID:nativeRoomID,lastSyncedName:native.name))
-        try retainNativeReferences();selectFurnitureRoom(selectedRecordsRoomID)
+        var links = state.roomLinks.filter { $0.recordsRoomID != recordsRoomID }
+        links.append(.init(recordsRoomID:recordsRoomID,nativeRoomID:nativeRoomID,lastSyncedName:native.name))
+        try replaceRoomLinks(links)
     }
 
     func unlinkRoom(_ roomID:RoomID) throws {
         try requireOpen();guard !busy else{throw BuildingEditorProjectError.busy}
-        state.roomLinks.removeAll{$0.recordsRoomID==roomID}
-        try retainNativeReferences();selectFurnitureRoom(selectedRecordsRoomID)
+        try replaceRoomLinks(state.roomLinks.filter { $0.recordsRoomID != roomID })
+    }
+
+    private func replaceRoomLinks(_ links: [BuildingEditorRoomLink]) throws {
+        let previous = state, wasChanged = stateChanged
+        state.roomLinks = links
+        do {
+            try retainNativeReferences()
+        } catch {
+            state = previous
+            stateChanged = wasChanged
+            throw error
+        }
+        selectFurnitureRoom(selectedRecordsRoomID)
     }
 
     /// A deliberate initial-room action over an existing room record. Further
@@ -670,6 +682,33 @@ public final class BuildingEditorProjectSession {
               input.roomID.map({ id in rooms.contains { $0.roomID == id } }) ?? true else {
             throw BuildingEditorProjectError.staleBuilding
         }
+        // Freeze the obstacles before native import. A rejected measurement
+        // throws inside the existing native/manifest rollback transaction.
+        let floors = snapshot.storeys.filter { level in
+            if let room = input.roomID {
+                return building?.elements.contains { $0.kind == .space && $0.id == room && $0.storeyID == level.id } == true
+            }
+            return input.pose.floorElevationMM == level.elevationMM
+        }
+        guard floors.count == 1, let floor = floors.first else { throw BuildingRoomClearance.Conflict.geometry }
+        let policy = try roomPolicy(floor: floor.id, snapshot: snapshot, building: building)
+        let source: FloeBuildingCADFurnitureBinding?
+        if let original = try furniture?.copySource(for: input) {
+            let matches = cad.manifest.furniture.filter { $0.instanceID == original.instanceID }
+            guard matches.count == 1, let item = matches.first, item.placementInput == original,
+                  item.onFloor(floor.id, in: building, snapshot: snapshot) else {
+                throw BuildingEditorProjectError.staleBuilding
+            }
+            // Reject before starting a CAD import when the transform can be
+            // reconstructed exactly. Check the measured import again below.
+            if original.pose.anchor == input.pose.anchor,
+               original.pose.elevationAboveFloorMM == input.pose.elevationAboveFloorMM {
+                let pose = input.pose
+                let copy = try item.repositioned(x: pose.planXMM, y: pose.planYMM, yaw: pose.yawDegrees)
+                try policy.validateCopy(copy, from: item)
+            }
+            source = item
+        } else { source = nil }
         let addedPin = !state.assetPins.contains(pin)
         _ = try await cad.importFurniture(assetURL: url, resources: resources, input: input,
             maximumSizingErrorMM: 0.05, expectedChange: snapshot.changeCount,
@@ -678,6 +717,14 @@ public final class BuildingEditorProjectSession {
                 guard !self.closed, self.mountID == mount, self.furniture?.acceptsPlacement(input) == true,
                       self.state.wallRevision == snapshot.wallRevision, self.state.wallRevision < Int.max,
                       self.cad.manifest.furniture.last == binding else { throw BuildingEditorProjectError.staleBuilding }
+                try Task.checkCancellation()
+                let measured = policy.including(binding, in: self.nativeDocument)
+                if let source {
+                    guard self.cad.manifest.furniture.contains(source) else { throw BuildingEditorProjectError.staleBuilding }
+                    try measured.validateCopy(binding, from: source)
+                } else {
+                    try measured.validate(binding)
+                }
                 let prior = self.state, dirty = self.stateChanged
                 do {
                     if addedPin { self.state.assetPins.append(pin) }

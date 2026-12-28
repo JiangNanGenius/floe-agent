@@ -71,6 +71,9 @@ public struct BuildingEditorView: View {
                 } delivery: {
                     BuildingDeliveryPanel(project: project, previewFile: host.previewFile)
                 }
+                .buildingPlacedCabinet { [project] id in
+                    project.cad.manifest.cabinet(id: id)?.recipe
+                }
                 .id(project.mountID)
             }
         }

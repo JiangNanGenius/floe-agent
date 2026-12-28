@@ -255,22 +255,16 @@ enum BuildingOpenAsset: String, CaseIterable, Identifiable, Sendable {
     }
 }
 
-private final class BuildingAssetRequest: NSObject, URLSessionTaskDelegate {
-    func urlSession(_ session: URLSession, task: URLSessionTask,
-                    willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest,
-                    completionHandler: @escaping @Sendable (URLRequest?) -> Void) { completionHandler(nil) }
-}
-
 /// Project operations own cancellation. Only verified bytes become reusable.
 /// Independent of a view or the installed plugin catalog.
 actor BuildingOpenAssetStore {
     static let shared = BuildingOpenAssetStore()
     private let directory: URL
-    private let configuration: URLSessionConfiguration
+    private let transport: BuildingAssetTransport
     init(directory: URL = URL.applicationSupportDirectory.appending(path: "Building/OpenAssets"),
          configuration: URLSessionConfiguration = .ephemeral) {
         self.directory = directory
-        self.configuration = configuration
+        self.transport = BuildingAssetTransport(configuration: configuration)
     }
 
     private func read(_ item: BuildingOpenAsset, at url: URL) -> Data? {
@@ -323,29 +317,7 @@ actor BuildingOpenAssetStore {
         let file = directory.appendingPathComponent(item.pin.hash)
         if let data = read(item, at: file) { return data }
         guard !offline else { throw CocoaError(.fileNoSuchFile) }
-        configuration.httpCookieStorage = nil
-        configuration.httpShouldSetCookies = false
-        configuration.urlCredentialStorage = nil
-        configuration.urlCache = nil
-        configuration.timeoutIntervalForRequest = 25
-        configuration.timeoutIntervalForResource = 90
-        let session = URLSession(configuration: configuration, delegate: BuildingAssetRequest(), delegateQueue: nil)
-        defer { session.invalidateAndCancel() }
-        let (stream, result) = try await session.bytes(from: item.source)
-        guard let response = result as? HTTPURLResponse, response.statusCode == 200,
-              response.url == item.source,
-              response.expectedContentLength < 0 || response.expectedContentLength == Int64(item.pin.size)
-        else { throw URLError(.badServerResponse) }
-        var data = Data()
-        data.reserveCapacity(item.pin.size)
-        for try await byte in stream {
-            if data.count.isMultiple(of: 8192) { try Task.checkCancellation() }
-            guard data.count < item.pin.size else { throw URLError(.dataLengthExceedsMaximum) }
-            data.append(byte)
-            if let progress, data.count.isMultiple(of: 32_768) {
-                await progress(Double(data.count) / Double(item.pin.size))
-            }
-        }
+        let data = try await transport.download(item.source, size: item.pin.size, progress: progress)
         guard item.accepts(data) else { throw CocoaError(.fileReadCorruptFile) }
         try Task.checkCancellation()
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)

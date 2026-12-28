@@ -329,7 +329,7 @@ final class ToolboxNavigationSession: ObservableObject {
 
     func showPlanner(_ id: UUID) {
         visiblePlanners.insert(id)
-        location.refreshAuthorizationStatus()
+        refreshAuthorization()
     }
 
     func loadRecovery() async {
@@ -350,7 +350,15 @@ final class ToolboxNavigationSession: ObservableObject {
         else if phase == .planning || phase == .locating { phase = route == nil ? .idle : .preview }
     }
 
-    func refreshAuthorization() { location.refreshAuthorizationStatus() }
+    func refreshAuthorization() {
+        // A blank planner has no location consumer. Avoid creating a location
+        // manager and doing synchronous service checks while mounting the map.
+        // Starting a preview or live observation always revalidates permission.
+        if phase == .idle, draft == nil, trip == nil, destination == nil,
+           resumeCheckpoint == nil, resumePending == nil, activityID == nil,
+           liveOwner == nil, !previewObservation, !wantsStart, fix == nil { return }
+        location.refreshAuthorizationStatus()
+    }
 
     func prepare(_ item: MKMapItem, mode newMode: ToolboxTravelMode? = nil, query: String? = nil, userPin: Bool = false) {
         guard let place = ToolboxMapPlace(item: item, query: query, userPin: userPin) else { return }
