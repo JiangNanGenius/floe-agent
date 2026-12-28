@@ -389,7 +389,7 @@ public final class MacWorkbenchSkillsService: ObservableObject {
         guard let entry = loaded.feed.entries.first(where: { $0.id == id }) else { return nil }
         guard let row = entries.first(where: { $0.id == id }) else { return nil }
         guard let instructionsFile = entry.files.first(where: { $0.path == "SKILL.md" }) else { return nil }
-        let bytes = try await fetchOriginalFile(entry, file: instructionsFile)
+        let bytes = try await fetchOriginalInstructions(entry, file: instructionsFile)
         return try SkillHubCatalogDetail(
             entry: row,
             instructions: String(decoding: bytes, as: UTF8.self),
@@ -401,15 +401,40 @@ public final class MacWorkbenchSkillsService: ObservableObject {
         )
     }
 
-    private func fetchOriginalFile(_ entry: MacOriginalSkillCatalog.Entry,
-                                   file: MacOriginalSkillCatalog.File) async throws -> Data {
+    // A signed macOS-original entry can pin an upstream outside the Hub
+    // mirror routes. Only the current catalog's exact instructions qualify.
+    private func fetchOriginalInstructions(_ entry: MacOriginalSkillCatalog.Entry,
+                                           file: MacOriginalSkillCatalog.File) async throws -> Data {
+        guard catalog?.feed.entries.contains(entry) == true,
+              file.path == "SKILL.md", entry.files.contains(file),
+              file.bytes >= 0, file.bytes <= MacOriginalSkillCatalog.maximumPackageBytes else {
+            throw SignedContentFailure.feed
+        }
+        try Task.checkCancellation()
+        let url = try originalURL(entry, file: file)
+        let bytes = try await fetcher.bytes(at: url, limit: max(1, Int(file.bytes)))
+        try Task.checkCancellation()
+        guard catalog?.feed.entries.contains(entry) == true,
+              Int64(bytes.count) == file.bytes, FloeDigest.sha256Hex(bytes) == file.sha256 else {
+            throw SignedContentFailure.feed
+        }
+        return bytes
+    }
+
+    private func originalURL(_ entry: MacOriginalSkillCatalog.Entry,
+                             file: MacOriginalSkillCatalog.File) throws -> URL {
         let parts = entry.repository.split(separator: "/").map(String.init)
         guard parts.count == 2 else { throw SignedContentFailure.feed }
-        let url = URL(string: "https://raw.githubusercontent.com")!
+        return URL(string: "https://raw.githubusercontent.com")!
             .appendingPathComponent(parts[0])
             .appendingPathComponent(parts[1])
             .appendingPathComponent(entry.commit)
             .appendingPathComponent(MacOriginalSkillCatalog.sourcePath(entry, file: file))
+    }
+
+    private func fetchOriginalFile(_ entry: MacOriginalSkillCatalog.Entry,
+                                   file: MacOriginalSkillCatalog.File) async throws -> Data {
+        let url = try originalURL(entry, file: file)
         let bytes = try await SkillHubMirrorTransport.load(url) { url in
             try await self.fetcher.bytes(at: url, limit: Int(MacOriginalSkillCatalog.maximumPackageBytes))
         }

@@ -193,6 +193,7 @@ public enum MacRemoteConnectionsError: Error, Equatable, Sendable {
     case duplicateVNCEndpoint
     case endpointNotFound(UUID)
     case hostNotFound(UUID)
+    case savedSSHChanged
     case emptyVNCHost
     case invalidVNCHost(String)
     case invalidVNCPort(Int)
@@ -215,6 +216,8 @@ public enum MacRemoteConnectionsError: Error, Equatable, Sendable {
             return MacRemoteConnectionsCopy.t("VNC 端点 ID 重复。", "Duplicate VNC endpoint ID.")
         case .endpointNotFound(let id):
             return MacRemoteConnectionsCopy.t("找不到 VNC 端点：\(id.uuidString)", "VNC endpoint not found: \(id.uuidString)")
+        case .savedSSHChanged:
+            return MacRemoteConnectionsCopy.t("主机配置已更改，请重新选择。", "The host changed. Select it again.")
         case .hostNotFound(let id):
             return MacRemoteConnectionsCopy.t("找不到已保存的主机：\(id.uuidString)", "Saved host not found: \(id.uuidString)")
         case .emptyVNCHost:
@@ -292,8 +295,17 @@ public struct MacRemoteSessionRecord: Sendable, Codable, Hashable, Identifiable 
 /// adapter and injects it at integration time.
 public protocol MacRemoteHostStore: Sendable {
     func hosts() async throws -> [MacRemoteHostProfile]
+    func currentSystemSSH(id: UUID) async throws -> MacSSHHost?
     func saveHost(_ host: MacRemoteHostProfile) async throws
     func deleteHost(id: UUID) async throws
+}
+
+public extension MacRemoteHostStore {
+    func currentSystemSSH(id: UUID) async throws -> MacSSHHost? {
+        let rows = try await hosts()
+        guard let profile = rows.first(where: { $0.id == id }), profile.hasSSHConnection else { return nil }
+        return try profile.sshHost()
+    }
 }
 
 /// Durable live-session registry. Same contract shape as the iPad
@@ -393,6 +405,11 @@ public final class MacRemoteConnectionsCatalog: ObservableObject {
 
     public func host(id: UUID) -> MacRemoteHostProfile? {
         hosts.first(where: { $0.id == id })
+    }
+
+    fileprivate func confirmSystemSSH(id: UUID, expected: MacSSHHost) async throws {
+        guard try await store.currentSystemSSH(id: id) == expected,
+              try host(id: id)?.sshHost() == expected else { throw MacRemoteConnectionsError.savedSSHChanged }
     }
 
     public func reload() async {
@@ -495,6 +512,8 @@ public final class MacTaskRemoteConnectionsOwner: ObservableObject {
 
     private let registry: (any MacRemoteSessionRegistry)?
     private var cancellables = Set<AnyCancellable>()
+    private var pendingSSH: UUID?
+    private var lastDestination: MacSSHHost?
     private var sshRecordID: UUID?
     private var vncRecordID: UUID?
     private var vncLeaseHeld = false
@@ -557,20 +576,35 @@ public final class MacTaskRemoteConnectionsOwner: ObservableObject {
             throw MacRemoteConnectionsError.hostNotFound(hostID)
         }
         let host = try profile.sshHost()
+        guard pendingSSH == nil, terminalOwner.sshSession.state != .running,
+              terminalOwner.sshSession.state != .stopping else { throw MacRemoteConnectionsError.connectionAlreadyActive }
         let record = MacRemoteSessionRecord(hostID: hostID, kind: .sshTerminal, state: .connecting)
+        pendingSSH = record.id
+        defer { if pendingSSH == record.id { pendingSSH = nil } }
+        let validate: @MainActor () async throws -> Void = { [self] in
+            try await catalog.confirmSystemSSH(id: hostID, expected: host)
+            try Task.checkCancellation()
+            guard !isRetiring, pendingSSH == record.id else { throw CancellationError() }
+        }
+        try await validate()
         try await registry?.upsert(record)
-        sshRecordID = record.id
+        let afterAdmission: @MainActor () async throws -> Void = { [self] in
+            try await validate()
+            sshRecordID = record.id
+        }
         do {
             if let override = sshLaunchOverride {
+                try await afterAdmission()
                 try await override(host)
             } else {
-                try await terminalOwner.startSSH(host)
+                try await terminalOwner.startSavedSSH(host, revalidate: afterAdmission)
             }
         } catch {
+            if sshRecordID == record.id { sshRecordID = nil }
             enqueueRegistryWrite { try? await $0.updateState(id: record.id, state: .unknown, lastHeartbeatAt: nil) }
-            sshRecordID = nil
             throw error
         }
+        lastDestination = host
         activeSSHHostID = hostID
         lastSSHHostID = hostID
     }
@@ -578,15 +612,20 @@ public final class MacTaskRemoteConnectionsOwner: ObservableObject {
     /// Explicit user disconnect of the SSH terminal.
     @discardableResult
     public func disconnectSSH(timeout: Duration = .seconds(3)) async -> Bool {
-        await terminalOwner.stopSSH(timeout: timeout)
+        pendingSSH = nil
+        return await terminalOwner.stopSSH(timeout: timeout)
     }
 
     /// Reconnects the host this task last used. Throws when a connection is
     /// still live or no previous connection exists.
-    public func reconnectSSH() async throws {
+    public func reconnectSSH(selectedID: UUID? = nil) async throws {
         guard sshState != .running else { throw MacRemoteConnectionsError.connectionAlreadyActive }
         guard let hostID = lastSSHHostID ?? activeSSHHostID else {
             throw MacRemoteConnectionsError.noPreviousConnection
+        }
+        guard selectedID == nil || selectedID == hostID, let lastDestination,
+              try catalog.host(id: hostID)?.sshHost() == lastDestination else {
+            throw MacRemoteConnectionsError.savedSSHChanged
         }
         try await connectSSH(hostID: hostID)
     }

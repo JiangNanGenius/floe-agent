@@ -165,6 +165,69 @@ enum FloeMacSelfDurableRunProbe {
         let payload: [String: Any]?
     }
 
+    /// Narrow equivalent of latestRuns. In particular, never load the goal,
+    /// model, execution binding or message text for the unverified task list.
+    static func attentionHeads(db: Database, ids: [UUID]) throws -> [UUID: FloeMacSelfRuntime.DeviceAttentionHead] {
+        guard !ids.isEmpty else { return [:] }
+        let placeholders = Array(repeating: "?", count: ids.count).joined(separator: ",")
+        let rows = try Row.fetchAll(db, sql: """
+            SELECT r.conversation_id, r.id, r.state, r.ended_at IS NOT NULL AS ended
+            FROM conversations AS t JOIN runs AS r ON r.id = (
+                SELECT newest.id FROM runs AS newest
+                WHERE newest.conversation_id = t.id
+                ORDER BY newest.started_at DESC, newest.id DESC LIMIT 1
+            )
+            WHERE t.id IN (\(placeholders))
+            """, arguments: StatementArguments(ids.map(\.uuidString)))
+        var result: [UUID: FloeMacSelfRuntime.DeviceAttentionHead] = [:]
+        for row in rows {
+            guard let task = UUID(uuidString: row["conversation_id"]),
+                  let run = UUID(uuidString: row["id"]) else { continue }
+            result[task] = (run, row["state"], row["ended"])
+        }
+        return result
+    }
+
+    /// Only run IDs already attributed to a current device grant by the host.
+    /// Do not walk ordinary transcripts. The prefilter only narrows the input to
+    /// evaluate(), which remains the authority on the actual terminal proof.
+    static func attentionTerminals(db: Database, candidates: [UUID: UUID]) throws -> [UUID: FloeMacSelfTerminalReceipt] {
+        guard !candidates.isEmpty else { return [:] }
+        let placeholders = Array(repeating: "?", count: candidates.count).joined(separator: ",")
+        let rows = try Row.fetchAll(db, sql: """
+            SELECT r.id, r.conversation_id, r.state,
+                   CASE WHEN r.state = 'completed' THEN (
+                       SELECT CASE WHEN e.kind = 'terminal' THEN e.payload_json END
+                       FROM run_events AS e
+                       WHERE e.run_id = r.id AND e.kind IN ('terminal', 'status')
+                       ORDER BY e.sequence DESC LIMIT 1
+                   ) END AS last_boundary
+            FROM runs AS r
+            WHERE r.id IN (\(placeholders)) AND r.ended_at IS NOT NULL
+              AND r.state IN ('completed', 'failed', 'checkpointed', 'interrupted')
+              AND r.id = (
+                  SELECT newest.id FROM runs AS newest
+                  WHERE newest.conversation_id = r.conversation_id
+                  ORDER BY newest.started_at DESC, newest.id DESC LIMIT 1
+              )
+            """, arguments: StatementArguments(candidates.values.map(\.uuidString)))
+        var receipts: [UUID: FloeMacSelfTerminalReceipt] = [:]
+        for row in rows {
+            try Task.checkCancellation()
+            guard let task = UUID(uuidString: row["conversation_id"]),
+                  let run = UUID(uuidString: row["id"]), candidates[task] == run else { continue }
+            let state: String = row["state"]
+            if state == "completed" {
+                guard let payload: String = row["last_boundary"],
+                      let reason = jsonObject(payload)?["stopReason"] as? String,
+                      ["maxTokens", "budgetLimited", "noProgress"].contains(reason) else { continue }
+            }
+            let receipt = try evaluate(db: db, conversationID: task, runID: run, expectedUserMessageID: nil)
+            if receipt.confirmed { receipts[task] = receipt }
+        }
+        return receipts
+    }
+
     static func evaluate(
         db: Database,
         conversationID: UUID,

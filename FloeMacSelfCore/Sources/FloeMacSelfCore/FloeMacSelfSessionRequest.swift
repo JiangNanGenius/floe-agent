@@ -16,6 +16,7 @@ import FloeAgentRuntime
 /// Bounded non-secret context injected as a system message for one run.
 /// Imported content is reference data; it never grants tools or permissions.
 public struct FloeMacSelfRunContext: Sendable, Hashable {
+    public let deviceProjectTask: Bool
     public let workspaceName: String?
     public let selectedRelativePath: String?
     public let executionTarget: String?
@@ -26,6 +27,7 @@ public struct FloeMacSelfRunContext: Sendable, Hashable {
     public let skillInstructions: String?
 
     public init(
+        deviceProjectTask: Bool = false,
         workspaceName: String? = nil,
         selectedRelativePath: String? = nil,
         executionTarget: String? = nil,
@@ -35,6 +37,7 @@ public struct FloeMacSelfRunContext: Sendable, Hashable {
         activeSkillIDs: Set<String> = [],
         skillInstructions: String? = nil
     ) {
+        self.deviceProjectTask = deviceProjectTask
         self.workspaceName = workspaceName
         self.selectedRelativePath = selectedRelativePath
         self.executionTarget = executionTarget

@@ -27,11 +27,45 @@ class MacDraftUndoSync: NSObject, NSTextViewDelegate {
     func textDidChange(_ notification: Notification) {}
 
     private weak var view: NSTextView?
+    private weak var owner: MacDraftText?
+    var displayedRevision: UUID?
+    var applyingSnapshot = false
 
-    func observeUndo(in view: NSTextView) {
+    func observeUndo(in view: NSTextView, owner: MacDraftText?) {
         self.view = view
+        self.owner = owner
+        displayedRevision = owner?.revision
         for name in [Notification.Name.NSUndoManagerDidUndoChange, Notification.Name.NSUndoManagerDidRedoChange] {
             NotificationCenter.default.addObserver(self, selector: #selector(didReplay(_:)), name: name, object: history)
+        }
+    }
+
+    // The editor may have deferred an OCR or dictation append during IME.
+    // Restore only that explicitly recorded suffix, after AppKit commits.
+    func committedText(in view: NSTextView, for draft: MacDraftText?) -> String {
+        let committed = view.string
+        guard let draft, owner === draft, let displayedRevision,
+              let suffix = draft.suffix(for: displayedRevision, after: committed) else { return committed }
+        let selections = view.selectedRanges
+        let result = committed + suffix
+        applyingSnapshot = true
+        defer { applyingSnapshot = false }
+        history.removeAllActions()
+        view.string = result
+        view.selectedRanges = selections
+        return result
+    }
+
+    // Cancelling a composition can move the selection without editing text.
+    // Let AppKit finish first. A normal commit already consumed the suffix.
+    func textViewDidChangeSelection(_ notification: Notification) {
+        guard !applyingSnapshot, let owner, let revision = displayedRevision,
+              owner.hasAppend(after: revision), let view, !view.hasMarkedText() else { return }
+        DispatchQueue.main.async { [weak self, weak owner, weak view] in
+            guard let self, let owner, let view, view.window != nil, view.delegate === self,
+                  self.view === view, self.owner === owner, self.displayedRevision == revision,
+                  owner.hasAppend(after: revision), !view.hasMarkedText() else { return }
+            self.textDidChange(Notification(name: NSText.didChangeNotification, object: view))
         }
     }
 
@@ -41,17 +75,40 @@ class MacDraftUndoSync: NSObject, NSTextViewDelegate {
     }
 }
 
+/// Keep focus updates local to the composer, including window deactivation.
+struct MacFocusedComposerChrome: ViewModifier {
+    @Environment(\.appearsActive) private var active
+    @State private var focused = false
+
+    func body(content: Content) -> some View {
+        content
+            .onPreferenceChange(MacComposerFocus.self) { focused = $0 }
+            .modifier(FloeThreadComposerChrome(focused: active && focused))
+    }
+}
+
+private struct MacComposerFocus: PreferenceKey {
+    static var defaultValue: Bool { false }
+
+    static func reduce(value: inout Bool, nextValue: () -> Bool) {
+        let focused = nextValue()
+        value = value || focused
+    }
+}
+
 /// AppKit owns the full draft and scrolls the visible viewport. SwiftUI's
 /// repeated size probes only measure a short draft or use the height cap.
 struct MacComposerTextInput: View {
     @Binding var text: String
     @Environment(\.isEnabled) private var isEnabled
+    @State private var editorFocused = false
     let placeholder: String
     var focusRequest: UUID?
     var draftOwner: MacDraftText?
     var isEditable = true
     var pasteAttachments: (() -> Void)?
     var submit: (() -> Void)?
+    var temporaryInput: MacTemporaryInputGuard? = nil
 
     nonisolated static func hasText(_ text: String) -> Bool {
         // Fast byte scan for the common ASCII cases (including large pasted
@@ -74,7 +131,9 @@ struct MacComposerTextInput: View {
 
     var body: some View {
         Editor(text: $text, placeholder: placeholder, focusRequest: focusRequest, draftOwner: draftOwner,
-               isEditable: isEditable && isEnabled, pasteAttachments: pasteAttachments, submit: submit)
+               isEditable: isEditable && isEnabled, pasteAttachments: pasteAttachments, submit: submit,
+               temporaryInput: temporaryInput, focused: $editorFocused)
+            .preference(key: MacComposerFocus.self, value: editorFocused && isEditable && isEnabled)
             .overlay(alignment: .topLeading) {
                 if text.isEmpty {
                     Text(verbatim: placeholder)
@@ -96,11 +155,34 @@ struct MacComposerTextInput: View {
         let isEditable: Bool
         let pasteAttachments: (() -> Void)?
         let submit: (() -> Void)?
+        let temporaryInput: MacTemporaryInputGuard?
+        @Binding var focused: Bool
         private static let measurementLimit = 2_048
         private static let verticalInset: CGFloat = 4
         private static var font: NSFont { .systemFont(ofSize: NSFont.smallSystemFontSize + 1) }
 
-        final class TextView: NSTextView {
+        class TextView: NSTextView {
+            // Observe AppKit's decision without moving focus or consuming any key events.
+            override func becomeFirstResponder() -> Bool {
+                let accepted = super.becomeFirstResponder()
+                if accepted { reportFocus() }
+                return accepted
+            }
+
+            override func resignFirstResponder() -> Bool {
+                let accepted = super.resignFirstResponder()
+                if accepted { reportFocus() }
+                return accepted
+            }
+
+            private func reportFocus() {
+                guard let owner = delegate as? Coordinator else { return }
+                DispatchQueue.main.async { [weak self, weak owner] in
+                    guard let self, let owner, owner.mounted === self, self.delegate === owner else { return }
+                    owner.editor.focused = self.window?.firstResponder === self
+                }
+            }
+
             var pasteAttachments: (() -> Void)?
             var submit: (() -> Void)?
             /// Snapshot kept only while the detached view sits in `documents`,
@@ -147,10 +229,39 @@ struct MacComposerTextInput: View {
             }
         }
 
+        // Observe only this temporary editor, before AppKit removes the mark.
+        // The ordinary task editor retains the existing TextView implementation.
+        final class TemporaryTextView: TextView {
+            weak var inputGuard: MacTemporaryInputGuard?
+
+            override func resignFirstResponder() -> Bool {
+                inputGuard?.noteComposition(in: self)
+                return super.resignFirstResponder()
+            }
+
+            override func setMarkedText(_ string: Any, selectedRange: NSRange, replacementRange: NSRange) {
+                inputGuard?.noteComposition(in: self)
+                super.setMarkedText(string, selectedRange: selectedRange, replacementRange: replacementRange)
+            }
+
+            override func unmarkText() {
+                inputGuard?.noteComposition(in: self)
+                super.unmarkText()
+            }
+
+            override func insertText(_ string: Any, replacementRange: NSRange) {
+                inputGuard?.noteComposition(in: self)
+                super.insertText(string, replacementRange: replacementRange)
+            }
+
+            override func performKeyEquivalent(with event: NSEvent) -> Bool {
+                if inputGuard?.suppressesCommandReturn(event) == true { return true }
+                return super.performKeyEquivalent(with: event)
+            }
+        }
+
         final class Coordinator: MacDraftUndoSync {
             weak var mounted: NSTextView?
-            var applyingSnapshot = false
-            var displayedRevision: UUID?
             var editor: Editor
             var displayedText: String
             /// O(1) UTF-16 length from `NSTextStorage.length`, so `sizeThatFits`
@@ -162,7 +273,6 @@ struct MacComposerTextInput: View {
             init(_ editor: Editor) {
                 self.editor = editor
                 displayedText = editor.text
-                displayedRevision = editor.draftOwner?.revision
                 // Each UTF-16 code unit needs at most 3 UTF-8 bytes, so any
                 // payload above 3 * limit is guaranteed to exceed the limit;
                 // `makeNSView` records the exact `NSTextStorage.length` on mount.
@@ -181,7 +291,7 @@ struct MacComposerTextInput: View {
                 guard !applyingSnapshot, let view = notification.object as? NSTextView,
                       mounted === view, view.delegate === self, !view.hasMarkedText() else { return }
                 shortMeasurement = nil
-                displayedText = view.string
+                displayedText = committedText(in: view, for: editor.draftOwner)
                 syncLength(from: view)
                 editor.text = displayedText
                 displayedRevision = editor.draftOwner?.revision
@@ -201,6 +311,9 @@ struct MacComposerTextInput: View {
 
         static func dismantleNSView(_ scroll: NSScrollView, coordinator: Coordinator) {
             guard let view = scroll.documentView as? TextView else { return }
+            if let field = view as? TemporaryTextView, field.inputGuard?.editor === field {
+                field.inputGuard?.editor = nil
+            }
             coordinator.mounted = nil
             view.submit = nil
             view.pasteAttachments = nil
@@ -235,7 +348,7 @@ struct MacComposerTextInput: View {
                     coordinator.displayedText = candidate
                     coordinator.displayedUTF16Length = cached.textStorage?.length ?? (candidate as NSString).length
                     coordinator.shortMeasurement = nil
-                    coordinator.observeUndo(in: cached)
+                    coordinator.observeUndo(in: cached, owner: draftOwner)
                     // Attach at the last laid-out width. A throwaway 220pt layout
                     // invalidates every wrapped paragraph in a large draft.
                     scroll.setFrameSize(NSSize(width: max(1, cached.frame.width), height: scroll.frame.height))
@@ -244,7 +357,15 @@ struct MacComposerTextInput: View {
                 }
                 cached.detachedDraftText = nil
             }
-            let view = TextView(usingTextLayoutManager: true)
+            let view: TextView
+            if let temporaryInput {
+                let field = TemporaryTextView(usingTextLayoutManager: true)
+                field.inputGuard = temporaryInput
+                temporaryInput.editor = field
+                view = field
+            } else {
+                view = TextView(usingTextLayoutManager: true)
+            }
             let initialWidth = scroll.contentView.bounds.width
             view.frame = scroll.contentView.bounds
             view.autoresizingMask = [.width]
@@ -285,7 +406,7 @@ struct MacComposerTextInput: View {
             coordinator.shortMeasurement = nil
             coordinator.mounted = view
             view.delegate = coordinator
-            coordinator.observeUndo(in: view)
+            coordinator.observeUndo(in: view, owner: draftOwner)
             scroll.documentView = view
             return scroll
         }

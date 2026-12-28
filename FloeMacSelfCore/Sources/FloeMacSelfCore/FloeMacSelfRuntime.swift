@@ -16,6 +16,7 @@ import FloeSecurity
 import FloePersistence
 import FloeAgentRuntime
 import OSLog
+import GRDB
 
 public struct FloeMacSelfRuntimeOptions: Sendable, Hashable {
     /// Per-subscriber event buffer for the host projection. The upstream
@@ -887,14 +888,14 @@ public actor FloeMacSelfRuntime {
             let isCleanupConversation = cleanupProfile != nil
             let memoryPolicy: ConversationMemoryPolicy?
             let memoryPaused: Bool
-            if isOrdinaryConversation, !isCleanupConversation {
+            if isOrdinaryConversation, !isCleanupConversation, !request.context.deviceProjectTask {
                 let policy = ConversationMemoryPolicy(database: database)
                 memoryPolicy = try await policy.prepare(runID: runID, conversationID: resolvedConversationID)
                     ? policy : nil
                 memoryPaused = try await policy.isPaused(conversationID: resolvedConversationID)
             } else {
                 memoryPolicy = nil
-                memoryPaused = false
+                memoryPaused = request.context.deviceProjectTask
             }
             var memoryUnavailableTools: Set<String> = []
             if memoryPolicy != nil {
@@ -1160,7 +1161,7 @@ public actor FloeMacSelfRuntime {
                 runContext: runContext,
                 memoryPolicy: memoryPolicy,
                 memoryPaused: memoryPaused,
-                personalizationProvider: { try await personalization.liveSnapshot(workspaceID: personalizationWorkspaceID) }
+                personalizationProvider: request.context.deviceProjectTask ? nil : { @Sendable in try await personalization.liveSnapshot(workspaceID: personalizationWorkspaceID) }
             )
 
             // The durable prepared CAS happens before any process object can
@@ -3409,6 +3410,43 @@ public actor FloeMacSelfRuntime {
         return SQLiteTaskScheduleStore(database: database)
     }
 
+    /// A local scheduled launch creates one new conversation, owner and run at
+    /// the same instant. Never infer the historical owner from an editable plan.
+    public func scheduledReviewOwner(_ item: TaskScheduleOccurrence) async throws -> (id: UUID, kind: WorkspaceKind)? {
+        try ensureOpen()
+        try requireAuthority()
+        guard item.state == .failed || item.state == .interrupted ||
+              item.state == .completed || item.state == .cancelled,
+              item.id == TaskScheduleOccurrence.stableID(scheduleID: item.scheduleID, dedupeKey: item.dedupeKey),
+              item.conversationID == item.id, let run = item.runID else { return nil }
+        return try await database.reader { db in
+            try Task.checkCancellation()
+            guard let row = try Row.fetchOne(db, sql: """
+                SELECT w.id, w.kind
+                FROM task_schedule_occurrences o
+                JOIN conversations c ON c.id = o.conversation_id
+                JOIN runs r ON r.id = o.run_id AND r.conversation_id = c.id
+                JOIN conversation_workspace_ownership a ON a.conversation_id = c.id
+                JOIN workspaces w ON w.id = a.workspace_id
+                WHERE o.id = ? AND o.schedule_id = ? AND o.run_id = ? AND o.state = ?
+                  AND o.conversation_id = o.id AND o.dedupe_key = ?
+                  AND o.started_at IS NOT NULL AND o.finished_at IS NOT NULL
+                  AND c.created_at = r.started_at AND a.assigned_at = r.started_at
+                  AND c.personal_assistant = 0 AND c.purpose = 'ordinary' AND c.visibility = 'normal'
+                  AND c.archived_at IS NULL AND c.editor_owner_kind IS NULL
+                  AND c.editor_document_id IS NULL AND c.editor_container_id IS NULL
+                  AND r.ended_at IS NOT NULL
+                  AND ((o.state IN ('failed', 'interrupted') AND r.state IN ('failed', 'interrupted', 'checkpointed'))
+                       OR (o.state = 'completed' AND r.state = 'completed')
+                       OR (o.state = 'cancelled' AND r.state IN ('cancelled', 'canceled')))
+                  AND NOT EXISTS (SELECT 1 FROM runs other WHERE other.conversation_id = c.id AND other.id <> r.id)
+                """, arguments: [item.id.uuidString, item.scheduleID.uuidString, run.uuidString,
+                                  item.state.rawValue, item.dedupeKey]),
+                  let id = UUID(uuidString: row["id"]), let kind = WorkspaceKind(rawValue: row["kind"]) else { return nil }
+            return (id, kind)
+        }
+    }
+
     public func recentScheduleRuns() async throws -> [RecentRunSummary] {
         try ensureOpen()
         try requireAuthority()
@@ -3433,6 +3471,56 @@ public actor FloeMacSelfRuntime {
         let stores = try requireStores()
         return FloeMacMemoryLibrary(entries: stores.intelligence, runs: stores.runs, sources: sourceLibrary,
                                     documents: SQLitePersonalizationStore(database: database))
+    }
+
+    /// Reuse the strict terminal probe after relaunch. A last visible assistant
+    /// row alone is not sufficient evidence that a remote run completed.
+    public func deviceTerminal(conversationID: UUID, runID: UUID) async throws -> FloeMacSelfTerminalReceipt {
+        try ensureOpen()
+        try requireAuthority()
+        return try await database.reader { db in
+            try FloeMacSelfDurableRunProbe.evaluate(db: db, conversationID: conversationID,
+                                                    runID: runID, expectedUserMessageID: nil)
+        }
+    }
+
+    public typealias DeviceAttentionHead = (runID: UUID, state: String, ended: Bool)
+
+    public func deviceAttentionHeads(_ ids: [UUID]) async throws -> [UUID: DeviceAttentionHead] {
+        try ensureOpen()
+        try requireAuthority()
+        return try await database.reader { db in
+            var result: [UUID: DeviceAttentionHead] = [:]
+            for start in stride(from: 0, to: ids.count, by: 300) {
+                try Task.checkCancellation()
+                let batch = Array(ids[start..<min(start + 300, ids.count)])
+                let heads = try FloeMacSelfDurableRunProbe.attentionHeads(db: db, ids: batch)
+                result.merge(heads) { previous, _ in previous }
+            }
+            return result
+        }
+    }
+
+    /// Read only. Bound each snapshot so an old task list does not monopolize
+    /// the reader. No UI text or stale run summary is used as terminal proof.
+    public func deviceAttentionTerminals(for candidates: [UUID: UUID]) async throws -> [UUID: FloeMacSelfTerminalReceipt] {
+        try ensureOpen()
+        try requireAuthority()
+        var result: [UUID: FloeMacSelfTerminalReceipt] = [:]
+        let pairs = Array(candidates)
+        for start in stride(from: 0, to: pairs.count, by: 96) {
+            try Task.checkCancellation()
+            try ensureOpen()
+            try requireAuthority()
+            let part = Dictionary(uniqueKeysWithValues: pairs[start..<min(start + 96, pairs.count)].map { ($0.key, $0.value) })
+            let verified = try await database.reader { db in
+                try FloeMacSelfDurableRunProbe.attentionTerminals(db: db, candidates: part)
+            }
+            result.merge(verified) { known, _ in known }
+        }
+        try ensureOpen()
+        try requireAuthority()
+        return result
     }
 
     public func voiceFinalAnswer(_ receipt: FloeMacSelfTerminalReceipt) async throws -> String? {

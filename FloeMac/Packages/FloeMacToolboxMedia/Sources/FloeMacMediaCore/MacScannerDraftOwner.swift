@@ -12,7 +12,7 @@ public struct MacScannerExportReceipt: Equatable, Sendable {
 }
 
 /// In-memory, application-owned scan draft. It does not claim persistence
-/// across process termination. The real host has not yet adopted this type.
+/// across process termination. The window host retains the in-memory draft.
 @MainActor @Observable
 public final class MacScannerDraftOwner {
     public struct ExportRequest {
@@ -53,12 +53,9 @@ public final class MacScannerDraftOwner {
         self.inputByteLimit = Self.maximumDraftInputBytes
         self.writer = { artifact, destination in
             do {
-                // The live writer has no post-commit path-identity receipt.
-                // Until the reviewed writer lands, never claim confirmation.
-                try MacSafeFileWriter.write(artifact.data, to: destination)
-                return .uncertain
-            }
-            catch { return .uncertain }
+                let verified = try MacSafeFileWriter.write(artifact.data, to: destination, checkpoint: nil)
+                return verified ? .committed : .uncertain
+            } catch { return .failed }
         }
     }
 
@@ -120,6 +117,16 @@ public final class MacScannerDraftOwner {
         changed()
     }
 
+    public func movePage(_ id: UUID, by delta: Int, ticket: UUID) throws {
+        try requireSurface(ticket)
+        guard !hasPendingWork, delta == -1 || delta == 1,
+              let index = session.pages.firstIndex(where: { $0.id == id }),
+              session.pages.indices.contains(index + delta) else { throw MacScannerDraftError.unavailable }
+        try session.movePage(id: id, by: delta)
+        recognitionTicket = UUID()
+        changed()
+    }
+
     public func removePage(_ id: UUID, ticket: UUID) throws {
         try requireSurface(ticket)
         guard session.pages.contains(where: { $0.id == id }) else { return }
@@ -169,6 +176,31 @@ public final class MacScannerDraftOwner {
         }
     }
 
+    /// Render a bounded snapshot off the UI thread. A changed document,
+    /// a replaced view or another request cannot present an old save panel.
+    public func preparePDF(ticket: UUID) async throws -> ExportRequest {
+        try requireSurface(ticket)
+        guard !hasPendingWork, !pages.isEmpty else { throw MacScannerDraftError.unavailable }
+        let id = UUID(), version = revision
+        outstandingExportID = id
+        let images = pages.map(\.image)
+        let job = Task.detached(priority: .userInitiated) {
+            try OpticsScanExport.pdf(pages: images)
+        }
+        let bytes = try await withTaskCancellationHandler {
+            try await job.value
+        } onCancel: { job.cancel() }
+        try Task.checkCancellation()
+        try requireSurface(ticket)
+        guard version == revision, outstandingExportID == id, !hasPendingWork else {
+            throw MacScannerDraftError.unavailable
+        }
+        guard bytes.count <= MacSafeFileWriter.maximumBytes else { throw MacMediaFailure.exportTooLarge }
+        let artifact = MacExportArtifact(format: .pdf, data: bytes,
+                                         suggestedFilename: MacExportNaming.suggestedName(format: .pdf))
+        return ExportRequest(id: id, revision: version, surface: ticket, artifact: artifact)
+    }
+
     public func prepareExport(_ format: MacScanExportFormat, pageID: UUID? = nil, ticket: UUID) throws -> ExportRequest {
         try requireSurface(ticket)
         guard exportTask == nil else { throw MacScannerDraftError.unavailable }
@@ -194,6 +226,7 @@ public final class MacScannerDraftOwner {
             throw MacScannerDraftError.unavailable
         }
         outstandingExportID = nil
+        lastReceipt = nil
         let writer = self.writer
         exportTask = Task { @MainActor [self] in
             let outcome = await writer(request.artifact, destination)

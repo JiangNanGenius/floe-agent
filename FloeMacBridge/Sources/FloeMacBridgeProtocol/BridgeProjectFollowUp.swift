@@ -737,10 +737,44 @@ public enum BridgeQuoteDraftExtractor {
         public let notes: [String]
     }
 
+    // Markdown has no multiline table-cell syntax. Keep quoted continuations
+    // out of every recognizer, including list prices and explicit totals.
+    private static func quoteLines(_ markdown: String) -> (lines: [String], needsReview: Bool) {
+        var lines: [String] = []
+        var quoted = false
+        var needsReview = false
+        for raw in markdown.components(separatedBy: .newlines) {
+            let line = raw.trimmingCharacters(in: .whitespaces)
+            guard !line.isEmpty, quoted || !line.hasPrefix("<!--") else { continue }
+            let continuation = quoted
+            if line.utf8.contains(0x22) {
+                // Accept opening quotes at field boundaries, not inch marks.
+                // Adjacent quotes inside a field close and reopen it together.
+                var fieldStart = true
+                for scalar in stripMarkdown(line).unicodeScalars {
+                    if scalar == "\"" {
+                        if quoted || fieldStart {
+                            quoted.toggle()
+                            fieldStart = !quoted
+                        }
+                    } else if !quoted && !scalar.properties.isWhitespace {
+                        fieldStart = scalar == "," || scalar == "|"
+                    }
+                }
+            }
+            if continuation || quoted {
+                needsReview = true
+                // Do not join independent tables across a quoted paragraph.
+                if !continuation && !line.hasPrefix("|") { lines.append("") }
+                continue
+            }
+            lines.append(line)
+        }
+        return (lines, needsReview)
+    }
+
     public static func extract(from markdown: String) -> Extraction {
-        let lines = markdown.components(separatedBy: .newlines)
-            .map { $0.trimmingCharacters(in: .whitespaces) }
-            .filter { !$0.isEmpty && !$0.hasPrefix("<!--") }
+        let (lines, needsReview) = quoteLines(markdown)
         var customer: String?
         var currency: String?
         var notes: [String] = []
@@ -806,17 +840,22 @@ public enum BridgeQuoteDraftExtractor {
             }
             index += 1
         }
-        if explicitTotal == nil {
+        if explicitTotal == nil && !needsReview {
             let sum = items.compactMap(\.amount).reduce(0, +)
             if !items.isEmpty, sum > 0 { explicitTotal = sum }
         }
         if currency == nil, explicitTotal != nil || !items.isEmpty {
-            currency = markdown.range(of: "[\\u4e00-\\u9fff]", options: .regularExpression) != nil ? "CNY" : "USD"
+            let visible = needsReview ? lines.joined(separator: "\n") : markdown
+            currency = visible.range(of: "[\\u4e00-\\u9fff]", options: .regularExpression) != nil ? "CNY" : "USD"
         }
         if customer == nil {
             customer = notes.first.flatMap { note in
                 note.split(separator: " ").first.map(String.init)
             }.flatMap { $0.count >= 2 && $0.count <= 40 ? $0 : nil }
+        }
+        if needsReview {
+            if notes.count == 20 { notes.removeLast() }
+            notes.insert("跨行或未闭合的引号内容未计价，请核对原件。 / Multiline or unclosed quoted text was excluded from pricing. Check the source.", at: 0)
         }
         return Extraction(customer: customer, currency: currency, lineItems: items,
                           totalAmount: explicitTotal, notes: notes)

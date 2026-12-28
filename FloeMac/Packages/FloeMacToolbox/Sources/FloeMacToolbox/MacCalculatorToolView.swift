@@ -152,6 +152,11 @@ final class MacCalculatorModel: ObservableObject {
     }
 
     func evaluate() {
+        guard expression.utf8.count <= 1024 else {
+            result = nil
+            failure = "expression limit"
+            return
+        }
         let frozen = expression
         guard !frozen.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             result = nil
@@ -208,6 +213,7 @@ struct MacCalculatorToolView: View {
     @StateObject private var model: MacCalculatorModel
     @State private var panel: MacCalculatorPanel = .calculator
     @State private var copiedResult = false
+    @State private var converterInput = "1"
 
     init(store: EverydayCalculatorHistoryStore) {
         _model = StateObject(wrappedValue: MacCalculatorModel(store: store))
@@ -235,7 +241,7 @@ struct MacCalculatorToolView: View {
             if panel == .calculator {
                 calculatorLayout
             } else {
-                MacUnitConverterPanel()
+                MacUnitConverterPanel(input: $converterInput)
             }
         }
         .task { await model.loadHistory() }
@@ -312,6 +318,19 @@ struct MacCalculatorToolView: View {
                 .disabled(model.result == nil)
                 .accessibilityLabel(t("复制结果", "Copy result"))
                 .accessibilityIdentifier("mac.toolbox.calculator.copy")
+                if let value = model.result {
+                    Button {
+                        guard let text = EverydayUnitConverter.input(for: value, locale: locale) else { return }
+                        converterInput = text
+                        panel = .converter
+                    } label: {
+                        Image(systemName: "arrow.left.arrow.right").frame(minWidth: 36, minHeight: 40)
+                    }
+                    .buttonStyle(.borderless)
+                    .help(t("带入换算", "Convert result"))
+                    .accessibilityLabel(t("带入换算", "Convert result"))
+                    .accessibilityIdentifier("mac.toolbox.calculator.convert")
+                }
             }
         }
         .padding(14)
@@ -494,6 +513,7 @@ struct MacCalculatorToolView: View {
 
     private func failureText(_ failure: String) -> String {
         switch failure {
+        case "expression limit": t("算式过长或嵌套过深", "Expression too long or deeply nested")
         case "empty expression": t("请输入算式", "Enter an expression")
         case "division by zero": t("不能除以 0", "Cannot divide by zero")
         case "outside the function domain": t("超出函数定义域", "Outside the function domain")
@@ -581,7 +601,7 @@ private struct MacUnitConverterPanel: View {
     @State private var category: EverydayUnitCategory = .length
     @State private var source = EverydayUnitConverter.units(for: .length)[0]
     @State private var target = EverydayUnitConverter.units(for: .length)[1]
-    @State private var input = "1"
+    @Binding var input: String
     @State private var precision = 2
     @State private var copied = false
 
@@ -715,6 +735,7 @@ private struct MacUnitConverterPanel: View {
     }
 
     private func numericInput() -> Double? {
+        guard input.utf8.count <= 128 else { return nil }
         let canonical = EverydayNumberText.canonical(
             input.trimmingCharacters(in: .whitespacesAndNewlines),
             locale: locale
@@ -734,6 +755,9 @@ private struct MacUnitConverterPanel: View {
     }
 
     private func formatted(_ value: Double) -> String {
+        if value != 0 && abs(value) < pow(10.0, -Double(precision)) {
+            return EverydayUnitConverter.input(for: value, locale: locale) ?? ""
+        }
         let formatter = NumberFormatter()
         formatter.locale = locale
         formatter.minimumFractionDigits = 0
@@ -751,12 +775,20 @@ private struct MacUnitConverterPanel: View {
         case .temperature: t("温度", "Temperature")
         case .pressure: t("压力", "Pressure")
         case .mass: t("质量", "Mass")
+        case .time: t("时间", "Time")
+        case .dataSize: t("数据容量", "Data size")
         case .speed: t("速度", "Speed")
         }
     }
 
     private func unitName(_ unit: EverydayUnit) -> String {
         let names: [String: (String, String)] = [
+            "s": ("秒", "Seconds"), "min": ("分钟", "Minutes"), "h": ("小时", "Hours"),
+            "day": ("天", "Days"), "millisecond": ("毫秒", "Milliseconds"), "week": ("周", "Weeks"),
+            "B": ("字节", "Bytes"), "kB": ("千字节", "Kilobytes"), "KiB": ("二进制千字节", "Kibibytes"),
+            "MB": ("兆字节", "Megabytes"), "MiB": ("二进制兆字节", "Mebibytes"),
+            "GB": ("吉字节", "Gigabytes"), "GiB": ("二进制吉字节", "Gibibytes"),
+            "TB": ("太字节", "Terabytes"), "TiB": ("二进制太字节", "Tebibytes"),
             "mm": ("毫米", "Millimetres"), "cm": ("厘米", "Centimetres"), "m": ("米", "Metres"), "km": ("千米", "Kilometres"),
             "in": ("英寸", "Inches"), "ft": ("英尺", "Feet"), "yd": ("码", "Yards"), "mi": ("英里", "Miles"),
             "mm2": ("平方毫米", "Square millimetres"), "cm2": ("平方厘米", "Square centimetres"),

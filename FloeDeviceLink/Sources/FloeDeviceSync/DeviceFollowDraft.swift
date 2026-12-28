@@ -24,6 +24,47 @@ enum DeviceFollowDraft {
         return Decimal(string: raw, locale: Locale(identifier: "en_US_POSIX"))
     }
 
+    // Same quote rules as CSVTableReader, without the building module. Only
+    // quoted comma records need this path. Never price a continuation line.
+    private static func quotedRecord(_ first: Substring, in text: String,
+                                     rows: inout ArraySlice<Substring>, count: inout Int) -> [String]? {
+        var row = first
+        var fields: [String] = []
+        var field = ""
+        var quoted = false
+        var closed = false
+        while true {
+            // Count the original UTF-8 bytes, including embedded CRLF and empty lines.
+            guard text[first.startIndex..<row.endIndex].utf8.count <= 1024 else { return nil }
+            for scalar in row.unicodeScalars {
+                if quoted {
+                    if scalar == "\"" { quoted = false; closed = true }
+                    else { field.unicodeScalars.append(scalar) }
+                } else if scalar == "," {
+                    fields.append(field.trimmingCharacters(in: .whitespaces))
+                    field = ""
+                    closed = false
+                } else if scalar == "\"" {
+                    if closed { field.append("\"") } // doubled quote
+                    else if !field.isEmpty { return nil }
+                    quoted = true
+                    closed = false
+                } else {
+                    guard !closed else { return nil }
+                    field.unicodeScalars.append(scalar)
+                }
+            }
+            if !quoted {
+                fields.append(field.trimmingCharacters(in: .whitespaces))
+                return fields
+            }
+            guard count < 512, let continuation = rows.popFirst() else { return nil }
+            count += 1
+            row = continuation
+            field.append(" ") // keep one displayed item on one line
+        }
+    }
+
     // Store only path and content digests. A deletion forgets that path,
     // but cannot pull unrelated, previously handled rows into a new draft.
     static func render(_ inputs: [Input], kind: DeviceFollowKind, previous: [String: String]?,
@@ -62,12 +103,28 @@ enum DeviceFollowDraft {
             let text = input.text.trimmingCharacters(in: CharacterSet(charactersIn: "\u{feff}"))
             var columns: Character?
             var count = 0
-            for row in text.split(maxSplits: 512, whereSeparator: \.isNewline) {
+            let csv = input.name.lowercased().hasSuffix(".csv")
+            var rows = text.split(maxSplits: 512, whereSeparator: \.isNewline)[...]
+            // split's last element can be the entire unparsed suffix. It is
+            // never safe to use it as one field or continuation.
+            let omitted = kind == .quote && rows.count > 512
+            if omitted { rows = rows.prefix(512) }
+            while let row = rows.popFirst() {
                 if truncated { break }
-                let line = String(row).trimmingCharacters(in: .whitespaces)
+                var line = String(row).trimmingCharacters(in: .whitespaces)
                 if line.isEmpty { continue }
                 if count >= 512 { truncated = true; break }
                 count += 1
+                var parsed: [String]?
+                if kind == .quote, columns != "|", csv || columns == ",", row.utf8.contains(0x22) {
+                    guard let fields = quotedRecord(row, in: text, rows: &rows, count: &count) else {
+                        append(zh ? "CSV 记录格式异常或过长，未计算该记录及后续内容，请核对原件。"
+                                  : "Invalid or oversized CSV record. Check the source. This record and the rest of this file were skipped.")
+                        break
+                    }
+                    parsed = fields
+                    line = fields.joined(separator: ",")
+                }
                 if line.utf8.count > 1024 {
                     append(String(line.prefix(160)) + "… · " + review)
                     continue
@@ -77,8 +134,8 @@ enum DeviceFollowDraft {
                     else { append("…"); break }
                     continue
                 }
-                let separator: Character = columns ?? (line.contains("|") ? "|" : ",")
-                var cells = line.split(separator: separator, omittingEmptySubsequences: false)
+                let separator: Character = columns ?? (parsed == nil && line.contains("|") ? "|" : ",")
+                var cells = parsed ?? line.split(separator: separator, omittingEmptySubsequences: false)
                     .map { $0.trimmingCharacters(in: .whitespaces) }
                 if separator == "|" {
                     if cells.first == "" { cells.removeFirst() }
@@ -97,6 +154,7 @@ enum DeviceFollowDraft {
                 append("• " + cells[0] + " · " + cells[1] + " × " + cells[2] +
                        (zh ? " · 小计 " : " · Subtotal ") + subtotal)
             }
+            if omitted { truncated = true }
         }
         if truncated { lines.append(zh ? "部分资料未列出，请核对原件。" : "Partial draft. Check the source documents.") }
         return (versions, .init(at: at, outcome: .draft, draft: lines.joined(separator: "\n")))

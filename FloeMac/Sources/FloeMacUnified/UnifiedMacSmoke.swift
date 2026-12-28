@@ -31,6 +31,19 @@ import WebKit
 @MainActor
 final class UnifiedMacSmoke {
     static let flag = "--unified-smoke-report"
+    // Synthetic workbench only. An injected day never changes the system clock or playback history.
+    static let holidayPreviewDate: Date? = {
+        let args = CommandLine.arguments
+        guard args.contains(flag), args.contains("--interactive-workbench-only"),
+              let index = args.firstIndex(of: "--holiday-day"), index + 1 < args.count,
+              let day = Int(args[index + 1]), (10000101...99991231).contains(day) else { return nil }
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = .autoupdatingCurrent
+        let parts = DateComponents(year: day / 10000, month: day / 100 % 100, day: day % 100, hour: 12)
+        guard parts.isValidDate(in: calendar) else { return nil }
+        return calendar.date(from: parts)
+    }()
+
     let root: URL
     let report: URL
     let preferences: UserDefaults
@@ -96,6 +109,15 @@ final class UnifiedMacSmoke {
             throw BridgeFailure.unsafePath
         }
         self.root = root
+        if Self.holidayPreviewDate != nil, CommandLine.arguments.contains("--holiday-installed-theme") {
+            let source = report.deletingLastPathComponent().appendingPathComponent("sample.floeTheme")
+            let package = try FloeThemeSource.read(source)
+            let directory = root.appending(path: "FloeThemes", directoryHint: .isDirectory)
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+            let name = String(package.style.id.dropFirst("user:".count)) + ".floeTheme"
+            try package.data.write(to: directory.appendingPathComponent(name), options: .withoutOverwriting)
+            preferences.set(package.style.id, forKey: FloeThemeLibrary.selectionKey)
+        }
         if CommandLine.arguments.contains("--stage-bridge-agent-upgrade") {
             preferences.set("bridge", forKey: "floe.mac.launchMode")
         }
@@ -118,7 +140,373 @@ final class UnifiedMacSmoke {
         return paths
     }
 
+    private func followSmoke(_ project: DeviceTaskProject, folder: URL, peer: DeviceHistorySyncCenter,
+                             endpointID: String) async throws -> [String: Bool] {
+        var checks: [String: Bool] = [:]
+        func send(_ request: DeviceTaskRequest) async throws -> DeviceTaskReply {
+            try await peer.deviceTask(request, from: endpointID)
+        }
+        func read(_ id: UUID, count: Int) async throws -> DeviceFollowPlan {
+            for _ in 0..<80 {
+                if let plan = try await send(.followStatus(project: project, planID: id)).plan, plan.checks.count >= count {
+                    return plan
+                }
+                try await Task.sleep(for: .milliseconds(100))
+            }
+            throw DeviceHistorySyncError.unavailable
+        }
+        let source = folder.appendingPathComponent("offers.csv")
+        let original = Data("项目,数量,单价\n支架,3,14\n".utf8)
+        try original.write(to: source, options: .withoutOverwriting)
+        let notes = folder.appendingPathComponent("notes")
+        try FileManager.default.createDirectory(at: notes, withIntermediateDirectories: false)
+        let brief = notes.appendingPathComponent("brief.md")
+        try Data("交期周五".utf8).write(to: brief, options: .withoutOverwriting)
+        let id = UUID()
+        let start = DeviceTaskRequest.followStart(project: project, operationID: id, folder: ".", kind: .quote)
+        _ = try await send(start)
+        checks["followReceipt"] = try await send(.receipt(project: project, operationID: id)).receipt?.planID == id
+        checks["followReplay"] = try await send(start).receipt?.planID == id
+        let first = try await read(id, count: 1)
+        let draft = first.checks.first?.draft ?? ""
+        checks["followQuote"] = first.checks.count == 1 && draft.contains("支架") && draft.contains("42") && !draft.contains("交期周五")
+        let newFile = folder.appendingPathComponent("add.csv")
+        for (index, action) in [DeviceFollowAction.pause, .resume, .stop].enumerated() {
+            let request = DeviceTaskRequest.followControl(project: project, operationID: UUID(), planID: id,
+                                                         action: action, revision: index + 1)
+            guard try await send(request).receipt?.planID == id else { throw DeviceHistorySyncError.unavailable }
+            let state = try await read(id, count: action == .pause ? 1 : 2)
+            switch action {
+            case .pause:
+                checks["followPause"] = state.state == .paused && state.nextAt == nil
+                try Data("项目,数量,单价\n滚轮,5,13".utf8).write(to: newFile, options: .withoutOverwriting)
+            case .resume:
+                let change = state.checks.last?.draft ?? ""
+                checks["followIncrement"] = state.state == .active && change.contains("滚轮") &&
+                    change.contains("65") && !change.contains("支架")
+            case .stop:
+                checks["followStop"] = state.state == .stopped && state.nextAt == nil && state.revision == 4
+            }
+        }
+        let once = UUID()
+        _ = try await send(.followStart(project: project, operationID: once, folder: "notes", kind: .brief, once: true))
+        let report = try await read(once, count: 1)
+        checks["followOnce"] = report.once == true && report.state == .stopped && report.nextAt == nil &&
+            report.checks.count == 1 && report.checks.first?.draft?.contains("交期周五") == true
+        checks["followUnmodified"] = try Data(contentsOf: source) == original && Data(contentsOf: brief) == Data("交期周五".utf8)
+        return checks
+    }
+
+    private func networkSmoke(_ model: BridgeAppModel, endpoint: URL) async {
+        guard let agent = await readyFixtureWorkbench(model), let sync = agent.deviceHistorySync,
+              !sync.enabled, sync.peers.isEmpty, endpoint.host == "127.0.0.1",
+              agent.addProvider(name: "Loopback", endpoint: endpoint.absoluteString,
+                    protocolKind: .openAIChatCompletions, modelID: "v2-fixture", key: "",
+                    supportsTools: true, allowsPlainHTTP: true) else { finish(["setup": false]); return }
+        var checks = [String: Bool]()
+        var remote: DeviceHistorySyncCenter?
+        var phase = "setup"
+        do {
+            let folder = root.appendingPathComponent("DeviceProject")
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+            let test = folder.appendingPathComponent("readme.txt")
+            try Data("synthetic".utf8).write(to: test)
+            try FileManager.default.createSymbolicLink(at: folder.appendingPathComponent("link.txt"), withDestinationURL: test)
+            guard let workspace = await agent.addWorkspace(name: "Fixture", rootURL: folder, selectForNewTask: false) else {
+                throw DeviceHistorySyncError.unavailable
+            }
+            let selection = agent.selectedID
+            let database = try DatabaseManager.inMemory()
+            try await database.migrate()
+            let peer = deviceHistoryFixturePeer(store: SQLiteConversationStore(database: database))
+            remote = peer
+            let (mac, other) = try await pairDeviceHistoryFixtures(sync, peer)
+            checks["settings"] = await exerciseSettingsPage(.deviceSync, model: model)
+            phase = "permissions"
+            var roles = DeviceNetworkRoles()
+            roles.executor = true
+            await sync.setNetworkRoles(roles)
+            func send(_ r: DeviceTaskRequest) async throws -> DeviceTaskReply {
+                try await peer.deviceTask(r, from: mac.id)
+            }
+            func blocked(_ r: DeviceTaskRequest) async -> Bool {
+                do { _ = try await send(r); return false }
+                catch DeviceHistorySyncError.notShared { return true }
+                catch { return false }
+            }
+            checks["defaultDenied"] = await blocked(.directory)
+            guard let local = await sync.localProjects().first(where: { $0.id == workspace.id }) else {
+                throw DeviceHistorySyncError.unavailable
+            }
+            for files in [false, true] {
+                phase = files ? "files" : "text"
+                let label = phase
+                await sync.setTaskAccess(local, for: other.id, enabled: true, files: files)
+                guard let project = try await send(.directory).projects?.first, project.files == files else {
+                    throw DeviceHistorySyncError.notShared
+                }
+                if files {
+                    phase = "projectFollow"
+                    checks["followCapability"] = project.followVersion == 1
+                    let followChecks = try await followSmoke(project, folder: folder, peer: peer, endpointID: mac.id)
+                    checks.merge(followChecks, uniquingKeysWith: { _, value in value })
+                    phase = label
+                } else {
+                    let denied = DeviceTaskRequest.followStart(project: project, operationID: UUID(), folder: ".", kind: .quote)
+                    checks["followNoFiles"] = await blocked(denied)
+                    checks["followHidden"] = project.followVersion == nil
+                }
+                let id = UUID()
+                let create = DeviceTaskRequest.create(project: project, operationID: id, text: files ? "QA-WRITE" : "QA-ASK")
+                let accepted = try await send(create).receipt
+                guard accepted?.state == .accepted, let task = accepted?.conversationID, let run = accepted?.runID else {
+                    throw DeviceHistorySyncError.unavailable
+                }
+                checks[label + "Receipt"] = try await send(.receipt(project: project, operationID: id)).receipt?.runID == run
+                checks[label + "Duplicate"] = try await send(create).receipt?.conversationID == task
+                checks[label + "NoGlobal"] = (try? await peer.remoteTaskDetail(task, from: mac.id)) == nil
+                var cursor: String?
+                var responded = false
+                for _ in 0..<180 {
+                    try await Task.sleep(for: .milliseconds(120))
+                    let progress = try await send(.progress(project: project, conversationID: task, after: cursor))
+                    cursor = progress.nextCursor
+                    guard let state = progress.detail else { continue }
+                    if let terminal = state.lastTerminal {
+                        checks[label + "Terminal"] = terminal.confirmed && terminal.outcome == .completed
+                        break
+                    }
+                    if !responded, let question = state.pendingQuestion, let item = question.currentQuestion {
+                        let answer = DeviceRemoteControlRequest.answerQuestion(operationID: UUID(), target: question.target(for: item),
+                                                                                answer: .init(selectedOptionIDs: ["report"]))
+                        let reply = try await send(.control(project: project, command: answer))
+                        checks["answer"] = reply.receipt?.state == .accepted
+                        responded = true
+                    } else if !responded, let card = state.pendingApproval, files {
+                        guard card.toolName == "workspace.createFile" else { throw DeviceHistorySyncError.invalidResponse }
+                        checks["noPersistentGrants"] = card.rememberToolScopes.isEmpty && card.rememberFileScopes.isEmpty
+                        let remember = DeviceRemoteControlRequest.resolveApproval(operationID: UUID(), conversationID: task,
+                            runID: run, callID: card.callID, decision: .allow(rememberTool: .project))
+                        checks["rememberDenied"] = await blocked(.control(project: project, command: remember))
+                        let allow = DeviceRemoteControlRequest.resolveApproval(operationID: UUID(), conversationID: task, runID: run,
+                                                                              callID: card.callID, decision: .allow())
+                        let reply = try await send(.control(project: project, command: allow))
+                        checks["approval"] = reply.receipt?.state == .accepted
+                        responded = true
+                    }
+                }
+                phase = label + "Result"
+                let reply = try await send(.result(project: project, conversationID: task, runID: run))
+                checks[label + "Result"] = reply.bytes == Data("Synthetic complete.".utf8)
+                let file = DeviceTaskRequest.result(project: project, conversationID: task, runID: run, path: "readme.txt")
+                if files {
+                    checks["file"] = try await send(file).bytes == Data("synthetic".utf8)
+                    checks["created"] = (try? String(contentsOf: folder.appendingPathComponent("answer.txt"), encoding: .utf8)) == "allowed"
+                    let link = DeviceTaskRequest.result(project: project, conversationID: task, runID: run, path: "link.txt")
+                    checks["linkDenied"] = (try? await send(link)) == nil
+                } else {
+                    checks["readDenied"] = await blocked(file)
+                    checks["noWrite"] = !FileManager.default.fileExists(atPath: folder.appendingPathComponent("answer.txt").path)
+                }
+                checks[label + "Unselected"] = agent.selectedID == selection
+                if files {
+                    phase = "localContinuation"
+                    await agent.select(task)
+                    guard agent.send("QA-LOCAL-CONTINUATION") else { throw DeviceHistorySyncError.unavailable }
+                    let limit = ContinuousClock.now + .seconds(12)
+                    while agent.isSending && ContinuousClock.now < limit { try await Task.sleep(for: .milliseconds(50)) }
+                    checks["localContinued"] = !agent.isSending && agent.messages.contains {
+                        $0.role == "assistant" && $0.content.contains("Local continuation only.")
+                    }
+                    checks["localRunPrivate"] = await blocked(.progress(project: project, conversationID: task, after: cursor))
+                    await agent.select(selection)
+                }
+                await sync.setTaskAccess(local, for: other.id, enabled: false)
+                checks[label + "Revoked"] = await blocked(.receipt(project: project, operationID: id))
+            }
+            phase = "revokeDuringApproval"
+            await sync.setTaskAccess(local, for: other.id, enabled: true, files: true)
+            guard let authorized = try await send(.directory).projects?.first else { throw DeviceHistorySyncError.unavailable }
+            let operation = UUID()
+            let create = DeviceTaskRequest.create(project: authorized, operationID: operation, text: "QA-WRITE-REVOKE")
+            guard let accepted = try await send(create).receipt, let task = accepted.conversationID,
+                  let run = accepted.runID else { throw DeviceHistorySyncError.unavailable }
+            var approval: DeviceRemoteApproval?
+            for _ in 0..<100 {
+                let reply = try await send(.progress(project: authorized, conversationID: task))
+                if let card = reply.detail?.pendingApproval { approval = card; break }
+                try await Task.sleep(for: .milliseconds(120))
+            }
+            guard let approval, approval.toolName == "workspace.createFile" else { throw DeviceHistorySyncError.unavailable }
+            let command = DeviceRemoteControlRequest.resolveApproval(operationID: UUID(), conversationID: task,
+                runID: run, callID: approval.callID, decision: .allow())
+            await sync.setTaskAccess(local, for: other.id, enabled: false)
+            checks["activeRevoked"] = await blocked(.control(project: authorized, command: command))
+            await sync.setTaskAccess(local, for: other.id, enabled: true, files: true)
+            guard let rotated = try await send(.directory).projects?.first else { throw DeviceHistorySyncError.unavailable }
+            checks["grantRotated"] = rotated.grantID != authorized.grantID
+            checks["staleControlDenied"] = await blocked(.control(project: rotated, command: command))
+            checks["staleReceiptDenied"] = await blocked(.receipt(project: rotated, operationID: operation))
+            // Even the Mac's local one-shot approval cannot revive a revoked tool binding.
+            await agent.select(task)
+            guard let card = agent.pendingApproval, card.runID == run else { throw DeviceHistorySyncError.unavailable }
+            await agent.resolveApproval(card, allow: true)
+            let limit = ContinuousClock.now + .seconds(12)
+            while agent.isSending && ContinuousClock.now < limit { try await Task.sleep(for: .milliseconds(50)) }
+            checks["revokedNotWritten"] = !agent.isSending && !FileManager.default.fileExists(atPath: folder.appendingPathComponent("revoked.txt").path)
+            phase = "replaceRoot"
+            try FileManager.default.moveItem(at: folder, to: root.appendingPathComponent("OriginalDeviceProject"))
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+            checks["replacementDenied"] = await blocked(.directory)
+            checks["replacementReceiptDenied"] = await blocked(.receipt(project: rotated, operationID: operation))
+        } catch {
+            checks[phase] = false
+            if let reason = error as? DeviceHistorySyncError { checks[reason.rawValue] = false }
+        }
+        await remote?.pause()
+        await sync.pause()
+        finish(checks)
+    }
+
+    private func verifyWebSettings(_ model: BridgeAppModel) async {
+        guard let agent = await readyFixtureWorkbench(model), let window = visibleWorkbench,
+              let content = window.contentView else { finish(["setup": false]); return }
+        let web = agent.webUI
+        var checks = ["defaultOff": !web.enabled && web.port == nil]
+        func settle() async {
+            try? await Task.sleep(for: .milliseconds(520))
+            content.layoutSubtreeIfNeeded()
+            refreshButtonFrames(in: content)
+        }
+        // Both SplitView columns use the same toggle identifier. A hidden column
+        // can still hold its previous frame. Hit only a currently visible anchor.
+        func location(_ name: String) -> NSPoint? {
+            guard let anchor = controlAnchor(in: content, marker: name), anchor.window === window else { return nil }
+            let center = NSPoint(x: anchor.bounds.midX, y: anchor.bounds.midY)
+            guard anchor.visibleRect.contains(center), content.visibleRect.contains(anchor.convert(center, to: content))
+            else { return nil }
+            return anchor.convert(center, to: nil)
+        }
+        func press(_ name: String) -> Bool {
+            guard let point = location(name) else { return false }
+            return clickWindowLocation(point, in: window)
+        }
+        for (tag,width) in [("wide", 1150.0), ("narrow", 740.0)] {
+            window.setContentSize(NSSize(width: width,height: 770))
+            await settle()
+            if tag == "narrow" {
+                if location("sidebar.show") == nil {
+                    checks["collapse"] = press("sidebar.hide")
+                    await settle()
+                }
+                captureWindow(window, suffix: tag + "-collapsed.png")
+                let reopened = press("sidebar.show")
+                await settle()
+                checks["collapsedThenReopened"] = reopened && location("sidebar.gear") != nil && location("sidebar.show") == nil
+            }
+            captureWindow(window, suffix: tag + "-home.png")
+            MacWebUISettings.toggleFrame = nil
+            MacWebUISettings.openFrame = nil
+            guard press("sidebar.gear") else { checks[tag + "Sidebar"] = false; break }
+            await settle()
+            guard let sheet = model.smokeAgentSettingsSheet, let body = sheet.contentView else {
+                checks[tag + "Sheet"] = false; break
+            }
+            checks[tag + "General"] = model.settingsPane == .general
+            if MacWebUISettings.toggleFrame == nil {
+                checks[tag + "Category"] = await clickSettingsPane(.general, model: model, in: sheet)
+                await settle()
+            }
+            body.layoutSubtreeIfNeeded()
+            refreshButtonFrames(in: body)
+            captureWindow(window, suffix: tag + "-off.png")
+            checks[tag + "NoOpen"] = MacWebUISettings.openFrame == nil && !web.enabled
+            func toggle() -> Bool {
+                guard let frame = MacWebUISettings.toggleFrame, !frame.isEmpty else { return false }
+                let point = NSPoint(x: frame.maxX - 16, y: frame.midY)
+                guard body.bounds.contains(body.convert(point,from:nil)) else { return false }
+                return clickWindowLocation(point,in:sheet)
+            }
+            let clicked = toggle()
+            await settle()
+            body.layoutSubtreeIfNeeded()
+            refreshButtonFrames(in: body)
+            captureWindow(window, suffix: tag + "-on.png")
+            checks[tag + "Enabled"] = clicked && web.port != nil && MacWebUISettings.openFrame?.isEmpty == false
+            if tag == "wide", web.enabled {
+                // Exercise the native Open button without launching a user browser or logging the fragment.
+                let configuration = WKWebViewConfiguration()
+                configuration.websiteDataStore = .nonPersistent()
+                let browser = WKWebView(frame: CGRect(x: 0, y: 0, width: 1040, height: 700), configuration: configuration)
+                web.smokeOpen = { url in
+                    guard url.scheme == "http", url.host == "127.0.0.1", let port = web.port, url.port == Int(port) else { return false }
+                    return browser.load(URLRequest(url: url)) != nil
+                }
+                checks["openBrowser"] = clickFixtureButton(in: sheet, ids: ["settings.general.webUI.open"],
+                                                          frame: MacWebUISettings.openFrame)
+                let script = """
+                (() => {
+                    const get = id => document.getElementById(id);
+                    if (location.hash || !get('shell') || get('shell').hidden) return false;
+                    get('settings').click();
+                    return get('preferences').open && get('projects').querySelector('button') === null;
+                })()
+                """
+                var loaded = false
+                for _ in 0..<80 {
+                    try? await Task.sleep(for: .milliseconds(100))
+                    if (try? await browser.evaluateJavaScript(script)) as? Bool == true { loaded = true; break }
+                }
+                checks["browserPaired"] = loaded
+                browser.stopLoading()
+                web.smokeOpen = nil
+            }
+            if web.enabled { _ = toggle(); await settle() }
+            checks[tag + "Disabled"] = !web.enabled && web.port == nil
+            web.disable()
+            model.closeSettingsWindow()
+            await settle()
+        }
+        web.disable()
+        finish(checks)
+    }
+
     func exercise(model: BridgeAppModel) async {
+        if CommandLine.arguments.contains("--web-ui-settings-only") { await verifyWebSettings(model); return }
+        if CommandLine.arguments.contains("--web-ui-only") {
+            let folder = root.appendingPathComponent("Web Project", isDirectory: true)
+            guard let agent = await readyFixtureWorkbench(model),
+                  (try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)) != nil,
+                  let record = await agent.addWorkspace(name: "Web Project", rootURL: folder, selectForNewTask: false),
+                  let project = await agent.webProjects([record.id]).first else { finish(["setup": false]); return }
+            let probe = MacWebProbe()
+            var results = await probe.run(agent.webUI, agent, project: project) {
+                guard agent.activeRunCount == 1,
+                      let task = agent.conversations.first(where: { agent.isTaskRunning($0.id) }) else { return false }
+                await agent.select(task.id)
+                for _ in 0..<60 where agent.pendingApproval == nil { try? await Task.sleep(for: .milliseconds(50)) }
+                guard let approval = agent.pendingApproval, approval.path == "web-check.txt" else { return false }
+                await agent.resolveApproval(approval, allow: false)
+                for _ in 0..<100 where agent.isTaskRunning(task.id) { try? await Task.sleep(for: .milliseconds(60)) }
+                return !agent.isTaskRunning(task.id) && !FileManager.default.fileExists(atPath: folder.appendingPathComponent("web-check.txt").path)
+            }
+            results["disabled"] = !agent.webUI.enabled && agent.webUI.port == nil
+            if !results.values.allSatisfy({ $0 }) {
+                // Allow a failed probe to exit cleanly without leaving an isolated run waiting.
+                for task in agent.conversations where agent.isTaskRunning(task.id) { agent.stopTask(task.id) }
+            }
+            finish(results)
+            return
+        }
+        if CommandLine.arguments.contains("--network-v2-only"), let endpoint = projectTaskFixtureEndpoint {
+            await networkSmoke(model, endpoint: endpoint)
+            return
+        }
+        if CommandLine.arguments.contains("--android-quote-lab-only") {
+            guard let endpoint = projectTaskFixtureEndpoint else { finish(["ready": false]); return }
+            await runQuoteLab(model, endpoint: endpoint)
+            return
+        }
         if CommandLine.arguments.contains("--project-versions-only") {
             do { finish(try MacRecoverySmoke.run(in: root)) }
             catch { finish(["error": String(describing: error)]) }
@@ -285,6 +673,10 @@ final class UnifiedMacSmoke {
         }
         if CommandLine.arguments.contains("--paired-workspace-files-only") {
             await exercisePairedWorkspaceFiles(model)
+            return
+        }
+        if CommandLine.arguments.contains("--paired-quote-drafts-only") {
+            await exerciseQuoteDrafts(model)
             return
         }
         if CommandLine.arguments.contains("--paired-device-sync-v2-only") {
@@ -481,6 +873,7 @@ final class UnifiedMacSmoke {
                     heights[label + "SheetWidth"] = body.bounds.width
                     if label == "wide" {
                         checks["wideUpdateSettings"] = model.updates.smokeAutomaticChecksFrame?.isEmpty == false
+                        checks["wideDownloadSource"] = model.updates.smokeDownloadSourceFrame?.isEmpty == false
                     }
                     let row = model.smokeSettingsFrames[.permissions]
                     heights[label + "SettingsRow"] = row?.height ?? 0
@@ -499,6 +892,7 @@ final class UnifiedMacSmoke {
                             try? await Task.sleep(for: .milliseconds(40))
                         }
                         checks["narrowUpdateSettings"] = model.updates.smokeAutomaticChecksFrame?.isEmpty == false
+                        checks["narrowDownloadSource"] = model.updates.smokeDownloadSourceFrame?.isEmpty == false
                         capture(body, extension: "narrow-general-settings.png")
                     }
                 } else { checks[label + "Settings"] = false }
@@ -511,6 +905,15 @@ final class UnifiedMacSmoke {
         if CommandLine.arguments.contains("--interactive-workbench-only") {
             guard let agent = await readyFixtureWorkbench(model) else { finish(["opened": false]); return }
             if CommandLine.arguments.contains("--touch-dark") { NSApp.appearance = NSAppearance(named: .darkAqua) }
+            if Self.holidayPreviewDate != nil, CommandLine.arguments.contains("--holiday-conversation") {
+                let reply = MacComposerInputText.t("会议记录已整理。下一步请核对交付日期。",
+                                                   "Meeting notes organized. Check the delivery date next.")
+                guard await agent.verifyChatSmoke(reply: reply), let id = agent.selectedID else {
+                    finish(["opened": false])
+                    return
+                }
+                agent.notificationTaskID = id
+            }
             try? Data().write(to: report.appendingPathExtension("ready"))
             let stop = report.appendingPathExtension("done").path
             let deadline = ContinuousClock.now + .seconds(240)
@@ -2771,6 +3174,230 @@ final class UnifiedMacSmoke {
         await center.pair(remote, named: "Remote fixture")
         await peer.pair(local, named: "Native Mac fixture")
         return (local, remote)
+    }
+
+    /// Interactive debug endpoint. No code, credentials or message contents
+    /// leave the UI. Only fixed fixture names are accepted by the launcher.
+    private func runQuoteLab(_ model: BridgeAppModel, endpoint: URL) async {
+        guard let agent = await readyFixtureWorkbench(model), let sync = agent.deviceHistorySync,
+              sync.canHostProjectDrafts, !sync.enabled, sync.peers.isEmpty,
+              await agent.setApprovalMode(.ask, asDefault: true) else { finish(["ready": false]); return }
+        let folder = root.appendingPathComponent("Quote Lab", isDirectory: true)
+        guard (try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)) != nil,
+              let project = await agent.addWorkspace(name: "Quote Lab", rootURL: folder, selectForNewTask: false) else {
+            finish(["ready": false]); return
+        }
+        agent.verifyAgentAnswers = false
+        await sync.activate()
+        await sync.setEnabled(true)
+        guard sync.pairingCode != nil, await exerciseSettingsPage(.deviceSync, model: model) else {
+            finish(["ready": false]); return
+        }
+        let command = report.deletingLastPathComponent().appendingPathComponent("scenario")
+        let deadline = ContinuousClock.now + .seconds(3600)
+        // Optional local handoff for a second, isolated simulator. Never use the
+        // pasteboard or a file for either ticket. Only the test operator can
+        // request each step; pairing alone enables neither capability.
+        func pipe(_ leaf: String, _ flags: Int32) -> Int32? {
+            guard let path = ProcessInfo.processInfo.environment["FLOE_LAB_PIPES"] else { return nil }
+            let dir = Darwin.open(path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+            guard dir >= 0 else { return nil }
+            defer { Darwin.close(dir) }
+            var info = stat()
+            guard fstat(dir, &info) == 0, info.st_uid == geteuid(), info.st_mode & 0o777 == 0o700,
+                  fstatat(dir, leaf, &info, AT_SYMLINK_NOFOLLOW) == 0, info.st_mode & S_IFMT == S_IFIFO,
+                  info.st_uid == geteuid(), info.st_mode & 0o777 == 0o600 else { return nil }
+            let fd = openat(dir, leaf, flags | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC)
+            guard fd >= 0 else { return nil }
+            var verified = stat()
+            guard fstat(fd, &verified) == 0, verified.st_dev == info.st_dev, verified.st_ino == info.st_ino else {
+                Darwin.close(fd); return nil
+            }
+            return fd
+        }
+        var input = pipe("to-mac", O_RDWR)
+        defer { if let input { Darwin.close(input) } }
+        var ticketBytes = Data()
+        var received = false
+        var sent = false
+        var previous = ""
+        while !Task.isCancelled && ContinuousClock.now < deadline {
+            if let data = try? Data(contentsOf: command), data.count <= 32 {
+                try? FileManager.default.removeItem(at: command)
+                let name = String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+                if name == "quit" { break }
+                if name == "relay", sync.peers.isEmpty { await sync.setPublicRelay(true) }
+                if name == "send", !sent, let code = sync.pairingCode,
+                   let out = pipe("from-mac", O_WRONLY) {
+                    defer { Darwin.close(out) }
+                    let bytes = Data((code + "\n").utf8)
+                    if fcntl(out, F_SETNOSIGPIPE, 1) != -1 && bytes.count <= fpathconf(out, _PC_PIPE_BUF) {
+                        sent = bytes.withUnsafeBytes { Darwin.write(out, $0.baseAddress, $0.count) == $0.count }
+                    }
+                }
+                if name == "pair", sync.peers.isEmpty, received,
+                   let ticket = try? DeviceHistoryPairingTicket(code: String(decoding: ticketBytes, as: UTF8.self)) {
+                    ticketBytes = Data()
+                    await sync.pair(ticket, named: "Android 146 Lab")
+                }
+                if sync.peers.count == 1, let peer = sync.peers.first, peer.name == "Android 146 Lab" {
+                    if ["grant", "revoke"].contains(name) { await sync.setDraftAccess(for: peer.id, enabled: name == "grant") }
+                    if ["trust", "untrust"].contains(name) { await sync.setRemoteControl(peer.id, enabled: name == "trust") }
+                }
+                if ["question", "approval", "stream"].contains(name), !agent.isSending {
+                    await agent.select(nil)
+                    let started = agent.startNamedAgentFixture("Quote Lab · " + name,
+                        modelID: "quote-lab-" + name, endpoint: endpoint, projectID: project.id)
+                    previous = started ? name : "failed"
+                }
+            }
+            if let fd = input {
+                var buffer = [UInt8](repeating: 0, count: 4096)
+                let count = Darwin.read(fd, &buffer, buffer.count)
+                if count > 0 {
+                    ticketBytes.append(contentsOf: buffer.prefix(count))
+                    if ticketBytes.count > 16384 || ticketBytes.contains(10) {
+                        Darwin.close(fd); input = nil
+                        if ticketBytes.count <= 16384, ticketBytes.last == 10 {
+                            ticketBytes.removeLast(); received = true
+                        } else { ticketBytes = Data() }
+                    }
+                }
+            }
+            let status: [String: Any] = ["ready": true, "scenario": previous, "sent": sent, "received": received,
+                "peers": sync.peers.count, "grants": sync.activeDraftGrants.count,
+                "trusted": sync.peers.filter(\.trustsRemoteControl).count,
+                "approval": agent.pendingApproval != nil, "question": agent.pendingQuestion != nil,
+                "canSteer": agent.canSteer, "running": agent.isSending,
+                "fileWritten": FileManager.default.fileExists(atPath: folder.appendingPathComponent("lab-choice.txt").path)]
+            if let encoded = try? JSONSerialization.data(withJSONObject: status, options: .sortedKeys),
+               (try? Data(contentsOf: report)) != encoded {
+                try? encoded.write(to: report, options: .atomic)
+            }
+            try? await Task.sleep(for: .milliseconds(500))
+        }
+        if agent.isSending { agent.stop() }
+        await sync.setEnabled(false)
+        finish(["closed": true])
+    }
+
+    private func exerciseQuoteDrafts(_ model: BridgeAppModel) async {
+        guard let agent = await readyFixtureWorkbench(model), let sync = agent.deviceHistorySync,
+              let host = agent.taskSchedules.draftHost, sync.canHostProjectDrafts, !sync.enabled else {
+            finish(["ready": false]); return
+        }
+        var checks: [String: Bool] = [:]
+        var phase = "pair"
+        var peer: DeviceHistorySyncCenter?
+        do {
+            let database = try DatabaseManager.inMemory()
+            try await database.migrate()
+            let remote = deviceHistoryFixturePeer(store: SQLiteConversationStore(database: database))
+            peer = remote
+            let (mac, other) = try await pairDeviceHistoryFixtures(sync, remote)
+            let project = UUID().uuidString, task = UUID().uuidString, ruleID = UUID().uuidString
+            func send(_ action: String, _ input: [String: BridgeValue] = [:],
+                      scope: String? = nil) async throws -> [String: BridgeValue] {
+                let data = try BridgeWire.encode(["version": BridgeValue.integer(1), "projectID": .string(scope ?? project),
+                    "action": .string(action), "input": .object(input)])
+                let result = try await remote.requestProjectDraft(from: mac.id, payload: data)
+                return try BridgeWire.decode([String: BridgeValue].self, from: result)
+            }
+            checks["defaultDenied"] = (try? await send("support")) == nil
+            await sync.setDraftAccess(for: other.id, enabled: true)
+            guard let grant = sync.activeDraftGrants.first else { throw DeviceHistorySyncError.notShared }
+            checks["independent"] = sync.peers.first?.trustsRemoteControl == false
+                && sync.peers.first?.sharedConversations.isEmpty == true
+            phase = "submit"
+            let notes = Data("# Brief\n- Design 2 days x 100 CNY\n".utf8)
+            let payload = try BridgeProjectFollowUp.submitRequest(taskID: task, projectID: project, workspaceID: project,
+                sourcePath: "notes/project.md", notes: notes, title: "Design quote", requireConfirmation: true)
+            _ = try await send("followup.submit", payload)
+            _ = try await send("followup.submit", payload)
+            let key: [String: BridgeValue] = ["taskID": .string(task)]
+            checks["projectFence"] = (try? await send("followup.confirm", key, scope: UUID().uuidString)) == nil
+            phase = "rule"
+            let save = BridgeProjectFollowUp.ruleSaveRequest(ruleID: ruleID, version: 1, projectID: project,
+                workspaceID: project, ownerLabel: "Test", watchPath: "notes", intervalSeconds: 60,
+                expiresAt: Date().addingTimeInterval(3600))
+            _ = try await send("followup.rule.save", save)
+            phase = "open"
+            checks["settings"] = await exerciseSettingsPage(.deviceSync, model: model)
+            for _ in 0..<40 where model.smokeFollowUpFrame == nil { try await Task.sleep(for: .milliseconds(50)) }
+            checks["open"] = clickFixtureButton(in: model.smokeAgentSettingsSheet,
+                ids: ["mac.followup.open"], frame: model.smokeFollowUpFrame)
+            for _ in 0..<65 where model.smokeFollowUp?.overviews.first(where: { $0.clientID.hasPrefix("paired/") }) == nil {
+                try await Task.sleep(for: .milliseconds(60))
+            }
+            guard let center = model.smokeFollowUp,
+                  let row = center.overviews.first(where: { $0.clientID.hasPrefix("paired/") }),
+                  let rule = row.rules.first else { throw DeviceHistorySyncError.unavailable }
+            checks["listedOnce"] = row.tasks.count == 1 && row.tasks.first?.id == task && row.tasks.first?.requiresConfirmation == true
+            if let view = model.smokeAgentSettingsSheet?.attachedSheet?.contentView {
+                capture(view, extension: "followup.png")
+            }
+            phase = "pause"
+            await center.setPaused(clientID: row.clientID, rule: rule, paused: true)
+            let paused = try await send("followup.rule.list")
+            checks["pause"] = paused["rules"]?.array?.first?.object?["isPaused"]?.bool == true
+            let folder = try await host.workspace(for: grant).appendingPathComponent(project + "/notes")
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            try notes.write(to: folder.appendingPathComponent("fresh.md"))
+            await host.poll(active: [grant], now: Date().addingTimeInterval(40))
+            let held = try await send("followup.query")
+            checks["pausedScan"] = held["tasks"]?.array?.count == 1
+            guard let current = center.overviews.first(where: { $0.clientID == row.clientID })?.rules.first else {
+                throw DeviceHistorySyncError.unavailable
+            }
+            await center.setPaused(clientID: row.clientID, rule: current, paused: false)
+            await host.poll(active: [grant], now: Date().addingTimeInterval(100))
+            let scan = try await send("followup.query")
+            checks["proactive"] = scan["tasks"]?.array?.count == 2
+            phase = "receipt restrictions"
+            guard let proactive = try scan["tasks"]?.array?.compactMap({ row -> BridgeProjectFollowUp.QuoteDraftTask? in
+                guard let fields = row.object else { return nil }
+                return try BridgeProjectFollowUp.parseTask(fields)
+            }).first(where: { $0.source.isProactive }) else { throw DeviceHistorySyncError.unavailable }
+            let pendingKey: [String: BridgeValue] = ["taskID": .string(proactive.id)]
+            checks["pendingBlocked"] = (try? await send("followup.receipt", pendingKey)) == nil
+            checks["manualPendingBlocked"] = (try? await send("followup.receipt", key)) == nil
+            checks["noRemotePreview"] = (try? await send("followup.preview", pendingKey)) == nil
+            await center.openReceipt(clientID: row.clientID, taskID: proactive.id)
+            checks["pendingLocalPreview"] = center.showingReceipt && center.receipt?.requiresConfirmation == true
+                && center.receipt?.confirmedAt == nil && center.receiptMarkdown.contains("Design")
+            center.showingReceipt = false
+            _ = try await send("followup.confirm", pendingKey)
+            let (verified, body) = try BridgeProjectFollowUp.parseReceipt(try await send("followup.receipt", pendingKey))
+            checks["remoteConfirmed"] = verified.confirmedAt != nil && !verified.requiresConfirmation
+                && verified.draftSHA256 == BridgeWire.digest(Data(body.utf8))
+            phase = "confirm"
+            await center.confirm(clientID: row.clientID, taskID: task)
+            let (receipt, text) = try BridgeProjectFollowUp.parseReceipt(try await send("followup.receipt", key))
+            checks["retrieved"] = receipt.confirmedAt != nil && !receipt.requiresConfirmation && text.contains("Design")
+                && receipt.draftSHA256 == BridgeWire.digest(Data(text.utf8))
+            await center.revoke(clientID: row.clientID, rule: current)
+            let rules = try await send("followup.rule.list")
+            checks["revokeRule"] = rules["rules"]?.array?.first?.object?["isRevoked"]?.bool == true
+            await center.openReceipt(clientID: row.clientID, taskID: task)
+            checks["preview"] = center.showingReceipt && center.receiptMarkdown == text
+            phase = "revoke"
+            await sync.setDraftAccess(for: other.id, enabled: false)
+            checks["denied"] = (try? await send("followup.receipt", key)) == nil
+            await sync.setDraftAccess(for: other.id, enabled: true)
+            await center.refresh()
+            checks["rotated"] = !sync.activeDraftGrants.contains(grant) && !center.overviews.contains { $0.clientID == row.clientID }
+                && !center.showingReceipt && center.receiptMarkdown.isEmpty
+            checks["newGrantEmpty"] = (try? await send("followup.query"))?["tasks"]?.array?.isEmpty == true
+            await center.openReceipt(clientID: row.clientID, taskID: task)
+            checks["staleRowRejected"] = !center.showingReceipt && center.errorMessage != nil
+            await sync.setEnabled(false)
+            await remote.setEnabled(false)
+            finish(checks)
+        } catch {
+            await sync.setEnabled(false)
+            await peer?.setEnabled(false)
+            finish(["checks": checks, "phase": phase, "failure": String(describing: error)])
+        }
     }
 
     private func exercisePairedDeviceSyncV2(_ model: BridgeAppModel) async {

@@ -2,6 +2,7 @@ import AppKit
 import Combine
 import SwiftUI
 import FloeToolboxUtilities
+import FloeToolboxWorkbenches
 
 @MainActor
 final class MacHashModel: ObservableObject {
@@ -10,6 +11,7 @@ final class MacHashModel: ObservableObject {
             guard algorithm != oldValue else { return }
             cancel()
             result = nil
+            comparison = ""
             title = ""
             completedBytes = 0
             expectedBytes = nil
@@ -271,18 +273,8 @@ struct MacHashToolView: View {
             Divider()
             VStack(alignment: .leading, spacing: 8) {
                 Text(t("比较校验值", "Compare checksum")).font(.headline)
-                TextField(t("粘贴来源提供的校验值", "Paste the checksum supplied by the source"),
-                          text: $model.comparison, axis: .vertical)
-                    .font(.body.monospaced())
-                    .textFieldStyle(.roundedBorder)
-                    .accessibilityIdentifier("mac.toolbox.hash.comparison")
-                if !model.comparison.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    let matches = result.matches(model.comparison)
-                    Label(matches ? t("校验值一致", "Checksums match") : t("校验值不一致", "Checksums do not match"),
-                          systemImage: matches ? "checkmark.circle.fill" : "xmark.circle.fill")
-                        .foregroundStyle(matches ? Color.green : Color.red)
-                        .accessibilityIdentifier("mac.toolbox.hash.match")
-                }
+                ChecksumComparisonView(result, filename: model.title, candidate: $model.comparison,
+                                       prefix: "mac.toolbox.hash")
             }
         }
         .padding(16)

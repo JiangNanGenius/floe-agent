@@ -2759,12 +2759,13 @@ public struct LocalProviderAdapter: ProviderAdapter {
         // Presentation order only: pins first (intent-specific), then the
         // scored catalog. This is not an authorization filter — every offer is
         // already task-authorized and fallbackTools stays the complete set.
+        let pagingRefs = isAppleToolFollowUp ? [:] : request.localPagingReferences
         let candidateTools = isAppleToolFollowUp ? [] : orderedToolCandidates(
             toolsForSelection,
             exactNames: request.exactLocalToolNames,
             latestUserText: latestUserText,
             pendingToolNames: Set(request.pendingToolCalls.map(\.toolName)),
-            needsResultPage: request.toolResults.contains { captureReference(in: $0.output) != nil }
+            needsResultPage: !pagingRefs.isEmpty
         )
         let includeToolDirectory = !isAppleToolFollowUp && inventoryRequested && !namedToolExecutionRequested
         var fallbackToolsForBuild: [ToolSchemaDescriptor] = toolsForSelection
@@ -2794,7 +2795,7 @@ public struct LocalProviderAdapter: ProviderAdapter {
         let includesEnvelopeSchemas = !usesNativeToolSchemas && !isAppleModel
         let hasPendingReceipts = !isAppleToolFollowUp && !request.toolResults.isEmpty
         let receiptContinuationClause = hasPendingReceipts
-            ? " A TOOL RESULT for the pending call is already present on this turn: answer from that result now (repeat its receipt marker when the run context asks) instead of repeating the completed call."
+            ? " A TOOL RESULT for the pending call is already present on this turn: if sufficient, answer from that result now (repeat its receipt marker when the run context asks). Otherwise state the gap or read only the evidence needed with an offered tool. Never repeat the completed call."
             : ""
 
         // Apple Foundation Model reconstructs prior natural-language turns.
@@ -2889,6 +2890,7 @@ public struct LocalProviderAdapter: ProviderAdapter {
             preResultSections.append(contentsOf: requestLines.reversed())
         }
         var postResultSections: [String] = []
+        var replayIDs: [String] = []
         // Settled pairs from earlier turns. On-device adapters previously
         // rendered only the current pending pair, so a small local model
         // forgot completed tool work after one follow-up request. Replay a
@@ -2931,6 +2933,7 @@ public struct LocalProviderAdapter: ProviderAdapter {
                     + LocalPromptPressure.heuristicTokens(in: resultLine)
                 lines.append(callLine)
                 lines.append(resultLine)
+                replayIDs.append(result.callID)
                 replayBudget -= min(replayBudget, callLine.count + resultLine.count)
                 replayTokens += pairTokens
             }
@@ -2955,8 +2958,8 @@ public struct LocalProviderAdapter: ProviderAdapter {
         }
 
         /// Complete pending results when they fit, otherwise a deterministic
-        /// head/tail excerpt with an explicit capture ref where the runtime
-        /// supplied one. A fixed evidence share would clip complete evidence a
+        /// head/tail excerpt. Only final assembly can offer a verified hint.
+        /// A fixed evidence share would clip complete evidence a
         /// large window can carry; the caller passes the actual leftover room.
         func resultLines(budget: Int?) -> [String] {
             guard !isAppleToolFollowUp else { return [] }
@@ -3008,23 +3011,11 @@ public struct LocalProviderAdapter: ProviderAdapter {
                 if complete[index] { return header + result.output }
                 let allocation = allocations[index]
                 if allocation >= 48 {
-                    let ref = Self.captureReference(in: result.output)
-                    let refNote = ref.map {
-                        "[capture ref=\($0); the complete retained output is pageable with tools.readResult]\n"
-                    } ?? ""
-                    let bodyLimit = max(
-                        24,
-                        allocation - LocalPromptPressure.heuristicTokens(in: refNote)
-                    )
-                    return header + refNote
-                        + LocalPromptPressure.clippedToTokens(result.output, limit: bodyLimit)
+                    return header + "[partial evidence] "
+                        + LocalPromptPressure.clippedToTokens(result.output, limit: allocation - 8)
                 }
-                let ref = Self.captureReference(in: result.output)
-                let hint = ref.map {
-                    "complete retained output ref=\($0); call tools.readResult"
-                } ?? "request a smaller range if the tool supports paging"
                 return header
-                    + "[tool result omitted from this window: \(result.output.utf8.count) bytes; \(hint)]"
+                    + "[tool result omitted from this window: \(result.output.utf8.count) bytes. Evidence incomplete. Do not repeat the operation.]"
             }
         }
 
@@ -3193,6 +3184,17 @@ public struct LocalProviderAdapter: ProviderAdapter {
                 sections.append(contentsOf: resultLines(budget: resultBudget))
             }
             sections.append(contentsOf: postResultSections)
+            // Measure hints with the actual local schema subset on every
+            // pass. Removing a definition must also remove its instructions.
+            if includeResults, !pagingRefs.isEmpty, selected.contains(where: { $0.name == "tools.readResult" }) {
+                let ids = request.toolResults.suffix(Self.maximumSequentialToolCalls).map(\.callID) + replayIDs
+                for id in ids {
+                    guard let ref = pagingRefs[id], !id.isEmpty, id.utf8.count <= 128,
+                          id.utf8.allSatisfy({ (48...57).contains($0) || (65...90).contains($0)
+                              || (97...122).contains($0) || [45, 46, 58, 95].contains($0) }) else { continue }
+                    sections.append("Result \(id): only if more evidence is needed, use tools.readResult ref=\(ref) for a relevant range.")
+                }
+            }
             let transcript = sections.joined(separator: "\n\n")
             let system = makeSystem(selected: selected)
             // Charge the complete schemas this turn actually carries, including
@@ -3858,20 +3860,6 @@ public struct LocalProviderAdapter: ProviderAdapter {
             ) + 16
         }
         return index + 16
-    }
-
-    /// Stable capture ref embedded by the runtime's result-selection marker
-    /// (`ref=tr_...` / `"ref":"tr_..."`). Keeping it in an adapter-side excerpt
-    /// lets the model page the complete retained output instead of pretending
-    /// the visible head/tail is everything.
-    static func captureReference(in output: String) -> String? {
-        let pattern = #"(?:ref\s*=\s*|"ref"\s*:\s*")(tr_[A-Za-z0-9_-]+)"#
-        guard let expression = try? NSRegularExpression(pattern: pattern) else { return nil }
-        let range = NSRange(output.startIndex..<output.endIndex, in: output)
-        guard let match = expression.firstMatch(in: output, range: range),
-              match.numberOfRanges > 1,
-              let refRange = Range(match.range(at: 1), in: output) else { return nil }
-        return String(output[refRange])
     }
 
     private static func containsAny(_ text: String, _ needles: [String]) -> Bool {

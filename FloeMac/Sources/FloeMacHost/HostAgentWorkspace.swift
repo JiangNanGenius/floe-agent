@@ -208,6 +208,43 @@ struct HostAgentApproval: Equatable {
 }
 
 #if FLOE_UNIFIED_MAC
+// Request-local proof only. The actual lease must still be covered by the
+// original project grant even if the conversation moves during an await.
+struct MacResultFileScope: Sendable {
+    let peer: String
+    let projectID: UUID
+    let grantID: UUID
+    let bookmark: Data
+
+    func matches(_ record: WorkspaceRecord) -> Bool {
+        record.kind == .project && record.activeTarget == .local &&
+            record.id == projectID && record.rootBookmark == bookmark
+    }
+
+    @MainActor
+    func permits(_ scope: String, projects: [WorkspaceRecord],
+                 grant: (DeviceLocalProject, String) -> DeviceTaskProject?) -> Bool {
+        guard let record = projects.first(where: { $0.id == projectID }), matches(record) else { return false }
+        let actual = DeviceLocalProject(id: record.id, name: String(record.name.prefix(128)), scope: scope)
+        guard let allowed = grant(actual, peer) else { return false }
+        return allowed.projectID == projectID && allowed.grantID == grantID && allowed.files
+    }
+}
+
+enum MacTaskInspection {
+    static func canView(visible: Bool?, allowPendingRegistration: Bool, running: Bool) -> Bool {
+        // A manually started schedule binds its live UUID before the list reloads.
+        visible ?? (allowPendingRegistration && running)
+    }
+
+    static func permitsRecovery(origin: UUID, current: UUID, inspecting: UUID?,
+                                notificationPending: Bool, alwaysRetry: Bool,
+                                resumesOriginal: Bool, awaitingApproval: Bool) -> Bool {
+        origin == current && inspecting != current && !notificationPending
+            && alwaysRetry && resumesOriginal && !awaitingApproval
+    }
+}
+
 enum MacTaskBrowserApproval {
     static func applies(to call: ToolCall) -> Bool {
         guard case .local = call.scope else { return false }
@@ -367,6 +404,9 @@ final class HostAgentWorkspace: ObservableObject {
     @Published private(set) var isTerminating = false
     @Published private var liveRuns: [UUID: LiveRun] = [:]
     #if FLOE_UNIFIED_MAC
+    private var questionEdits: [UserQuestionAnswerTarget: MacQuestionDraftEdit] = [:]
+    // Unchecked Other is editor text only, never part of the saved or submitted answer.
+    private(set) var inactiveQuestionText: [UserQuestionAnswerTarget: String] = [:]
     private var remoteRevision: UInt64 = 0
     private struct RemoteTerminal {
         let receipt: FloeMacSelfTerminalReceipt
@@ -378,6 +418,16 @@ final class HostAgentWorkspace: ObservableObject {
                   confirmed: receipt.confirmed, finishedAt: finishedAt)
         }
     }
+    let webUI = MacWebUI()
+    #if FLOE_MAC_HOST_SMOKE
+    private var smokeDeviceToolNames = Set<String>()
+    #endif
+    private var attentionHost: DeviceTaskHost?
+    private var attentionLookup = UUID()
+    private var attentionMembership = UUID()
+    @Published private var attentionQuestions = UUID()
+    private var attentionVisibleIDs = Set<UUID>()
+    @Published private var attentionSnapshot: [UUID: DeviceAttention] = [:]
     private var remoteTerminals: [UUID: RemoteTerminal] = [:]
     #endif
     #if !FLOE_UNIFIED_MAC
@@ -473,6 +523,9 @@ final class HostAgentWorkspace: ObservableObject {
     }
     let recentTranscripts = MacThreadTranscript.RecentProjections()
     private var navigation: Task<Void, Never>?
+    // Scope inspection to this selection, including a late bootstrap callback.
+    // A normal reselection gets a new identity. Manual continuation is unchanged.
+    private var scheduleInspectionSelection: UUID?
     // The only optimistic UI during a switch is the live answer owned by
     // this exact task. History, permissions and tools always rebind normally.
     func canShowLiveTail(for id: UUID) -> Bool {
@@ -482,15 +535,20 @@ final class HostAgentWorkspace: ObservableObject {
               live.question == nil, !live.waitingForQuestion else { return false }
         return true
     }
-    func navigate(to id: UUID) {
-        guard isReady, !isTerminating, !isAcceptingPlan, selectedID != id,
-              let runtime, let release = admit() else { return }
+    func navigate(to id: UUID, recoverSafePoint: Bool = true) {
+        guard isReady, !isTerminating, !isAcceptingPlan else { return }
+        guard selectedID != id else {
+            if !recoverSafePoint { scheduleInspectionSelection = historySelection }
+            return
+        }
+        guard let runtime, let release = admit() else { return }
         #if FLOE_MAC_HOST_SMOKE
         traceNavigation(true)
         #endif
         navigation?.cancel()
         if !stagedAttachments.isEmpty { clearStagedAttachments() }
         let selection = resetTaskSelection(to: id)
+        if !recoverSafePoint { scheduleInspectionSelection = selection }
         let open: @MainActor @Sendable () async -> Void = { [weak self] in
             defer { release() }
             guard let self, historySelection == selection, !Task.isCancelled else { return }
@@ -1269,6 +1327,7 @@ final class HostAgentWorkspace: ObservableObject {
             sidebarCache = nil
             #if FLOE_UNIFIED_MAC
             recentTranscripts.keep(Set(conversations.map(\.id)))
+            attentionVisibleIDs = Set(conversations.lazy.filter(\.isVisibleInOrdinaryList).map(\.id))
             #endif
         }
     }
@@ -1619,6 +1678,11 @@ final class HostAgentWorkspace: ObservableObject {
                 #endif
                 await loadPlanning(conversationID: recent.id, runtime: runtime)
             }
+            #if FLOE_UNIFIED_MAC
+            // A notification can already be queued before the window is ready.
+            let initialSelection = historySelection
+            let openingNotification = hasPendingTaskInspection
+            #endif
             isReady = true
             restoreStagedAttachments(for: selectedID)
             reloadProviders()
@@ -1635,7 +1699,7 @@ final class HostAgentWorkspace: ObservableObject {
             await subscribeQuestionEvents(using: runtime)
             if let selectedID { await restoreQuestion(for: selectedID) }
             #if FLOE_UNIFIED_MAC
-            await recoverSelectedSafePoint()
+            if !openingNotification { await recoverSelectedSafePoint(for: initialSelection) }
             #endif
         } catch {
             #if FLOE_MAC_HOST_SMOKE
@@ -2211,7 +2275,7 @@ final class HostAgentWorkspace: ObservableObject {
             traceNavigation()
             #endif
             isLoadingHistory = false
-            await recoverSelectedSafePoint()
+            await recoverSelectedSafePoint(for: selection)
             // Auxiliary receipts must not delay the first usable composer.
             if let run, fence.isCurrent(), !Task.isCancelled {
                 await loadVisibleToolActivity(runID: run.id, conversationID: id)
@@ -2762,6 +2826,8 @@ final class HostAgentWorkspace: ObservableObject {
             try await runtime.changeConversationMetadata(id: id, change: change)
             #if FLOE_UNIFIED_MAC
             if case .delete = change {
+                questionEdits = questionEdits.filter { $0.key.conversationID != id }
+                inactiveQuestionText = inactiveQuestionText.filter { $0.key.conversationID != id }
                 saveTaskMode(nil, for: id)
                 runningInputModeOverrides.removeValue(forKey: id)
                 HostAgentDatabase.removeComposerImages(for: id, runtimeDirectory: personalTaskLeaseBase)
@@ -2904,6 +2970,9 @@ final class HostAgentWorkspace: ObservableObject {
         do {
             let members = try await runtime.projectConversationIDs()
             guard !Task.isCancelled, generation == projectMembershipLoad else { return }
+            #if FLOE_UNIFIED_MAC
+            attentionMembership = generation
+            #endif
             projectTaskMembership = members
             projectTasksUnavailable = false
         } catch {
@@ -3033,6 +3102,82 @@ final class HostAgentWorkspace: ObservableObject {
 
     #if FLOE_UNIFIED_MAC
     func admitScheduleWork() -> ReleaseWork? { admit() }
+
+    // Reuse the completed project-list generation. An in-flight refresh
+    // must never bless a stale project list with its new generation.
+    var scheduleMembership: UUID? {
+        guard !projectTasksUnavailable, projectTaskMembership != nil,
+              projectMembershipLoad == attentionMembership else { return nil }
+        return projectMembershipLoad
+    }
+
+    enum ScheduleSource {
+        case unrelated, unavailable
+        case bound(plan: UUID, run: UUID, owner: UUID, selection: UUID, membership: UUID)
+    }
+
+    // The local occurrence ID doubles as the conversation ID. Look up the
+    // actual binding even if the run has fallen off the recent list.
+    func originalScheduleSource(for task: UUID, selection: UUID) async -> ScheduleSource {
+        guard selection == historySelection, task == selectedID, let runtime,
+              let release = admitScheduleWork() else { return .unavailable }
+        defer { release() }
+        do {
+            let store = try await runtime.taskScheduleStore()
+            guard let item = try await store.occurrence(id: task) else { return .unrelated }
+            guard item.conversationID == task, let run = item.runID, let membership = scheduleMembership,
+                  await canReviewScheduledRun(item, selection: selection),
+                  membership == scheduleMembership, selection == historySelection, task == selectedID,
+                  let owner = selectedConversationWorkspace else { return .unavailable }
+            return .bound(plan: item.scheduleID, run: run, owner: owner.id,
+                          selection: selection, membership: membership)
+        } catch { return .unavailable }
+    }
+
+    func currentScheduleID(_ source: ScheduleSource, for task: UUID, projectID: UUID?) -> UUID? {
+        guard case let .bound(plan, run, owner, selection, membership) = source,
+              selectedID == task, historySelection == selection, scheduleMembership == membership,
+              !isLoadingHistory, !historyLoadFailed, !isTaskRunning(task),
+              transcriptPager.runs.first?.id == run, let current = selectedConversationWorkspace,
+              current.id == owner, !changingTasks.contains(task),
+              conversations.contains(where: { $0.id == task && $0.isVisibleInOrdinaryList }) else { return nil }
+        switch current.kind {
+        case .project:
+            guard owner == projectID, workspaces.contains(where: { $0.id == owner && $0.kind == .project })
+            else { return nil }
+        case .privateTask:
+            guard projectID == nil else { return nil }
+        }
+        return plan
+    }
+
+    func isLiveScheduleRun(_ item: TaskScheduleOccurrence) -> Bool {
+        guard item.state == .running, item.conversationID == item.id, let run = item.runID,
+              liveRuns[item.id]?.handle?.identity.runID == run else { return false }
+        return conversations.contains { $0.id == item.id && $0.isVisibleInOrdinaryList }
+    }
+
+    func canReviewScheduledRun(_ item: TaskScheduleOccurrence, selection: UUID) async -> Bool {
+        guard selection == historySelection, let task = item.conversationID, let run = item.runID,
+              isReady, !isTerminating, !isAcceptingPlan, !isLoadingHistory, !changingTasks.contains(task),
+              !isTaskRunning(task), let runtime, let release = admitScheduleWork() else { return false }
+        defer { release() }
+        guard let membership = scheduleMembership,
+              let owner = try? await runtime.scheduledReviewOwner(item),
+              !Task.isCancelled, selection == historySelection, membership == projectMembershipLoad,
+              isReady, !isTerminating, !isAcceptingPlan, !isLoadingHistory, !changingTasks.contains(task),
+              !isTaskRunning(task), conversations.contains(where: { $0.id == task && $0.isVisibleInOrdinaryList }),
+              selectedID != task || (!historyLoadFailed && transcriptPager.runs.first?.id == run &&
+                                     selectedConversationWorkspace?.id == owner.id),
+              !projectTasksUnavailable, let members = projectTaskMembership else { return false }
+        let projects = members.compactMap { $0.value.contains(task) ? $0.key : nil }
+        switch owner.kind {
+        case .project:
+            return projects == [owner.id] && workspaces.contains { $0.id == owner.id && $0.kind == .project }
+        case .privateTask:
+            return projects.isEmpty
+        }
+    }
 
     func authenticateScheduledFullAccess() async -> Bool {
         (try? await authorizeFullAccess()) == true
@@ -3229,11 +3374,18 @@ final class HostAgentWorkspace: ObservableObject {
         }.value
     }
 
+    private func checkResultFileScope(_ access: MacResultFileScope, scope: String) throws {
+        guard isReady, !isTerminating, let sync = deviceHistorySync, sync.enabled, sync.networkRoles.executor,
+              access.permits(scope, projects: workspaces, grant: { sync.taskProject($0, for: $1) })
+        else { throw DeviceHistorySyncError.notShared }
+    }
+
     /// The paired-device transport is given only the root of this saved
     /// local task. It keeps the bookmark and activity lease for each transfer.
     func acquireDeviceWorkspaceRoot(
         _ id: UUID,
         receiving: Bool,
+        resultFile: MacResultFileScope? = nil,
         terminalsAreBusy: @escaping @MainActor @Sendable (Set<UUID>) -> Bool
     ) async throws -> DeviceWorkspaceRoot {
         guard isReady, !isTerminating, let runtime, let release = admit() else {
@@ -3244,6 +3396,9 @@ final class HostAgentWorkspace: ObservableObject {
                 throw DeviceHistorySyncError.unavailable
             }
             let record = binding.record
+            if let resultFile {
+                guard !receiving, resultFile.matches(record) else { throw DeviceHistorySyncError.notShared }
+            }
             if receiving { try checkDeviceWorkspaceIdle(binding.taskIDs, terminalsAreBusy: terminalsAreBusy) }
             let url: URL
             if record.kind == .privateTask {
@@ -3267,6 +3422,13 @@ final class HostAgentWorkspace: ObservableObject {
                 throw DeviceHistorySyncError.unavailable
             }
             let scope = FloeDigest.sha256Hex(Data("\(record.id)\0\(root.path)\0\(identity.device):\(identity.inode)".utf8))
+            if let resultFile {
+                do { try checkResultFileScope(resultFile, scope: scope) }
+                catch {
+                    if scoped { url.stopAccessingSecurityScopedResource() }
+                    throw error
+                }
+            }
             return .init(scope: scope, url: root, guardCurrent: { [weak self] in
                 guard let self,
                       let live = try await runtime.deviceWorkspaceBinding(for: id),
@@ -3278,6 +3440,7 @@ final class HostAgentWorkspace: ObservableObject {
                       pinned.device == identity.device, pinned.inode == identity.inode else {
                     throw DeviceHistorySyncError.notShared
                 }
+                if let resultFile { try await self.checkResultFileScope(resultFile, scope: scope) }
                 if receiving { try await self.checkDeviceWorkspaceIdle(live.taskIDs, terminalsAreBusy: terminalsAreBusy) }
             }, mutate: { path, operation in
                 let lock = ManagedFileMutationLock.shared
@@ -3431,6 +3594,15 @@ final class HostAgentWorkspace: ObservableObject {
     /// launched: they reach the session request directly, so draining the
     /// queue for one task never touches (or leaks through) the visible
     /// task's staged composer strip.
+    private struct NetworkLaunch {
+        let task: UUID
+        let run: UUID
+        let files: Bool
+        let authorized: @MainActor @Sendable () async -> Bool
+        let didStart: @MainActor (Bool) -> Void
+        var webAdmission: (@MainActor @Sendable () -> Bool)? = nil
+    }
+
     private func beginSend(_ text: String, runtime: FloeMacSelfRuntime,
                             provider: FloeMacSelfProviderBinding,
                             workspaceID: UUID? = nil, mode: HostAgentMode = .chat, criterion: String = "",
@@ -3439,7 +3611,7 @@ final class HostAgentWorkspace: ObservableObject {
                             queued: PendingUserInput? = nil, queuedGoal: ConversationGoal? = nil,
                             automaticGoal: (predecessor: UUID, goal: ConversationGoal)? = nil,
                             queuedAttachments: [HostAgentAttachmentDraft] = [],
-                            scheduled: ScheduledRun? = nil,
+                            scheduled: ScheduledRun? = nil, network: NetworkLaunch? = nil,
                             onAdmitted: (() -> Void)? = nil,
                             onVoiceReply: ((String?) -> Void)? = nil) -> Bool {
         #if FLOE_UNIFIED_MAC
@@ -3448,17 +3620,18 @@ final class HostAgentWorkspace: ObservableObject {
         #else
         let auxRoutes = FloeMacSelfAuxiliaryRoutes()
         #endif
-        let currentID = scheduled == nil ? automaticGoal?.goal.conversationID ?? queued?.conversationID ?? selectedID : nil
+        let independent = scheduled != nil || network != nil
+        let currentID = !independent ? automaticGoal?.goal.conversationID ?? queued?.conversationID ?? selectedID : nil
         #if FLOE_UNIFIED_MAC
         // A draft keeps its persisted stable task UUID, so its personal
         // safe-files root is the same one the file panes showed before the
         // first send; a saved task (or queued input) always uses its own id.
-        let taskID = scheduled?.occurrence.id ?? currentID ?? draftTaskID
+        let taskID = network?.task ?? scheduled?.occurrence.id ?? currentID ?? draftTaskID
         #else
         let taskID = currentID ?? UUID()
         #endif
         let originSelection = historySelection
-        guard (queued != nil || automaticGoal != nil || scheduled != nil ? liveRuns[taskID] == nil : !isSending),
+        guard (queued != nil || automaticGoal != nil || independent ? liveRuns[taskID] == nil : !isSending),
               !isTerminating, !changingTasks.contains(taskID) else { return false }
         let attachmentDraftID = attachmentDraftKey(for: currentID)
         let currentGoal = automaticGoal?.goal ?? queuedGoal ?? (mode == .goal && criterion.isEmpty && goal?.conversationID == currentID
@@ -3473,7 +3646,7 @@ final class HostAgentWorkspace: ObservableObject {
         let selectedProject = workspaces.first { $0.id == workspaceID && $0.kind == .project }
         #if FLOE_UNIFIED_MAC
         let scheduledPolicy = scheduled?.schedule.permissionJSON.flatMap { try? JSONDecoder().decode(DraftTaskPolicy.self, from: Data($0.utf8)) }
-        let initialPolicy = scheduled == nil ? DraftTaskPolicy(approvalMode: draftApprovalMode ?? defaultApprovalMode)
+        let initialPolicy = network != nil ? DraftTaskPolicy(approvalMode: .ask) : scheduled == nil ? DraftTaskPolicy(approvalMode: draftApprovalMode ?? defaultApprovalMode)
             : scheduledPolicy ?? DraftTaskPolicy()
         guard !savingApprovalMode, !savingChatReasoning else { return false }
         let draftReasoning: ChatReasoningPreference? = currentID == nil && scheduled == nil && mode == .chat ? chatReasoning : nil
@@ -3495,19 +3668,19 @@ final class HostAgentWorkspace: ObservableObject {
         // card, even before its handle lands; any durable restored card for an
         // earlier run steps aside.
         restoredQuestions.removeValue(forKey: taskID)
-        if selectedID == currentID, scheduled == nil {
+        if selectedID == currentID, !independent {
             notice = nil
             rejectedPrompt = nil
             #if FLOE_UNIFIED_MAC
             showsModelSettingsForFailure = false
             #endif
         }
-        let drafts = onVoiceReply != nil || continuingFromHistory || resumingGoal || acceptedPlan != nil || automaticGoal != nil || scheduled != nil ? []
+        let drafts = onVoiceReply != nil || continuingFromHistory || resumingGoal || acceptedPlan != nil || automaticGoal != nil || independent ? []
             : (queued != nil ? queuedAttachments : stagedAttachments)
         // Bind delegation to the same durable run as plan execution, queued
         // input, or a manually started round.
         let delegationRunID: UUID? = mode == .agent || mode == .goal
-            ? (checkpointRunID ?? acceptedPlan?.executionRunID ?? queued?.id ?? scheduled?.occurrence.id ?? UUID()) : nil
+            ? (checkpointRunID ?? acceptedPlan?.executionRunID ?? queued?.id ?? scheduled?.occurrence.id ?? network?.run ?? UUID()) : nil
         #if FLOE_UNIFIED_MAC
         let readOnly = mode == .plan || !allowsWorkspaceWrites
         let finalReview = mode != .chat && mode != .plan && verifyAgentAnswers
@@ -3516,6 +3689,7 @@ final class HostAgentWorkspace: ObservableObject {
         #endif
         Task {
             var admitted = false
+            defer { if !admitted { network?.didStart(false) } }
             var finishedNormally = false
             var voiceAnswer: String?
             #if FLOE_UNIFIED_MAC
@@ -3609,12 +3783,12 @@ final class HostAgentWorkspace: ObservableObject {
                 } else {
                     toolWorkspace = nil
                 }
-                let delegationRegistry = delegationRunID == nil ? nil : childSubagents.childRegistry
+                let delegationRegistry = delegationRunID == nil || network != nil ? nil : childSubagents.childRegistry
                 var skillScope = MacWorkbenchSkillScope.none
                 if let toolWorkspace, mode != .chat || provider.model.capabilities.contains(.tools) {
                     let grants = try await runtime.approvalGrantStore()
-                    let conversations = mode == .chat ? nil : try await runtime.conversationToolCapability()
-                    let mediaEnabled = !readOnly && (mode == .agent || mode == .goal)
+                    let conversations = network != nil || mode == .chat ? nil : try await runtime.conversationToolCapability()
+                    let mediaEnabled = network == nil && !readOnly && (mode == .agent || mode == .goal)
                     let images = mediaEnabled ? taskImages?.taskTools(conversationID: taskID, autonomous: auxiliaryPreferences.autonomousImageRouting == true) : nil
                     var videoTools: [AnyAgentTool] = []
                     if mediaEnabled, let taskVideos {
@@ -3627,10 +3801,10 @@ final class HostAgentWorkspace: ObservableObject {
                     var extensionTools: [AnyAgentTool] = []
                     var connectorBindings: [String: MacWorkbenchConnectorToolBinding] = [:]
                     var connectorOrigins: [String: MacWorkbenchConnectorToolOrigin] = [:]
-                    if mode != .chat, let workbenchSkills {
+                    if network == nil, mode != .chat, let workbenchSkills {
                         extensionTools = Self.skillTools(for: workbenchSkills, allowsNetwork: taskPolicy.networkAllowed != false)
                     }
-                    if !readOnly, mode != .chat, let connectors = workbenchConnectors {
+                    if network == nil, !readOnly, mode != .chat, let connectors = workbenchConnectors {
                         let published = connectors.publishedTools
                         connectorOrigins = connectors.toolOrigins
                         for tool in published {
@@ -3641,18 +3815,20 @@ final class HostAgentWorkspace: ObservableObject {
                         }
                         extensionTools.append(contentsOf: published)
                     }
-                    let memory = try await runtime.memoryLibrary()
+                    let memory = network == nil ? try await runtime.memoryLibrary() : nil
                     let binding = try MacAgentWorkspaceTools.binding(workspace: toolWorkspace,
                         privateTaskRootBase: personalTaskLeaseBase, runOutputArtifactRoot: runOutputArtifactRoot, readOnly: readOnly,
-                        chatOnly: mode == .chat, taskPolicy: taskPolicy, delegationRegistry: delegationRegistry,
+                        chatOnly: mode == .chat, deviceFiles: network?.files, deviceAuthorization: network?.authorized,
+                        allowPublicFetch: network?.webAdmission == nil,
+                        taskPolicy: taskPolicy, delegationRegistry: delegationRegistry,
                         search: webSearch.access, conversations: conversations,
                         imageInspectionAvailable: provider.model.capabilities.contains(.vision) || auxRoutes.vision != nil,
                         imageTools: images, videoTools: videoTools,
-                        browserTools: { root in self.makeTaskBrowserTools?(taskID, root) ?? [] },
+                        browserTools: { root in network == nil ? self.makeTaskBrowserTools?(taskID, root) ?? [] : [] },
                         computerUseBackend: computerUseBackend,
                         extensionTools: extensionTools,
-                        memoryTools: memory.tools(conversationID: taskID,
-                            workspaceID: toolWorkspace.kind == .project ? toolWorkspace.id : nil, allowWrites: !readOnly),
+                        memoryTools: memory?.tools(conversationID: taskID,
+                            workspaceID: toolWorkspace.kind == .project ? toolWorkspace.id : nil, allowWrites: !readOnly) ?? [],
                         observeShellOutput: { [weak self] update in await self?.receiveShellOutput(update) }
                     ) { root, identities in
                         let context = MacProjectApprovalContext(grants: grants, workspaceID: toolWorkspace.id,
@@ -3661,8 +3837,14 @@ final class HostAgentWorkspace: ObservableObject {
                             networkStatus: self.networkStatus, connectorBindings: connectorBindings)
                         self.liveRuns[taskID]?.approvalContext = context
                         self.liveRuns[taskID]?.approvalMode = approvalMode
+                        if network != nil { return HumanApprovalPolicy() }
                         return context.policy(approvalMode, reviewer: self.reviewer)
                     }
+                    #if FLOE_MAC_HOST_SMOKE
+                    if vault == nil, network != nil, text == "QA-READ-ONLY" {
+                        smokeDeviceToolNames = binding.allowedToolNames
+                    }
+                    #endif
                     tools = binding.allowedToolNames.isEmpty ? nil : binding
                     var extensionApprovals: [String: HostExtensionApproval] = [:]
                     for tool in extensionTools where binding.allowedToolNames.contains(tool.descriptor.name) {
@@ -3688,7 +3870,7 @@ final class HostAgentWorkspace: ObservableObject {
                 } else {
                     tools = nil
                 }
-                if let delegationRunID, let tools {
+                if network == nil, let delegationRunID, let tools {
                     // Bind the child runner before the session can dispatch so
                     // the first provider turn already sees its delegation
                     // handlers; released in the defer below. The child
@@ -3704,7 +3886,7 @@ final class HostAgentWorkspace: ObservableObject {
                     )
                 }
                 let runContext = FloeMacSelfRunContext(
-                    workspaceName: toolWorkspace?.name,
+                    deviceProjectTask: network != nil, workspaceName: toolWorkspace?.name,
                     activeSkillIDs: Set(skillScope.skillIDs.sorted().filter { $0.utf8.count <= 128 }.prefix(64)),
                     skillInstructions: skillScope.instructions.map { String(decoding: $0.utf8.prefix(8192), as: UTF8.self) }
                 )
@@ -3764,6 +3946,9 @@ final class HostAgentWorkspace: ObservableObject {
                     #endif
                     return
                 }
+                if let network {
+                    guard await network.authorized(), network.webAdmission?() != false else { return }
+                }
                 let handle: FloeMacSelfSessionHandle
                 if resumingGoal {
                     handle = try await runtime.resumeGoalSession(request, provider: provider, tools: tools,
@@ -3775,7 +3960,7 @@ final class HostAgentWorkspace: ObservableObject {
                 }
                 admitted = true
                 let events = handle.events()
-                var hasOriginSelection: Bool { scheduled == nil && selectedID == currentID && historySelection == originSelection }
+                var hasOriginSelection: Bool { !independent && selectedID == currentID && historySelection == originSelection }
                 #if FLOE_UNIFIED_MAC
                 if let scheduled {
                     await taskSchedules.bindLaunched(occurrence: scheduled.occurrence, runID: handle.identity.runID,
@@ -3803,6 +3988,7 @@ final class HostAgentWorkspace: ObservableObject {
                 }
                 onAdmitted?()
                 liveRuns[taskID]?.handle = handle
+                network?.didStart(true)
                 if acceptsQuestions { await refreshQuestionCard(for: taskID) }
                 if liveRuns[taskID]?.stopping == true { cancelRun(handle, taskID: taskID) }
                 let admittedOwner: WorkspaceRecord?
@@ -3994,6 +4180,14 @@ final class HostAgentWorkspace: ObservableObject {
                     }
                     if selectedID == taskID { await loadPlanning(conversationID: taskID, runtime: runtime) }
                 }
+                // A manual schedule can open after preparation but before dispatch.
+                if let scheduled, scheduled.occurrence.isManualRun, scheduled.occurrence.id == taskID,
+                   terminal.outcome == .abortedBeforeDispatch, terminal.conversationID == taskID,
+                   terminal.runID == handle.identity.runID, selectedID == taskID, notice == nil {
+                    notice = MacPermissionsText.t(
+                        "本次运行在发送前已中止，指令未发给模型。",
+                        "This run stopped before the instruction was sent to the model.")
+                }
                 if selectedID == taskID, [.failed, .interrupted].contains(terminal.outcome),
                    let run = try await runtime.recentRuns(conversationID: taskID, limit: 1).first,
                    run.id == handle.identity.runID {
@@ -4015,7 +4209,7 @@ final class HostAgentWorkspace: ObservableObject {
                 #if FLOE_MAC_HOST_SMOKE
                 if vault == nil { smokeRunDiagnostics.append("\(mode.rawValue): \(error)") }
                 #endif
-                guard admitted ? selectedID == taskID : (scheduled == nil && selectedID == currentID && historySelection == originSelection) else {
+                guard admitted ? selectedID == taskID : (!independent && selectedID == currentID && historySelection == originSelection) else {
                     return
                 }
                 if !admitted, queued == nil, acceptedPlan == nil, !resumingGoal, !continuingFromHistory { rejectedPrompt = text }
@@ -4048,12 +4242,24 @@ final class HostAgentWorkspace: ObservableObject {
         if run.state == "failed" { await loadProviderFailure(run, runtime: runtime, selection: selection) }
     }
 
-    private func recoverSelectedSafePoint() async {
-        guard selectedTaskPolicy?.recoveryPolicy == .alwaysRetry,
-              let run = continuableRun, let action = historyContinuation?.action,
-              action.resumesOriginalRun, action.pendingApproval == nil,
+    private var hasPendingTaskInspection: Bool {
+        guard let id = notificationTaskID else { return false }
+        return conversations.contains { $0.id == id && $0.isVisibleInOrdinaryList }
+    }
+
+    private func permitsAutomaticRecovery(for selection: UUID, action: FloeMacSelfContinuation) -> Bool {
+        MacTaskInspection.permitsRecovery(
+            origin: selection, current: historySelection, inspecting: scheduleInspectionSelection,
+            notificationPending: hasPendingTaskInspection,
+            alwaysRetry: selectedTaskPolicy?.recoveryPolicy == .alwaysRetry,
+            resumesOriginal: action.resumesOriginalRun, awaitingApproval: action.pendingApproval != nil)
+    }
+
+    private func recoverSelectedSafePoint(for selection: UUID) async {
+        guard !Task.isCancelled, let run = continuableRun, let action = historyContinuation?.action,
+              permitsAutomaticRecovery(for: selection, action: action),
               attemptedSafeRecovery.insert(run.id).inserted else { return }
-        await continueFromHistory(run)
+        await continueFromHistory(run, automaticSelection: selection)
         if liveRuns[run.conversationID] == nil { attemptedSafeRecovery.remove(run.id) }
     }
 
@@ -4149,7 +4355,7 @@ final class HostAgentWorkspace: ObservableObject {
         }
     }
 
-    func continueFromHistory(_ run: RunRecord, requested: UUID? = nil) async {
+    func continueFromHistory(_ run: RunRecord, requested: UUID? = nil, automaticSelection: UUID? = nil) async {
         guard run == continuableRun, !continuingRuns.contains(run.id), let runtime, let release = admit() else { return }
         continuingRuns.insert(run.id)
         let initialModel = taskModelID
@@ -4159,7 +4365,12 @@ final class HostAgentWorkspace: ObservableObject {
             let action = try await runtime.continuation(after: run.id, in: run.conversationID)
             guard !Task.isCancelled, historySelection == selection, run == continuableRun,
                   initialModel == taskModelID, requested == nil || requested == explicitModelID else { return }
+            // The same selected task can become inspection-only while the original
+            // continuation is being read. Explicit Continue retains its own checks.
             guard let action else { historyContinuation = nil; return }
+            if let automaticSelection {
+                guard permitsAutomaticRecovery(for: automaticSelection, action: action) else { return }
+            }
             guard let config = try configuration(), taskModelID == nil || config.model.id == taskModelID,
                   !action.resumesOriginalRun || (config.model.id == run.modelID && config.profile.id == run.providerID)
                     || (config.model.id == requested && ["failed", "interrupted", "checkpointed"].contains(run.state)) else {
@@ -4190,7 +4401,10 @@ final class HostAgentWorkspace: ObservableObject {
                 "Continue from the saved progress in this conversation. Check the last completed steps and tool results, then work on what remains. Verify any uncertain outcome and ask me if it cannot be verified.")
             _ = beginSend(prompt, runtime: runtime, provider: config.binding(), mode: mode, continuingFromHistory: true)
         } catch {
-            if historySelection == selection { notice = String(localized: "host.chat.runFailed") }
+            if historySelection == selection,
+               automaticSelection == nil || (scheduleInspectionSelection != selection && !hasPendingTaskInspection) {
+                notice = String(localized: "host.chat.runFailed")
+            }
         }
     }
 
@@ -4794,37 +5008,125 @@ final class HostAgentWorkspace: ObservableObject {
     /// the runtime never accepts a user text above 1 MiB or containing NUL.
     static let maximumQueuedContentBytes = 1_048_576
 
-    /// iPad-style pending queue edit. The current durable row is re-read and
-    /// validated (same conversation, eligible status, size bound) before any
-    /// write: a queued row updates in place, a steerPending row is withdrawn
-    /// first so the runtime never consumes an edited message, and the
-    /// restored queued row then takes the new text. The original
-    /// model/workspace/execution-mode binding is never touched.
+    struct QueueEdit: Identifiable {
+        let id = UUID()    // Distinguish two sheets editing the same row.
+        let input: PendingUserInput
+        let selection: UUID
+        let owner: WorkspaceRecord?
+        let run: UUID?
+        let idleAfter: UUID?
+
+        func matchesOwner(_ current: WorkspaceRecord?) -> Bool {
+            input.workspaceID == current?.id && owner?.id == current?.id &&
+                owner?.kind == current?.kind && owner?.activeTarget == current?.activeTarget &&
+                owner?.createdAt == current?.createdAt &&
+                owner?.rootBookmark == current?.rootBookmark &&
+                owner?.internalRelativePath == current?.internalRelativePath
+        }
+
+        func matchesRow(_ row: PendingUserInput, afterWithdrawal: Bool = false) -> Bool {
+            guard row.id == input.id, row.conversationID == input.conversationID,
+                  row.workspaceID == input.workspaceID, row.consumedRunID == nil,
+                  row.executionMode == input.executionMode, row.selectedModelID == input.selectedModelID,
+                  row.content.utf8.elementsEqual(input.content.utf8), row.attachments == input.attachments
+            else { return false }
+            if afterWithdrawal {
+                return input.status == .steerPending && row.status == .queued &&
+                    row.mode == .queue && row.targetRunID == (input.executionMode == "goal" ? input.targetRunID : nil)
+            }
+            return (row.status == .queued || row.status == .steerPending) && row.status == input.status &&
+                row.mode == input.mode && row.targetRunID == input.targetRunID && row.updatedAt == input.updatedAt
+        }
+    }
+
+    func beginQueueEdit(_ input: PendingUserInput, selection: UUID) -> QueueEdit? {
+        let edit = QueueEdit(input: input, selection: selection, owner: selectedConversationWorkspace,
+                             run: activeRun?.identity.runID, idleAfter: transcriptPager.runs.first?.id)
+        guard selection == historySelection, canRecoverQueueText(edit),
+              queuedInputs[input.conversationID]?.contains(where: { edit.matchesRow($0) }) == true
+        else { return nil }
+        return edit
+    }
+
+    // A sent row can no longer be edited, but its unsaved replacement is
+    // still the user's text. Never use the queue or a phone grant as authority.
+    func canReturnToQueueTask(_ edit: QueueEdit) -> Bool {
+        let task = edit.input.conversationID
+        guard isReady, !isTerminating, !changingTasks.contains(task),
+              conversations.contains(where: { $0.id == task && $0.isVisibleInOrdinaryList }),
+              scheduleMembership != nil, let members = projectTaskMembership else { return false }
+        let projects = members.compactMap { $0.value.contains(task) ? $0.key : nil }
+        guard let owner = edit.owner, owner.kind == .project else { return projects.isEmpty }
+        return projects == [owner.id] && workspaces.contains { $0.id == owner.id && edit.matchesOwner($0) }
+    }
+
+    func canRecoverQueueText(_ edit: QueueEdit) -> Bool {
+        selectedID == edit.input.conversationID && !isLoadingHistory && !historyLoadFailed &&
+            edit.matchesOwner(selectedConversationWorkspace) && canReturnToQueueTask(edit)
+    }
+
+    private static var queueChanged: PendingInputSaveOutcome {
+        .failed(message: MacPermissionsText.t(
+            "消息或回合已变化，修改未保存。可复制文字或放回原输入框，附件不会重复添加。",
+            "The message or run changed. Edits weren’t saved. Copy the text or restore it to the original composer. Attachments won’t be added again."),
+                canRetry: false)
+    }
+
+    #if FLOE_MAC_HOST_SMOKE
+    // Keep the original host smoke call on the very same path.
     func editQueued(_ input: PendingUserInput, content: String) async {
+        guard let edit = beginQueueEdit(input, selection: historySelection) else { return }
+        _ = await saveQueueEdit(edit, content: content, isCurrent: { true })
+    }
+    #endif
+
+    func saveQueueEdit(_ edit: QueueEdit, content: String,
+                       isCurrent: @MainActor () -> Bool) async -> PendingInputSaveOutcome {
+        let input = edit.input
+        let task = input.conversationID
+        @MainActor func writable() -> Bool {
+            isCurrent() && !Task.isCancelled && historySelection == edit.selection && canRecoverQueueText(edit)
+                && activeRun?.identity.runID == edit.run && !isStopping
+                && (edit.run != nil || (visibleRun == nil && transcriptPager.runs.first?.id == edit.idleAfter))
+        }
         let text = content.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard selectedID == input.conversationID, !text.isEmpty, !text.utf8.contains(0),
-              text.utf8.count <= Self.maximumQueuedContentBytes,
-              let runtime, let release = admit() else { return }
+        guard !text.isEmpty, !text.utf8.contains(0), text.utf8.count <= Self.maximumQueuedContentBytes else {
+            return .failed(message: MacPermissionsText.t("文字须非空、不含空字符且不超过 1 MiB。",
+                "Enter up to 1 MiB of nonempty text without null characters."), canRetry: false)
+        }
+        guard writable(), let runtime, let release = admit() else { return Self.queueChanged }
         defer { release() }
-        let conversationID = input.conversationID
         do {
             let store = try await runtime.runningInputStore()
-            guard let row = try await store.input(id: input.id),
-                  row.conversationID == conversationID else {
-                await refreshQueue(conversationID)
-                return
-            }
-            guard try await withdrawQueuedGuidanceIfLive(row) else {
-                if selectedID == conversationID {
-                    notice = String(localized: "mac.agent.guidanceAlreadySent")
+            guard let row = try await store.input(id: input.id), edit.matchesRow(row), writable()
+            else { return Self.queueChanged }
+            if text.utf8.elementsEqual(row.content.utf8) { return .saved }
+            var revision = row.updatedAt
+            if row.status == .steerPending {
+                guard row.targetRunID == edit.run, try await withdrawQueuedGuidanceIfLive(row),
+                      let restored = try await store.input(id: row.id),
+                      edit.matchesRow(restored, afterWithdrawal: true)
+                else {
+                    await refreshQueue(task)
+                    return Self.queueChanged
                 }
-                await refreshQueue(conversationID)
-                return
+                revision = restored.updatedAt
             }
-            try await store.updateContent(id: row.id, content: text)
-            await refreshQueue(conversationID)
+            guard writable() else {
+                await refreshQueue(task)
+                return Self.queueChanged
+            }
+            try await store.updateContent(id: row.id, content: text, expectedUpdatedAt: revision)
+            await refreshQueue(task)
+            return .saved
         } catch {
-            if selectedID == conversationID { notice = String(localized: "mac.agent.queueUnavailable") }
+            await refreshQueue(task)
+            guard writable(), queuedInputs[task]?.contains(where: { edit.matchesRow($0) }) == true
+            else { return Self.queueChanged }
+            return .failed(message: MacPermissionsText.t(
+                "未能保存修改。可重试、复制文字或放回原输入框。附件保持不变。",
+                "Couldn’t save edits. Retry, copy the text or restore it to the original composer. Attachments are unchanged."),
+                canRetry: true)
         }
     }
 
@@ -5094,6 +5396,7 @@ final class HostAgentWorkspace: ObservableObject {
         guard liveRuns.isEmpty, !isPreparing, !isAcceptingPlan else { return false }
         #if FLOE_UNIFIED_MAC
         guard !taskSchedules.isBusy else { return false }
+        webUI.disable()
         #endif
         isTerminating = true
         return true
@@ -5121,6 +5424,8 @@ final class HostAgentWorkspace: ObservableObject {
             questionSubscription = nil
         }
         #if FLOE_UNIFIED_MAC
+        questionEdits.removeAll()
+        inactiveQuestionText.removeAll()
         await MacScopedToolGrants.shared.bindHostStorage(nil)
         #endif
         runtime = nil
@@ -6778,9 +7083,44 @@ extension MacScopedToolGrants {
 }
 #endif
 
+#if FLOE_UNIFIED_MAC
+/// Local projection only. A pending draft never changes the answer CAS revision.
+@MainActor
+final class MacQuestionDraftEdit {
+    let target: UserQuestionAnswerTarget
+    private(set) var answer: UserQuestionAnswer?
+    private(set) var writing = false
+    private(set) var failed = false
+
+    init(target: UserQuestionAnswerTarget) { self.target = target }
+
+    // An edit is captured on the input callback, before SwiftUI can unmount
+    // the card. Repeated disappear callbacks are not a retry request.
+    func stage(_ value: UserQuestionAnswer?, retry: Bool = false) -> Bool {
+        guard (retry ? failed && value == answer : answer != value) else { return false }
+        answer = value
+        failed = false
+        guard !writing, value != nil else { return false }
+        writing = true
+        return true
+    }
+
+    func drain(_ save: @MainActor (UserQuestionAnswer) async -> UserQuestionDraftReceipt?) async {
+        defer { writing = false }
+        while let sent = answer {
+            let receipt = await save(sent)
+            // A newer edit gets its own write. Never retry an unchanged failure.
+            guard answer == sent else { continue }
+            failed = receipt?.saved != true || receipt?.target != target || receipt?.revision != target.expectedRevision
+            return
+        }
+    }
+}
+#endif
+
 // MARK: - User questions (projection, restore, answering)
 //
-// The workspace owns no question state of its own: the durable store is the
+// The workspace keeps unsent Mac edits only in memory. The durable store is the
 // only writer and the session handle is the only answer fence. This region
 // only subscribes the workbench to the runtime question center's ordered
 // events, projects one card per live run, passively restores the pending
@@ -6803,6 +7143,18 @@ extension HostAgentWorkspace {
         switch event {
         case .presented(let snapshot), .settled(let snapshot):
             #if FLOE_UNIFIED_MAC
+            reconcileQuestionEdits(snapshot)
+            // A second window or the phone may settle a card that is not selected.
+            // Invalidate an in-flight passive read before projecting the event.
+            if !snapshot.isEphemeral, attentionHost != nil {
+                attentionQuestions = UUID()
+                if let old = attentionSnapshot[snapshot.conversationID],
+                   old.run == snapshot.runID, case .question(let identity) = old.reason,
+                   !snapshot.hasBlockingPending || identity != HostAgentQuestion(
+                       conversationID: old.id, runID: old.run, snapshot: snapshot).cardIdentity {
+                    attentionSnapshot[old.id] = nil
+                }
+            }
             if selectedID == snapshot.conversationID { recordSettledQuestions([snapshot]) }
             #endif
             projectQuestionSnapshot(snapshot)
@@ -6889,6 +7241,9 @@ extension HostAgentWorkspace {
             if restoredQuestions[conversationID] != nil { restoredQuestions[conversationID] = nil }
             return
         }
+        #if FLOE_UNIFIED_MAC
+        reconcileQuestionEdits(snapshot)
+        #endif
         restoredQuestions[conversationID] = HostAgentQuestion(
             conversationID: snapshot.conversationID,
             runID: snapshot.runID,
@@ -6903,6 +7258,9 @@ extension HostAgentWorkspace {
             restoredQuestions[conversationID] = nil
             return
         }
+        #if FLOE_UNIFIED_MAC
+        reconcileQuestionEdits(snapshot)
+        #endif
         projectQuestionSnapshot(snapshot)
     }
 
@@ -6965,13 +7323,89 @@ extension HostAgentWorkspace {
         }
     }
 
-    func saveQuestionDraft(target: UserQuestionAnswerTarget, answer: UserQuestionAnswer) async {
-        guard let runtime, let center = try? await runtime.userQuestionCenter() else { return }
+    #if FLOE_UNIFIED_MAC
+    // Never inject a local draft into the authoritative card, remote snapshot
+    // or settlement checks. Only seed the Mac editor for the same pending item.
+    func questionForEditing(_ card: HostAgentQuestion) -> HostAgentQuestion {
+        var snapshot = card.snapshot
+        guard !snapshot.isEphemeral, let index = snapshot.questions.firstIndex(where: { $0.isPending }),
+              let answer = questionEdits[snapshot.target(for: snapshot.questions[index])]?.answer else { return card }
+        snapshot.questions[index].draftAnswer = answer
+        return HostAgentQuestion(conversationID: card.conversationID, runID: card.runID, snapshot: snapshot)
+    }
+
+    func questionDraftFailed(_ target: UserQuestionAnswerTarget) -> Bool {
+        questionEdits[target]?.failed == true
+    }
+
+    func stageQuestionDraft(_ target: UserQuestionAnswerTarget, _ answer: UserQuestionAnswer,
+                            selection: UUID, inactiveText: String? = nil, retry: Bool = false) {
+        guard !isTerminating, selection == historySelection, let card = pendingQuestion,
+              let question = card.currentQuestion, card.snapshot.target(for: question) == target,
+              let normalized = try? answer.validated(for: question, partial: true) else { return }
+        if card.snapshot.isEphemeral {
+            Task { _ = await saveQuestionDraft(target: target, answer: normalized) }
+            return
+        }
+        let existing = questionEdits[target]
+        if retry && existing?.failed != true { return }
+        let edit = existing ?? MacQuestionDraftEdit(target: target)
+        let wasFailed = edit.failed
+        let restricted = [normalized.customText, normalized.freeText].compactMap { $0 }.contains {
+            !$0.isEmpty && (question.answerSensitivity == .credential || !SecretIngressScanner.scan($0).captures.isEmpty)
+        }
+        if !retry {
+            let text = inactiveText?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            if !restricted, normalized.customText == nil, !question.isTextOnly,
+               question.answerSensitivity != .credential, !text.isEmpty,
+               text.count <= UserQuestionRequest.maximumFreeTextCharacters,
+               SecretIngressScanner.scan(text).captures.isEmpty {
+                inactiveQuestionText[target] = text
+            } else {
+                inactiveQuestionText[target] = nil
+            }
+        }
+        if existing == nil && (restricted || normalized == (question.draftAnswer ?? UserQuestionAnswer())) { return }
+        questionEdits[target] = edit
+        let start = edit.stage(restricted ? nil : normalized, retry: retry)
+        if wasFailed && !edit.failed { objectWillChange.send() }
+        guard start else { return }
+        Task { [weak self] in
+            guard let self else { return }
+            await edit.drain { value in
+                guard self.questionEdits[target] === edit else { return nil }
+                return await self.saveQuestionDraft(target: target, answer: value)
+            }
+            if questionEdits[target] === edit, edit.failed { objectWillChange.send() }
+        }
+    }
+
+    private func reconcileQuestionEdits(_ snapshot: UserQuestionWaitingSnapshot) {
+        guard !snapshot.isEphemeral else { return }
+        inactiveQuestionText = inactiveQuestionText.filter { target, _ in
+            guard target.conversationID == snapshot.conversationID, target.runID == snapshot.runID,
+                  target.requestID == snapshot.requestID else { return true }
+            return snapshot.questions.contains { $0.isPending && snapshot.target(for: $0) == target }
+        }
+        guard !questionEdits.isEmpty else { return }
+        questionEdits = questionEdits.filter { target, edit in
+            guard target.conversationID == snapshot.conversationID, target.runID == snapshot.runID,
+                  target.requestID == snapshot.requestID else { return true }
+            guard let q = snapshot.questions.first(where: { $0.questionID == target.questionID }),
+                  q.isPending, q.revision == target.expectedRevision else { return false }
+            return edit.writing || edit.failed || edit.answer != q.draftAnswer
+        }
+    }
+    #endif
+
+    @discardableResult
+    func saveQuestionDraft(target: UserQuestionAnswerTarget, answer: UserQuestionAnswer) async -> UserQuestionDraftReceipt? {
+        guard let runtime, let center = try? await runtime.userQuestionCenter() else { return nil }
         let live = liveRuns[target.conversationID]?.handle?.identity.runID == target.runID
         let restored = restoredQuestions[target.conversationID]?.runID == target.runID
             && restoredQuestions[target.conversationID]?.requestID == target.requestID
-        guard live || restored else { return }
-        _ = try? await center.saveDraft(target: target, draft: answer)
+        guard live || restored else { return nil }
+        return try? await center.saveDraft(target: target, draft: answer)
     }
 
     /// Decline cancels the whole question request for this exact run; a parked
@@ -7075,7 +7509,11 @@ extension HostAgentWorkspace {
         // Never put raw tool arguments, file backups or credentials on the wire.
         let preview = command ?? card.text ?? card.path ?? card.toolName
         let safe = SecretRedactor.redact(preview)
+        // Redaction can expand a short path beyond the wire limit. Check the
+        // same bytes on delivery and on decision, before validated() clamps.
+        let displayPath = card.path.map { SecretRedactor.redact($0) }
         let reviewable = card.canAllow && (command == nil || safe == preview)
+            && DeviceRemoteApprovalReview.pathFits(displayPath)
             && safe.utf8.count <= DeviceRemoteControlLimits.maximumApprovalTextBytes
         var files: [DeviceRemoteFileGrantScope] = []
         var tools: [DeviceRemoteToolGrantScope] = []
@@ -7097,7 +7535,7 @@ extension HostAgentWorkspace {
         return .init(conversationID: card.conversationID, runID: card.runID, workspaceID: card.workspaceID,
                      workspaceName: workspaces.first { $0.id == card.workspaceID }.map { SecretRedactor.redact($0.name) },
                      callID: token.uuidString, toolName: card.toolName, scope: scope,
-                     reason: SecretRedactor.redact(card.reason), actionTitle: review?.risk.title, path: card.path.map { SecretRedactor.redact($0) },
+                     reason: SecretRedactor.redact(card.reason), actionTitle: review?.risk.title, path: displayPath,
                      text: safe, riskLabels: request.riskLabels.sorted(), changesState: request.isSideEffecting,
                      canAllow: reviewable, rememberFileScopes: files, rememberToolScopes: tools, requestedAt: card.requestedAt)
     }
@@ -7274,6 +7712,548 @@ extension HostAgentWorkspace: MacTruncatedAnswerHosting {
                          workspaceID: selectedConversationWorkspace?.id, mode: mode,
                          continuingFromHistory: true, checkpointRunID: run.id, resumeModelID: explicitModelID,
                          continuingAnswer: true)
+    }
+}
+#endif
+
+#if FLOE_UNIFIED_MAC
+extension HostAgentWorkspace {
+    /// Capture persistent directory identity as well as the bookmark's target.
+    /// Project labels and paths supplied by a phone are never used for routing.
+    private func networkProjects(_ ids: Set<UUID>? = nil) async -> [DeviceLocalProject] {
+        let records = workspaces.filter { $0.kind == .project && ids?.contains($0.id) != false }
+        let candidates = await Task.detached(priority: .utility) {
+            records.compactMap { record -> DeviceLocalProject? in
+                var stale = false
+                guard let url = try? URL(resolvingBookmarkData: record.rootBookmark,
+                    options: [.withSecurityScope, .withoutUI, .withoutMounting], relativeTo: nil, bookmarkDataIsStale: &stale),
+                    !stale else { return nil }
+                let scoped = url.startAccessingSecurityScopedResource()
+                defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+                let root = url.resolvingSymlinksInPath()
+                guard let identity = DesignFreezeRegistry.fileIdentity(of: root) else { return nil }
+                let scope = FloeDigest.sha256Hex(Data("\(record.id)\0\(root.path)\0\(identity.device):\(identity.inode)".utf8))
+                return .init(id: record.id, name: String(record.name.prefix(128)), scope: scope)
+            }
+        }.value
+        return candidates.filter { candidate in
+            workspaces.contains { current in
+                current.id == candidate.id && current.kind == .project &&
+                    records.first(where: { $0.id == current.id })?.rootBookmark == current.rootBookmark
+            }
+        }
+    }
+
+    // A project lease for local read-only follow-up. No agent session, global
+    // tool permissions or authorization based on a path sent by the client.
+    private func followRoot(_ sync: DeviceHistorySyncCenter, peer: String, project: UUID,
+                            grant: UUID) async throws -> DeviceWorkspaceRoot {
+        guard isReady, !isTerminating, sync.enabled, sync.networkRoles.executor,
+              let record = workspaces.first(where: { $0.kind == .project && $0.id == project }),
+              let release = admit() else { throw DeviceHistorySyncError.notShared }
+        do {
+            let bookmark = record.rootBookmark
+            let url = try await Task.detached(priority: .utility) {
+                var stale = false
+                let url = try URL(resolvingBookmarkData: bookmark,
+                    options: [.withSecurityScope, .withoutMounting, .withoutUI], relativeTo: nil, bookmarkDataIsStale: &stale)
+                guard !stale else { throw DeviceHistorySyncError.unavailable }
+                return url
+            }.value
+            let access = url.startAccessingSecurityScopedResource()
+            let root = url.resolvingSymlinksInPath()
+            guard let identity = DesignFreezeRegistry.fileIdentity(of: root) else {
+                if access { url.stopAccessingSecurityScopedResource() }
+                throw DeviceHistorySyncError.unavailable
+            }
+            let scope = FloeDigest.sha256Hex(Data("\(project)\0\(root.path)\0\(identity.device):\(identity.inode)".utf8))
+            let member = DeviceLocalProject(id: project, name: String(record.name.prefix(128)), scope: scope)
+            let verify: @MainActor @Sendable () throws -> Void = { [weak self, weak sync] in
+                guard let self, let sync, self.isReady, !self.isTerminating, sync.enabled,
+                      sync.networkRoles.executor, let allowed = sync.taskProject(member, for: peer),
+                      allowed.files, allowed.grantID == grant,
+                      self.workspaces.contains(where: { $0.kind == .project && $0.id == project && $0.rootBookmark == bookmark })
+                else { throw DeviceHistorySyncError.notShared }
+            }
+            do { try verify() } catch {
+                if access { url.stopAccessingSecurityScopedResource() }
+                throw error
+            }
+            return DeviceWorkspaceRoot(scope: scope, url: root, guardCurrent: {
+                try await verify()
+                guard let current = DesignFreezeRegistry.fileIdentity(of: root),
+                      current.device == identity.device, current.inode == identity.inode else {
+                    throw DeviceHistorySyncError.notShared
+                }
+            }, mutate: { _, _ in throw DeviceHistorySyncError.notShared }, release: {
+                if access { url.stopAccessingSecurityScopedResource() }
+                Task { @MainActor in release() }
+            })
+        } catch {
+            release()
+            throw error
+        }
+    }
+
+    func attachNetworkTasks(_ sync: DeviceHistorySyncCenter, directory: URL) {
+        let follow = DeviceFollowHost(directory: directory.appendingPathComponent("ProjectFollow")) {
+            [weak self, weak sync] peer, project, grant in
+            guard let self, let sync else { throw DeviceHistorySyncError.notShared }
+            return try await self.followRoot(sync, peer: peer, project: project, grant: grant)
+        }
+        let host = DeviceTaskHost(directory: directory, follow: follow, projects: { [weak sync] peer in
+            guard let sync else { throw DeviceHistorySyncError.notShared }
+            return try await sync.grantedProjects(for: peer)
+        }, mutate: { [weak self] peer, request in
+            guard let self else { throw DeviceHistorySyncError.unavailable }
+            return try await self.networkMutation(peer, request)
+        }, snapshot: { [weak self] peer, request in
+            guard let self else { throw DeviceHistorySyncError.unavailable }
+            return try await self.networkSnapshot(peer, request)
+        }, result: { [weak self] peer, request in
+            guard let self else { throw DeviceHistorySyncError.unavailable }
+            return try await self.networkResult(peer, request)
+        })
+        attentionHost = host
+        sync.installTaskHost(host) { [weak self] in await self?.networkProjects() ?? [] }
+    }
+
+    enum MacAttentionRead {
+        static func accepts(refresh: UUID, current: UUID, unchanged: Bool) -> Bool {
+            refresh == current && unchanged
+        }
+
+        static func mayOpen(selection: UUID, current: UUID, originalRun: UUID, latestRun: UUID?,
+                            unchanged: Bool, visible: Bool) -> Bool {
+            selection == current && originalRun == latestRun && unchanged && visible
+        }
+    }
+
+    // A projection of existing local work, never an inbox or an execution queue.
+    // A later run in the same conversation invalidates the phone's receipt.
+    struct DeviceAttention: Equatable, Identifiable {
+        enum Reason: Equatable {
+            case approval(UUID), question(String), failed, interrupted, blocked, budget, truncated
+
+            static func terminal(_ receipt: FloeMacSelfTerminalReceipt) -> Self? {
+                guard receipt.confirmed else { return nil }
+                switch receipt.outcome {
+                case .failed, .abortedBeforeDispatch: return .failed
+                case .interrupted: return .interrupted
+                case .blocked: return .blocked
+                case .unknown:
+                    switch receipt.completionStopReason {
+                    case .budgetLimited: return .budget
+                    case .noProgress: return .blocked
+                    case .maxTokens: return .truncated
+                    default: return nil
+                    }
+                default: return nil
+                }
+            }
+        }
+        let id: UUID
+        let run: UUID
+        let peer: String
+        let project: DeviceLocalProject
+        let grant: DeviceTaskProject
+        let reason: Reason
+        let live: Bool
+    }
+
+    struct AttentionInput: Equatable {
+        let enabled: Bool
+        let peers: [DeviceHistoryPeer]
+        let status: DeviceHistorySyncCenter.Status?
+        let membership: UUID
+        let questions: UUID
+        let projects: [WorkspaceRecord]
+        let active: Set<UUID>
+        let cards: [UUID: DeviceAttention.Reason]
+        let restored: [UUID: String]
+    }
+
+    private func liveAttention(_ id: UUID) -> DeviceAttention.Reason? {
+        guard let live = liveRuns[id], let run = live.handle?.identity.runID, !live.stopping else { return nil }
+        if let card = live.approval, card.conversationID == id, card.runID == run, !live.resolvingApproval {
+            return .approval(live.approvalToken)
+        }
+        if let card = live.question, card.conversationID == id, card.runID == run,
+           !card.snapshot.isEphemeral, card.snapshot.hasBlockingPending { return .question(card.cardIdentity) }
+        return nil
+    }
+
+    var attentionInput: AttentionInput {
+        let sync = deviceHistorySync
+        return .init(enabled: isReady && !isTerminating && !projectTasksUnavailable &&
+                        sync?.enabled == true && sync?.networkRoles.executor == true,
+                     peers: sync?.peers ?? [], status: sync?.status, membership: attentionMembership, questions: attentionQuestions,
+                     projects: workspaces, active: Set(liveRuns.keys),
+                     cards: liveRuns.keys.reduce(into: [:]) { $0[$1] = liveAttention($1) },
+                     restored: restoredQuestions.mapValues(\.cardIdentity))
+    }
+
+    private func stillCurrent(_ item: DeviceAttention) -> Bool {
+        guard isReady, !isTerminating, !projectTasksUnavailable,
+              let sync = deviceHistorySync, sync.enabled, sync.networkRoles.executor,
+              sync.taskProject(item.project, for: item.peer) == item.grant,
+              projectTaskMembership?[item.project.id]?.contains(item.id) == true,
+              attentionVisibleIDs.contains(item.id) else { return false }
+        if !item.live {
+            guard liveRuns[item.id] == nil else { return false }
+            if let terminal = remoteTerminals[item.id], terminal.receipt.runID != item.run { return false }
+            return true
+        }
+        return liveRuns[item.id]?.handle?.identity.runID == item.run && liveAttention(item.id) == item.reason
+    }
+
+    var deviceAttention: [UUID: DeviceAttention] {
+        attentionSnapshot.filter { stillCurrent($0.value) }
+    }
+
+    func discardInvalidDeviceAttention() {
+        let visible = deviceAttention
+        if visible != attentionSnapshot { attentionSnapshot = visible }
+    }
+
+    func refreshDeviceAttention() async {
+        discardInvalidDeviceAttention()
+        let generation = UUID()
+        attentionLookup = generation
+        let input = attentionInput
+        let next = await readDeviceAttention(input)
+        guard !Task.isCancelled, MacAttentionRead.accepts(refresh: generation, current: attentionLookup,
+                                                           unchanged: input == attentionInput) else { return }
+        let current = next.filter { stillCurrent($0.value) }
+        if current != attentionSnapshot { attentionSnapshot = current }
+    }
+
+    /// Re-read on activation. Navigation is the only side effect of a verified tap.
+    func canOpenAttention(_ item: DeviceAttention) async -> Bool {
+        guard !isAcceptingPlan, attentionSnapshot[item.id] == item, stillCurrent(item) else { return false }
+        let selection = historySelection
+        let input = attentionInput
+        let fresh = await readDeviceAttention(input, only: item.id)
+        guard !Task.isCancelled, !isAcceptingPlan, selection == historySelection,
+              input == attentionInput, attentionSnapshot[item.id] == item,
+              fresh[item.id] == item, stillCurrent(item), let runtime else { return false }
+        // Snapshot reads yield. Re-check the latest run before returning to the tap.
+        let latest = try? await runtime.deviceAttentionHeads([item.id])
+        return !Task.isCancelled && !isAcceptingPlan &&
+            MacAttentionRead.mayOpen(selection: selection, current: historySelection, originalRun: item.run,
+                                     latestRun: latest?[item.id]?.runID, unchanged: input == attentionInput,
+                                     visible: attentionSnapshot[item.id] == item && stillCurrent(item))
+    }
+
+    private func readDeviceAttention(_ input: AttentionInput, only: UUID? = nil) async -> [UUID: DeviceAttention] {
+        guard input.enabled, !input.peers.isEmpty, let sync = deviceHistorySync,
+              let host = attentionHost, let runtime, let release = admit() else { return [:] }
+        defer { release() }
+        let visible = only.map { attentionVisibleIDs.intersection([$0]) } ?? attentionVisibleIDs
+        guard !visible.isEmpty, !Task.isCancelled,
+              let members = try? await runtime.projectConversationIDs() else { return [:] }
+        var ownerIDs: [UUID: UUID] = [:]
+        var ambiguous = Set<UUID>()
+        for (project, tasks) in members {
+            for task in tasks where visible.contains(task) {
+                if ownerIDs.updateValue(project, forKey: task) != nil { ambiguous.insert(task) }
+            }
+        }
+        for task in ambiguous { ownerIDs[task] = nil }
+        guard !ownerIDs.isEmpty, !Task.isCancelled else { return [:] }
+        let projects = await networkProjects(Set(ownerIDs.values))
+        var allowed: [UUID: DeviceLocalProject] = [:]
+        for project in projects where input.peers.contains(where: { sync.taskProject(project, for: $0.id) != nil }) {
+            allowed[project.id] = project
+        }
+        let owners = ownerIDs.compactMapValues { allowed[$0] }
+        guard !owners.isEmpty, !Task.isCancelled,
+              let runs = try? await runtime.deviceAttentionHeads(Array(owners.keys)) else { return [:] }
+        typealias Owner = (peer: String, project: DeviceLocalProject, grant: DeviceTaskProject)
+        var verified: [UUID: Owner] = [:]
+        for peer in input.peers {
+            guard !Task.isCancelled, input == attentionInput else { return [:] }
+            var candidates: [UUID: (projectID: UUID, runID: UUID)] = [:]
+            for (id, project) in owners {
+                guard let run = runs[id], sync.taskProject(project, for: peer.id) != nil else { continue }
+                if input.active.contains(id) {
+                    guard input.cards[id] != nil, liveRuns[id]?.handle?.identity.runID == run.runID else { continue }
+                } else if !run.ended && !Self.canHaveDeviceQuestion(run.state) { continue }
+                candidates[id] = (project.id, run.runID)
+            }
+            let matches = await host.acceptedTaskRuns(for: peer.id, matching: candidates)
+            for (id, grant) in matches {
+                guard let project = owners[id], !ambiguous.contains(id) else { continue }
+                if verified[id] != nil { ambiguous.insert(id); verified[id] = nil; continue }
+                verified[id] = (peer.id, project, grant)
+            }
+        }
+        guard !Task.isCancelled, input == attentionInput, !verified.isEmpty else { return [:] }
+        var terminals: [UUID: UUID] = [:]
+        var reasons = input.cards
+        for id in verified.keys where !input.active.contains(id) {
+            guard let run = runs[id] else { continue }
+            if Self.canHaveDeviceQuestion(run.state) {
+                guard !Task.isCancelled, input == attentionInput else { return [:] }
+                // Passive path only. A failed card read is not proof of interruption.
+                guard let center = try? await runtime.userQuestionCenter(),
+                      let rows = try? await center.snapshots(conversationID: id, includeSettled: true) else { continue }
+                if let row = rows.first(where: {
+                    !$0.isEphemeral && $0.hasBlockingPending && $0.runID == run.runID && $0.conversationID == id
+                }) {
+                    reasons[id] = .question(HostAgentQuestion(conversationID: id, runID: run.runID,
+                                                              snapshot: row).cardIdentity)
+                    continue
+                }
+            }
+            if run.ended { terminals[id] = run.runID }
+        }
+        guard !Task.isCancelled, input == attentionInput else { return [:] }
+        if !terminals.isEmpty, let receipts = try? await runtime.deviceAttentionTerminals(for: terminals) {
+            for (id, receipt) in receipts where receipt.conversationID == id && receipt.runID == terminals[id] {
+                reasons[id] = DeviceAttention.Reason.terminal(receipt)
+            }
+        }
+        guard !Task.isCancelled, input == attentionInput else { return [:] }
+        var result: [UUID: DeviceAttention] = [:]
+        for (id, owner) in verified {
+            guard let reason = reasons[id], let run = runs[id] else { continue }
+            result[id] = .init(id: id, run: run.runID, peer: owner.peer, project: owner.project,
+                               grant: owner.grant, reason: reason, live: input.active.contains(id))
+        }
+        return result
+    }
+
+    private static func canHaveDeviceQuestion(_ state: String) -> Bool {
+        ["checkpointed", "interrupted", "waitingUserQuestion", "waitingUser"].contains(state)
+    }
+
+    #if FLOE_MAC_HOST_SMOKE
+    func smokeIsolatedPreferences(_ expected: UserDefaults) -> Bool {
+        vault == nil && expected !== UserDefaults.standard && preferences === expected
+    }
+
+    func smokeDeviceEventIDs(_ run: UUID) async throws -> [UUID] {
+        guard vault == nil, let runtime else { throw DeviceHistorySyncError.unavailable }
+        return try await runtime.recentRunEvents(runID: run, limit: 500).map(\.id)
+    }
+
+    func smokeSingleDeviceRead(task: UUID, run: UUID) async throws -> Bool {
+        let safe = MacAgentWorkspaceTools.readToolNames.union(MacAgentWorkspaceTools.readOnlyVisionToolNames)
+            .union([MacPublicWebFetch.name])
+        guard vault == nil, let runtime, smokeDeviceToolNames.isSubset(of: safe),
+              smokeDeviceToolNames.contains(MacAgentWorkspaceTools.readFileToolName) else { return false }
+        let runs = try await runtime.recentRuns(conversationID: task, limit: 2)
+        let events = try await runtime.recentRunEvents(runID: run, limit: 500)
+        guard runs.count == 1, runs.first?.id == run, events.count < 500 else { return false }
+        var reads = 0
+        for event in events where event.kind == .toolResult {
+            let fields = try JSONDecoder().decode([String: String].self, from: Data(event.payloadJSON.utf8))
+            guard let tool = fields["tool"] else { return false }
+            if tool == "tools.search" { continue }
+            guard tool == MacAgentWorkspaceTools.readFileToolName, fields["dispatched"] == "true",
+                  fields["status"] == "ok" else { return false }
+            reads += 1
+        }
+        return reads == 1
+    }
+    #endif
+
+    private func networkOwner(_ peer: String, _ request: DeviceTaskRequest) async throws -> ConversationRecord {
+        guard let runtime, let id = request.conversationID ?? request.command?.conversationID,
+              let owner = try await runtime.workspaceForConversation(id), owner.id == request.projectID, owner.kind == .project,
+              let sync = deviceHistorySync, let project = try await sync.grantedProjects(for: peer).first(where: {
+                  $0.projectID == owner.id && $0.grantID == request.grantID
+              }), request.path == nil || project.files,
+              workspaces.contains(where: { $0.id == owner.id && $0.rootBookmark == owner.rootBookmark }),
+              let task = conversations.first(where: { $0.id == id && $0.isVisibleInOrdinaryList }) else {
+            throw DeviceHistorySyncError.notShared
+        }
+        return task
+    }
+
+    private func networkMutation(_ peer: String, _ request: DeviceTaskRequest) async throws -> DeviceTaskReceipt {
+        guard let operation = request.operationID, let project = request.projectID,
+              let runtime, !isTerminating, isReady else { throw DeviceHistorySyncError.unavailable }
+        if let command = request.command {
+            let task = try await networkOwner(peer, request)
+            if case .resolveApproval(_, _, _, _, let decision) = command,
+               decision.rememberFileScope != nil || decision.rememberToolScope != nil {
+                throw DeviceHistorySyncError.notShared
+            }
+            let response = try await runRemoteControl(command)
+            return .init(operationID: operation, state: .accepted, conversationID: task.id,
+                         runID: command.runID, response: response)
+        }
+        guard let text = request.text, let model = selectedPrimaryModelID,
+              let provider = taskModelChoices.first(where: { $0.model.id == model && $0.profile.isEnabled &&
+                  $0.model.isEnabled && $0.model.capabilities.contains(.tools) }),
+              let record = workspaces.first(where: { $0.id == project && $0.kind == .project })
+        else { return .init(operationID: operation, state: .rejected) }
+        guard let grant = try await deviceHistorySync?.grantedProjects(for: peer).first(where: {
+            $0.projectID == project && $0.grantID == request.grantID
+        }) else { throw DeviceHistorySyncError.notShared }
+        let id = UUID(), run = UUID()
+        let accepted = await withCheckedContinuation { continuation in
+            let launch = NetworkLaunch(task: id, run: run, files: grant.files, authorized: { [weak self] in
+                guard let self, let sync = self.deviceHistorySync,
+                      let grants = try? await sync.grantedProjects(for: peer),
+                      grants.contains(where: { $0.projectID == project && $0.grantID == request.grantID }),
+                      !self.isTerminating else { return false }
+                return self.workspaces.contains { $0.id == project && $0.rootBookmark == record.rootBookmark }
+            }, didStart: { continuation.resume(returning: $0) })
+            if !beginSend(text, runtime: runtime, provider: provider.binding(), workspaceID: project,
+                          mode: .agent, network: launch) { continuation.resume(returning: false) }
+        }
+        guard accepted else { return .init(operationID: operation, state: .rejected) }
+        if !conversations.contains(where: { $0.id == id }) { try? await reloadConversations(using: runtime) }
+        return .init(operationID: operation, state: .accepted, conversationID: id, runID: run)
+    }
+
+    private func networkSnapshot(_ peer: String, _ request: DeviceTaskRequest) async throws -> DeviceRemoteTaskDetail {
+        let task = try await networkOwner(peer, request)
+        if liveRuns[task.id] == nil, remoteTerminals[task.id] == nil, let runtime,
+           let record = try await runtime.recentRuns(conversationID: task.id, limit: 1).first,
+           let end = record.endedAt {
+            let terminal = try await runtime.deviceTerminal(conversationID: task.id, runID: record.id)
+            if terminal.confirmed && liveRuns[task.id] == nil {
+                remoteTerminals[task.id] = .init(receipt: terminal, startedAt: record.startedAt, finishedAt: end)
+            }
+        }
+        guard case .taskDetail(var detail) = try await remoteDetail(task) else { throw DeviceHistorySyncError.unavailable }
+        detail.pendingApproval?.rememberFileScopes = []
+        detail.pendingApproval?.rememberToolScopes = []
+        _ = try await networkOwner(peer, request)
+        return detail
+    }
+
+    private func networkResult(_ peer: String, _ request: DeviceTaskRequest) async throws -> Data {
+        let owner = try await networkOwner(peer, request)
+        guard let run = request.runID, let runtime else { throw DeviceHistorySyncError.notShared }
+        let receipt = try await runtime.deviceTerminal(conversationID: owner.id, runID: run)
+        guard receipt.confirmed, receipt.outcome == .completed else { throw DeviceHistorySyncError.unavailable }
+        let data: Data
+        if let path = request.path {
+            guard let project = request.projectID, let grant = request.grantID,
+                  let record = workspaces.first(where: { $0.id == project && $0.kind == .project })
+            else { throw DeviceHistorySyncError.notShared }
+            let access = MacResultFileScope(peer: peer, projectID: project, grantID: grant, bookmark: record.rootBookmark)
+            let root = try await acquireDeviceWorkspaceRoot(owner.id, receiving: false, resultFile: access,
+                                                            terminalsAreBusy: { _ in false })
+            data = try await root.taskFile(path)
+            _ = try await networkOwner(peer, request)
+            try checkResultFileScope(access, scope: root.scope)
+            return data
+        } else {
+            guard let result = try await runtime.voiceFinalAnswer(receipt) else { throw DeviceHistorySyncError.unavailable }
+            data = Data(SecretRedactor.redact(result).utf8)
+        }
+        _ = try await networkOwner(peer, request)
+        return data
+    }
+}
+#endif
+
+#if FLOE_UNIFIED_MAC
+extension HostAgentWorkspace: MacWebTaskSource {
+    private var webProvider: HostAgentProvider? {
+        guard let model = selectedPrimaryModelID else { return nil }
+        return taskModelChoices.first {
+            $0.model.id == model && $0.profile.isEnabled && $0.model.isEnabled && $0.model.capabilities.contains(.tools)
+        }
+    }
+
+    var webModelReady: Bool {
+        #if FLOE_MAC_HOST_SMOKE
+        if usesWebFixture { return true }
+        #endif
+        return isReady && !isTerminating && webProvider != nil
+    }
+
+    func webProjects(_ ids: Set<UUID>?) async -> [MacWebProject] {
+        guard isReady, !isTerminating, ids?.isEmpty != true else { return [] }
+        return await networkProjects(ids).map { MacWebProject(id: $0.id, name: $0.name, scope: $0.scope) }
+    }
+
+    #if FLOE_MAC_HOST_SMOKE
+    private var usesWebFixture: Bool {
+        vault == nil && CommandLine.arguments.contains("--web-ui-only") &&
+            CommandLine.arguments.contains("--unified-smoke-report")
+    }
+    #endif
+
+    func webStart(_ run: MacWebRun, text: String, grant: MacWebGrant,
+                  active: @escaping @MainActor @Sendable () -> Bool) async -> Bool {
+        let project = grant.project
+        guard let runtime, isReady, !isTerminating, active(), !grant.revoked,
+              let record = workspaces.first(where: { $0.id == project.id && $0.kind == .project }) else { return false }
+        let binding: FloeMacSelfProviderBinding?
+        #if FLOE_MAC_HOST_SMOKE
+        if usesWebFixture { binding = smokeProvider(.createFile("web-check.txt")) }
+        else { binding = webProvider?.binding() }
+        #else
+        binding = webProvider?.binding()
+        #endif
+        guard let binding else { return false }
+        let accepted = await withCheckedContinuation { continuation in
+            let launch = NetworkLaunch(task: run.task, run: run.run, files: grant.files, authorized: { [weak self] in
+                guard let self, !grant.revoked, !self.isTerminating,
+                      await self.networkProjects([project.id]).first?.scope == project.scope else { return false }
+                return !grant.revoked && self.workspaces.contains {
+                    $0.id == project.id && $0.rootBookmark == record.rootBookmark
+                }
+            }, didStart: { continuation.resume(returning: $0) }, webAdmission: active)
+            if !beginSend(text, runtime: runtime, provider: binding, workspaceID: project.id, mode: .agent, network: launch) {
+                continuation.resume(returning: false)
+            }
+        }
+        return accepted
+    }
+
+    func webProgress(_ run: MacWebRun, project: UUID, detail: Bool) async throws -> MacWebProgress {
+        // The normal sidebar refresh can be superseded by another task finishing.
+        // Read this exact durable record, independently of the UI's reload generation.
+        guard let runtime, !isTerminating else { throw MacWebError.unavailable }
+        let store = try await runtime.transcriptReadStores().conversations
+        guard try await store.conversation(id: run.task)?.isVisibleInOrdinaryList == true,
+              try await runtime.workspaceForConversation(run.task)?.id == project else { throw MacWebError.forbidden }
+        if let current = liveRuns[run.task] {
+            guard let handle = current.handle, handle.identity.runID == run.run else { throw MacWebError.forbidden }
+            let waiting = current.approval != nil || current.question != nil
+            let text = detail ? await handle.snapshot()?.assistantTextTail ?? current.stream.content.answer : ""
+            if let latest = liveRuns[run.task] {
+                guard latest.handle?.identity == handle.identity else { throw MacWebError.forbidden }
+                return .init(status: waiting && !latest.stopping ? "waiting" : "running",
+                             answer: SecretRedactor.redact(text), canStop: !latest.stopping)
+            }
+            // Cancellation may have completed while awaiting the snapshot. Read
+            // the matching terminal receipt instead of losing the stop response.
+        }
+        guard let terminal = remoteTerminals[run.task]?.receipt, terminal.runID == run.run else {
+            throw MacWebError.forbidden
+        }
+        let status: String = switch terminal.outcome {
+        case .completed: terminal.confirmed ? "completed" : "failed"
+        case .cancelled: "cancelled"
+        case .interrupted: "interrupted"
+        case .paused, .blocked: "waiting"
+        default: "failed"
+        }
+        var answer = ""
+        if detail, status == "completed", terminal.finalMessageVerified {
+            answer = SecretRedactor.redact((try? await runtime.voiceFinalAnswer(terminal)) ?? "")
+        }
+        guard liveRuns[run.task] == nil, remoteTerminals[run.task]?.receipt.runID == run.run else {
+            throw MacWebError.forbidden
+        }
+        return .init(status: status, answer: answer)
+    }
+
+    func webStop(_ run: MacWebRun) -> Bool {
+        guard !isTerminating, let live = liveRuns[run.task], live.handle?.identity.runID == run.run,
+              !live.stopping else { return false }
+        stopTask(run.task)
+        return true
     }
 }
 #endif

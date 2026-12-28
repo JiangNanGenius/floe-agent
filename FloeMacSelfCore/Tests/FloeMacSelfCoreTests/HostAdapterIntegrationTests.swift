@@ -21,18 +21,18 @@ import GRDB
 @Suite("Mac self-core host provenance adapter")
 struct HostAdapterIntegrationTests {
 
-    @Test("Opening 1.10.7 and 1.11.31 databases preserves history across two launches", arguments: [63, 68])
+    @Test("Opening v63, v68 and v70 databases preserves history across two launches", arguments: [63, 68, 70])
     func migrateMacHistoryFromVersion63(version: Int) async throws {
         try await withSelfCoreTempDirectory { root in
             let databaseURL = root.appendingPathComponent("previous.sqlite")
             let conversationID = UUID()
             let messageID = UUID()
             try Self.seedVersion63(databaseURL, conversationID: conversationID, messageID: messageID)
-            if version == 68 {
+            if version == 68 || version == 70 {
                 let old = try DatabaseQueue(path: databaseURL.path)
                 var migrator = DatabaseMigrator()
                 DatabaseManager.registerMigrations(into: &migrator)
-                try migrator.migrate(old, upTo: "v68-device-history-paging")
+                try migrator.migrate(old, upTo: version == 70 ? "v70_conversation_memory" : "v68-device-history-paging")
                 try old.close()
             }
             let runtime = try FloeMacSelfRuntime(
@@ -41,6 +41,7 @@ struct HostAdapterIntegrationTests {
             )
             let receipt = try await runtime.bootstrap()
             #expect(receipt.schemaVersion == DatabaseManager.currentSchemaVersion)
+            #expect(receipt.schemaVersion == 72)
             let messages = try await runtime.conversationMessages(conversationID: conversationID)
             #expect(messages.map(\.id) == [messageID])
             #expect(messages.first?.content == "Saved before the update.")
@@ -52,6 +53,64 @@ struct HostAdapterIntegrationTests {
             #expect(try await reopened.bootstrap().schemaVersion == DatabaseManager.currentSchemaVersion)
             #expect(try await reopened.conversationMessages(conversationID: conversationID).first?.id == messageID)
             _ = try await reopened.shutdown(cancelActive: false)
+        }
+    }
+
+    @Test("A v71 saved SSH host and its known key survive two opens without enabling rotation")
+    func migrateSavedSystemSSHFromVersion71() async throws {
+        try await withSelfCoreTempDirectory { root in
+            let url = root.appendingPathComponent("saved-host.sqlite")
+            let old = try DatabaseQueue(path: url.path)
+            var migrations = DatabaseMigrator()
+            DatabaseManager.registerMigrations(into: &migrations)
+            try migrations.migrate(old, upTo: "v71_personal_assistant")
+            try old.close()
+
+            let previous = try DatabaseManager(path: url)
+            #expect(try await previous.userVersion() == 71)
+            let store = RemoteHostStore(database: previous)
+            let hostID = UUID()
+            let address = "saved.example.invalid"
+            try await store.saveHost(
+                id: hostID, displayName: "Fixture", address: address, port: 2202, user: "qa",
+                authJSON: #"{"none":{}}"#, jumpChainJSON: "[]", hostKeyPolicy: "trustOnFirstUse",
+                allowsLegacyAlgorithms: false, vncEndpointJSON: nil,
+                isRemoteExecutionEnvironment: false, vncEndpointsJSON: "[]"
+            )
+            let oldHost = try #require(await store.host(id: hostID))
+            let key = KnownHostRecord(hostID: hostID, address: address, port: 2202,
+                                      keyType: "ssh-ed25519", fingerprintSHA256: "SHA256:fixture")
+            try await store.trust(key)
+            try await previous.close()
+
+            var firstRevision: String?
+            for _ in 0..<2 {
+                let runtime = try FloeMacSelfRuntime(
+                    databaseURL: url, owner: .init(displayName: "MigrationFixture"),
+                    provenance: try makeHostProvenance(databaseURL: url)
+                )
+                let receipt = try await runtime.bootstrap()
+                #expect(receipt.schemaVersion == 72)
+                let stores = try await runtime.remoteDataStores()
+                let host = try #require(await stores.hosts.host(id: hostID))
+                #expect(host == oldHost)
+                let known = try #require(await stores.hosts.knownHost(
+                    address: address, port: 2202, keyType: key.keyType
+                ))
+                #expect(known.id == key.id && known.hostID == hostID)
+                #expect(known.fingerprintSHA256 == key.fingerprintSHA256)
+                let policy = try await stores.hosts.rotationPolicy(host: host)
+                #expect(!policy.enabled)
+                #expect(!policy.eligible)
+                if let firstRevision {
+                    #expect(policy.revision == firstRevision)
+                } else {
+                    firstRevision = policy.revision
+                }
+                let history = try await stores.hosts.rotationHistory(host: host)
+                #expect(history.isEmpty)
+                _ = try await runtime.shutdown(cancelActive: false)
+            }
         }
     }
 
@@ -255,7 +314,7 @@ struct HostAdapterIntegrationTests {
                 )
                 let error = await selfCoreError { _ = try await runtime.bootstrap() }
                 if futureVersion {
-                    #expect(error == .schemaMismatch(expected: 70, actual: 999))
+                    #expect(error == .schemaMismatch(expected: 72, actual: 999))
                 } else {
                     #expect(error == .authoritySchemaUnsupported("unknown_migration"))
                 }
@@ -267,7 +326,7 @@ struct HostAdapterIntegrationTests {
                     let admission = try db.tableExists("floe_mac_self_admission")
                     return (version, future, admission)
                 }
-                #expect(observed.0 == (futureVersion ? 999 : 70))
+                #expect(observed.0 == (futureVersion ? 999 : 72))
                 #expect(observed.1 == (futureVersion ? 0 : 1))
                 #expect(!observed.2)
                 try await reopened.close()

@@ -7,11 +7,47 @@ import FloePersistence
 import SwiftUI
 #if FLOE_UNIFIED_MAC
 import AppKit
+import FloeModels
 import CoreTransferable
 import ImageIO
 import PhotosUI
 import UniformTypeIdentifiers
 #endif
+
+// Keep only the offset and join rule of explicit async appends. Each live
+// editor may still display a different revision of the same draft.
+struct MacDraftAppends {
+    struct Target: Equatable {
+        let owner: UUID
+        let selection: UUID
+    }
+
+    enum Source {
+        case image, dictation, queueEdit
+
+        func separator(after text: String) -> String {
+            guard !text.isEmpty else { return "" }
+            switch self {
+            case .image, .queueEdit: return "\n\n"
+            case .dictation: return text.last?.isWhitespace == true ? "" : " "
+            }
+        }
+    }
+
+    private var starts: [UUID: (source: Source, offset: Int)] = [:]
+
+    mutating func record(_ source: Source, after base: String, revision: UUID) {
+        starts[revision] = (source, base.utf8.count + source.separator(after: base).utf8.count)
+    }
+
+    func contains(_ revision: UUID) -> Bool { starts[revision] != nil }
+
+    func suffix(for revision: UUID, in current: String, after committed: String) -> String? {
+        guard let start = starts[revision], start.offset < current.utf8.count else { return nil }
+        return start.source.separator(after: committed)
+            + String(decoding: current.utf8.dropFirst(start.offset), as: UTF8.self)
+    }
+}
 
 /// The two native editors track the text. Their parent only needs the
 /// empty/sendable transitions to update buttons and message actions.
@@ -21,6 +57,7 @@ import UniformTypeIdentifiers
     private struct Snapshot { let text: String; let revision = UUID() }
     var revision: UUID { snapshot.revision }
     private var snapshot: Snapshot
+    @ObservationIgnored private var appends = MacDraftAppends()
     private var text: String { snapshot.text }
 
     static func identical(_ left: String, _ right: String) -> Bool {
@@ -52,7 +89,27 @@ import UniformTypeIdentifiers
         text.unicodeScalars.contains { !CharacterSet.whitespacesAndNewlines.contains($0) }
     }
 
+    func append(_ addition: String, source: MacDraftAppends.Source) {
+        guard !addition.isEmpty else { return }
+        let previous = revision
+        let base = text
+        var history = appends
+        let value = base + source.separator(after: base) + addition
+        // The store synchronously echoes accepted text via update(_:).
+        write(value)
+        guard revision != previous, value.utf8.elementsEqual(text.utf8) else { return }
+        history.record(source, after: base, revision: previous)
+        appends = history
+    }
+
+    func hasAppend(after revision: UUID) -> Bool { appends.contains(revision) }
+
+    func suffix(for displayed: UUID, after committed: String) -> String? {
+        appends.suffix(for: displayed, in: text, after: committed)
+    }
+
     func update(_ text: String) {
+        appends = MacDraftAppends()
         snapshot = Snapshot(text: text)
         if isEmpty != text.isEmpty { isEmpty = text.isEmpty }
         let enabled = Self.containsText(text)
@@ -128,7 +185,14 @@ struct HostAgentWorkspaceView: View {
     @State private var goalToEdit: ConversationGoal?
     @State private var goalPendingDeletion: ConversationGoal?
     @State private var goalForConfirmation: ConversationGoal?
-    @State private var editingQueuedInput: PendingUserInput?
+    private var editQueuedInput: ((PendingUserInput, UUID) -> Void)?
+
+    func onQueueEdit(_ action: @escaping (PendingUserInput, UUID) -> Void) -> Self {
+        var view = self
+        view.editQueuedInput = action
+        return view
+    }
+
     @State private var hiddenPlanConfirmations: Set<ThreadPlanConfirmationPresentationKey> = []
     @StateObject private var truncatedAnswers = MacTruncatedAnswerContinuationModel()
     private var mode: HostAgentMode { workspace.composerMode }
@@ -256,16 +320,40 @@ struct HostAgentWorkspaceView: View {
                     MacChildTasksView(controller: workspace.childSubagents, conversationID: id)
                 }
                 conversation
-                if let question = workspace.pendingQuestion {
-                    HostAgentQuestionCardView(question: question, note: workspace.pendingQuestionRecoveryNote, submit: { target, answer in
+                    .background {
+                        MacAmbientBackground(openSpace: workspace.selectedID == nil && workspace.pendingPrompt == nil
+                                             && !workspace.isLoadingHistory && !workspace.isSending && workspace.messages.isEmpty)
+                    }
+                if let question = workspace.pendingQuestion, let item = question.currentQuestion {
+                    let target = question.snapshot.target(for: item)
+                    let selection = workspace.draftSelectionID
+                    let editor = workspace.questionForEditing(question)
+                    let failed = workspace.questionDraftFailed(target)
+                    HostAgentQuestionCardView(question: editor, inactiveText: workspace.inactiveQuestionText[target],
+                                              note: failed ? nil : workspace.pendingQuestionRecoveryNote, submit: { target, answer in
                         await workspace.answerQuestion(target: target, answer: answer)
                     }, cancel: { requestID in
                         await workspace.declineQuestion(requestID: requestID)
-                    }, draftChanged: { target, draft in
-                        Task { await workspace.saveQuestionDraft(target: target, answer: draft) }
+                    }, draftChanged: { edited, draft, inactiveText in
+                        guard edited == target else { return }
+                        workspace.stageQuestionDraft(edited, draft, selection: selection, inactiveText: inactiveText)
                     })
-                    .id(question.cardIdentity)
+                    .id(target)
+                    .id(selection)
                     .padding(.horizontal, 12)
+                    if failed, let draft = editor.currentQuestion?.draftAnswer {
+                        HStack {
+                            Text(MacPermissionsText.t("回答草稿未能保存，暂时保留在内存中。退出后可能丢失。",
+                                                      "Couldn’t save this draft. It’s in memory and may be lost when you quit."))
+                                .foregroundStyle(.secondary)
+                            Button(MacPermissionsText.t("重试保存", "Retry Save")) {
+                                workspace.stageQuestionDraft(target, draft, selection: selection, retry: true)
+                            }
+                            .accessibilityIdentifier("mac.question.retrySave")
+                        }
+                        .font(.caption)
+                        .padding(.horizontal, 12)
+                    }
                 }
                 if let run = workspace.continuableRun {
                     VStack(alignment: .leading, spacing: 3) {
@@ -403,7 +491,7 @@ struct HostAgentWorkspaceView: View {
         .sheet(isPresented: $editingPrompt, onDismiss: { promptFocusRequest = UUID() }) {
             VStack(spacing: 0) {
                 DraftEditorScope(draft: workspaceDraft, fallback: $standaloneDraft) { text in
-                    MacExpandedComposer(text: text, selection: $promptSelection, canSend: canSubmitComposer,
+                    MacExpandedComposer(text: text, draftOwner: workspaceDraft, selection: $promptSelection, canSend: canSubmitComposer,
                                         sendLabel: composerSubmitLabel, submit: submitComposer)
                 }
                 if !workspace.stagedAttachments.isEmpty {
@@ -482,12 +570,6 @@ struct HostAgentWorkspaceView: View {
                 await workspace.confirmGoal(goal, completedSteps: steps, confirmedCriteria: criteria)
             }
         }
-        .sheet(item: $editingQueuedInput) { input in
-            PendingInputEditor(input: input) { text in
-                Task { await workspace.editQueued(input, content: text) }
-            }
-            .frame(minWidth: 420, idealWidth: 500, minHeight: 270)
-        }
         #else
         .padding(20)
         #endif
@@ -527,9 +609,10 @@ struct HostAgentWorkspaceView: View {
     @ViewBuilder private var pendingInputs: some View {
         if let id = workspace.selectedID, let inputs = workspace.queuedInputs[id], !inputs.isEmpty {
             VStack(alignment: .leading, spacing: 4) {
+                let selection = workspace.draftSelectionID
                 PendingInputQueueView(
                     inputs: inputs, canSteer: workspace.canSteer,
-                    onEdit: { editingQueuedInput = $0 },
+                    onEdit: { editQueuedInput?($0, selection) },
                     onDelete: { input in Task { await workspace.cancelQueued(input) } },
                     onMove: { input, offset in Task { await workspace.moveQueued(input, offset: offset) } },
                     onSteer: { input in Task { await workspace.promoteQueuedToGuidance(input) } },
@@ -698,7 +781,7 @@ struct HostAgentWorkspaceView: View {
         }
         .padding(.horizontal, 8)
         .padding(.vertical, 3)
-        .modifier(FloeThreadComposerChrome())
+        .modifier(MacFocusedComposerChrome())
         #if FLOE_MAC_HOST_SMOKE
         .background(MacWorkbenchButtonFrameReader { workspace.smokeComposerSurfaceFrame = $0 })
         #endif
@@ -781,16 +864,27 @@ struct HostAgentWorkspaceView: View {
         .padding(.bottom, 2)
     }
 
+    private var appendTarget: MacDraftAppends.Target {
+        .init(owner: workspace.attachmentOwnerID, selection: workspace.draftSelectionID)
+    }
+
+    private func appendToDraft(_ text: String, source: MacDraftAppends.Source) {
+        if let workspaceDraft {
+            workspaceDraft.append(text, source: source)
+        } else {
+            let current = draft.wrappedValue
+            draft.wrappedValue = current + source.separator(after: current) + text
+        }
+    }
+
     private func beginVoice(_ mode: MacVoiceSession.Mode) {
-        let owner = workspace.attachmentOwnerID
-        let binding = draft
+        let target = appendTarget
         voiceSession.start(mode, locale: workspace.voiceLocale, admit: workspace.admitScheduleWork) { text in
-            guard workspace.attachmentOwnerID == owner else { return }
-            let current = binding.wrappedValue
-            binding.wrappedValue = current.isEmpty || current.last?.isWhitespace == true ? current + text : current + " " + text
+            guard appendTarget == target, !workspace.isTerminating else { return }
+            appendToDraft(text, source: .dictation)
             promptFocusRequest = UUID()
         } turn: { text in
-            try await workspace.runVoiceTurn(text, owner: owner)
+            try await workspace.runVoiceTurn(text, owner: target.owner)
         }
     }
 
@@ -1267,23 +1361,24 @@ struct HostAgentWorkspaceView: View {
         guard textImportAttachmentID == nil,
               let attachment = workspace.stagedAttachments.first(where: { $0.id == attachmentID }),
               attachment.kind == .image, acceptsAttachmentImport else { return }
-        let selection = workspace.draftSelectionID
+        let target = appendTarget
         textImportAttachmentID = attachmentID
         let task = Task { @MainActor in
             defer { if textImportAttachmentID == attachmentID { textImportAttachmentID = nil } }
+            @MainActor func current() -> Bool {
+                !Task.isCancelled && appendTarget == target && !workspace.isTerminating &&
+                    workspace.stagedAttachments.contains(where: { $0.id == attachmentID })
+            }
             do {
                 let text = try await MacComposerImageTextImport.recognizedText(from: attachment.url)
-                guard !Task.isCancelled, workspace.draftSelectionID == selection,
-                      !workspace.isTerminating else { return }
-                let binding = draft
-                let current = binding.wrappedValue
-                binding.wrappedValue = current.isEmpty ? text : current + "\n\n" + text
+                guard current() else { return }
+                appendToDraft(text, source: .image)
             } catch MacComposerImageTextImportError.noTextRecognized {
-                guard !Task.isCancelled, workspace.draftSelectionID == selection else { return }
+                guard current() else { return }
                 textImportFoundNoText = true
                 showTextImportError = true
             } catch {
-                guard !Task.isCancelled, workspace.draftSelectionID == selection else { return }
+                guard current() else { return }
                 textImportFoundNoText = false
                 showTextImportError = true
             }

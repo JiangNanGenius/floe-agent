@@ -151,7 +151,9 @@ public final class MacScanSession {
             }
             let label = Self.symbologyLabel(code.symbology)
             let kind: OpticsScanItem.Kind = label.uppercased().contains("QR") ? .qrCode : .barcode
-            results.append(OpticsScanItem(kind: kind, payload: code.payload, detail: label))
+            let item = OpticsScanItem(kind: kind, payload: code.payload, detail: label)
+            liveItems.append(item)
+            results.append(item)
             added += 1
         }
         if truncated { notice = .resultsTruncated }
@@ -217,11 +219,37 @@ public final class MacScanSession {
         return try addPage(decoded, source: .camera)
     }
 
+    @ObservationIgnored private var pageItems: [UUID: [OpticsScanItem]] = [:]
+    @ObservationIgnored private var liveItems: [OpticsScanItem] = []
+
+    private func rebuildResults() {
+        results = liveItems
+        seenPayloads = Set(liveItems.map { "live|\($0.payload)" })
+        for page in pages {
+            if let items = pageItems[page.id] { _ = merge(items) }
+        }
+    }
+
+    func movePage(id: UUID, by delta: Int) throws {
+        guard delta == -1 || delta == 1,
+              let index = pages.firstIndex(where: { $0.id == id }),
+              pages.indices.contains(index + delta) else { throw MacMediaFailure.emptyExport }
+        cancelRecognition()
+        pages.swapAt(index, index + delta)
+        pageText = nil
+        refreshFailedPageIndices()
+        updateCombinedTextLimit()
+        rebuildResults()
+        notice = nil
+    }
+
     public func removePage(id: UUID) {
         guard let index = pages.firstIndex(where: { $0.id == id }) else { return }
         // A page set change invalidates any in-flight text pass.
         cancelRecognition()
         pages.remove(at: index)
+        pageItems.removeValue(forKey: id)
+        rebuildResults()
         recognizedPageIDs.remove(id)
         failedPageIDs.remove(id)
         unverifiedPageIDs.remove(id)
@@ -240,6 +268,8 @@ public final class MacScanSession {
         cancelRecognition()
         results = []
         pages = []
+        liveItems = []
+        pageItems = [:]
         pageText = nil
         seenPayloads = []
         recognizedPageIDs = []
@@ -294,6 +324,8 @@ public final class MacScanSession {
             ocrCompletenessUnverified = !unverifiedPageIDs.isEmpty
             updateCombinedTextLimit()
             let (added, truncated) = merge(items)
+            pageItems[id] = Array(items.prefix(Self.maximumResults))
+            rebuildResults()
             if !textLimitExceeded && !(ocrCompletenessUnverified && added == 0) {
                 notice = truncated ? .resultsTruncated : (added > 0 ? .recognized(added) : .noResults)
             } else if ocrCompletenessUnverified && added == 0 {

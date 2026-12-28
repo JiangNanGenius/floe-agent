@@ -19,7 +19,14 @@ public enum ChecksumComparison: Sendable, Equatable {
 public extension ToolboxChecksum {
     /// GNU sha256sum and BSD SHA256 output. Names are labels only, never paths to open.
     func compare(_ candidate: String, filename: String) -> ChecksumComparison {
+        compare(candidate, filename: filename, windowsFilenames: false, allowHyphenatedSHA256: false)
+    }
+
+    /// Desktop compatibility only. Apple callers retain exact labels and basename matching.
+    func compare(_ candidate: String, filename: String, windowsFilenames: Bool,
+                 allowHyphenatedSHA256: Bool) -> ChecksumComparison {
         guard candidate.utf8.count <= 128 * 1024 else { return .invalid }
+        let candidate = windowsFilenames ? String(candidate.drop(while: { $0 == "\u{feff}" })) : candidate
         func valid(_ digest: Substring) -> Bool {
             digest.utf8.count == hexadecimal.utf8.count && digest.utf8.allSatisfy {
                 (48...57).contains($0) || (65...70).contains($0) || (97...102).contains($0)
@@ -35,8 +42,11 @@ public extension ToolboxChecksum {
             entries += 1
             guard entries <= 1024 else { return .invalid }
             let name: Substring, digest: Substring
-            if line.hasPrefix("SHA256 ("), let sep = line.range(of: ") = ", options: .backwards) {
-                name = line[..<sep.lowerBound].dropFirst(8)
+            let prefixLength = allowHyphenatedSHA256 && line.starts(with: "SHA-256 (") ? 9 : 8
+            let prefix = prefixLength == 9 ? "SHA-256 (" : "SHA256 ("
+            if (windowsFilenames ? line.prefix(prefixLength).uppercased() == prefix : line.hasPrefix(prefix)),
+               let sep = line.range(of: ") = ", options: .backwards) {
+                name = line[..<sep.lowerBound].dropFirst(prefixLength)
                 digest = line[sep.upperBound...]
             } else {
                 digest = line.prefix(64)
@@ -47,7 +57,11 @@ public extension ToolboxChecksum {
             guard valid(digest), !name.isEmpty, !name.hasSuffix("/"), !name.hasSuffix("\\"),
                   !name.utf8.contains(0) else { return .invalid }
             let basename = name.split(whereSeparator: { $0 == "/" || $0 == "\\" }).last
-            if basename == filename[...] {
+            if windowsFilenames && (name.allSatisfy(\.isWhitespace) || name.unicodeScalars.contains(where: {
+                CharacterSet.controlCharacters.contains($0)
+            })) { return .invalid }
+            guard let basename else { return .invalid }
+            if windowsFilenames ? String(basename).caseInsensitiveCompare(filename) == .orderedSame : basename == filename[...] {
                 guard selected == nil else { return .ambiguous }
                 selected = String(digest)
             }

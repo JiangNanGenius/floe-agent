@@ -485,10 +485,20 @@ public final class MacPhotoMeasureModel {
     }
 
     public func exportAnnotatedPNG(to url: URL) {
+        exportSnapshot(to: url, table: false)
+    }
+
+    public func exportMeasurementTable(to url: URL) {
+        exportSnapshot(to: url, table: true)
+    }
+
+    private func exportSnapshot(to url: URL, table: Bool) {
         guard exportTask == nil else { return }
         guard activity?.acceptsNewWork != false else { return }
         do {
-            let rendered = try renderAnnotatedImage()
+            guard canExport else { return }
+            let rendered = table ? nil : try renderAnnotatedImage()
+            let csv = table ? store.measurementCSV(mode: mode, unit: unit) : nil
             let control = MacPhotoExportControl()
             let token = activity?.begin()
             guard activity == nil || token != nil else { return }
@@ -499,7 +509,10 @@ public final class MacPhotoMeasureModel {
                 guard !Task.isCancelled else { control.cancel(); self?.exportTask = nil; self?.exportControl = nil; return }
                 let worker = Task.detached {
                     try control.check()
-                    let data = try MacPhotoDecoder.encodePNG(rendered)
+                    let data: Data
+                    if let csv { data = Data(csv.utf8) }
+                    else if let rendered { data = try MacPhotoDecoder.encodePNG(rendered) }
+                    else { throw ToolboxError.invalid("measurement") }
                     try control.check()
                     return try MacPhotoFileIO.writeNew(data, to: url, control: control)
                 }
@@ -510,11 +523,12 @@ public final class MacPhotoMeasureModel {
                     switch outcome {
                     case .committed:
                         self?.lastExportError = MacInstrumentNotice(
-                            zh: "图片已导出。", en: "The image was exported.")
+                            zh: table ? "测量表已导出。" : "图片已导出。",
+                            en: table ? "Measurements exported." : "The image was exported.")
                     case .committedDurabilityUncertain:
                         self?.lastExportError = MacInstrumentNotice(
-                            zh: "图片已创建并校验，但无法确认已写入存储设备。",
-                            en: "The image was created and verified, but storage synchronization could not be confirmed.")
+                            zh: "文件已创建并校验，但无法确认已写入存储设备。",
+                            en: "The file was created and verified, but storage synchronization could not be confirmed.")
                     case .committedUnverified:
                         self?.lastExportError = MacInstrumentNotice(
                             zh: "目标可能已经创建，但无法确认导出结果。请检查目标文件。",

@@ -3,6 +3,7 @@
 import AppKit
 import FloeAgentRuntime
 import FloeCore
+import FloeMarkdown
 import FloeModels
 import FloePersistence
 import SwiftUI
@@ -352,7 +353,10 @@ struct MacThreadTranscript: View {
         Group {
             if conversationID == nil {
                 ViewThatFits(in: .vertical) {
-                    FloeWorkbenchWelcomeHeader(icon: Image(nsImage: NSImage(named: "FloeBrand") ?? NSApp.applicationIconImage)) {
+                    FloeWorkbenchWelcomeHeader(
+                        icon: Image(nsImage: NSImage(named: "FloeBrand") ?? NSApp.applicationIconImage),
+                        showsHoliday: true
+                    ) {
                         Text(workspace.composerMode.prompt)
                     }
                     Text(workspace.composerMode.prompt).font(FloeTheme.Typography.title)
@@ -413,6 +417,21 @@ struct MacThreadTranscript: View {
                 AssistantMessageView(text: text, allowsReadAloud: saved != nil, speechOwnerID: saved?.id,
                     attachments: saved.map { AttachmentChipItem.items(in: $0.parts) } ?? [],
                     onOpenAttachment: { item in if let saved { openAttachment(saved, item) } })
+            }
+            if let conversationID, projection.incompleteReplyOwners[suffix] == conversationID {
+                Label(MacPermissionsText.t("回答未完成", "Answer incomplete"), systemImage: "exclamationmark.circle")
+                    .font(FloeTheme.Typography.metadata)
+                    .foregroundStyle(.secondary)
+                    .accessibilityIdentifier("mac.thread.incompleteReply")
+            } else if let conversationID, let saved, saved.conversationID == conversationID,
+                      saved.role == "assistant", let runID = saved.runID,
+                      projection.unloadedEndOwners[runID] == conversationID {
+                Label(MacPermissionsText.t("本轮结束详情尚未载入。当前仅显示已保存的文字，完整性待确认。",
+                    "End details haven’t loaded. The saved text shown here may be incomplete."),
+                    systemImage: "info.circle")
+                    .font(FloeTheme.Typography.metadata)
+                    .foregroundStyle(.secondary)
+                    .accessibilityIdentifier("mac.thread.unloadedEnd")
             }
             if let saved { syncedToolResults(saved) }
         case .event(let event):
@@ -592,9 +611,16 @@ struct MacThreadTranscript: View {
         let owner: UUID?
         var resuming = false
 
+        /// Match the renderer's Character window, not the provider's byte budget.
+        static func showsExcerpt(_ text: String) -> Bool {
+            let limit = MarkdownBlockParser.maximumStreamingCharacters
+            guard text.utf8.count > limit else { return false }
+            return text.suffix(limit).startIndex != text.startIndex
+        }
+
         var body: some View {
             let text = workspace.selectedID == owner ? workspace.streamedText : ""
-            Group {
+            VStack(alignment: .leading, spacing: 4) {
                 if resuming {
                     // Keep showing the latest output during the store read.
                     // Avoid creating a second Markdown renderer and scroll view.
@@ -604,6 +630,15 @@ struct MacThreadTranscript: View {
                         .accessibilityIdentifier("thread.stream.resume")
                 } else {
                     AssistantMessageView(text: text, isStreaming: true, allowsReadAloud: false)
+                }
+                if !text.isEmpty, resuming || Self.showsExcerpt(text) {
+                    Label(resuming
+                        ? MacPermissionsText.t("正在载入对话，暂时预览最新内容", "Loading conversation · Latest text preview")
+                        : MacPermissionsText.t("正在生成，仅预览回答末段", "Generating · Showing only the latest part"),
+                        systemImage: "text.alignleft")
+                        .font(FloeTheme.Typography.metadata)
+                        .foregroundStyle(.secondary)
+                        .accessibilityIdentifier("mac.thread.livePreview")
                 }
             }
                 #if FLOE_MAC_HOST_SMOKE
@@ -645,6 +680,64 @@ struct MacThreadTranscript: View {
 
         private var key: Key?
         private var messageIndex: [UUID: Int] = [:]
+        private(set) var incompleteReplyOwners: [String: UUID] = [:]
+        private(set) var unloadedEndOwners: [UUID: UUID] = [:]
+
+        /// A completed header alone carries neither stopReason nor a safety
+        /// notice. An older cursor on an already loaded page is not this case.
+        static func unloadedEnds(runs: [RunRecord], earlier: Set<UUID>,
+                                 events: [UUID: [RunEventRecord]]) -> [UUID: UUID] {
+            guard !earlier.isEmpty else { return [:] }
+            var owners: [UUID: UUID] = [:]
+            for run in runs where run.state == "completed" && run.endedAt != nil &&
+                earlier.contains(run.id) && events[run.id] == nil {
+                owners[run.id] = run.conversationID
+            }
+            return owners
+        }
+
+        /// Only annotate a visible tail with a proven run link. An error card
+        /// after the text already explains the failure. Never match by time/text.
+        static func incompleteReplies(_ items: [ThreadTimelineItem], runs: [RunRecord],
+                                      messages: [PersistedMessage], events: [UUID: [RunEventRecord]]) -> [String: UUID] {
+            var owners: [UUID: UUID] = [:]
+            for run in runs where run.endedAt != nil &&
+                (run.state == "failed" || run.state == "interrupted") {
+                owners[run.id] = run.conversationID
+            }
+            guard !owners.isEmpty else { return [:] }
+            var links: [UUID: UUID] = [:]
+            var ambiguous = Set<UUID>()
+            for (run, records) in events where owners[run] != nil {
+                for event in records where event.kind == .assistantText && event.runID == run {
+                    if links.updateValue(run, forKey: event.id) != nil { ambiguous.insert(event.id) }
+                }
+            }
+            for message in messages where message.role == "assistant" {
+                guard let run = message.runID, owners[run] == message.conversationID,
+                      !message.parts.contains(where: { $0.kind == .interactive }) else {
+                    if links[message.id] != nil { ambiguous.insert(message.id) }
+                    continue
+                }
+                if let other = links.updateValue(run, forKey: message.id), other != run { ambiguous.insert(message.id) }
+            }
+            var result: [String: UUID] = [:]
+            for item in items.reversed() {
+                switch item {
+                case .event(let event) where event.kind == .error:
+                    owners[event.runID] = nil
+                case .terminal(let event):
+                    owners[event.runID] = nil
+                case .assistantMessage(let text, let suffix, _):
+                    guard !text.isEmpty, let id = UUID(uuidString: suffix), !ambiguous.contains(id),
+                          let run = links[id], let owner = owners.removeValue(forKey: run) else { continue }
+                    result[suffix] = owner
+                default: continue
+                }
+                if owners.isEmpty { break }
+            }
+            return result
+        }
 
         func savedMessage(_ suffix: String) -> PersistedMessage? {
             guard let id = UUID(uuidString: suffix), let index = messageIndex[id] else { return nil }
@@ -687,6 +780,9 @@ struct MacThreadTranscript: View {
                     pendingApprovals: next.approvals, earlierEventRunIDs: next.earlier,
                     suppressedDecisionNoticeIDs: ProposalDecisionPresentation.standaloneSuppressionIDs(in: notices))
                 rowIDs = items.map(\.id)
+                incompleteReplyOwners = Self.incompleteReplies(items, runs: next.runs,
+                                                                messages: next.messages, events: next.events)
+                unloadedEndOwners = Self.unloadedEnds(runs: next.runs, earlier: next.earlier, events: next.events)
                 #if FLOE_UNIFIED_MAC
                 // Tail-following and live text updates need no reverse lookup.
                 rowMessageIDs.removeAll(keepingCapacity: true)

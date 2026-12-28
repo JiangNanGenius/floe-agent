@@ -133,7 +133,7 @@ public actor DatabaseManager {
     /// v56 adds durable task-bound user questions; v57 adds the trusted
     /// conversation origin used by scheduled-task presentation; v59 adds the
     /// generic per-skill configuration store.
-    public static let currentSchemaVersion = 71
+    public static let currentSchemaVersion = 72
 
     public init(path: URL) throws {
         self.pool = try DatabasePool(path: path.path, configuration: Self.configuration())
@@ -248,6 +248,10 @@ public actor DatabaseManager {
                 PRAGMA user_version = 71;
                 """)
         }
+        migrator.registerMigration("v72_ssh_host_rotation") { db in
+            try RemoteHostStore.installRotationSchema(db)
+            try db.execute(sql: "PRAGMA user_version = 72")
+        }
     }
 
     private static func configuration() -> Configuration {
@@ -271,6 +275,10 @@ public actor DatabaseManager {
         let lease = try await StorageOperationBudget.begin()
         defer { lease.finish() }
         try lease.check()
+        // Do not let an older migration lower a newer database version.
+        guard (0...Self.currentSchemaVersion).contains(try await userVersion()) else {
+            throw FloeError.storageCorrupted("Unsupported database version")
+        }
         if let queue {
             try migrator.migrate(queue)
             try await queue.write { db in

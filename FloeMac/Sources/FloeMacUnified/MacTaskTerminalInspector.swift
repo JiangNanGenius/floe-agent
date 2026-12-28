@@ -127,9 +127,18 @@ public final class MacTaskTerminalOwner: ObservableObject {
         try await start(kind: .ssh) { try sshSession.startSSH(host, scope: .home) }
     }
 
-    private func start(kind: MacTaskTerminalDestination, launch: () throws -> Void) async throws {
+    func startSavedSSH(_ host: MacSSHHost, revalidate: @escaping @MainActor () async throws -> Void) async throws {
+        try await start(kind: .ssh, revalidate: revalidate) { try sshSession.startSSH(host, scope: .home) }
+    }
+
+    private func start(kind: MacTaskTerminalDestination,
+                       revalidate: (@MainActor () async throws -> Void)? = nil,
+                       launch: () throws -> Void) async throws {
         guard !isDraining, stops[kind] == nil, exitWatches[kind] == nil,
-              starting.insert(kind).inserted else { return }
+              starting.insert(kind).inserted else {
+            if revalidate != nil { throw MacRemoteConnectionsError.connectionAlreadyActive }
+            return
+        }
         defer { starting.remove(kind); cancelledStarts.remove(kind) }
 
         let session = session(kind: kind)
@@ -139,6 +148,14 @@ public final class MacTaskTerminalOwner: ObservableObject {
         do {
             try Task.checkCancellation()
             guard !isDraining, !cancelledStarts.contains(kind) else { throw CancellationError() }
+            if let revalidate {
+                try await revalidate()
+                try Task.checkCancellation()
+                guard !isDraining, !cancelledStarts.contains(kind) else { throw CancellationError() }
+                guard session.state != .running, session.state != .stopping else {
+                    throw MacRemoteConnectionsError.connectionAlreadyActive
+                }
+            }
             try launch()
         } catch {
             await admission?.release(for: kind, taskID: taskID)
@@ -652,6 +669,9 @@ public struct MacTaskTerminalInspector: View {
                 owner.reset(kind)
             } label: {
                 Text(MacTaskTerminalCopy.t("新建会话", "New Session"))
+            }
+            if kind == .ssh, let startError {
+                Text(startError).font(.caption).foregroundStyle(.red)
             }
             if kind == .ssh, let connections,
                connections.lastSSHHostID != nil || connections.activeSSHHostID != nil {

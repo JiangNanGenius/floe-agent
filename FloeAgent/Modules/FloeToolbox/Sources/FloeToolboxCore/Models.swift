@@ -1,10 +1,5 @@
 import Foundation
 
-public enum ToolboxError: Error, Equatable, Sendable {
-    case invalid(String), truncated(String), unsupported(String), limit(String)
-    case staleSession, denied, revisionConflict, corruptStore
-}
-
 /// Endpoint types are not a capability registry. The host exposes only adapters it actually provides.
 public enum SerialTransport: String, Codable, Sendable, CaseIterable {
     case tcp, udp, bluetooth, webSocket, usb

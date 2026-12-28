@@ -48,6 +48,7 @@ struct MacConversationAttachmentSheet: View {
 
 struct MacExpandedComposer: View {
     @Binding var text: String
+    let draftOwner: MacDraftText?
     @Binding var selection: NSRange
     let canSend: Bool
     let sendLabel: LocalizedStringKey
@@ -83,7 +84,7 @@ struct MacExpandedComposer: View {
             }
             .padding(12)
             Divider()
-            PromptEditor(text: $text, selection: $selection, input: input)
+            PromptEditor(text: $text, draftOwner: draftOwner, selection: $selection, input: input)
         }
         .frame(width: min(680, (NSScreen.main?.visibleFrame.width ?? 770) - 64),
                height: min(460, (NSScreen.main?.visibleFrame.height ?? 580) - 96))
@@ -95,6 +96,7 @@ struct MacExpandedComposer: View {
 
     private struct PromptEditor: NSViewRepresentable {
         @Binding var text: String
+        let draftOwner: MacDraftText?
         @Binding var selection: NSRange
         let input: EditorInput
 
@@ -107,13 +109,18 @@ struct MacExpandedComposer: View {
             }
 
             override func textDidChange(_ notification: Notification) {
-                guard let view = notification.object as? NSTextView, !view.hasMarkedText() else { return }
-                displayedText = view.string
+                guard !applyingSnapshot, let view = notification.object as? NSTextView,
+                      view === editor.input.view, view.delegate === self, !view.hasMarkedText() else { return }
+                displayedText = committedText(in: view, for: editor.draftOwner)
                 editor.text = displayedText
+                displayedRevision = editor.draftOwner?.revision
+                editor.selection = view.selectedRange()
             }
 
-            func textViewDidChangeSelection(_ notification: Notification) {
-                guard let view = notification.object as? NSTextView else { return }
+            override func textViewDidChangeSelection(_ notification: Notification) {
+                super.textViewDidChangeSelection(notification)
+                guard !applyingSnapshot, let view = notification.object as? NSTextView,
+                      view === editor.input.view, !view.hasMarkedText() else { return }
                 editor.selection = view.selectedRange()
             }
         }
@@ -135,7 +142,7 @@ struct MacExpandedComposer: View {
             let start = min(selection.location, count)
             view.setSelectedRange(NSRange(location: start, length: min(selection.length, count - start)))
             view.delegate = context.coordinator
-            context.coordinator.observeUndo(in: view)
+            context.coordinator.observeUndo(in: view, owner: draftOwner)
             DispatchQueue.main.async { [weak view] in
                 guard let view else { return }
                 view.window?.makeFirstResponder(view)
@@ -143,11 +150,20 @@ struct MacExpandedComposer: View {
             return scroll
         }
 
+        static func dismantleNSView(_ scroll: NSScrollView, coordinator: Coordinator) {
+            guard let view = scroll.documentView as? NSTextView else { return }
+            view.delegate = nil
+            if coordinator.editor.input.view === view { coordinator.editor.input.view = nil }
+        }
+
         func updateNSView(_ scroll: NSScrollView, context: Context) {
             context.coordinator.editor = self
-            guard let view = scroll.documentView as? NSTextView, !view.hasMarkedText(),
-                  !MacDraftText.identical(context.coordinator.displayedText, text) else { return }
+            guard let view = scroll.documentView as? NSTextView, !view.hasMarkedText() else { return }
+            context.coordinator.displayedRevision = draftOwner?.revision
+            guard !MacDraftText.identical(context.coordinator.displayedText, text) else { return }
             context.coordinator.displayedText = text
+            context.coordinator.applyingSnapshot = true
+            defer { context.coordinator.applyingSnapshot = false }
             let selected = view.selectedRange()
             context.coordinator.history.removeAllActions()
             view.string = text

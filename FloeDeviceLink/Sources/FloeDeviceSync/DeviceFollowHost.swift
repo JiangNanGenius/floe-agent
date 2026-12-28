@@ -18,6 +18,38 @@ public actor DeviceFollowHost {
         func matches(_ peer: String, _ project: UUID?, _ grant: UUID?) -> Bool {
             self.peer == peer && self.project == project && self.grant == grant
         }
+
+        // Project, grant and root were checked by the caller. A missing or
+        // replaced child must not expose drafts, or revoke sibling plans.
+        func folderIsCurrent(in directory: DeviceWorkspaceDirectory) throws -> Bool {
+            if plan.folder == "." {
+                guard try directory.followBinding(".") == binding else { throw DeviceHistorySyncError.notShared }
+                return true
+            }
+            guard DeviceFollowPlan.permitsFolder(plan.folder) else { throw DeviceHistorySyncError.notShared }
+            return (try? directory.followBinding(plan.folder)) == binding
+        }
+
+        var controlsOnly: DeviceFollowPlan {
+            var control = plan
+            control.checks = []
+            return control
+        }
+
+        func statusReply(for request: DeviceTaskRequest, readable: Bool) throws -> Data {
+            let snapshot = readable ? plan : controlsOnly
+            var bytes = try deviceCanonical(snapshot)
+            // Keep readable C1 cursors unchanged. Even an originally empty
+            // history must be replaced on loss and return of this directory.
+            if !readable { bytes.insert(0, at: bytes.startIndex) }
+            let cursor = deviceDigest(bytes)
+            var reply = DeviceTaskReply(.followStatus)
+            reply.nextCursor = cursor
+            reply.changed = cursor != request.after
+            if cursor != request.after { reply.plan = snapshot }
+            try reply.validate(for: request)
+            return try deviceCanonical(reply)
+        }
     }
     private let file: URL
     private let resolve: Resolve
@@ -57,15 +89,32 @@ public actor DeviceFollowHost {
         return .init(operationID: id, state: .accepted, planID: job.plan.id)
     }
 
-    func plans(_ peer: String, _ project: DeviceTaskProject) throws -> [DeviceFollowPlan] {
-        try load().filter { $0.matches(peer, project.projectID, project.grantID) }.map(\.plan)
+    func plans(_ peer: String, _ project: DeviceTaskProject) async throws -> [DeviceFollowPlan] {
+        guard project.files else { throw DeviceHistorySyncError.notShared }
+        let jobs = try load().filter { $0.matches(peer, project.projectID, project.grantID) }
+        guard !jobs.isEmpty else { return [] }
+        let directory = try DeviceWorkspaceDirectory(await resolve(peer, project.projectID, project.grantID))
+        try await directory.validate()
+        return try jobs.map { try $0.folderIsCurrent(in: directory) ? $0.plan : $0.controlsOnly }
     }
 
-    func status(_ peer: String, _ request: DeviceTaskRequest) throws -> DeviceFollowPlan {
+    func status(_ peer: String, _ request: DeviceTaskRequest,
+                reauthorize: @Sendable () async throws -> Void) async throws -> Data {
         guard let job = try load().first(where: {
             $0.matches(peer, request.projectID, request.grantID) && $0.plan.id == request.planID
         }) else { throw DeviceHistorySyncError.notShared }
-        return job.plan
+        let directory = try DeviceWorkspaceDirectory(await resolve(peer, job.project, job.grant))
+        try await directory.validate()
+        let readable = try job.folderIsCurrent(in: directory)
+        let encoded = try job.statusReply(for: request, readable: readable)
+        // Recheck the project after encoding, then the held root and original
+        // child after the last suspension, including unchanged cursor replies.
+        try await reauthorize()
+        try await directory.validate()
+        if try job.folderIsCurrent(in: directory) != readable {
+            return try job.statusReply(for: request, readable: false)
+        }
+        return encoded
     }
 
     func apply(_ peer: String, _ request: DeviceTaskRequest) async throws -> DeviceTaskReceipt {
@@ -92,6 +141,14 @@ public actor DeviceFollowHost {
         guard request.operation == .followControl, let action = request.action else {
             throw DeviceHistorySyncError.invalidResponse
         }
+        // Pause and stop need the existing project permission, not the child.
+        // Load revision and all jobs only after the last await to avoid a stale save.
+        let resumeDirectory: DeviceWorkspaceDirectory?
+        if action == .resume {
+            let directory = try DeviceWorkspaceDirectory(await resolve(peer, project, grant))
+            try await directory.validate()
+            resumeDirectory = directory
+        } else { resumeDirectory = nil }
         var jobs = try load()
         guard let index = jobs.firstIndex(where: {
             $0.matches(peer, project, grant) && $0.plan.id == request.planID
@@ -101,7 +158,11 @@ public actor DeviceFollowHost {
               action == .stop || plan.once != true else { throw DeviceHistorySyncError.conflict }
         switch (action, plan.state) {
         case (.pause, .active): plan.state = .paused
-        case (.resume, .paused): plan.state = .active
+        case (.resume, .paused):
+            guard let resumeDirectory, try jobs[index].folderIsCurrent(in: resumeDirectory) else {
+                throw DeviceHistorySyncError.conflict
+            }
+            plan.state = .active
         case (.stop, _): plan.state = .stopped
         default: throw DeviceHistorySyncError.conflict
         }

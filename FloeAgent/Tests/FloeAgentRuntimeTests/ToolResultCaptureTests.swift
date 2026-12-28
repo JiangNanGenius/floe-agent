@@ -877,7 +877,7 @@ struct ToolResultCaptureTests {
     @Test("capture-truncation markers are recognized without confusing compaction")
     func truncationMarkerDetection() {
         #expect(FloeAgentRuntime.reportsExecutionCaptureTruncation("exit=0 stdoutTruncated\n..."))
-        #expect(FloeAgentRuntime.reportsExecutionCaptureTruncation("...\n[output truncated]"))
+        #expect(!FloeAgentRuntime.reportsExecutionCaptureTruncation("...\n[output truncated]"))
         #expect(!FloeAgentRuntime.reportsExecutionCaptureTruncation(
             "head\n[middle of tool output compacted]\ntail\n[tool output compacted; originalBytes=9000; digest=ab]"
         ))

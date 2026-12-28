@@ -109,7 +109,10 @@ public struct MacToolboxWindow: View {
         self.init(services: services, selectedTool: MacToolboxSelection())
     }
 
-    fileprivate init(services: MacToolboxServices, selectedTool: MacToolboxSelection) {
+    private let sidebarHeader: AnyView?
+
+    fileprivate init(services: MacToolboxServices, selectedTool: MacToolboxSelection, sidebarHeader: AnyView? = nil) {
+        self.sidebarHeader = sidebarHeader
         self.services = services
         _selectedTool = StateObject(wrappedValue: selectedTool)
     }
@@ -138,6 +141,9 @@ public struct MacToolboxWindow: View {
                 }
             }
             .listStyle(.sidebar)
+            .safeAreaInset(edge: .top, spacing: 0) {
+                sidebarHeader?.allowsHitTesting(false).accessibilityHidden(true)
+            }
             .navigationSplitViewColumnWidth(min: 190, ideal: 220, max: 280)
         } detail: {
             detail
@@ -204,11 +210,14 @@ public final class MacToolboxWindowController: NSWindowController {
     public let services: MacToolboxServices
     private let selectedTool: MacToolboxSelection
 
-    public init(services: MacToolboxServices, autosavesFrame: Bool = true, preferences: UserDefaults = .standard) {
+    public init(services: MacToolboxServices, autosavesFrame: Bool = true, preferences: UserDefaults = .standard,
+                sidebarHeader: AnyView? = nil) {
         self.services = services
         let selectedTool = MacToolboxSelection(preferences: preferences)
         self.selectedTool = selectedTool
-        let hosting = NSHostingController(rootView: MacToolboxWindow(services: services, selectedTool: selectedTool))
+        let hosting = NSHostingController(rootView: MacToolboxWindow(
+            services: services, selectedTool: selectedTool, sidebarHeader: sidebarHeader
+        ))
         let window = NSWindow(contentViewController: hosting)
         window.title = MacToolboxText.windowTitle(.current)
         window.styleMask = [.titled, .closable, .miniaturizable, .resizable]

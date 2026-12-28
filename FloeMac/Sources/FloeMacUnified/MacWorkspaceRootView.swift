@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 
 import AppKit
+import FloeDeviceSync
 import FloeMacSelfCore
 import FloeMacToolbox
 import FloePersistence
@@ -15,6 +16,40 @@ enum MacSpacePage: Hashable {
 private enum MacWorkspaceDestination: Hashable {
     case temporary, newTask(UUID?)
     case taskCenter, projectTasks(UUID), space(MacSpacePage), creative, images, browser, conversation(UUID)
+}
+
+// The retained editor owns its original route, never the newly selected task.
+private enum MacFileEditOrigin: Equatable {
+    case space(MacSpaceFilesRoot)
+    case task(UUID, draft: Bool)
+
+    func permits(_ target: MacSpaceFilesRoot, project: UUID?) -> Bool {
+        if case .project(let id) = target { return id == project }
+        return project == nil && self == .space(target)
+    }
+
+    func belongs(to root: WorkspaceRecord, memberships: [UUID]) -> Bool {
+        guard case .task(let id, _) = self else { return false }
+        if root.kind == .project { return memberships == [root.id] }
+        // A durable private workspace has its own UUID, unlike the draft's
+        // provisional record. Its canonical leaf identifies the owning task.
+        guard memberships.isEmpty, let relative = root.internalRelativePath else { return false }
+        return MacAgentWorkspaceTools.personalTaskID(relativePath: relative) == id
+    }
+
+    func matches(task: UUID?, space: MacSpaceFilesRoot?) -> Bool {
+        switch self {
+        case .space(let root): return space == root
+        case .task(let id, _): return task == id
+        }
+    }
+}
+
+private struct MacProjectFilePane: Hashable {
+    let id: UUID
+    let created: Date
+    let bookmark: Data
+    let target: AnyHashable
 }
 
 private enum MacTaskInspector: Hashable {
@@ -44,12 +79,87 @@ private enum PendingTemporaryExit {
     case destination(MacWorkspaceDestination?)
     case newTask(UUID?)
     case openTask(UUID)
+    case inspect(UUID, message: UUID?, selection: UUID, allowPendingRegistration: Bool)
+    case source(MacSourceResult, selection: UUID)
 }
 
 struct MacTaskConnectionPresentation: Identifiable {
     let owner: MacTaskRemoteConnectionsOwner
     let catalog: MacRemoteConnectionsCatalog
     var id: UUID { owner.taskID }
+}
+
+// Keep the shared editor mounted above the conversation's .id. A route
+// change must not discard unsaved text or expose it to the next task.
+private struct MacQueueEditSheet: View {
+    @ObservedObject var workspace: HostAgentWorkspace
+    let edit: HostAgentWorkspace.QueueEdit
+    @Binding var active: HostAgentWorkspace.QueueEdit?
+    @Binding var route: MacWorkspaceDestination?
+    let drafts: MacWorkspaceDraftStore
+    let returnToTask: () -> Void
+    @State private var saving = false
+    @FocusState private var shieldFocused: Bool
+
+    private var task: UUID { edit.input.conversationID }
+    private var available: Bool {
+        active?.id == edit.id && route == .conversation(task) && workspace.canRecoverQueueText(edit)
+    }
+
+    var body: some View {
+        let selection = workspace.draftSelectionID
+        let visible = available
+        PendingInputEditor(input: edit.input, isActive: { active?.id == edit.id }, onCopy: { text in
+            guard available, !saving, selection == workspace.draftSelectionID else { return }
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(text, forType: .string)
+        }, onRestoreToComposer: { text in
+            guard available, !saving, selection == workspace.draftSelectionID,
+                  !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+            // Only the edited text belongs to the user again. The row owns
+            // its original attachments, whether it was dispatched or not.
+            drafts.editor(for: task).append(text, source: .queueEdit)
+            active = nil
+        }, onSaveAsync: { text in
+            guard !saving else { return .ignored }
+            saving = true
+            defer { saving = false }
+            return await workspace.saveQueueEdit(edit, content: text) {
+                available && selection == workspace.draftSelectionID
+            }
+        })
+        .disabled(!visible || saving)
+        .allowsHitTesting(visible && !saving)
+        .accessibilityHidden(!visible)
+        .opacity(visible ? 1 : 0)
+        .transaction { $0.animation = nil }
+        .frame(minWidth: 420, idealWidth: 500, minHeight: 270)
+        .overlay {
+            if !visible {
+                VStack(spacing: 16) {
+                    Text(MacPermissionsText.t("编辑内容仅在原任务中可用。关闭将放弃未保存的修改。",
+                                              "Edits are available only in the original task. Closing discards unsaved changes."))
+                        .focusable().focused($shieldFocused)
+                        .onAppear { shieldFocused = true }
+                    HStack {
+                        Button(MacPermissionsText.t("放弃修改", "Discard edits"), role: .destructive) {
+                            guard active?.id == edit.id, !saving else { return }
+                            active = nil
+                        }
+                        Button(MacPermissionsText.t("回到原任务", "Return to original task")) {
+                            guard active?.id == edit.id, !saving, route != .temporary,
+                                  workspace.canReturnToQueueTask(edit) else { return }
+                            returnToTask()
+                        }
+                        .disabled(route == .temporary || !workspace.canReturnToQueueTask(edit))
+                    }
+                    .disabled(saving)
+                }
+                .padding()
+            }
+        }
+        .interactiveDismissDisabled(!visible || saving)
+    }
 }
 
 struct MacWorkspaceRootView: View {
@@ -63,6 +173,9 @@ struct MacWorkspaceRootView: View {
     static let smokeRevealProjectRow = Notification.Name("FloeWorkbenchSmokeRevealProjectRow")
     #endif
     @ObservedObject var workspace: HostAgentWorkspace
+    @Environment(\.floeHolidayTheme) private var theme
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.floeAmbientActive) private var ambientActive
     let openSettings: () -> Void
     let openModelSettings: () -> Void
     let openPermissionSettings: () -> Void
@@ -132,6 +245,7 @@ struct MacWorkspaceRootView: View {
     @State private var compactDetail = false
     @State private var inspectorWidth: CGFloat = 340
     @GestureState private var dividerTranslation: CGFloat = 0
+    @State private var editingQueuedInput: HostAgentWorkspace.QueueEdit?
     @State private var showsTaskSearch = false
     @State private var searchResultTarget: (conversation: UUID, message: UUID)?
     @State private var conversationFindRequest: UUID?
@@ -157,11 +271,13 @@ struct MacWorkspaceRootView: View {
     @State private var showProjectRename = false
     @State private var showProjectFolderError = false
     @State private var retainedFileRoot: WorkspaceRecord?
+    @State private var retainedFileOrigin: MacFileEditOrigin?
     private var displayedFileRoot: WorkspaceRecord? {
         if workspace.hasPendingWorkspaceFileChanges { return retainedFileRoot }
         return filesVisible ? preferredFileRoot : nil
     }
     @State private var openedFilesPane: AnyHashable?
+    @State private var mountedFilePanel: UUID?
     @State private var expandedWorkspaceIDs: Set<UUID> = []
 
     private var boundLayout: some View {
@@ -176,6 +292,7 @@ struct MacWorkspaceRootView: View {
                     .padding(.trailing, 8)
                     .frame(minHeight: FloeTheme.minimumTarget + 8)
                     .background { titlebarDragArea }
+                    .background { MacSidebarWash() }
                     .background(FloeTheme.sidebarSurface)
                 }
                 .navigationSplitViewColumnWidth(min: 190, ideal: 220, max: 320)
@@ -189,12 +306,18 @@ struct MacWorkspaceRootView: View {
         .ignoresSafeArea(.container, edges: .top)
         .sheet(isPresented: $workspace.isSettingsPresented, content: settingsContent)
         .sheet(isPresented: $showsTaskSearch) { taskSearchSheet }
+        .sheet(item: $editingQueuedInput) { edit in
+            MacQueueEditSheet(workspace: workspace, edit: edit, active: $editingQueuedInput,
+                              route: $selectedDestination, drafts: draftStore) {
+                inspectTask(edit.input.conversationID)
+            }
+        }
         .sheet(item: $taskPermissions) { presentation in
             MacTaskPermissionsSheet(workspace: workspace, selectionID: presentation.id, isDraft: presentation.isDraft)
         }
         .sheet(item: $taskSchedule) { presentation in
             MacTaskScheduleView(center: workspace.taskSchedules, workspace: workspace, projectID: presentation.projectID,
-                                originTaskID: presentation.id, openTask: openTask)
+                                originTaskID: presentation.id, openTask: openTask, reviewTask: reviewScheduleTask)
         }
         .sheet(item: $remoteSheet) { presentation in
             MacRemoteConnectionsView(owner: presentation.owner, catalog: presentation.catalog)
@@ -202,13 +325,12 @@ struct MacWorkspaceRootView: View {
         }
         .onChange(of: workspace.draftSelectionID) { _, selection in
             if taskPermissions?.id != selection { taskPermissions = nil }
+            workspace.sourceReveal = nil
         }
         .onChange(of: workspace.sourceReveal?.id, initial: true) { _, _ in
-            guard let hit = workspace.sourceReveal, let task = hit.conversationID, let message = hit.messageID,
-                  canSelectTask, workspace.conversations.contains(where: { $0.id == task && $0.isVisibleInOrdinaryList }) else { return }
+            guard let hit = workspace.sourceReveal else { return }
             workspace.sourceReveal = nil
-            searchResultTarget = (task,message)
-            openTask(task)
+            openSource(hit, selection: workspace.draftSelectionID)
         }
         .onReceive(workspace.taskNavigationRequests.compactMap { $0 }) { _ in openNotifiedTask() }
         .onChange(of: workspace.windowCommand?.id, initial: true) {
@@ -224,6 +346,12 @@ struct MacWorkspaceRootView: View {
             }
         }
         .disabled(workspace.isTerminating)
+        .background {
+            if let sync = workspace.deviceHistorySync {
+                MacDeviceAttentionObserver(workspace: workspace, sync: sync,
+                                           inCenter: destination == .taskCenter || taskCenterProjectID != nil)
+            }
+        }
         .task { await workspace.prepare() }
         .task(id: workspace.isReady) {
             guard workspace.isReady, !restoredInitialDestination else { return }
@@ -430,6 +558,7 @@ struct MacWorkspaceRootView: View {
                         .frame(width: max(0, width - panelWidth - (split ? 6 : 0)))
                         .frame(maxHeight: .infinity)
                         .clipped()
+                        .environment(\.floeAmbientActive, ambientActive && !fullPanel)
                         .opacity(fullPanel ? 0 : 1)
                         .disabled(fullPanel)
                         .allowsHitTesting(!fullPanel)
@@ -575,15 +704,104 @@ struct MacWorkspaceRootView: View {
             .accessibilityHidden(true)
     }
 
+    private var visibleFileOrigin: MacFileEditOrigin? {
+        if showsSpaceFiles { return .space(spaceFilesRoot) }
+        return visibleTaskOwner.map { .task($0, draft: workspace.selectedID == nil) }
+    }
+
+    private func registeredFileProject(_ root: WorkspaceRecord) -> Bool {
+        let registered = workspace.workspaces.first { $0.id == root.id }
+        return MacOfficeProjectGuard.matches(opened: root, expected: registered, current: registered)
+    }
+
+    private func taskStillBound(_ origin: MacFileEditOrigin, root: WorkspaceRecord) -> Bool {
+        guard case .task(let id, _) = origin, workspace.scheduleMembership != nil,
+              let members = workspace.projectTaskMembership,
+              workspace.conversations.contains(where: { $0.id == id && $0.isVisibleInOrdinaryList }) else { return false }
+        return origin.belongs(to: root, memberships: members.compactMap { $0.value.contains(id) ? $0.key : nil })
+    }
+
+    private var fileEditorParked: Bool {
+        guard workspace.hasPendingWorkspaceFileChanges else { return false }
+        guard filesVisible, let origin = retainedFileOrigin else { return true }
+        let sameOrigin = origin.matches(task: visibleTaskOwner, space: showsSpaceFiles ? spaceFilesRoot : nil)
+        guard let root = retainedFileRoot else {
+            return !sameOrigin || !showsSpaceFiles || preferredFileRoot != nil || !origin.permits(spaceFilesRoot, project: nil)
+        }
+        guard let live = preferredFileRoot, root.id == live.id, root.kind == live.kind else { return true }
+        if case .task(let id, let draft) = origin {
+            if !sameOrigin && !showsSpaceFiles { return true }
+            if !draft || workspace.selectedID == id || !sameOrigin {
+                guard taskStillBound(origin, root: root) else { return true }
+            }
+        }
+        if root.kind == .privateTask {
+            return !sameOrigin || !currentTaskFileRootUsable || root.internalRelativePath != live.internalRelativePath
+        }
+        // The live project was checked by registeredTaskFileRoot or comes
+        // directly from the Space picker. The original grant must still match.
+        return !registeredFileProject(root)
+    }
+
+    private func returnToFileEditor(checkParent: () -> Bool) -> Bool {
+        guard filesVisible, canSelectTask, workspace.hasPendingWorkspaceFileChanges,
+              let origin = retainedFileOrigin else { return false }
+        let project = retainedFileRoot.flatMap { $0.kind == .project ? $0.id : nil }
+        if let root = retainedFileRoot, project != nil, !registeredFileProject(root) { return false }
+        switch origin {
+        case .space(let target):
+            guard canSwitchSpaceRoot(to: target), checkParent() else { return false }
+            selectSpaceRoot(target)
+            return true
+        case .task(let owner, let draft):
+            guard let root = retainedFileRoot,
+                  workspace.stagedAttachments.isEmpty || workspace.attachmentOwnerID == owner else { return false }
+            if workspace.conversations.contains(where: { $0.id == owner }) {
+                guard taskStillBound(origin, root: root), checkParent() else { return false }
+                inspectTask(owner)
+                guard destination == .conversation(owner), workspace.selectedID == owner else { return false }
+            } else {
+                guard draft, workspace.admittedDraftID != owner, !workspace.isTaskRunning(owner),
+                      workspace.uncommittedDraftID == owner,
+                      project != nil || origin.belongs(to: root, memberships: []), checkParent() else { return false }
+                if workspace.selectedID != nil || workspace.selectedWorkspaceID != project {
+                    performStartNewTask(in: project, recovering: owner)
+                } else { destination = .newTask(project) }
+                guard workspace.selectedID == nil, workspace.attachmentOwnerID == owner else { return false }
+            }
+            inspector = .files
+            return true
+        }
+    }
+
     private var filesPane: some View {
         let selectionID = workspace.draftSelectionID
         let rootID = displayedFileRoot?.id
+        let pane = filesPaneIdentity
+        let originalRoot = displayedFileRoot
+        let registration = workspace.workspaces.first { $0.kind == .project && $0.id == rootID }
+        // A background round may refresh listings without replacing the local grant.
+        let copyScopeCurrent: () -> Bool = {
+            // retainedFileRoot protects an unsaved editor. It is not fresh write authority.
+            guard filesVisible, !fileEditorParked, workspace.isReady, !workspace.isTerminating,
+                  selectionID == workspace.draftSelectionID, pane == filesPaneIdentity else { return false }
+            guard let originalRoot else {
+                return showsSpaceFiles && preferredFileRoot == nil
+                    && (spaceFilesRoot == .custom || spaceFilesRoot == .conversations)
+            }
+            guard let live = preferredFileRoot, live.id == originalRoot.id,
+                  live.kind == originalRoot.kind, live.rootBookmark == originalRoot.rootBookmark,
+                  live.internalRelativePath == originalRoot.internalRelativePath else { return false }
+            if live.kind == .privateTask { return showsTask && currentTaskFileRootUsable }
+            return MacOfficeProjectGuard.matches(opened: originalRoot, expected: registration,
+                current: workspace.workspaces.first(where: { $0.id == live.id }))
+        }
         return MacWorkspaceFilesView(
             insertInDraft: { text in
-                guard selectionID == workspace.draftSelectionID, rootID == displayedFileRoot?.id else { return }
+                guard !fileEditorParked, selectionID == workspace.draftSelectionID, rootID == displayedFileRoot?.id else { return }
                 insertFileText(text)
             },
-            canInsertInDraft: canUseFileInTask,
+            canInsertInDraft: !fileEditorParked && canUseFileInTask,
             officeOwner: showsTask && currentTaskFileRootUsable && rootID == currentTaskFileRecord?.id
                 ? workspace.selectedID : nil,
             officeReply: { owner in
@@ -607,13 +825,33 @@ struct MacWorkspaceRootView: View {
             protectedDraftFiles: { draftStore.attachmentURLs.union(workspace.stagedAttachments.map(\.url)) },
             onFolderPicked: registerPickedFolder,
             onAttachmentsChanged: { files in
-                guard selectionID == workspace.draftSelectionID, rootID == displayedFileRoot?.id else { return }
+                guard !fileEditorParked, selectionID == workspace.draftSelectionID, rootID == displayedFileRoot?.id else { return }
                 updateFileAttachments(files)
             },
-            canChangeFiles: { !workspace.isTerminating },
+            canChangeFiles: {
+                !workspace.isTerminating && filesVisible && !fileEditorParked &&
+                    selectionID == workspace.draftSelectionID && pane == filesPaneIdentity
+            },
+            officeRegistration: registration,
+            officeScopeCurrent: { revision in revision == workspace.workspaceRevision && copyScopeCurrent() },
+            copyScopeCurrent: copyScopeCurrent,
+            draftSelectionID: selectionID,
+            onPanelPresence: { instance, mounted in
+                if mounted {
+                    guard pane == filesPaneIdentity else { return }
+                    mountedFilePanel = instance
+                } else if mountedFilePanel == instance {
+                    mountedFilePanel = nil
+                }
+            },
+            isCurrentPanel: { instance in
+                MacFilePanelGuard.accepts(instance, mounted: mountedFilePanel, samePane: pane == filesPaneIdentity,
+                                          selection: selectionID, current: workspace.draftSelectionID)
+            },
             onPendingChanges: { pending in
                 guard workspace.hasPendingWorkspaceFileChanges != pending else { return }
                 if pending { retainedFileRoot = displayedFileRoot }
+                retainedFileOrigin = pending ? visibleFileOrigin : nil
                 workspace.hasPendingWorkspaceFileChanges = pending
                 if !pending { retainedFileRoot = filesVisible ? preferredFileRoot : nil }
             },
@@ -621,7 +859,12 @@ struct MacWorkspaceRootView: View {
             findRequest: fileFindRequest,
             rootFolderLabels: spaceRootFolderLabels,
             requiresTaskRoot: showsTask && (displayedFileRoot == nil || !currentTaskFileRootUsable),
-            onChooseProject: chooseProjectForTask
+            onChooseProject: chooseProjectForTask,
+            parked: fileEditorParked,
+            returnToEditor: { checkParent in
+                guard pane == filesPaneIdentity, selectionID == workspace.draftSelectionID else { return false }
+                return returnToFileEditor(checkParent: checkParent)
+            }
         )
         .id(filesPaneIdentity)
         .opacity(filesVisible ? 1 : 0)
@@ -650,18 +893,25 @@ struct MacWorkspaceRootView: View {
             }
             Divider()
             Button(action: openSettings) {
-                Label("more.settings", systemImage: "gearshape")
-                    .labelStyle(MacWorkspaceLabelStyle())
-                    .font(.body)
-                    .padding(.horizontal, 10)
-                    .frame(maxWidth: .infinity, minHeight: FloeTheme.minimumTarget, alignment: .leading)
+                Image(systemName: "gearshape")
+                    .foregroundColor(theme?.accent(colorScheme))
+                    .font(.system(size: 17))
+                    .frame(width: 44, height: 44)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .focusable()
+            .help("more.settings")
+            .accessibilityLabel("more.settings")
             .accessibilityIdentifier("sidebar.settings")
-            .padding(.horizontal, 8)
-            .padding(.vertical, 3)
+            #if FLOE_MAC_HOST_SMOKE
+            .background(MacWorkbenchButtonFrameReader(marker: "sidebar.gear") { _ in })
+            #endif
+            .padding(.leading, 8)
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
+        .background { MacAmbientBackground() }
+        .background { MacSidebarWash() }
         .background(FloeTheme.sidebarSurface)
     }
 
@@ -879,17 +1129,23 @@ struct MacWorkspaceRootView: View {
 
     private func sidebarLink(_ route: MacWorkspaceDestination, title: LocalizedStringKey, icon: String,
                              conversationTitle: String? = nil) -> some View {
-        sidebarLinkButton(route, primary: conversationTitle == nil) {
+        sidebarLinkButton(route, primary: conversationTitle == nil) { highlighted in
             if let conversationTitle {
                 Label { Text(verbatim: conversationTitle) } icon: { Image(systemName: icon) }
             } else {
-                FloeWorkbenchSidebarItem(title: title, systemImage: icon)
+                // A themed sidebar icon supplies its own accent. On a solid selected
+                // row it must instead inherit the contrast color of the selection.
+                if highlighted, theme != nil {
+                    Label(title, systemImage: icon)
+                } else {
+                    FloeWorkbenchSidebarItem(title: title, systemImage: icon)
+                }
             }
         }
     }
 
     private func sidebarLinkButton<Label: View>(_ route: MacWorkspaceDestination, primary: Bool,
-                                                @ViewBuilder label: @escaping () -> Label) -> some View {
+                                                @ViewBuilder label: @escaping (Bool) -> Label) -> some View {
         let selected = destination == route || (route == .space(.files) && isInSpace)
         let highlighted = selected && primary
         let font: Font = if case .conversation = route { .callout } else { .body }
@@ -899,25 +1155,37 @@ struct MacWorkspaceRootView: View {
             else { destination = route }
         } label: {
             HStack(spacing: 6) {
-                label()
+                label(highlighted)
+                if route == .taskCenter, !workspace.deviceAttention.isEmpty {
+                    let count = workspace.deviceAttention.count
+                    Spacer(minLength: 0)
+                    Text(String(count))
+                        .font(.caption.monospacedDigit())
+                        .padding(.horizontal, 6)
+                        .background(.primary.opacity(0.12), in: Capsule())
+                        .accessibilityLabel(workspaceText("设备任务待处理 \(count) 项", "Device tasks needing attention: \(count)"))
+                        .accessibilityIdentifier("workspace.deviceAttention.count")
+                }
                 if case .conversation(let id) = route, workspace.isTaskRunning(id) {
                     Spacer(minLength: 0)
                     let approval = workspace.hasPendingApproval(in: id)
                     let question = workspace.isWaitingForAnswer(in: id)
                     Image(systemName: approval ? "hand.raised.fill" : (question ? "questionmark.bubble.fill" : "circle.fill"))
                         .font(.caption2)
-                        .foregroundStyle(approval || question ? .orange : .accentColor)
+                        .foregroundStyle(approval || question ? Color.orange : (theme?.accent(colorScheme) ?? .accentColor))
                         .accessibilityHidden(true)
                 }
             }
-            .labelStyle(MacWorkspaceLabelStyle(highlighted: highlighted))
+            .labelStyle(MacWorkspaceLabelStyle(highlighted: highlighted, selected: selected,
+                                               accent: theme?.accent(colorScheme)))
             .lineLimit(1)
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, 10)
             .font(font.weight(selected ? .medium : .regular))
             .frame(minHeight: FloeTheme.minimumTarget)
-            .background(selected ? Color.accentColor.opacity(highlighted ? 1 : 0.14) : Color.clear,
+            .background(selected && theme == nil ? Color.accentColor.opacity(highlighted ? 1 : 0.14) : Color.clear,
                         in: RoundedRectangle(cornerRadius: primary ? FloeTheme.minimumTarget / 2 : 6))
+            .floeHolidaySelection(selected, solid: highlighted)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -957,12 +1225,22 @@ struct MacWorkspaceRootView: View {
     /// unavailable state — never a saved or ad-hoc folder.
     private var currentTaskFileRecord: WorkspaceRecord? { workspace.fileWorkspaceForCurrentTask }
 
+    // A discarded editor must not remount a cached, revoked registration.
+    private var registeredTaskFileRoot: WorkspaceRecord? {
+        guard let live = currentTaskFileRecord else { return nil }
+        if live.kind == .project { return registeredFileProject(live) ? live : nil }
+        guard let path = live.internalRelativePath,
+              MacAgentWorkspaceTools.personalTaskID(relativePath: path) == visibleTaskOwner else { return nil }
+        return live
+    }
+
     private var preferredFileRoot: WorkspaceRecord? {
         switch destination {
         case .conversation(let id) where id == workspace.selectedID:
-            return currentTaskFileRecord
+            guard workspace.conversations.contains(where: { $0.id == id && $0.isVisibleInOrdinaryList }) else { return nil }
+            return registeredTaskFileRoot
         case .newTask where workspace.selectedID == nil:
-            return currentTaskFileRecord
+            return registeredTaskFileRoot
         case .space(.files):
             return spaceProject
         default:
@@ -997,7 +1275,16 @@ struct MacWorkspaceRootView: View {
     /// Keep an editor mounted against its displayed scope until pending file
     /// work finishes. The new scope gets its own browser instance afterward.
     private var filesPaneIdentity: AnyHashable {
-        if let record = displayedFileRoot { return AnyHashable(record.id) }
+        if let record = displayedFileRoot {
+            if record.kind == .project {
+                return AnyHashable(MacProjectFilePane(id: record.id, created: record.createdAt,
+                    bookmark: record.rootBookmark, target: AnyHashable(record.activeTarget)))
+            }
+            return AnyHashable(record.id)
+        }
+        if !workspace.hasPendingWorkspaceFileChanges && showsTask && filesVisible {
+            return AnyHashable("unavailable-task-files")
+        }
         return AnyHashable(spaceFilesRoot)
     }
 
@@ -1092,6 +1379,9 @@ struct MacWorkspaceRootView: View {
         .accessibilityLabel(label)
         .help(label)
         .accessibilityIdentifier("workspace.sidebar.toggle")
+        #if FLOE_MAC_HOST_SMOKE
+        .background(MacWorkbenchButtonFrameReader(marker: show ? "sidebar.show" : "sidebar.hide") { _ in })
+        #endif
     }
 
     private func header(leadingWindowInset: CGFloat) -> some View {
@@ -1147,12 +1437,15 @@ struct MacWorkspaceRootView: View {
                 }
             }
             Spacer(minLength: 0)
+                .background { MacTitleScene().frame(height: 44) }
             headerActions
+                .tint(theme?.accent(colorScheme))
         }
         .padding(.leading, leadingWindowInset > 0 ? leadingWindowInset : 16)
         .padding(.trailing, 12)
         .frame(minHeight: FloeTheme.minimumTarget + 8)
         .background { titlebarDragArea }
+        .background { MacTitleWash() }
         .background(FloeTheme.sidebarSurface)
     }
 
@@ -1177,8 +1470,8 @@ struct MacWorkspaceRootView: View {
     /// already displayed; everything else would abandon unsaved work.
     private func canSwitchSpaceRoot(to target: MacSpaceFilesRoot) -> Bool {
         guard workspace.hasPendingWorkspaceFileChanges else { return true }
-        if case .project(let id) = target { return displayedFileRoot?.id == id }
-        return displayedFileRoot == nil
+        let project = retainedFileRoot.flatMap { $0.kind == .project ? $0.id : nil }
+        return retainedFileOrigin?.permits(target, project: project) == true
     }
 
     private var headerActions: some View {
@@ -1227,9 +1520,14 @@ struct MacWorkspaceRootView: View {
             }
             if !workspace.backgroundTaskIDs.isEmpty {
                 Menu {
-                    ForEach(workspace.backgroundTaskIDs, id: \.self) { id in
-                        Button(workspace.conversations.first { $0.id == id }?.workbenchDisplayTitle
-                               ?? String(localized: "mac.workspace.untitledTask")) { openTask(id) }
+                    let items = workspace.backgroundTaskIDs.map { id in
+                        (id, workspace.conversations.first { $0.id == id }?.workbenchDisplayTitle
+                            ?? String(localized: "mac.workspace.untitledTask"))
+                    }
+                    let prefixes = workspace.taskSwitchPrefixes(extra: items,
+                        noProject: workspaceText("无项目", "No Project"))
+                    ForEach(items, id: \.0) { item in
+                        Button((prefixes[item.0] ?? "") + item.1) { openTask(item.0) }
                     }
                 } label: {
                     Label("mac.workspace.backgroundTasks", systemImage: "square.stack")
@@ -1418,6 +1716,15 @@ struct MacWorkspaceRootView: View {
                                                     searchResultTarget = nil
                                                 }
                                             })
+                        .onQueueEdit { input, selection in
+                            guard editingQueuedInput == nil, destinationConversationID == input.conversationID,
+                                  selection == workspace.draftSelectionID else { return }
+                            guard let edit = workspace.beginQueueEdit(input, selection: selection) else {
+                                workspace.notice = String(localized: "mac.agent.queueUnavailable")
+                                return
+                            }
+                            editingQueuedInput = edit
+                        }
                         .id(destinationConversationID ?? workspace.attachmentOwnerID)
                         .environment(\.macToolImageWorkspace, currentToolImageWorkspace)
                         .environment(\.macStartSourceDraft, { owner, link in
@@ -1484,15 +1791,15 @@ struct MacWorkspaceRootView: View {
             imageWorkbench
         default:
             MacWorkspaceTaskCenter(workspace: workspace, projectID: taskCenterProjectID, findRequest: taskCenterFindRequest,
-                                   onOpen: openTask, onNew: { startNewTask(in: taskCenterProjectID) },
+                                   onOpen: { inspectTask($0, allowPendingRegistration: true) },
+                                   onReviewSchedule: reviewScheduleTask,
+                                   onNew: { startNewTask(in: taskCenterProjectID) },
                                    onArchive: { updateTask(id: $0, change: .archive($1)) },
                                    onMove: chooseTaskWorkspace, onDelete: confirmDelete,
                                    didDeleteArchived: { draftStore.clear(for: $0) },
                                    onDeletedTask: { id in await cleanupDeletedTask(id) },
                                    onOpenMatch: { conversation, message in
-                                       guard canSelectTask || workspace.selectedID == conversation else { return }
-                                       searchResultTarget = (conversation, message)
-                                       openTask(conversation)
+                                       inspectTask(conversation, message: message)
                                    }, didArchiveTask: { id in Task { await taskDidLeaveHistory(id) } })
                 .id(taskCenterProjectID)
         }
@@ -1738,12 +2045,14 @@ struct MacWorkspaceRootView: View {
             .padding(.vertical, 12)
             Divider()
             FloeConversationSearchList { query in
-                try await workspace.taskContentMatches(query, archived: false)
+                let hits = try await workspace.taskContentMatches(query, archived: false)
+                let prefixes = workspace.taskSwitchPrefixes(extra: hits.map { ($0.conversationID, $0.conversationTitle) },
+                    noProject: workspaceText("无项目", "No Project"))
+                return MacTaskSwitchNames.display(hits, prefixes: prefixes)
             } openMatch: { hit in
                 guard canSelectTask || workspace.selectedID == hit.conversationID else { return }
                 showsTaskSearch = false
-                searchResultTarget = hit.messageID.map { (hit.conversationID, $0) }
-                openTask(hit.conversationID)
+                inspectTask(hit.conversationID, message: hit.messageID)
             }
             .listStyle(.inset)
         }
@@ -1808,6 +2117,56 @@ struct MacWorkspaceRootView: View {
         }
     }
 
+    private func reviewScheduleTask(_ id: UUID) -> Bool {
+        // Never defer this tap through a temporary-exit prompt or a second
+        // ordinary selection. The proof only applies to the current click.
+        guard destination != .temporary, canSelectTask else { return false }
+        workspace.navigate(to: id, recoverSafePoint: false)
+        guard workspace.selectedID == id else { return false }
+        userNavigated = true
+        searchResultTarget = nil
+        destination = .conversation(id)
+        return true
+    }
+
+    private func openSource(_ hit: MacSourceResult, selection: UUID) {
+        guard selection == workspace.draftSelectionID, canSelectTask,
+              workspace.sourceLibrary?.isCurrent(hit) == true,
+              let task = hit.conversationID, let message = hit.messageID,
+              workspace.conversations.contains(where: { $0.id == task && $0.isVisibleInOrdinaryList }) else { return }
+        if interceptsTemporaryExit {
+            pendingTemporaryExit = .source(hit, selection: selection)
+            confirmsTemporaryExit = true
+            return
+        }
+        // Looking up evidence must not resume an interrupted operation.
+        workspace.navigate(to: task, recoverSafePoint: false)
+        guard workspace.selectedID == task else { return }
+        userNavigated = true
+        searchResultTarget = (task, message)
+        destination = .conversation(task)
+    }
+
+    private func inspectTask(_ id: UUID, message: UUID? = nil, allowPendingRegistration: Bool = false) {
+        let visible = workspace.conversations.first { $0.id == id }?.isVisibleInOrdinaryList
+        guard canSelectTask, MacTaskInspection.canView(visible: visible,
+            allowPendingRegistration: allowPendingRegistration, running: workspace.isTaskRunning(id)) else { return }
+        if interceptsTemporaryExit {
+            guard pendingTemporaryExit == nil else { return }
+            pendingTemporaryExit = .inspect(id, message: message, selection: workspace.draftSelectionID,
+                                            allowPendingRegistration: allowPendingRegistration)
+            confirmsTemporaryExit = true
+            return
+        }
+        // Keep this separate from ordinary sidebar selection. Never set the
+        // destination first: its async selection fallback enables recovery.
+        workspace.navigate(to: id, recoverSafePoint: false)
+        guard workspace.selectedID == id else { return }
+        userNavigated = true
+        searchResultTarget = message.map { (id, $0) }
+        destination = .conversation(id)
+    }
+
     private func openTask(_ id: UUID) {
         guard canSelectTask || workspace.selectedID == id else { return }
         if interceptsTemporaryExit {
@@ -1838,6 +2197,11 @@ struct MacWorkspaceRootView: View {
                 performStartNewTask(in: projectID)
             case .openTask(let id):
                 performOpenTask(id)
+            case .inspect(let id, let message, let selection, let allowPendingRegistration):
+                guard destination == .temporary, workspace.draftSelectionID == selection else { return }
+                inspectTask(id, message: message, allowPendingRegistration: allowPendingRegistration)
+            case .source(let hit, let selection):
+                openSource(hit, selection: selection)
             case nil:
                 break
             }
@@ -1853,7 +2217,7 @@ struct MacWorkspaceRootView: View {
     private func openNotifiedTask() {
         guard workspace.isReady, let id = workspace.notificationTaskID else { return }
         workspace.notificationTaskID = nil
-        if workspace.conversations.contains(where: { $0.id == id }) { openTask(id) }
+        inspectTask(id)
     }
 
     private func openInspector(_ item: FloeTaskInspectorItem) {
@@ -2020,16 +2384,119 @@ private extension View {
     }
 }
 
+/// Only the flexible interval between title and controls contains artwork.
+/// A narrow titlebar can give that space back without clipping a title or moving a button.
+private struct MacTitleScene: View {
+    @Environment(\.floeHolidayTheme) private var theme
+    @Environment(\.floeHolidayStart) private var start
+
+    var body: some View {
+        if let theme {
+            GeometryReader { bounds in
+                let span = max(0, bounds.size.width - 8)
+                let width = min(span, 296)
+                let spread = theme.holiday ? min(150, max(0, span - width) * 0.48) : 0
+                FloeThemeFrames(style: theme, start: start) { progress in
+                    if spread > 0 {
+                        // Keep both sets of light sources registered to the same artboard.
+                        ZStack {
+                            ForEach([true, false], id: \.self) { leading in
+                                FloeRibbonArtwork(style: theme, progress: progress)
+                                    .mask(LinearGradient(stops: [
+                                        .init(color: .black, location: 0.36),
+                                        .init(color: .clear, location: 0.51)
+                                    ], startPoint: leading ? .leading : .trailing,
+                                       endPoint: leading ? .trailing : .leading))
+                                    .offset(x: leading ? -spread / 2 : spread / 2)
+                            }
+                        }
+                    } else {
+                        FloeRibbonArtwork(style: theme, progress: progress)
+                    }
+                }
+                .frame(width: width, height: width * 72 / 480)
+                .frame(width: bounds.size.width, height: bounds.size.height)
+            }
+            .clipped()
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+        }
+    }
+}
+
+private struct MacTitleWash: View {
+    @Environment(\.floeHolidayTheme) private var theme
+
+    var body: some View {
+        if let theme {
+            let intensity = Double(theme.wash) / 100
+            ZStack {
+                LinearGradient(colors: [theme.primary.color.opacity(intensity),
+                                        theme.secondary.color.opacity(intensity * 0.35),
+                                        theme.primary.color.opacity(intensity)],
+                               startPoint: .leading, endPoint: .trailing)
+                if let texture = theme.texture {
+                    Image(decorative: texture, scale: 2).resizable(resizingMode: .tile)
+                        .opacity(0.055)
+                }
+            }
+            .clipped()
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+        }
+    }
+}
+
+/// Behind navigation and conversation chrome, never composited over user content.
+/// File previews, editors, canvases and approval cards keep their opaque surfaces.
+struct MacAmbientBackground: View {
+    var openSpace = false
+    @Environment(\.floeAmbientActive) private var active
+    @Environment(\.floeAmbientEffect) private var effect
+    @Environment(\.floeHolidayTheme) private var theme
+    @Environment(\.colorScheme) private var scheme
+
+    var body: some View {
+        if active && effect != "none" {
+            FloeThemeAtmosphere(effect: effect, density: theme?.density ?? 2, speed: theme?.speed ?? 100,
+                                wind: theme?.wind ?? 15, theme: theme, dark: scheme == .dark, openSpace: openSpace)
+        }
+    }
+}
+
+/// A continuation of the titlebar light, confined to the sidebar controls.
+private struct MacSidebarWash: View {
+    @Environment(\.floeHolidayTheme) private var theme
+
+    var body: some View {
+        if let theme {
+            LinearGradient(colors: [theme.secondary.color, theme.primary.color],
+                           startPoint: .topLeading, endPoint: .bottomTrailing)
+                .opacity(Double(theme.wash) / 100)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+        }
+    }
+}
+
 private struct MacWorkspaceLabelStyle: LabelStyle {
-    var highlighted = false
+    let highlighted: Bool
+    let selected: Bool
+    let accent: Color?
 
     func makeBody(configuration: Configuration) -> some View {
         HStack(spacing: 9) {
-            configuration.icon
-                .foregroundStyle(highlighted ? Color.white : FloeTheme.primary)
-                .frame(width: 19)
-            configuration.title
-                .foregroundStyle(highlighted ? Color.white : Color.primary)
+            if selected, accent != nil {
+                // The shared selection supplies contrasting text for both light and dark fills.
+                configuration.icon.frame(width: 19)
+                configuration.title
+            } else {
+                configuration.icon
+                    .foregroundStyle(highlighted ? Color.white : (accent ?? FloeTheme.primary))
+                    .frame(width: 19)
+                configuration.title
+                    .foregroundStyle(highlighted ? Color.white : Color.primary)
+            }
         }
     }
 }
@@ -2055,6 +2522,37 @@ private struct BrowserWorkbenchNavigation: ViewModifier {
             .onChange(of: browser.returnRequest) { _, request in
                 guard request != nil else { return }
                 returnToTask()
+            }
+    }
+}
+
+// Coalesce state changes, not streamed text. No timer, network request,
+// system notification or per-window persistence.
+private struct MacDeviceAttentionObserver: View {
+    @ObservedObject var workspace: HostAgentWorkspace
+    @ObservedObject var sync: DeviceHistorySyncCenter
+    let inCenter: Bool
+    @Environment(\.scenePhase) private var phase
+
+    private struct Trigger: Equatable {
+        let input: HostAgentWorkspace.AttentionInput
+        let identity: ObjectIdentifier
+        let inCenter: Bool
+        let phase: ScenePhase
+    }
+
+    var body: some View {
+        let trigger = Trigger(input: workspace.attentionInput, identity: ObjectIdentifier(sync),
+                              inCenter: inCenter, phase: phase)
+        Color.clear.frame(width: 0, height: 0).accessibilityHidden(true).allowsHitTesting(false)
+            .task(id: trigger) {
+                workspace.discardInvalidDeviceAttention()
+                // Live cards can appear while the accepted receipt is still committing.
+                if trigger.input.enabled && !trigger.input.cards.isEmpty {
+                    try? await Task.sleep(for: .milliseconds(150))
+                }
+                guard !Task.isCancelled else { return }
+                await workspace.refreshDeviceAttention()
             }
     }
 }

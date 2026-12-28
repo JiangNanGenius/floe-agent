@@ -326,6 +326,30 @@ public final class DeviceTaskHost: Sendable {
         self.result = result
     }
 
+    /// Local executor presentation only. Candidates come from the latest local
+    /// runs, never from the network. An owner index alone can precede receipt
+    /// commit. Require both, and re-check the live grants after actor hops.
+    /// Does not reserve operations, fetch content, or confer control rights.
+    public func acceptedTaskRuns(
+        for peer: String, matching candidates: [UUID: (projectID: UUID, runID: UUID)]
+    ) async -> [UUID: DeviceTaskProject] {
+        guard !candidates.isEmpty, !Task.isCancelled,
+              let allowed = try? await projects(peer), !allowed.isEmpty else { return [:] }
+        var matches: [UUID: DeviceTaskProject] = [:]
+        for (task, candidate) in candidates {
+            guard !Task.isCancelled else { return [:] }
+            guard let project = allowed.first(where: { $0.projectID == candidate.projectID }),
+                  let owner = try? await ledger.owner(peer, .result(project: project, conversationID: task,
+                                                                   runID: candidate.runID)),
+                  let receipt = try? await ledger.enter(peer, .receipt(project: project, operationID: owner.operationID)),
+                  receipt.state == .accepted, receipt.conversationID == task, receipt.runID == candidate.runID,
+                  receipt.planID == nil, receipt.response == nil else { continue }
+            matches[task] = project
+        }
+        guard !matches.isEmpty, let current = try? await projects(peer), !Task.isCancelled else { return [:] }
+        return matches.filter { current.contains($0.value) }
+    }
+
     private func authorize(_ peer: String, _ request: DeviceTaskRequest) async throws -> [DeviceTaskProject] {
         let list = try await projects(peer)
         if request.operation != .directory {
@@ -359,11 +383,10 @@ public final class DeviceTaskHost: Sendable {
             }
         case .followStatus:
             guard let follow else { throw DeviceHistorySyncError.unsupportedVersion }
-            let plan = try await follow.status(peer, request)
-            let cursor = try deviceDigest(deviceCanonical(plan))
-            reply.nextCursor = cursor
-            reply.changed = cursor != request.after
-            if cursor != request.after { reply.plan = plan }
+            // The follow host checks the bound folder again after this final grant check.
+            return try await follow.status(peer, request) {
+                _ = try await self.authorize(peer, request)
+            }
         case .create, .control, .receipt, .followStart, .followControl:
             if let existing = try await ledger.enter(peer, request) {
                 reply.receipt = existing

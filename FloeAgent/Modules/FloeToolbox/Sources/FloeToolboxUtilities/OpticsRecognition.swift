@@ -252,11 +252,8 @@ public enum OpticsRecognition {
 /// PDF pages are drawn through the CoreGraphics PDF consumer so no UIKit
 /// renderer is required; text exports stay bounded.
 public enum OpticsScanExport {
-    public static let maximumPages = 24
+    public static let maximumPages = OpticsPageLayout.maximumPages
     public static let maximumTextBytes = 256 * 1024
-    /// PDF page width in points (8.5in); pages keep their image aspect ratio.
-    private static let pageWidth: CGFloat = 612
-
     public static func pdf(pages: [CGImage]) throws -> Data {
         guard !pages.isEmpty, pages.count <= maximumPages else {
             throw ToolboxError.limit("scan pages")
@@ -329,8 +326,8 @@ public enum OpticsScanExport {
     // MARK: - PDF drawing
 
     private static func pageRect(for image: CGImage) -> CGRect {
-        let ratio = CGFloat(image.height) / CGFloat(max(1, image.width))
-        return CGRect(x: 0, y: 0, width: pageWidth, height: max(1, pageWidth * ratio))
+        let box = OpticsPageLayout.mediaBox(width: image.width, height: image.height)
+        return CGRect(x: 0, y: 0, width: CGFloat(box.width), height: CGFloat(box.height))
     }
 
     private static func draw(page image: CGImage, in context: CGContext) {

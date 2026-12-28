@@ -56,6 +56,9 @@ public struct ToolResultSelectionInput: Sendable, Equatable {
     public var captureUnavailable: Bool
     /// A runtime-owned byte/JSON page whose continuation must remain whole.
     public var isPagingPage: Bool
+    // The result can be retained without being callable in this request.
+    // Local adapters must wait until their final schema admission.
+    var pagingOffered = true
     /// Model-visible only for this request, never pageable. An over-budget
     /// sensitive value is omitted whole rather than partially exposed.
     public var isSensitive: Bool
@@ -123,9 +126,17 @@ public enum ToolResultPlanner {
     static let excerptMarkerOverheadBytes = 260
 
     public static func plan(
-        inputs: [ToolResultSelectionInput],
-        budgetBytes: Int
+        inputs original: [ToolResultSelectionInput],
+        budgetBytes: Int,
+        pagingOffered: Bool = true
     ) -> ToolResultSelection {
+        var inputs = original
+        for index in inputs.indices {
+            if !pagingOffered || inputs[index].captureUnavailable || inputs[index].isSensitive {
+                inputs[index].ref = nil
+            }
+            inputs[index].pagingOffered = pagingOffered
+        }
         let budget = max(0, budgetBytes)
         let completeOutputs = inputs.map(completeText)
         let requested = completeOutputs.reduce(0) { $0 + $1.utf8.count }
@@ -291,7 +302,7 @@ public enum ToolResultPlanner {
         }
         guard !notes.isEmpty else { return input.text }
         if let ref = input.ref {
-            notes.append("retained output ref=\(ref)")
+            notes.append("retained output ref=\(ref), bytes [0,\(input.totalBytes)) only")
         }
         return input.text + "\n[" + notes.joined(separator: "; ") + "]"
     }
@@ -324,11 +335,16 @@ public enum ToolResultPlanner {
             marker += "; the tool reported truncating its own output"
         }
         if input.captureUnavailable {
-            marker += "; the complete output was NOT retained, so paging cannot recover more without re-running the tool (only if safe)"
+            marker += "; the complete output was NOT retained, so paging cannot recover more. Do not repeat automatically"
+        } else if !input.pagingOffered {
+            marker += "; partial evidence only. Do not assume missing content or repeat the operation"
         } else if let ref = input.ref {
             // The tail is from the end of the capture, not the bytes after
             // the head. Counting it in the cursor would skip unseen middle bytes.
-            marker += "; retained output ref=\(ref); read it with tools.readResult {\"ref\":\"\(ref)\",\"offset\":\(input.continuationOffset ?? head.utf8.count)}"
+            // Runtime provenance precedes the body but is not stored in it.
+            let envelopeBytes = max(0, input.text.utf8.count - input.totalBytes)
+            let next = input.continuationOffset ?? max(0, head.utf8.count - envelopeBytes)
+            marker += "; retained output ref=\(ref); if needed use tools.readResult {\"ref\":\"\(ref)\",\"offset\":\(next)}"
         } else {
             marker += "; no capture ref is available for paging"
         }
@@ -341,7 +357,10 @@ public enum ToolResultPlanner {
             if input.toolName == "chat.content.list" {
                 return "[chat.content.list page omitted whole: insufficient request budget. Retry same cursor/original args with smaller limit/eventLimit; do not advance nextCursor.]"
             }
-            return "[tools.readResult page not repeated in this request: \(totalBytes) bytes exceed the remaining budget. Request a smaller length or a later offset.]"
+            guard input.pagingOffered else {
+                return "[Result page not repeated in this request: insufficient budget. Evidence is incomplete.]"
+            }
+            return "[tools.readResult page not repeated in this request: \(totalBytes) bytes exceed the remaining budget. If needed, request a smaller length at the same offset.]"
         }
         var text = "[tool result not repeated in this request: \(totalBytes) bytes"
         if input.captureTruncated {
@@ -352,8 +371,10 @@ public enum ToolResultPlanner {
         }
         if input.captureUnavailable {
             text += "; the complete output was not retained and cannot be paged"
+        } else if !input.pagingOffered {
+            text += "; incomplete evidence. Do not assume missing content or repeat the operation"
         } else if let ref = input.ref {
-            text += "; complete retained output ref=\(ref); read it with tools.readResult {\"ref\":\"\(ref)\"}"
+            text += "; retained output ref=\(ref); if needed use tools.readResult {\"ref\":\"\(ref)\"}"
         } else {
             text += "; no capture ref is available"
         }

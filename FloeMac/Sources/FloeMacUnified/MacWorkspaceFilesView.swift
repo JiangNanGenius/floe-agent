@@ -163,6 +163,13 @@ struct MacWorkspaceFilesView: View {
     var onFolderPicked: ((URL) -> Void)? = nil
     var onAttachmentsChanged: (([URL]) -> Void)? = nil
     var canChangeFiles: () -> Bool = { true }
+    var officeRegistration: WorkspaceRecord? = nil
+    var officeScopeCurrent: (UUID?) -> Bool = { _ in false }
+    var copyScopeCurrent: () -> Bool = { false }
+    // Standalone panels have no task owner. The unified host supplies all three.
+    var draftSelectionID: UUID? = nil
+    var onPanelPresence: (UUID, Bool) -> Void = { _, _ in }
+    var isCurrentPanel: (UUID) -> Bool = { _ in true }
     var onPendingChanges: ((Bool) -> Void)? = nil
     var onArtifact: ((MacWorkspaceArtifactEvent) -> Void)? = nil
     var layout: MacWorkspaceFilesLayout = .adaptive
@@ -179,6 +186,10 @@ struct MacWorkspaceFilesView: View {
     /// own restore path.
     var requiresTaskRoot = false
     var onChooseProject: (() -> Void)? = nil
+    var parked = false
+    var returnToEditor: (() -> Bool) -> Bool = { _ in false }
+    @State private var needsParentCheck = false
+    @State private var returnFailed = false
 
     @FocusState private var filterFocused: Bool
     @Environment(\.locale) private var locale
@@ -191,24 +202,41 @@ struct MacWorkspaceFilesView: View {
     @State private var filter = ""
     @State private var restoringRoot = true
     @State private var reloadID = UUID()
+    @State private var listedReloadID: UUID?
     @State private var loading = false
     @State private var limited = false
     @State private var failed = false
     @State private var attachments: Set<URL> = []
     @State private var editing: MacWorkspaceTextEditSession?
+    @Environment(\.isEnabled) private var panelEnabled
+    @State private var panelInstance = UUID()
+    @State private var editEpoch = UUID()
+    @State private var pendingReload: MacWorkspaceReadTicket?
+    @State private var conflictTicket: MacWorkspaceReadTicket?
+    @State private var launchEpoch = UUID()
+    @State private var launchFocus: URL?
+    @State private var handoff: MacWorkspaceExternalFile?
+    @State private var previewRevision = UUID()
     @State private var officeEditing: MacWorkspaceOfficeEditSession?
     @State private var officeLoadingURL: URL?
     @State private var quotingOfficeURL: URL?
+    private enum CopyState { case notCreated, unverified, verified }
+    // Only the original in-memory editor can display this status. A change of
+    // visit drops the destination name even when the dirty editor is retained.
+    @State private var copyReceipt: (session: UUID, state: CopyState, selection: UUID?, name: String?)?
     @State private var savedOfficeCopy: MacWorkspaceOfficeSavedCopy?
     @State private var officeErrorMessage: String?
-    @State private var showOfficeConflict = false
+    @State private var officeConflict: MacOfficeConflict?
+    @State private var officeTextReceipt: String?
+    @State private var pendingOfficeVersion: MacWorkspaceFileIdentity?
+    @State private var pendingOfficeRevision: UUID?
     @State private var importingText = false
     @State private var fileImportsInProgress = 0
     @State private var dropImportStatus: String?
     @State private var showTextImportError = false
     @State private var showSaveError = false
     @State private var showConflict = false
-    @State private var showDiscard = false
+    @State private var pendingClose: MacWorkspaceReadTicket?
     @State private var showScopeAlert = false
     @State private var htmlSite: MacWorkspaceHTMLSite?
     @State private var mutationRequest: FileMutationRequest?
@@ -243,10 +271,64 @@ struct MacWorkspaceFilesView: View {
         let skipped: [MacWorkspaceFileOperations.TrashBatchFailure]
     }
 
-    var body: some View {
+    // Keep the edit sessions and registry on the mounted panel. Remove the
+    // actual controls (including Command-S, focus and accessibility) off scope.
+    @ViewBuilder private var displayedContents: some View {
+        if parked || needsParentCheck {
+            parkedEditor
+        } else {
+            fileContents
+        }
+    }
+
+    private var parkedEditor: some View {
+        VStack(spacing: 12) {
+            if editing?.dirty == true || officeEditing?.dirty == true {
+                Text(t("已保留原文件的未保存修改", "Unsaved edits kept for the original file"))
+                    .font(.headline)
+                if returnFailed || !parked {
+                    Text(t("暂时无法返回。请检查原任务、目录和访问权限。如有待发送附件，请先处理附件。",
+                           "Can’t return yet. Check the original task, folder and access. Resolve any pending attachments first."))
+                }
+                Button(t("返回原编辑位置", "Return to Editor")) {
+                    guard panelEnabled, isCurrentPanel(panelInstance) else { return }
+                    if parked {
+                        returnFailed = !returnToEditor({ editorParentCurrent })
+                    } else if canChangeFiles() {
+                        recheckEditorParent()
+                    }
+                }
+                .accessibilityIdentifier("workspace.files.returnToEditor")
+                Button(t("放弃原修改…", "Discard Original Edits…"), role: .destructive) {
+                    guard panelEnabled, isCurrentPanel(panelInstance) else { return }
+                    closeEdits()
+                }
+                .accessibilityIdentifier("workspace.files.discardParked")
+            } else {
+                ProgressView(t("正在完成原文件操作…", "Finishing the previous file operation…"))
+            }
+        }
+        .multilineTextAlignment(.center)
+        .disabled(editing?.saving == true || officeEditing?.saving == true || officeLoadingURL != nil)
+        .padding()
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    private var editorParentCurrent: Bool {
+        (editing?.operations ?? officeEditing?.operations)?.parentIsCurrent() == true
+    }
+
+    private func recheckEditorParent() {
+        needsParentCheck = (editing?.dirty == true || officeEditing?.dirty == true) && !editorParentCurrent
+        if !needsParentCheck { checkReturn() }
+    }
+
+    private var fileContents: some View {
         VStack(alignment: .leading, spacing: 0) {
             header
             Divider()
+            if let handoff { externalStatus(handoff) }
+            copyStatus
             if restoringRoot {
                 ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if directory == nil && fixedRootBookmark != nil {
@@ -277,9 +359,9 @@ struct MacWorkspaceFilesView: View {
                     Button(t("选择文件夹…", "Choose Folder…"), action: chooseFolder)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else if loading {
+            } else if loading && editing == nil && officeEditing == nil {
                 ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else if failed {
+            } else if failed && editing == nil && officeEditing == nil {
                 ContentUnavailableView {
                     Label(t("无法读取此文件夹", "Couldn’t Read This Folder"), systemImage: "folder.badge.questionmark")
                 } actions: {
@@ -289,16 +371,50 @@ struct MacWorkspaceFilesView: View {
                 adaptiveContent
             }
         }
+    }
+
+    private var filePanelLifecycle: some View {
+        displayedContents
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .disabled(mutationInProgress)
         .task { await restoreSavedRoot() }
-        .task(id: reloadID) { await loadDirectory() }
+        .background(returnObserver)
+        .task(id: parked || needsParentCheck ? nil : reloadID) {
+            if !parked && !needsParentCheck { await loadDirectory() }
+        }
         .background(MacEditorRecoveryRegistration(text: editing?.entry.url, office: officeEditing?.entry.url))
         .onReceive(NotificationCenter.default.publisher(for: MacProjectRecoveryStore.didChangeNotification)
             .receive(on: RunLoop.main)) { _ in
                 if !hasPendingChanges { reloadID = UUID() }
             }
-        .onChange(of: hasPendingChanges, initial: true) { _, pending in onPendingChanges?(pending) }
+        .onAppear {
+            onPanelPresence(panelInstance, true)
+            reportPending()
+        }
+        .onDisappear {
+            onPanelPresence(panelInstance, false)
+            cancelFileCallbacks()
+        }
+        .onChange(of: draftSelectionID) {
+            // Two drafts can have the same root and no Office owner. Keep the editor.
+            cancelFileCallbacks()
+            reportPending()
+        }
+        .onChange(of: parked) { _, away in
+            cancelFileCallbacks()
+            returnFailed = false
+            if away {
+                officeEditing?.cell.invalidateBindings()
+                filterFocused = false
+                conflictTicket = nil
+                showConflict = false
+                savedOfficeCopy = nil
+                needsParentCheck = true
+            } else {
+                recheckEditorParent()
+            }
+        }
+        .onChange(of: hasPendingChanges) { reportPending() }
         #if FLOE_MAC_HOST_SMOKE
         .onReceive(NotificationCenter.default.publisher(for: Self.syncEditorRequest)) { notification in
             guard let request = notification.object as? SyncEditorRequest, !request.accepted else { return }
@@ -319,11 +435,20 @@ struct MacWorkspaceFilesView: View {
             }
         }
         #endif
+    }
+
+    private var filePanelSheets: some View {
+        filePanelLifecycle
         .onChange(of: workspaceRevision) { reloadID = UUID() }
+        .onChange(of: officeRegistration) {
+            copyReceipt?.name = nil
+            if officeEditing != nil { cancelFileCallbacks() }
+        }
         .onChange(of: findRequest) { _, request in
-            if request != nil, directory != nil, !loading, !failed { filterFocused = true }
+            if !parked, !needsParentCheck, request != nil, directory != nil, !loading, !failed { filterFocused = true }
         }
         .onChange(of: selection) { _, newSelection in
+            editEpoch = UUID()
             guard newSelection.count == 1, let url = newSelection.first,
                   let entry = entries.first(where: { $0.url == url }), entry.openable else { return }
             focused = url
@@ -345,7 +470,11 @@ struct MacWorkspaceFilesView: View {
                 confirm: { name in perform(request, name: name) }
             )
         }
-        .alert(t("文件操作未完成", "File Action Couldn’t Finish"), isPresented: Binding(
+    }
+
+    private var filePanelActions: some View {
+        filePanelSheets
+        .alert(t("文件操作未完成", "File Action Couldn’t Finish"), isPresented: Binding<Bool>(
             get: { mutationError != nil }, set: { if !$0 { mutationError = nil } }
         )) { Button(t("好", "OK"), role: .cancel) {} } message: {
             Text(verbatim: mutationError ?? "")
@@ -374,46 +503,81 @@ struct MacWorkspaceFilesView: View {
         }
         .alert(t("保存冲突", "Save Conflict"), isPresented: $showConflict) {
             Button(t("取消", "Cancel"), role: .cancel) {}
-            Button(t("重新加载", "Reload")) { reloadEdits() }
-            Button(t("另存副本", "Save a Copy")) { saveEditsAsCopy() }
+            Button(t("放弃修改并重新加载", "Discard Changes & Reload"), role: .destructive) {
+                if let conflictTicket { reloadEditor(ifCurrent: conflictTicket) }
+            }
+            Button(t("另存副本", "Save a Copy")) {
+                if let conflictTicket, accepts(conflictTicket) { saveEditsAsCopy() }
+            }
         } message: {
             Text(t("文件在打开后被其他应用修改或替换，因此没有覆盖它。你的更改仍保留在编辑器中，可另存副本或重新加载。",
                    "The file was changed or replaced by another app after it was opened, so it was not overwritten. Your edits remain in the editor; save a copy or reload."))
         }
-        .alert(t("保存冲突", "Save Conflict"), isPresented: $showOfficeConflict) {
+    }
+
+    private var filePanelOfficeAlerts: some View {
+        filePanelActions
+        .alert(t("保存冲突", "Save Conflict"), isPresented: Binding<Bool>(
+            get: { officeConflict != nil }, set: { if !$0 { officeConflict = nil } }
+        ), presenting: officeConflict) { conflict in
             Button(t("取消", "Cancel"), role: .cancel) {}
-            Button(t("重新加载", "Reload")) { reloadOffice() }
-        } message: {
-            Text(t("原文件在打开后被其他应用修改或替换，因此没有生成副本。你的修改仍保留在编辑器中，可重新加载最新内容后再另存副本。",
-                   "The original file was changed or replaced by another app after it was opened, so no copy was saved. Your edits remain in the editor; reload the latest content before saving a copy."))
+            Button(t("另存修改内容为文本", "Save Changes as Text")) {
+                exportOfficeChanges(conflict)
+            }
+            Button(t("放弃修改并重新加载", "Discard Changes & Reload"), role: .destructive) {
+                reloadEditor(ifCurrent: conflict.ticket, expectedOfficeVersion: conflict.version,
+                             expectedRevision: conflict.revision)
+            }
+        } message: { _ in
+            Text(t("原件已更改。选择“另存修改内容为文本”只在当前文件夹新建 .txt，保留修改位置和修改后的文字。不会保存 Office 文档或合并外部修改。草稿仍在编辑器中。",
+                   "The original changed. Save Changes as Text creates a new .txt here with edited locations and values only. It won’t save the Office document or merge external changes. Your draft stays open."))
         }
-        .alert(t("Office 正文不可用", "Office Body Unavailable"), isPresented: Binding(
+        .alert(t("另存修改内容为文本", "Save Changes as Text"), isPresented: Binding<Bool>(
+            get: { officeTextReceipt != nil }, set: { if !$0 { officeTextReceipt = nil } }
+        )) {
+            Button(t("好", "OK"), role: .cancel) {}
+        } message: {
+            Text(verbatim: officeTextReceipt ?? "")
+        }
+        .alert(t("Office 正文不可用", "Office Body Unavailable"), isPresented: Binding<Bool>(
             get: { officeErrorMessage != nil }, set: { if !$0 { officeErrorMessage = nil } }
         )) {
             Button(t("好", "OK"), role: .cancel) { officeErrorMessage = nil }
         } message: {
             Text(verbatim: officeErrorMessage ?? "")
         }
-        .alert(t("已另存可编辑副本", "Editable Copy Saved"), isPresented: Binding(
-            get: { savedOfficeCopy != nil }, set: { if !$0 { savedOfficeCopy = nil } }
+    }
+
+    var body: some View {
+        filePanelOfficeAlerts
+        .alert(t("已另存可编辑副本", "Editable Copy Saved"), isPresented: Binding<Bool>(
+            get: { visibleOfficeCopy != nil }, set: { if !$0 { savedOfficeCopy = nil } }
         )) {
             Button(t("用外部应用打开副本", "Open Copy in External App")) {
-                if let copy = savedOfficeCopy { openOfficeCopyExternally(copy.url) }
+                if let copy = visibleOfficeCopy, editorParentCurrent { openOfficeCopyExternally(copy.url) }
                 savedOfficeCopy = nil
             }
             Button(t("打开方式…", "Open With…")) {
-                if let copy = savedOfficeCopy { openOfficeCopyExternally(copy.url, chooseApp: true) }
+                if let copy = visibleOfficeCopy, editorParentCurrent { openOfficeCopyExternally(copy.url, chooseApp: true) }
                 savedOfficeCopy = nil
             }
             Button(t("好", "OK"), role: .cancel) { savedOfficeCopy = nil }
         } message: {
-            Text(t("已创建“\(savedOfficeCopy?.name ?? "")”，原文件未更改。",
-                   "Created “\(savedOfficeCopy?.name ?? "")”. The original file was not changed."))
+            Text(t("已创建“\(visibleOfficeCopy?.name ?? "")”，原文件未更改。",
+                   "Created “\(visibleOfficeCopy?.name ?? "")”. The original file was not changed."))
         }
-        .alert(t("放弃未保存的更改？", "Discard Unsaved Changes?"), isPresented: $showDiscard) {
-            Button(t("放弃更改", "Discard Changes"), role: .destructive) { editing = nil; officeEditing = nil }
+        .alert(t("放弃未保存的更改？", "Discard Unsaved Changes?"), isPresented: Binding<Bool>(
+            get: { pendingClose != nil }, set: { if !$0 { pendingClose = nil } }
+        ), presenting: pendingClose) { ticket in
+            Button(t("放弃更改", "Discard Changes"), role: .destructive) {
+                // Discarding the retained session needs no file access.
+                guard panelEnabled, isCurrentPanel(panelInstance), ticket == currentReadTicket else { return }
+                needsParentCheck = false
+                editing = nil
+                officeEditing = nil
+            }
             Button(t("继续编辑", "Keep Editing"), role: .cancel) {}
-        } message: {
+        } message: { _ in
             Text(t("关闭编辑器将丢弃此文件未保存的修改。", "Closing the editor discards unsaved changes to this file."))
         }
         .alert(t("超出所选文件夹", "Outside the Chosen Folder"), isPresented: $showScopeAlert) {
@@ -484,7 +648,10 @@ struct MacWorkspaceFilesView: View {
                         .accessibilityIdentifier("workspace.files.up")
                         .keyboardShortcut(.upArrow, modifiers: .command)
                         .disabled(directory == root)
-                    Button { reloadID = UUID() } label: { Image(systemName: "arrow.clockwise") }
+                    Button {
+                        checkReturn()
+                        if editing == nil && officeEditing == nil { reloadID = UUID() }
+                    } label: { Image(systemName: "arrow.clockwise") }
                         .help(t("刷新", "Refresh"))
                         .accessibilityLabel(t("刷新", "Refresh"))
                         .accessibilityIdentifier("workspace.files.reload")
@@ -653,7 +820,7 @@ struct MacWorkspaceFilesView: View {
             } else if let entry = focusedEntry, entry.openable {
                 inspectorPreviewBar(entry)
                 Divider()
-                MacWorkspaceQuickLook(url: entry.url)
+                currentPreview(entry)
             }
         }
     }
@@ -822,7 +989,7 @@ struct MacWorkspaceFilesView: View {
                 VStack(spacing: 0) {
                     previewToolbar(entry)
                     Divider()
-                    MacWorkspaceQuickLook(url: entry.url)
+                    currentPreview(entry)
                 }
             } else if entry.folder {
                 folderPane(entry)
@@ -872,12 +1039,25 @@ struct MacWorkspaceFilesView: View {
                 .help(openTitle)
                 .accessibilityLabel(openTitle)
                 .accessibilityIdentifier("workspace.files.open")
+            if entry.isPDFOrCAD {
+                let ticket = currentReadTicket
+                Button {
+                    guard accepts(ticket), focused == entry.url else { return }
+                    openExternal(entry, choose: true, previewTicket: ticket)
+                } label: {
+                    Image(systemName: "square.grid.2x2")
+                }
+                .help("mac.external.openWith")
+                .accessibilityLabel("mac.external.openWith")
+                .accessibilityIdentifier("workspace.files.previewOpenWith")
+                .fixedSize()
+            }
             if acceptsText {
                 Button { edit(entry) } label: { Image(systemName: "pencil") }
                     .help(t("编辑", "Edit"))
                     .accessibilityLabel(t("编辑", "Edit"))
                     .accessibilityIdentifier("workspace.files.edit")
-                    .disabled(officeEditing?.dirty == true)
+                    .disabled(hasPendingChanges)
             } else if acceptsOffice {
                 Button { editOffice(entry) } label: { Image(systemName: "pencil") }
                     .help(t("编辑正文并另存副本", "Edit Body & Save a Copy"))
@@ -931,13 +1111,23 @@ struct MacWorkspaceFilesView: View {
         VStack(spacing: 0) {
             officeEditorBar(session, showsBack: showsBack)
             Divider()
+            if session.cell.hasInput {
+                Text(t("请先添加或取消新增单元格，再另存副本。",
+                       "Add or cancel the new cell before saving a copy."))
+                    .font(.caption)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(8)
+                    .accessibilityIdentifier("workspace.files.officeCellPending")
+            }
             MacWorkspaceOfficeEditorBody(
                 page: session.page,
                 values: officeValuesBinding,
+                cell: officeCellBinding(session),
+                addCell: { draft in updateOfficeCell(draft, for: session, adding: true) },
                 saving: session.saving,
                 canEdit: canWriteInDirectory
             )
-            .id(session.entry.url.path + ":" + session.page.revision)
+            .id(session.id)
             Divider()
             HStack(spacing: 8) {
                 Text(t("原件不会被覆盖", "Original is never overwritten"))
@@ -990,14 +1180,15 @@ struct MacWorkspaceFilesView: View {
                 .help(openTitle)
                 .accessibilityLabel(openTitle)
                 .accessibilityIdentifier("workspace.files.officeOpenExternal")
-                .disabled(session.saving || (session.dirty && !canWriteInDirectory))
+                .disabled(session.saving || session.cell.hasInput || (session.dirty && !canWriteInDirectory))
             Button { saveOfficeCopy() } label: { Image(systemName: "doc.on.doc") }
                 .help(t("另存可编辑副本", "Save Editable Copy"))
                 .accessibilityLabel(t("另存可编辑副本", "Save Editable Copy"))
                 .accessibilityIdentifier("workspace.files.officeSaveCopy")
                 .keyboardShortcut("s", modifiers: [.command, .shift])
-                .disabled(!session.dirty || session.saving || !canWriteInDirectory)
-            Button { reloadOffice() } label: { Image(systemName: "arrow.clockwise") }
+                .disabled(!session.dirty || session.saving || session.cell.hasInput || !canWriteInDirectory)
+            Button { requestReload() } label: { Image(systemName: "arrow.clockwise") }
+                .disabled(officeLoadingURL != nil)
                 .help(t("重新加载", "Reload From Disk"))
                 .accessibilityLabel(t("重新加载", "Reload From Disk"))
                 .accessibilityIdentifier("workspace.files.officeReload")
@@ -1042,7 +1233,8 @@ struct MacWorkspaceFilesView: View {
                 .accessibilityIdentifier("workspace.files.saveCopy")
                 .keyboardShortcut("s", modifiers: [.command, .shift])
                 .disabled(!session.dirty || session.saving)
-            Button { reloadEdits() } label: { Image(systemName: "arrow.clockwise") }
+            Button { requestReload() } label: { Image(systemName: "arrow.clockwise") }
+                .disabled(officeLoadingURL != nil)
                 .help(t("重新加载", "Reload From Disk"))
                 .accessibilityLabel(t("重新加载", "Reload From Disk"))
                 .disabled(session.saving)
@@ -1060,6 +1252,7 @@ struct MacWorkspaceFilesView: View {
     /// Text editor surface and status footer shared by all layouts.
     @ViewBuilder private func editorBody(_ session: MacWorkspaceTextEditSession) -> some View {
         TextEditor(text: editorBinding)
+            .id(session.id)
             .font(.system(.body, design: .monospaced))
             .scrollContentBackground(.hidden)
             .padding(4)
@@ -1079,19 +1272,58 @@ struct MacWorkspaceFilesView: View {
     }
 
     private var editorBinding: Binding<String> {
-        Binding(get: { editing?.text ?? "" }, set: { newValue in
-            guard canChangeFiles() else { return }
+        let sessionID = editing?.id
+        return Binding(get: { editing?.text ?? "" }, set: { newValue in
+            guard !parked, !needsParentCheck, let sessionID, editing?.id == sessionID, canChangeFiles(),
+                  editing?.text != newValue else { return }
+            editEpoch = UUID()
             editing?.text = newValue
-            onPendingChanges?(hasPendingChanges)
+            reportPending()
         })
     }
 
+    private func officeCellBinding(_ source: MacWorkspaceOfficeEditSession) -> Binding<MacOfficeCellDraft> {
+        Binding(get: {
+            guard let current = officeEditing, current.id == source.id, current.cell.id == source.cell.id
+            else { return source.cell }
+            return current.cell
+        }, set: { draft in updateOfficeCell(draft, for: source, adding: false) })
+    }
+
+    private func updateOfficeCell(_ draft: MacOfficeCellDraft, for source: MacWorkspaceOfficeEditSession,
+                                  adding: Bool) {
+        guard !parked, !needsParentCheck, panelEnabled, canChangeFiles(), isCurrentPanel(panelInstance),
+              var current = officeEditing, !current.saving, current.id == source.id,
+              current.cell.id == source.cell.id else { return }
+        var next = draft
+        if adding {
+            guard current.cell == draft, canWriteInDirectory,
+                  next.add(to: &current.values, on: current.page) else { return }
+        } else {
+            guard draft != current.cell else { return }
+        }
+        current.cell = next
+        editEpoch = UUID()
+        officeEditing = current
+        reportPending()
+    }
+
     private var officeValuesBinding: Binding<[String: String]> {
-        Binding(get: { officeEditing?.values ?? [:] }, set: { newValue in
-            guard canChangeFiles() else { return }
+        let sessionID = officeEditing?.id
+        return Binding(get: { officeEditing?.values ?? [:] }, set: { newValue in
+            guard !parked, !needsParentCheck, let sessionID, officeEditing?.id == sessionID, canChangeFiles(),
+                  officeEditing?.values != newValue else { return }
+            editEpoch = UUID()
             officeEditing?.values = newValue
-            onPendingChanges?(hasPendingChanges)
+            reportPending()
         })
+    }
+
+    // An old task may finish after another panel took ownership. Publish live
+    // state only. The mounted view also republishes on selection/dirty changes.
+    private func reportPending() {
+        guard isCurrentPanel(panelInstance) else { return }
+        onPendingChanges?(hasPendingChanges)
     }
 
     private var hasPendingChanges: Bool {
@@ -1103,7 +1335,7 @@ struct MacWorkspaceFilesView: View {
 
     private func officeSessionStatus(_ session: MacWorkspaceOfficeEditSession) -> String {
         if session.saving { return t("保存中…", "Saving…") }
-        return session.dirty ? t("有未保存的更改", "Unsaved Changes") : t("已读取原件", "Original Loaded")
+        return session.dirty ? t("有未保存的更改", "Unsaved Changes") : t("无未保存的修改", "No unsaved changes")
     }
 
     private func sessionStatusIcon(dirty: Bool, saving: Bool) -> String {
@@ -1154,7 +1386,7 @@ struct MacWorkspaceFilesView: View {
     }
 
     private func isEditableText(_ entry: MacWorkspaceFileEntry) -> Bool {
-        entry.openable && WorkspaceTextPolicy.isTextualPath(entry.name) && canAccess(entry)
+        entry.openable && !entry.isPDFOrCAD && WorkspaceTextPolicy.isTextualPath(entry.name) && canAccess(entry)
     }
 
     /// Only `.docx`, `.xlsx` and `.pptx` have an `OfficeDocumentService`
@@ -1175,15 +1407,25 @@ struct MacWorkspaceFilesView: View {
             Button(t("快速查看", "Quick Look")) { focusPreview(of: entry) }
             if acceptsText {
                 Button(t("编辑", "Edit")) { edit(entry) }
-                    .disabled(officeEditing?.dirty == true)
+                    .disabled(hasPendingChanges)
             } else if acceptsOffice {
                 Button(t("编辑正文并另存副本…", "Edit Body & Save a Copy…")) { editOffice(entry) }
                     .accessibilityIdentifier("workspace.files.editOffice")
                     .disabled(officeLoadingURL != nil || editing?.dirty == true || officeEditing?.dirty == true)
             }
+            // The clicked row need not be selected or own the preview.
+            let panel = panelInstance
+            let listing = listedReloadID
+            let target = menuTarget(for: entry)
             Button("mac.external.openWith") {
-                guard canAccess(entry) else { return }
-                MacExternalFileOpening.chooseApplication(for: entry.url, isCurrent: { canAccess(entry) })
+                guard panel == panelInstance, isCurrentPanel(panel) else { return }
+                guard let listing, listing == reloadID, listing == listedReloadID, !loading, !failed, let target,
+                      visible.contains(where: { $0.url == entry.url && $0.openable }) else {
+                    mutationError = t("文件列表已变化或文件不可用，请重新选择。",
+                                      "The file list changed or the file is unavailable. Select it again.")
+                    return
+                }
+                openExternal(entry, choose: true, menuTarget: target)
             }
             .accessibilityIdentifier("workspace.files.openWith")
             if acceptsText {
@@ -1208,7 +1450,9 @@ struct MacWorkspaceFilesView: View {
         }
         if (entry.folder || isEditableText(entry)), let application = MacExternalFileOpening.codeApplication {
             Button("mac.external.openInCode") {
-                if canAccess(entry) { MacExternalFileOpening.open(entry.url, in: application) }
+                guard canAccess(entry) else { return }
+                if entry.folder { MacExternalFileOpening.open(entry.url, in: application) }
+                else { openExternal(entry, application: application) }
             }
             .accessibilityIdentifier("workspace.files.openInCode")
         }
@@ -1890,6 +2134,8 @@ struct MacWorkspaceFilesView: View {
     }
 
     private func navigate(to url: URL) {
+        cancelFileCallbacks()
+        handoff = nil
         directory = url
         selection = []
         focused = nil
@@ -1906,6 +2152,173 @@ struct MacWorkspaceFilesView: View {
 
     // MARK: - Files & attachments
 
+    private var returnObserver: some View {
+        Color.clear
+            .onChange(of: panelEnabled) { _, visible in
+                if visible { checkReturn() } else { cancelFileCallbacks() }
+            }
+            .onChange(of: officeOwner) { cancelFileCallbacks() }
+            .onChange(of: focused) { _, url in
+                if launchFocus != url { launchEpoch = UUID() }
+                if let handoff, handoff.entry.url != url { self.handoff = nil }
+            }
+            .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+                checkReturn()
+            }
+            .alert(t("重新加载文件？", "Reload File?"), isPresented: Binding(
+                get: { pendingReload != nil }, set: { if !$0 { pendingReload = nil } }
+            ), presenting: pendingReload) { ticket in
+                Button(t("继续编辑", "Keep Editing"), role: .cancel) {}
+                Button(t("放弃修改并重新加载", "Discard Changes & Reload"), role: .destructive) {
+                    reloadEditor(ifCurrent: ticket, expectedOfficeVersion: pendingOfficeVersion,
+                                 expectedRevision: pendingOfficeRevision)
+                }
+            } message: { _ in
+                Text(t("重新加载成功后将放弃未保存的修改。", "Unsaved changes will be discarded only if the file reloads successfully."))
+            }
+    }
+
+    private func cancelFileCallbacks() {
+        launchEpoch = UUID()
+        editEpoch = UUID()
+        pendingReload = nil
+        pendingOfficeVersion = nil
+        pendingOfficeRevision = nil
+        officeConflict = nil
+        officeTextReceipt = nil
+        savedOfficeCopy = nil
+        copyReceipt?.name = nil
+        pendingClose = nil
+    }
+
+    private struct MenuTarget {
+        let pin: MacWorkspaceFileOperations
+        let version: MacWorkspaceFileIdentity
+    }
+
+    // Capture metadata only. Do not open the document to build a menu.
+    private func menuTarget(for entry: MacWorkspaceFileEntry) -> MenuTarget? {
+        var info = stat()
+        guard listedReloadID == reloadID, let root, let directory, canAccess(entry),
+              let pin = try? MacWorkspaceFileOperations(root: root, directory: directory, managedConversationsRoot: nil),
+              lstat(entry.url.path, &info) == 0, info.st_mode & S_IFMT == S_IFREG else { return nil }
+        return MenuTarget(pin: pin, version: MacWorkspaceFileIdentity(info))
+    }
+
+    /// Only explicit file actions enter this path. Activation never launches an application.
+    private func openExternal(_ entry: MacWorkspaceFileEntry, choose: Bool = false,
+                              application: URL? = nil, fallback: Bool = false,
+                              previewTicket: MacWorkspaceReadTicket? = nil, menuTarget: MenuTarget? = nil) {
+        guard isCurrentPanel(panelInstance), panelEnabled, canChangeFiles(), let root, let directory, entry.openable, canAccess(entry),
+              let pin = menuTarget?.pin ?? (try? MacWorkspaceFileOperations(root: root, directory: directory, managedConversationsRoot: nil)),
+              let baseline = version(of: entry, pinned: pin) else { showScopeAlert = true; return }
+        if let menuTarget, menuTarget.version != baseline {
+            mutationError = t("文件已变化或不可用，请重新选择。", "File changed or unavailable. Select it again.")
+            return
+        }
+        let epoch = UUID()
+        launchEpoch = epoch
+        launchFocus = focused
+        let previousFocus = focused
+        let stillHere = {
+            isCurrentPanel(panelInstance) && launchEpoch == epoch && self.root == root && self.directory == directory
+                && (focused == previousFocus || focused == entry.url) && canChangeFiles()
+                && (previewTicket.map { accepts($0) } ?? true)
+        }
+        let valid = {
+            guard stillHere() else { return false }
+            guard version(of: entry, pinned: pin) == baseline else {
+                mutationError = t("文件已变化或不可用，请重新选择。", "File changed or unavailable. Select it again.")
+                return false
+            }
+            return true
+        }
+        let accepted = {
+            guard stillHere() else { return }
+            handoff = MacWorkspaceExternalFile(entry: entry, pin: pin, version: baseline)
+            onArtifact?(.opened(entry.url))
+        }
+        if let application {
+            MacExternalFileOpening.open(entry.url, in: application, isCurrent: valid, opened: accepted)
+        } else if choose {
+            MacExternalFileOpening.chooseApplication(for: entry.url, isCurrent: valid, opened: accepted)
+        } else if NSWorkspace.shared.open(entry.url) {
+            accepted()
+        } else if fallback {
+            MacExternalFileOpening.chooseApplication(for: entry.url, isCurrent: valid, opened: accepted)
+        } else {
+            mutationError = String(localized: "mac.external.openFailed")
+        }
+    }
+
+    private func version(of entry: MacWorkspaceFileEntry, pinned pin: MacWorkspaceFileOperations,
+                         singleLink: Bool = false) -> MacWorkspaceFileIdentity? {
+        guard let root, let directory, pin.matchesCurrentDirectory(directory), canAccess(entry),
+              let version = try? MacWorkspaceFolderSnapshot.identity(of: entry.url, in: root, singleLink: singleLink),
+              pin.parentIsCurrent() else { return nil }
+        return version
+    }
+
+    private func checkReturn() {
+        guard !parked, !needsParentCheck, isCurrentPanel(panelInstance), panelEnabled, let current = handoff else { return }
+        let version = version(of: current.entry, pinned: current.pin)
+        handoff?.state = MacWorkspaceReturnState.inspect(version, baseline: current.version)
+    }
+
+    @ViewBuilder private func currentPreview(_ entry: MacWorkspaceFileEntry) -> some View {
+        if let root, canAccess(entry), MacWorkspaceFolderSnapshot.canReference(entry.url, in: root),
+           handoff?.entry.url != entry.url || handoff?.state != .unavailable {
+            MacWorkspaceQuickLook(url: entry.url, unavailableMessage: entry.isPDFOrCAD
+                ? t("无法启动快速查看。可用其他应用打开当前文件。",
+                    "Quick Look couldn’t start. Try Open With to view this file.")
+                : t("无法启动快速查看。", "Quick Look couldn’t start."))
+                .id(previewRevision)
+        } else {
+            ContentUnavailableView(t("文件不可用", "File Unavailable"), systemImage: "eye.slash")
+        }
+    }
+
+    private func externalStatus(_ file: MacWorkspaceExternalFile) -> some View {
+        let label = switch file.state {
+        case .requested: t("已请求打开，尚未检查", "Open requested, not checked")
+        case .unchanged: t("未检测到版本变化", "No version change detected")
+        case .changed: t("文件版本已变化", "File version changed")
+        case .unavailable: t("无法核对文件", "Couldn’t verify file")
+        case .reloaded: t("已重新载入", "Reloaded from disk")
+        }
+        return HStack(spacing: 6) {
+            Text(verbatim: file.entry.url.lastPathComponent).lineLimit(1).truncationMode(.middle)
+            Text(verbatim: label).layoutPriority(1)
+            Spacer(minLength: 0)
+            if file.state == .changed, (editing?.entry ?? officeEditing?.entry)?.url == file.entry.url {
+                Button(t("重新加载", "Reload")) {
+                    if handoff?.id == file.id, (editing?.entry ?? officeEditing?.entry)?.url == file.entry.url {
+                        requestReload()
+                    }
+                }
+                    .disabled(editing?.saving == true || officeEditing?.saving == true || officeLoadingURL != nil)
+            } else if file.state == .changed, focused == file.entry.url, editing == nil, officeEditing == nil {
+                let ticket = currentReadTicket
+                Button(t("刷新预览", "Refresh Preview")) {
+                    guard accepts(ticket), panelEnabled, handoff?.id == file.id, focused == file.entry.url else { return }
+                    guard version(of: file.entry, pinned: file.pin) != nil else {
+                        handoff?.state = .unavailable
+                        return
+                    }
+                    previewRevision = UUID()
+                    handoff = nil
+                }
+                .help(t("只刷新当前路径，不切换到另存的副本。", "Refresh this path only. A separate copy won’t be selected."))
+            } else {
+                Button(t("检查", "Check")) { if handoff?.id == file.id { checkReturn() } }
+            }
+            Button { if handoff?.id == file.id { handoff = nil } } label: { Image(systemName: "xmark") }
+                .accessibilityLabel(t("关闭提示", "Dismiss"))
+        }
+        .accessibilityIdentifier("workspace.files.externalStatus")
+        .controlSize(.small).font(.caption).padding(8)
+    }
+
     private func open(_ entry: MacWorkspaceFileEntry) {
         guard canAccess(entry) else { return }
         if entry.folder { navigate(to: entry.url) }
@@ -1915,14 +2328,15 @@ struct MacWorkspaceFilesView: View {
                     htmlSite = try MacWorkspaceHTMLSite(page: entry.url, workspace: root)
                     onArtifact?(.previewed(entry.url))
                 } catch { showScopeAlert = true }
-            } else if NSWorkspace.shared.open(entry.url) {
-                onArtifact?(.opened(entry.url))
+            } else {
+                openExternal(entry)
             }
         }
     }
 
     private func focusPreview(of entry: MacWorkspaceFileEntry) {
         guard entry.openable, canAccess(entry) else { return }
+        editEpoch = UUID()
         focused = entry.url
         onArtifact?(.previewed(entry.url))
     }
@@ -1978,11 +2392,11 @@ struct MacWorkspaceFilesView: View {
         guard canWriteInDirectory, let root, let directory else { return }
         fileImportsInProgress += 1
         dropImportStatus = nil
-        onPendingChanges?(true)
+        reportPending()
         Task {
             defer {
                 fileImportsInProgress -= 1
-                onPendingChanges?(hasPendingChanges)
+                reportPending()
             }
             var imported = 0
             for provider in providers {
@@ -2036,20 +2450,177 @@ struct MacWorkspaceFilesView: View {
 
     // MARK: - Lightweight editing
 
+    private var currentReadTicket: MacWorkspaceReadTicket {
+        MacWorkspaceReadTicket(epoch: editEpoch, root: root, directory: directory,
+                               focused: focused, selection: selection,
+                               session: editing?.id ?? officeEditing?.id, selectionID: draftSelectionID)
+    }
+
+    private func accepts(_ ticket: MacWorkspaceReadTicket) -> Bool {
+        !parked && !needsParentCheck && canChangeFiles() && isCurrentPanel(panelInstance) && ticket == currentReadTicket
+    }
+
     private func edit(_ entry: MacWorkspaceFileEntry) {
-        guard isEditableText(entry), let root, let directory, officeEditing?.dirty != true else { return }
-        focused = entry.url
+        guard isEditableText(entry), !hasPendingChanges else { return }
+        readEditor(entry, office: false)
+    }
+
+    private func requestReload() {
+        guard !parked, !needsParentCheck, canChangeFiles(), editing?.saving != true,
+              officeEditing?.saving != true, officeLoadingURL == nil else { return }
+        editEpoch = UUID()
+        if editing?.dirty == true || officeEditing?.dirty == true {
+            pendingOfficeVersion = nil
+            if let session = officeEditing {
+                guard officeScopeCurrent(workspaceRevision),
+                      let version = currentOfficeVersion(session) else { showScopeAlert = true; return }
+                pendingOfficeVersion = version
+                pendingOfficeRevision = workspaceRevision
+            }
+            pendingReload = currentReadTicket
+        } else {
+            reloadEditor(ifCurrent: currentReadTicket)
+        }
+    }
+
+    private func reloadEditor(ifCurrent ticket: MacWorkspaceReadTicket,
+                              expectedOfficeVersion: MacWorkspaceFileIdentity? = nil,
+                              expectedRevision: UUID? = nil) {
+        guard accepts(ticket), let entry = editing?.entry ?? officeEditing?.entry else { return }
+        if let session = officeEditing, session.dirty {
+            guard let expectedOfficeVersion, officeScopeCurrent(expectedRevision),
+                  currentOfficeVersion(session) == expectedOfficeVersion else { officeDraftRetained(); return }
+        }
+        readEditor(entry, office: officeEditing != nil, replacing: true,
+                   expectedOfficeVersion: expectedOfficeVersion, expectedRevision: expectedRevision)
+    }
+
+    private var visibleOfficeCopy: MacWorkspaceOfficeSavedCopy? {
+        guard let copy = savedOfficeCopy, copy.selectionID == draftSelectionID,
+              officeEditing?.entry.url == copy.url, !parked, !needsParentCheck,
+              isCurrentPanel(panelInstance), copyScopeCurrent() else { return nil }
+        return copy
+    }
+
+    @ViewBuilder private var copyStatus: some View {
+        if let receipt = copyReceipt, receipt.session == (editing?.id ?? officeEditing?.id),
+           panelEnabled, isCurrentPanel(panelInstance), copyScopeCurrent() {
+            let name = receipt.selection == draftSelectionID ? receipt.name : nil
+            HStack(alignment: .top) {
+                VStack(alignment: .leading, spacing: 3) {
+                    switch receipt.state {
+                    case .notCreated:
+                        Text(t("上次另存未创建副本。", "The last save didn’t create a copy."))
+                    case .unverified:
+                        Text(t("已创建副本，但未能确认结果。请先核对目标文件，再决定是否另存一份。",
+                               "A copy was created but couldn’t be verified. Check the destination file before saving another copy."))
+                    case .verified:
+                        Text(t("已核对副本。编辑器仍保留当前修改。",
+                               "Copy verified. Your current edits are still in the editor."))
+                    }
+                    if let name { Text(verbatim: name).lineLimit(2).textSelection(.enabled).help(name) }
+                }
+                .font(.caption)
+                .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 4)
+                Button { copyReceipt = nil } label: { Image(systemName: "xmark") }
+                    .accessibilityLabel(t("关闭提示", "Dismiss"))
+                    .buttonStyle(.plain)
+            }
+            .padding(8)
+            .accessibilityIdentifier("workspace.files.copyReceipt")
+        }
+    }
+
+    private func reportCopy(_ state: CopyState, _ ticket: MacWorkspaceReadTicket,
+                            name: String? = nil, pinned: MacWorkspaceFileOperations) {
+        guard let session = ticket.session, session == (editing?.id ?? officeEditing?.id) else { return }
+        let visible = name != nil && panelEnabled && accepts(ticket) && copyScopeCurrent() && pinned.parentIsCurrent()
+        copyReceipt = (session, state, ticket.selectionID, visible ? name : nil)
+        if visible { reloadID = UUID() }
+    }
+
+    /// Read first, publish once. Even an explicit discard only takes effect
+    /// after the source and this exact editor revision have been rechecked.
+    private func readEditor(_ entry: MacWorkspaceFileEntry, office: Bool, replacing: Bool = false,
+                            expectedOfficeVersion: MacWorkspaceFileIdentity? = nil, expectedRevision: UUID? = nil) {
+        guard isCurrentPanel(panelInstance), panelEnabled, let root, let directory, officeLoadingURL == nil,
+              editing?.saving != true, officeEditing?.saving != true else { return }
+        guard canAccess(entry) else { showScopeAlert = true; return }
+        if let handoff, handoff.entry.url == entry.url, !handoff.pin.parentIsCurrent() {
+            showScopeAlert = true
+            return
+        }
+        if replacing, let pin = editing?.operations ?? officeEditing?.operations, !pin.parentIsCurrent() {
+            showScopeAlert = true
+            return
+        }
+        editEpoch = UUID()
+        let ticket = currentReadTicket
+        let managed = managedConversationsRoot ?? fixedRootURL
+        if office {
+            officeLoadingURL = entry.url
+            reportPending()
+        }
         Task {
+            defer {
+                if office { officeLoadingURL = nil }
+                reportPending()
+            }
             do {
-                let loaded = try await Task.detached(priority: .userInitiated) {
-                    try MacWorkspaceFolderSnapshot.readEditableText(entry.url, in: root)
-                }.value
-                guard self.root == root, self.directory == directory, focused == entry.url, canAccess(entry) else { return }
-                officeEditing = nil
-                editing = MacWorkspaceTextEditSession(entry: entry, text: loaded.text,
-                                                      savedText: loaded.text, baseline: loaded.identity)
+                guard accepts(ticket), !Task.isCancelled else { return }
+                let previous = replacing ? (editing?.operations ?? officeEditing?.operations) : nil
+                let pin = try previous ?? MacWorkspaceFileOperations(
+                    root: root, directory: directory, managedConversationsRoot: office ? managed : nil)
+                guard pin.matchesCurrentDirectory(directory) else {
+                    throw MacWorkspaceFileEditError.vanished
+                }
+                let before = try MacWorkspaceFolderSnapshot.identity(of: entry.url, in: root)
+                if let expectedOfficeVersion {
+                    guard officeScopeCurrent(expectedRevision), before == expectedOfficeVersion else {
+                        throw MacWorkspaceFileEditError.conflict
+                    }
+                }
+                let replacement: MacWorkspaceLoadedEditor
+                if office {
+                    let item = try pin.capture(entry.url.lastPathComponent)
+                    let page = try await Task.detached(priority: .userInitiated) {
+                        try pin.readOffice(item)
+                    }.value
+                    replacement = .office(MacWorkspaceOfficeEditSession(
+                        entry: entry, operations: pin, item: item, page: page, baseline: before,
+                        values: Dictionary(uniqueKeysWithValues: page.fields.map { ($0.id, $0.text) })
+                    ))
+                } else {
+                    let loaded = try await Task.detached(priority: .userInitiated) {
+                        try MacWorkspaceFolderSnapshot.readEditableText(entry.url, in: root)
+                    }.value
+                    guard before == loaded.identity else { throw MacWorkspaceFileEditError.conflict }
+                    replacement = .text(MacWorkspaceTextEditSession(entry: entry, operations: pin, text: loaded.text,
+                                                                  savedText: loaded.text, baseline: before))
+                }
+                guard accepts(ticket), !Task.isCancelled else { return }
+                let after = version(of: entry, pinned: pin)
+                guard expectedOfficeVersion == nil || officeScopeCurrent(expectedRevision),
+                      ticket.canReplace(current: currentReadTicket, before: before, after: after) else {
+                    throw MacWorkspaceFileEditError.conflict
+                }
+                if !replacing { focused = entry.url }
+                switch replacement {
+                case .text(let loaded): officeEditing = nil; editing = loaded
+                case .office(let loaded): editing = nil; officeEditing = loaded
+                }
+                if handoff?.entry.url == entry.url {
+                    handoff = MacWorkspaceExternalFile(entry: entry, pin: pin, version: before, state: .reloaded)
+                }
             } catch {
-                showTextImportError = true
+                guard accepts(ticket), !Task.isCancelled else { return }
+                if handoff?.entry.url == entry.url { handoff?.state = .unavailable }
+                if replacing {
+                    mutationError = t("无法重新加载，已保留当前编辑。请检查文件后重试。",
+                                      "Couldn’t reload. Your edits are intact. Check the file and try again.")
+                } else if office { reportOfficeFailure(error, reading: true) }
+                else { showTextImportError = true }
             }
         }
     }
@@ -2061,19 +2632,21 @@ struct MacWorkspaceFilesView: View {
     private func saveEdits() {
         guard canChangeFiles(), let session = editing, session.dirty, !session.saving,
               let root else { return }
+        guard session.operations.parentIsCurrent() else { showScopeAlert = true; return }
+        editEpoch = UUID()
         editing?.saving = true
         let text = session.text
         let entryURL = session.entry.url
         let fileName = entryURL.lastPathComponent
         let fileDirectory = entryURL.deletingLastPathComponent()
         let baseline = session.baseline
+        let saveTicket = currentReadTicket
         Task {
             let result = await Task.detached(priority: .userInitiated) {
                 Result { try MacWorkspaceFolderSnapshot.saveEditInPlace(
                     text, fileName: fileName, in: fileDirectory, root: root, expected: baseline) }
             }.value
-            self.reloadID = UUID()
-            guard self.editing?.entry.url == entryURL else { return }
+            guard self.editing?.id == session.id else { return }
             switch result {
             case .success(let identity):
                 if var session = self.editing {
@@ -2081,16 +2654,40 @@ struct MacWorkspaceFilesView: View {
                     session.baseline = identity
                     session.saving = false
                     self.editing = session
+                    if handoff?.entry.url == entryURL { handoff = nil }
+                    self.reloadID = UUID()
                 }
             case .failure(let error as MacWorkspaceFileEditError) where error == .conflict:
                 // Disk revision untouched (or restored); keep the user's text.
                 self.editing?.saving = false
+                guard accepts(saveTicket) else { return }
+                self.conflictTicket = currentReadTicket
                 self.showConflict = true
             case .failure:
                 self.editing?.saving = false
+                guard accepts(saveTicket) else { return }
                 self.showSaveError = true
             }
         }
+    }
+
+    private func copyPublication(_ ticket: MacWorkspaceReadTicket,
+                                 pinned: MacWorkspaceFileOperations) -> MacFileCopyPublication {
+        MacFileCopyPublication {
+            accepts(ticket) && panelEnabled && copyScopeCurrent()
+                && canWriteInDirectory && pinned.parentIsCurrent()
+        }
+    }
+
+    // The name is already committed. Never roll back or retry when the
+    // original visit ended while the worker verified the result.
+    private func canAdoptCopy(ticket: MacWorkspaceReadTicket,
+                              pinned: MacWorkspaceFileOperations) -> Bool {
+        guard panelEnabled, accepts(ticket), copyScopeCurrent(), pinned.parentIsCurrent() else {
+            reportCopy(.verified, ticket, pinned: pinned)
+            return false
+        }
+        return true
     }
 
     /// "Save a Copy": publishes the edited text under a new, previously
@@ -2099,57 +2696,64 @@ struct MacWorkspaceFilesView: View {
     private func saveEditsAsCopy() {
         guard canChangeFiles(), let session = editing, session.dirty, !session.saving,
               let directory, let root else { return }
+        guard panelEnabled, isCurrentPanel(panelInstance), copyScopeCurrent(),
+              session.operations.matchesCurrentDirectory(directory) else {
+            showScopeAlert = true
+            return
+        }
+        editEpoch = UUID()
         editing?.saving = true
         let text = session.text
-        let baseName = session.entry.name
-        let entryURL = session.entry.url
+        let baseName = session.entry.url.lastPathComponent
+        let saveTicket = currentReadTicket
+        let publication = copyPublication(saveTicket, pinned: session.operations)
+        let originalParent = session.operations.directoryIdentity
+        copyReceipt = nil
         Task {
             let result = await Task.detached(priority: .userInitiated) {
-                Result { try MacWorkspaceFolderSnapshot.saveEditCopy(text, in: directory, root: root, baseName: baseName) }
+                MacFileCopyPublication.tracking { published in
+                    try MacWorkspaceFolderSnapshot.saveEditCopy(
+                        text, in: directory, root: root, baseName: baseName, publication: publication,
+                        published: published
+                    ) { MacWorkspaceFileOperations.Identity($0) == originalParent }
+                }
             }.value
-            self.reloadID = UUID()
-            guard self.editing?.entry.url == entryURL else { return }
+            guard self.editing?.id == session.id else { return }
             switch result {
             case .success(let saved):
+                self.editing?.saving = false
+                guard canAdoptCopy(ticket: saveTicket, pinned: session.operations) else { return }
+                self.reloadID = UUID()
                 // The editor now tracks the published copy; the original file
                 // on disk is untouched.
                 let newURL = directory.appendingPathComponent(saved.name)
                 let newEntry = MacWorkspaceFileEntry(url: newURL, name: saved.name, folder: false, openable: true)
                 self.focused = newURL
                 self.selection = [newURL]
-                self.editing = MacWorkspaceTextEditSession(entry: newEntry, text: text,
+                self.editing = MacWorkspaceTextEditSession(entry: newEntry, operations: session.operations, text: text,
                                                            savedText: text, baseline: saved.identity)
-            case .failure(let error as MacWorkspaceFileEditError) where error == .conflict:
+            case .unverified(let name):
                 self.editing?.saving = false
-                self.showConflict = true
-            case .failure:
+                reportCopy(.unverified, saveTicket, name: name, pinned: session.operations)
+            case .failure(let error):
                 self.editing?.saving = false
-                self.showSaveError = true
-            }
-        }
-    }
-
-    private func reloadEdits() {
-        guard let session = editing, let root else { return }
-        let entry = session.entry
-        Task {
-            do {
-                let loaded = try await Task.detached(priority: .userInitiated) {
-                    try MacWorkspaceFolderSnapshot.readEditableText(entry.url, in: root)
-                }.value
-                guard self.editing?.entry.url == entry.url else { return }
-                editing = MacWorkspaceTextEditSession(entry: entry, text: loaded.text,
-                                                      savedText: loaded.text, baseline: loaded.identity)
-            } catch {
-                editing = nil
-                showSaveError = true
+                reportCopy(.notCreated, saveTicket, pinned: session.operations)
+                guard accepts(saveTicket) else { return }
+                if (error as? MacWorkspaceFileEditError) == .conflict {
+                    self.conflictTicket = currentReadTicket
+                    self.showConflict = true
+                } else {
+                    self.showSaveError = true
+                }
             }
         }
     }
 
     private func closeEdits() {
+        guard editing?.saving != true, officeEditing?.saving != true else { return }
+        editEpoch = UUID()
         if editing?.dirty == true || officeEditing?.dirty == true {
-            showDiscard = true
+            pendingClose = currentReadTicket
         } else {
             editing = nil
             officeEditing = nil
@@ -2163,6 +2767,7 @@ struct MacWorkspaceFilesView: View {
     private func reviewOffice(_ session: MacWorkspaceOfficeEditSession, owner: UUID, accepting: Bool) {
         guard officeOwner == owner, !session.dirty, !session.saving, !session.page.partial,
               quotingOfficeURL == nil, canAccess(session.entry) else { return }
+        let reviewTicket = currentReadTicket
         let answer = accepting ? officeReply?(owner) : nil
         let entryURL = session.entry.url
         let ops = session.operations, item = session.item, revision = session.page.revision
@@ -2185,16 +2790,17 @@ struct MacWorkspaceFilesView: View {
                     }
                     return (try review.request(chinese: chinese), [:])
                 }.value
-                guard !Task.isCancelled, officeOwner == owner, var current = officeEditing,
+                guard !Task.isCancelled, officeOwner == owner, accepts(reviewTicket), var current = officeEditing,
                       current.entry.url == entryURL, current.page.revision == revision,
                       !current.dirty, !current.saving, canAccess(current.entry) else { return }
                 if accepting {
                     guard officeReply?(owner) == answer else { return }
+                    editEpoch = UUID()
                     current.values.merge(result.1) { _, new in new }
                     officeEditing = current
                 } else if canInsertInDraft { insertInDraft(result.0) }
             } catch {
-                guard officeEditing?.entry.url == entryURL else { return }
+                guard accepts(reviewTicket), officeEditing?.entry.url == entryURL else { return }
                 officeErrorMessage = accepting
                     ? t("无法应用建议。请检查当前会话的最近回复、原件版本与可见字段。", "Check the latest reply, source version and visible fields.")
                     : t("请刷新原件。一次最多处理 500 个可见字段和 128 KiB 内容。", "Refresh the file. Review supports up to 500 visible fields and 128 KiB.")
@@ -2203,35 +2809,8 @@ struct MacWorkspaceFilesView: View {
     }
 
     private func editOffice(_ entry: MacWorkspaceFileEntry) {
-        guard isEditableOffice(entry), let root, let directory else { return }
-        guard editing?.dirty != true, officeEditing?.dirty != true else {
-            officeErrorMessage = t("请先保存或关闭当前编辑器中的更改。", "Save or close the changes in the current editor first.")
-            return
-        }
-        focused = entry.url
-        officeLoadingURL = entry.url
-        onPendingChanges?(hasPendingChanges)
-        let managed = managedConversationsRoot ?? fixedRootURL
-        Task {
-            defer { officeLoadingURL = nil; onPendingChanges?(hasPendingChanges) }
-            do {
-                let ops = try MacWorkspaceFileOperations(root: root, directory: directory, managedConversationsRoot: managed)
-                let item = try ops.capture(entry.name)
-                let page = try await Task.detached(priority: .userInitiated) {
-                    try ops.readOffice(item)
-                }.value
-                guard !Task.isCancelled, self.root == root, self.directory == directory,
-                      focused == entry.url, canAccess(entry) else { return }
-                editing = nil
-                officeEditing = MacWorkspaceOfficeEditSession(
-                    entry: entry, operations: ops, item: item, page: page,
-                    values: Dictionary(uniqueKeysWithValues: page.fields.map { ($0.id, $0.text) })
-                )
-            } catch {
-                guard !Task.isCancelled, self.root == root else { return }
-                reportOfficeFailure(error, reading: true)
-            }
-        }
+        guard isEditableOffice(entry), !hasPendingChanges else { return }
+        readEditor(entry, office: true)
     }
 
     private func quoteOfficeText(_ entry: MacWorkspaceFileEntry) {
@@ -2263,27 +2842,39 @@ struct MacWorkspaceFilesView: View {
     /// immediately (`openAfterSave`). The original file is never replaced.
     private func saveOfficeCopy(openAfterSave: Bool = false) {
         guard canChangeFiles(), canWriteInDirectory, let session = officeEditing,
-              session.dirty, !session.saving, let root, let directory else { return }
+              session.dirty, !session.cell.hasInput, !session.saving, let root, let directory else { return }
+        guard isCurrentPanel(panelInstance), panelEnabled, officeScopeCurrent(workspaceRevision) else {
+            officeDraftRetained()
+            return
+        }
         let updates = session.page.changedUpdates(session.values)
         guard !updates.isEmpty else { return }
+        editEpoch = UUID()
         officeEditing?.saving = true
-        onPendingChanges?(hasPendingChanges)
-        let entryURL = session.entry.url
+        reportPending()
+        let saveTicket = currentReadTicket
+        let publication = copyPublication(saveTicket, pinned: session.operations)
+        let observed = currentOfficeVersion(session)
+        let revision = workspaceRevision
         let suffix = t("副本", "copy")
+        copyReceipt = nil
         Task {
             let result = await Task.detached(priority: .userInitiated) {
-                Result {
+                MacFileCopyPublication.tracking { published in
                     try session.operations.saveOfficeCopy(
                         session.item, updates: updates,
-                        expectedRevision: session.page.revision, suffix: suffix
+                        expectedRevision: session.page.revision, suffix: suffix, publication: publication,
+                        published: published
                     )
                 }
             }.value
-            self.reloadID = UUID()
-            defer { onPendingChanges?(hasPendingChanges) }
-            guard self.officeEditing?.entry.url == entryURL, self.root == root, self.directory == directory else { return }
+            defer { reportPending() }
+            guard self.officeEditing?.id == session.id else { return }
+            self.officeEditing?.saving = false
             switch result {
             case .success(let saved):
+                guard canAdoptCopy(ticket: saveTicket, pinned: session.operations) else { return }
+                self.reloadID = UUID()
                 // Switch the editor to the verified copy; the original stays untouched.
                 let newEntry = MacWorkspaceFileEntry(url: saved.url, name: saved.name, folder: false, openable: true)
                 let newItem = MacWorkspaceFileOperations.Item(name: saved.name, identity: saved.identity)
@@ -2291,45 +2882,30 @@ struct MacWorkspaceFilesView: View {
                 self.selection = [saved.url]
                 self.officeEditing = MacWorkspaceOfficeEditSession(
                     entry: newEntry, operations: session.operations, item: newItem, page: saved.page,
+                    baseline: version(of: newEntry, pinned: session.operations, singleLink: true),
                     values: Dictionary(uniqueKeysWithValues: saved.page.fields.map { ($0.id, $0.text) })
                 )
                 if openAfterSave {
                     self.openOfficeCopyExternally(saved.url)
                 } else {
-                    self.savedOfficeCopy = MacWorkspaceOfficeSavedCopy(url: saved.url, name: saved.name)
+                    self.savedOfficeCopy = MacWorkspaceOfficeSavedCopy(url: saved.url, name: saved.name,
+                                                                       selectionID: saveTicket.selectionID)
                 }
+            case .unverified(let name):
+                reportCopy(.unverified, saveTicket, name: name, pinned: session.operations)
             case .failure(let error):
-                self.officeEditing?.saving = false
-                self.reportOfficeFailure(error, reading: false)
-            }
-        }
-    }
-
-    private func reloadOffice() {
-        guard let session = officeEditing, !session.saving,
-              let root, let directory, canAccess(session.entry) else { return }
-        let entry = session.entry
-        let managed = managedConversationsRoot ?? fixedRootURL
-        officeEditing?.saving = true
-        onPendingChanges?(hasPendingChanges)
-        Task {
-            defer { onPendingChanges?(hasPendingChanges) }
-            do {
-                let ops = try MacWorkspaceFileOperations(root: root, directory: directory, managedConversationsRoot: managed)
-                let item = try ops.capture(entry.name)
-                let page = try await Task.detached(priority: .userInitiated) {
-                    try ops.readOffice(item)
-                }.value
-                guard !Task.isCancelled, self.officeEditing?.entry.url == entry.url,
-                      self.root == root, self.directory == directory else { return }
-                self.officeEditing = MacWorkspaceOfficeEditSession(
-                    entry: entry, operations: ops, item: item, page: page,
-                    values: Dictionary(uniqueKeysWithValues: page.fields.map { ($0.id, $0.text) })
-                )
-            } catch {
-                guard !Task.isCancelled, self.officeEditing?.entry.url == entry.url else { return }
-                self.officeEditing?.saving = false
-                self.reportOfficeFailure(error, reading: true)
+                reportCopy(.notCreated, saveTicket, pinned: session.operations)
+                guard accepts(saveTicket), !Task.isCancelled else { return }
+                let conflict = observed.map { MacOfficeConflict(ticket: saveTicket, version: $0, revision: revision) }
+                // An in-place edit may have removed the target field. Projection can then
+                // reject the update before the Office writer reaches its digest check.
+                if let conflict, let baseline = session.baseline, baseline != conflict.version,
+                   (error as? FloeMacOfficeError) == .invalidUpdate || error is OfficeDocumentError {
+                    guard canExport(conflict) else { officeDraftRetained(); return }
+                    officeConflict = conflict
+                } else {
+                    self.reportOfficeFailure(error, reading: false, conflict: conflict)
+                }
             }
         }
     }
@@ -2348,19 +2924,80 @@ struct MacWorkspaceFilesView: View {
         }
         let entry = MacWorkspaceFileEntry(url: fresh, name: fresh.lastPathComponent, folder: false, openable: true)
         guard canAccess(entry) else { showScopeAlert = true; return }
-        let isCurrent = { [root] in
-            MacWorkspaceFolderSnapshot.canReference(fresh, in: root)
+        openExternal(entry, choose: chooseApp, fallback: true)
+    }
+
+    private func currentOfficeVersion(_ session: MacWorkspaceOfficeEditSession) -> MacWorkspaceFileIdentity? {
+        version(of: session.entry, pinned: session.operations, singleLink: true)
+    }
+
+    private func canExport(_ conflict: MacOfficeConflict) -> Bool {
+        guard accepts(conflict.ticket), panelEnabled, officeScopeCurrent(conflict.revision),
+              canWriteInDirectory, let session = officeEditing, !session.cell.hasInput,
+              officeLoadingURL == nil, !mutationInProgress else {
+            return false
         }
-        if chooseApp {
-            MacExternalFileOpening.chooseApplication(for: fresh, isCurrent: isCurrent)
-        } else if NSWorkspace.shared.open(fresh) {
-            onArtifact?(.opened(fresh))
-        } else {
-            MacExternalFileOpening.chooseApplication(for: fresh, isCurrent: isCurrent)
+        return currentOfficeVersion(session) == conflict.version
+    }
+
+    private func officeDraftRetained() {
+        mutationError = t("修改仍在。请先核对原件和文件夹权限，再决定是否另存。",
+                          "Your edits are still here. Check the original and folder access before saving a copy.")
+    }
+
+    private func exportOfficeChanges(_ conflict: MacOfficeConflict) {
+        guard accepts(conflict.ticket), let session = officeEditing, !session.saving, session.dirty,
+              let root, let directory else { return }
+        guard canExport(conflict) else { officeDraftRetained(); return }
+        officeEditing?.saving = true
+        reportPending()
+        let chinese = locale.language.languageCode?.identifier == "zh"
+        let name = t("Office 修改内容.txt", "Office changes.txt")
+        Task {
+            defer {
+                if officeEditing?.id == session.id { officeEditing?.saving = false }
+                reportPending()
+            }
+            var published: String?
+            do {
+                let text = try await Task.detached(priority: .userInitiated) {
+                    try MacOfficeChangeText.render(session.page, values: session.values, chinese: chinese)
+                }.value
+                guard !Task.isCancelled, canExport(conflict) else { throw MacWorkspaceFileEditError.conflict }
+                let stage = try MacWorkspaceFolderSnapshot.stageText(
+                    text, in: directory, root: root
+                ) { parent in
+                    MacWorkspaceFileOperations.Identity(parent) == session.operations.directoryIdentity
+                        && canExport(conflict)
+                }
+                defer { stage.close() }
+                try await Task.detached(priority: .userInitiated) { try stage.write() }.value
+
+                // Revalidate on the main actor on every collision and hard-link fallback.
+                // No suspension between this check and the exclusive publication.
+                let saved = try MacWorkspaceFolderSnapshot.publishText(stage, baseName: name, validate: {
+                    guard !Task.isCancelled, canExport(conflict) else { throw MacWorkspaceFileEditError.conflict }
+                }, published: { published = $0 })
+                reloadID = UUID()
+                officeTextReceipt = t("已核对“\(saved.name)”。文本仅含改动字段的位置和完整新值。Office 修改仍未保存。",
+                                      "Verified “\(saved.name)”. The text file lists each edited field’s location and full new value. Your Office edits are still unsaved.")
+            } catch {
+                guard accepts(conflict.ticket), !Task.isCancelled else { return }
+                if let published {
+                    officeTextReceipt = t("已新建“\(published)”，内容未确认。重试前请打开文本核对。Office 修改仍未保存。",
+                                          "Created “\(published)” but couldn’t verify it. Check the text before trying again. Your Office edits are still unsaved.")
+                } else if (error as? MacWorkspaceFileEditError) == .tooLarge {
+                    mutationError = t("修改内容含位置和换行超过 32 KiB，无法另存文本。已保留全部修改。",
+                                      "Changes including locations and line breaks exceed 32 KiB. No text was saved. All edits are intact.")
+                } else {
+                    mutationError = t("未能另存文本。请检查原件、文件夹和访问权限。已保留全部修改。",
+                                      "Couldn’t save text. Check the original, folder and access. All edits are intact.")
+                }
+            }
         }
     }
 
-    private func reportOfficeFailure(_ error: Error, reading: Bool) {
+    private func reportOfficeFailure(_ error: Error, reading: Bool, conflict: MacOfficeConflict? = nil) {
         if let office = error as? FloeMacOfficeError {
             switch office {
             case .changedDocument:
@@ -2368,13 +3005,14 @@ struct MacWorkspaceFilesView: View {
                     officeErrorMessage = t("文件在读取时被其他应用修改或替换，请重试。",
                                            "The file was changed or replaced by another app while it was being read. Try again.")
                 } else {
-                    showOfficeConflict = true
+                    guard let conflict, canExport(conflict) else { officeDraftRetained(); return }
+                    officeConflict = conflict
                 }
             case .invalidUpdate:
                 officeErrorMessage = reading
                     ? t("无法读取此 Office 文档的正文。", "Couldn’t read the body of this Office document.")
-                    : t("修改包含隐藏或不可编辑的单元格，或没有有效更改。请重新加载后再试。",
-                        "The edits include a hidden or non-editable cell, or no effective change. Reload and try again.")
+                    : t("没有可保存的修改。请检查改动是否在可编辑字段中。重新加载成功后会放弃当前修改。",
+                        "No edits could be saved. Check that you changed an editable field. A successful reload discards unsaved edits.")
             case .unsupportedFormat:
                 officeErrorMessage = t("仅支持读取和另存 docx、xlsx、pptx 副本；其他格式请用外部应用打开。",
                                        "Only .docx, .xlsx, and .pptx bodies can be read and saved as copies. Open other formats in an external app.")
@@ -2397,7 +3035,8 @@ struct MacWorkspaceFilesView: View {
                     officeErrorMessage = t("文件在读取时被其他应用修改，请重试。",
                                            "The file was changed by another app while it was being read. Try again.")
                 } else {
-                    showOfficeConflict = true
+                    guard let conflict, canExport(conflict) else { officeDraftRetained(); return }
+                    officeConflict = conflict
                 }
                 return
             case .emptyDocument:
@@ -2439,6 +3078,7 @@ struct MacWorkspaceFilesView: View {
 
     private func loadDirectory() async {
         guard let root, let directory else { return }
+        let request = reloadID
         loading = true
         failed = false
         let labels = rootFolderLabels
@@ -2450,11 +3090,16 @@ struct MacWorkspaceFilesView: View {
         switch result {
         case .success(let snapshot):
             entries = snapshot.entries
+            listedReloadID = request
             limited = snapshot.limited
         case .failure:
-            entries = []
-            limited = false
-            failed = true
+            if editing == nil && officeEditing == nil {
+                entries = []
+                limited = false
+                failed = true
+            } else {
+                mutationError = t("无法刷新文件夹，已保留当前编辑。", "Couldn’t refresh the folder. Your edits are intact.")
+            }
         }
         loading = false
     }
@@ -2466,8 +3111,152 @@ struct MacWorkspaceFilesView: View {
 
 // MARK: - Editing session
 
-private struct MacWorkspaceTextEditSession {
+private enum MacWorkspaceLoadedEditor {
+    case text(MacWorkspaceTextEditSession)
+    case office(MacWorkspaceOfficeEditSession)
+}
+
+enum MacFilePanelGuard {
+    static func accepts(_ instance: UUID, mounted: UUID?, samePane: Bool, selection: UUID, current: UUID) -> Bool {
+        instance == mounted && samePane && selection == current
+    }
+}
+
+enum MacOfficeProjectGuard {
+    static func matches(opened: WorkspaceRecord, expected: WorkspaceRecord?, current: WorkspaceRecord?) -> Bool {
+        guard let expected, expected.kind == .project, opened.kind == .project,
+              opened.id == expected.id, opened.createdAt == expected.createdAt,
+              !opened.rootBookmark.isEmpty, opened.rootBookmark == expected.rootBookmark,
+              opened.activeTarget == expected.activeTarget else { return false }
+        return expected == current
+    }
+}
+
+private struct MacOfficeConflict {
+    let ticket: MacWorkspaceReadTicket
+    let version: MacWorkspaceFileIdentity
+    let revision: UUID?
+}
+
+private enum MacOfficeChangeText {
+    // The page is a visible projection, never the original ZIP. Do not emit
+    // package paths, editor IDs, formatting, untouched fields or old values.
+    static func render(_ page: FloeMacOfficePage, values: [String: String], chinese: Bool) throws -> String {
+        var changes = page.changedUpdates(values)
+        guard !changes.isEmpty else { throw FloeMacOfficeError.invalidUpdate }
+        let limit = MacWorkspaceFolderSnapshot.textLimit
+        var output = chinese ? "Office 修改内容（纯文本）\n" : "Office changes (text only)\n"
+        var count = output.utf8.count
+        func append(_ text: String) throws {
+            guard text.utf8.count <= limit - count else { throw MacWorkspaceFileEditError.tooLarge }
+            count += text.utf8.count
+            output += text
+        }
+        func field(_ location: String, _ value: String) throws {
+            try append("\n[\(location)]\n")
+            if value.isEmpty {
+                try append(chinese ? "已清空\n" : "Cleared\n")
+                return
+            }
+            guard !value.utf8.contains(0) else { throw FloeMacOfficeError.invalidUpdate }
+            guard value.utf8.count <= limit else {
+                throw MacWorkspaceFileEditError.tooLarge
+            }
+            // Quote even empty lines so a value cannot look like a field heading.
+            for line in value.split(omittingEmptySubsequences: false, whereSeparator: { $0.isNewline }) {
+                try append("  | \(line)\n")
+            }
+        }
+        func cell(_ id: String, _ value: String) throws {
+            let pieces = id.components(separatedBy: "|c|")
+            guard pieces.count == 2, page.allowsCell(pieces[1], inSheet: pieces[0]),
+                  let index = page.sheets.firstIndex(where: { $0.part == pieces[0] }) else {
+                throw FloeMacOfficeError.invalidUpdate
+            }
+            let sheet = page.sheets[index].name
+            guard !sheet.isEmpty, sheet.rangeOfCharacter(from: .controlCharacters.union(.newlines)) == nil else {
+                throw FloeMacOfficeError.invalidUpdate
+            }
+            let label = chinese ? "工作表 \(index + 1)" : "Sheet \(index + 1)"
+            try field("\(label) · \(sheet) · \(pieces[1])", value)
+        }
+        for original in page.fields {
+            guard let value = changes.removeValue(forKey: original.id) else { continue }
+            if page.format == "xlsx" { try cell(original.id, value); continue }
+            let parts = original.id.components(separatedBy: "|p|")
+            guard parts.count == 2, let offset = Int(parts[1]), (0..<Int.max).contains(offset) else {
+                throw FloeMacOfficeError.invalidUpdate
+            }
+            let section: String
+            if page.format == "docx", parts[0] == "word/document.xml" {
+                section = chinese ? "正文" : "Document"
+            } else {
+                let prefix: String
+                let label: String
+                switch page.format {
+                case "docx" where parts[0].hasPrefix("word/header"):
+                    prefix = "word/header"
+                    label = chinese ? "页眉" : "Header"
+                case "docx" where parts[0].hasPrefix("word/footer"):
+                    prefix = "word/footer"
+                    label = chinese ? "页脚" : "Footer"
+                case "pptx":
+                    prefix = "ppt/slides/slide"
+                    label = chinese ? "幻灯片" : "Slide"
+                default: throw FloeMacOfficeError.invalidUpdate
+                }
+                guard parts[0].hasPrefix(prefix), parts[0].hasSuffix(".xml"),
+                      let number = Int(parts[0].dropFirst(prefix.count).dropLast(4)), number > 0 else {
+                    throw FloeMacOfficeError.invalidUpdate
+                }
+                section = "\(label) \(number)"
+            }
+            let position = chinese ? "段落 \(offset + 1)" : "Paragraph \(offset + 1)"
+            try field("\(section) · \(position)", value)
+        }
+        guard changes.isEmpty || page.format == "xlsx" else { throw FloeMacOfficeError.invalidUpdate }
+        for (key, value) in changes.sorted(by: { $0.key < $1.key }) {
+            try cell(key, value)
+        }
+        return output
+    }
+}
+
+private struct MacWorkspaceReadTicket: Equatable {
+    let epoch: UUID
+    let root: URL?
+    let directory: URL?
+    let focused: URL?
+    let selection: Set<URL>
+    let session: UUID?
+    var selectionID: UUID? = nil
+
+    func canReplace<Version: Equatable>(current: Self, before: Version, after: Version?) -> Bool {
+        self == current && MacWorkspaceReturnState.inspect(after, baseline: before) == .unchanged
+    }
+}
+
+private enum MacWorkspaceReturnState: Equatable {
+    case requested, unchanged, changed, unavailable, reloaded
+
+    static func inspect<Version: Equatable>(_ current: Version?, baseline: Version) -> Self {
+        guard let current else { return .unavailable }
+        return current == baseline ? .unchanged : .changed
+    }
+}
+
+private struct MacWorkspaceExternalFile {
+    let id = UUID()
     let entry: MacWorkspaceFileEntry
+    let pin: MacWorkspaceFileOperations
+    let version: MacWorkspaceFileIdentity
+    var state = MacWorkspaceReturnState.requested
+}
+
+private struct MacWorkspaceTextEditSession {
+    let id = UUID()
+    let entry: MacWorkspaceFileEntry
+    let operations: MacWorkspaceFileOperations
     var text: String
     var savedText: String
     var baseline: MacWorkspaceFileIdentity
@@ -2476,24 +3265,77 @@ private struct MacWorkspaceTextEditSession {
     var dirty: Bool { text != savedText }
 }
 
+/// This form is part of the in-memory editor, never an entry in the document
+/// until Add succeeds. A cleared field still belongs to the unfinished form.
+private struct MacOfficeCellDraft: Equatable, Sendable {
+    private(set) var id = UUID()
+    let expanded: Bool
+    private(set) var hasInput = false
+    var sheet: String { didSet { if sheet != oldValue { hasInput = true } } }
+    var reference = "" { didSet { if reference != oldValue { hasInput = true } } }
+    var value = "" { didSet { if value != oldValue { hasInput = true } } }
+
+    init(sheet: String = "", expanded: Bool = false) {
+        self.sheet = sheet
+        self.expanded = expanded
+    }
+
+    mutating func invalidateBindings() { id = UUID() }
+    func closed() -> Self { Self(sheet: sheet) }
+
+    var normalizedReference: String {
+        reference.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+    }
+
+    var hasValidValueLength: Bool { !value.isEmpty && value.utf8.count <= 65_536 }
+}
+
+private extension MacOfficeCellDraft {
+    enum Rejection { case missing, invalid, hidden, duplicate, value }
+
+    var fieldID: String { "\(sheet)|c|\(normalizedReference)" }
+
+    // Use the same visibility and value checks on display and at the
+    // explicit Add action, against the editor's current fields.
+    func rejection(on page: FloeMacOfficePage, values: [String: String]) -> Rejection? {
+        let ref = normalizedReference
+        guard expanded, !ref.isEmpty else { return .missing }
+        guard FloeMacOfficeProjection.canonicalCellPosition(ref) != nil else { return .invalid }
+        guard !sheet.isEmpty, page.allowsCell(ref, inSheet: sheet) else { return .hidden }
+        guard values[fieldID] == nil else { return .duplicate }
+        return hasValidValueLength ? nil : .value
+    }
+
+    mutating func add(to values: inout [String: String], on page: FloeMacOfficePage) -> Bool {
+        guard rejection(on: page, values: values) == nil else { return false }
+        values[fieldID] = value
+        self = closed()
+        return true
+    }
+}
+
 /// An open Office body projection plus the user's in-memory field edits.
 /// `item` and `page.revision` pin the exact source revision that was read;
 /// saving always creates a separate copy and never mutates `entry.url`.
 private struct MacWorkspaceOfficeEditSession {
+    let id = UUID()
     let entry: MacWorkspaceFileEntry
     let operations: MacWorkspaceFileOperations
     let item: MacWorkspaceFileOperations.Item
     let page: FloeMacOfficePage
+    let baseline: MacWorkspaceFileIdentity?
     var values: [String: String]
     var saving = false
+    var cell = MacOfficeCellDraft()
 
-    var dirty: Bool { !page.changedUpdates(values).isEmpty }
+    var dirty: Bool { cell.hasInput || !page.changedUpdates(values).isEmpty }
 }
 
 /// The freshly published editable copy offered to external applications.
 private struct MacWorkspaceOfficeSavedCopy: Equatable {
     let url: URL
     let name: String
+    let selectionID: UUID?
 }
 
 private enum MacWorkspaceFileEditError: Error, Equatable {
@@ -2519,6 +3361,14 @@ private struct MacWorkspaceFileEntry: Identifiable, Sendable {
     let folder: Bool
     let openable: Bool
     var id: URL { url }
+
+    // A localized display name may omit the extension.
+    var isPDFOrCAD: Bool {
+        switch WorkspaceTextPolicy.kind(forPath: url.lastPathComponent) {
+        case .pdf, .cad: true
+        default: false
+        }
+    }
 }
 
 // MARK: - Folder snapshot, identity, and guarded I/O
@@ -2606,6 +3456,11 @@ private struct MacWorkspaceFolderSnapshot: Sendable {
         guard bytes.count <= limit, let text = WorkspaceTextPolicy.decodeUTF8(bytes) else {
             throw CocoaError(.fileReadInapplicableStringEncoding)
         }
+        var after = stat()
+        guard bytes.count == info.st_size, fstat(descriptor, &after) == 0,
+              MacWorkspaceFileIdentity(info) == MacWorkspaceFileIdentity(after) else {
+            throw MacWorkspaceFileEditError.conflict
+        }
         return (text, MacWorkspaceFileIdentity(info))
     }
 
@@ -2618,45 +3473,105 @@ private struct MacWorkspaceFolderSnapshot: Sendable {
     /// verified against the written bytes; any divergence is a conflict.
     /// Returns the published name and its on-disk identity.
     static func saveEditCopy(_ text: String, in directory: URL, root: URL,
-                             baseName: String) throws -> (name: String, identity: MacWorkspaceFileIdentity) {
-        let limit = textLimit
-        guard let data = text.data(using: .utf8), data.count <= limit, !data.contains(0) else {
+                             baseName: String, publication: MacFileCopyPublication? = nil,
+                             published: (String) -> Void = { _ in },
+                             allowParent: (stat) -> Bool = { _ in true }) throws -> (name: String, identity: MacWorkspaceFileIdentity) {
+        let stage = try stageText(text, in: directory, root: root, allowParent: allowParent)
+        defer { stage.close() }
+        try stage.write()
+        return try publishText(stage, baseName: baseName, publication: publication, published: published)
+    }
+
+    // The caller owns both descriptors until the write has finished. An Office
+    // export returns to the main actor before attempting the exclusive rename.
+    struct TextStage: Sendable {
+        let dirfd: Int32
+        let fd: Int32
+        let tempName: String
+        let data: Data
+
+        func write() throws {
+            let bytes = [UInt8](data)
+            var offset = 0
+            var writeFailed = false
+            while offset < bytes.count {
+                let written = bytes[offset...].withUnsafeBytes { raw in
+                    Darwin.write(fd, raw.baseAddress!, raw.count)
+                }
+                if written <= 0 { writeFailed = true; break }
+                offset += written
+            }
+            let syncOK = !writeFailed && fsync(fd) == 0
+            guard syncOK else { throw CocoaError(.fileWriteUnknown) }
+        }
+
+        func removeTemporaryName() {
+            var named = stat(), staged = stat()
+            if fstat(fd, &staged) == 0, fstatat(dirfd, tempName, &named, AT_SYMLINK_NOFOLLOW) == 0,
+               staged.st_dev == named.st_dev, staged.st_ino == named.st_ino {
+                unlinkat(dirfd, tempName, 0)
+            }
+        }
+
+        func close() {
+            removeTemporaryName()
+            Darwin.close(fd)
+            Darwin.close(dirfd)
+        }
+    }
+
+    static func stageText(_ text: String, in directory: URL, root: URL,
+                          allowParent: (stat) -> Bool = { _ in true }) throws -> TextStage {
+        guard let data = text.data(using: .utf8), data.count <= textLimit, !data.contains(0) else {
             throw MacWorkspaceFileEditError.tooLarge
         }
         let dirfd = try openPinnedDirectory(directory, in: root)
-        defer { Darwin.close(dirfd) }
-
-        // Stage an exclusive temp file inside the pinned directory.
+        var parent = stat()
+        guard fstat(dirfd, &parent) == 0, allowParent(parent) else {
+            Darwin.close(dirfd)
+            throw MacWorkspaceFileEditError.conflict
+        }
         let tempName = ".floe-edit-\(UUID().uuidString).tmp"
         let fd = openat(dirfd, tempName, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)
-        guard fd >= 0 else { throw CocoaError(.fileWriteNoPermission) }
-        let bytes = [UInt8](data)
-        var offset = 0
-        var writeFailed = false
-        while offset < bytes.count {
-            let written = bytes[offset...].withUnsafeBytes { raw in
-                Darwin.write(fd, raw.baseAddress!, raw.count)
-            }
-            if written <= 0 { writeFailed = true; break }
-            offset += written
-        }
-        let syncOK = !writeFailed && fsync(fd) == 0
-        Darwin.close(fd)
-        guard syncOK else {
-            unlinkat(dirfd, tempName, 0)
-            throw CocoaError(.fileWriteUnknown)
-        }
+        guard fd >= 0 else { Darwin.close(dirfd); throw CocoaError(.fileWriteNoPermission) }
+        return TextStage(dirfd: dirfd, fd: fd, tempName: tempName, data: data)
+    }
 
-        defer { unlinkat(dirfd, tempName, 0) }
-        let name = try publishTemporaryCopy(tempName, baseName: baseName, directory: dirfd)
-
+    static func publishText(_ stage: TextStage, baseName: String, publication: MacFileCopyPublication? = nil,
+                            validate: () throws -> Void = {},
+                            published: (String) -> Void = { _ in }) throws -> (name: String, identity: MacWorkspaceFileIdentity) {
+        let dirfd = stage.dirfd
+        let data = stage.data
+        var staged = stat()
+        // Check the staged bytes as well as the name before making them visible.
+        let checkFD = openat(dirfd, stage.tempName, O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK)
+        guard checkFD >= 0 else { throw MacWorkspaceFileEditError.vanished }
+        let check = FileHandle(fileDescriptor: checkFD, closeOnDealloc: true)
+        var readable = stat()
+        guard fstat(stage.fd, &staged) == 0, fstat(checkFD, &readable) == 0,
+              staged.st_dev == readable.st_dev, staged.st_ino == readable.st_ino,
+              staged.st_size == data.count, staged.st_nlink == 1,
+              try (check.read(upToCount: textLimit + 1) ?? Data()) == data else {
+            throw MacWorkspaceFileEditError.conflict
+        }
+        let verified = staged
+        let validateStage: @Sendable () throws -> Void = {
+            var live = stat()
+            guard fstat(stage.fd, &live) == 0, MacWorkspaceFileIdentity(live) == MacWorkspaceFileIdentity(verified),
+                  matches(verified, named: stage.tempName, in: dirfd) else { throw MacWorkspaceFileEditError.conflict }
+        }
+        let name = try publishTemporaryCopy(stage.tempName, baseName: baseName, directory: dirfd,
+                                            publication: publication, validateStage: validateStage, validate: validate)
+        published(name)
+        stage.removeTemporaryName() // hard-link fallback still has the staging name
         let verifyFD = openat(dirfd, name, O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK)
         guard verifyFD >= 0 else { throw MacWorkspaceFileEditError.vanished }
         let verify = FileHandle(fileDescriptor: verifyFD, closeOnDealloc: true)
         var finalInfo = stat()
         guard fstat(verifyFD, &finalInfo) == 0, finalInfo.st_mode & S_IFMT == S_IFREG,
-              finalInfo.st_size == data.count,
-              try (verify.read(upToCount: limit + 1) ?? Data()) == data else {
+              finalInfo.st_dev == staged.st_dev, finalInfo.st_ino == staged.st_ino, finalInfo.st_size == data.count,
+              try (verify.read(upToCount: textLimit + 1) ?? Data()) == data,
+              matches(finalInfo, named: name, in: dirfd) else {
             throw MacWorkspaceFileEditError.conflict
         }
         return (name, MacWorkspaceFileIdentity(finalInfo))
@@ -2848,19 +3763,32 @@ private struct MacWorkspaceFolderSnapshot: Sendable {
             && actual.st_nlink == 1 && actual.st_mode & S_IFMT == S_IFREG
     }
 
-    private static func publishTemporaryCopy(_ tempName: String, baseName: String, directory: Int32) throws -> String {
+    private static func publishTemporaryCopy(_ tempName: String, baseName: String, directory: Int32,
+                                             publication: MacFileCopyPublication? = nil,
+                                             validateStage: @Sendable () throws -> Void = {},
+                                             validate: () throws -> Void = {}) throws -> String {
         let base = (baseName as NSString).deletingPathExtension
         let ext = (baseName as NSString).pathExtension
         for attempt in 0..<100 {
             let name = attempt == 0 ? baseName
                 : (ext.isEmpty ? "\(base) \(attempt + 1)" : "\(base) \(attempt + 1).\(ext)")
-            if renameatx_np(directory, tempName, directory, name, UInt32(RENAME_EXCL)) == 0 {
-                return name
+            if publication == nil { try validateStage() }
+            try validate()
+            let code = try MacFileCopyPublication.attempt(publication) {
+                if publication != nil { try validateStage() }
+                return renameatx_np(directory, tempName, directory, name, UInt32(RENAME_EXCL))
             }
-            if errno == EEXIST { continue }
-            if errno == ENOTSUP {
-                if linkat(directory, tempName, directory, name, 0) == 0 { return name }
-                if errno == EEXIST { continue }
+            if code == 0 { return name }
+            if code == EEXIST { continue }
+            if code == ENOTSUP {
+                if publication == nil { try validateStage() }
+                try validate()
+                let linked = try MacFileCopyPublication.attempt(publication) {
+                    if publication != nil { try validateStage() }
+                    return linkat(directory, tempName, directory, name, 0)
+                }
+                if linked == 0 { return name }
+                if linked == EEXIST { continue }
             }
             throw CocoaError(.fileWriteNoPermission)
         }
@@ -2979,11 +3907,13 @@ private struct MacWorkspaceFolderSnapshot: Sendable {
         return descriptor
     }
 
-    static func identity(of url: URL, in root: URL) throws -> MacWorkspaceFileIdentity {
+    static func identity(of url: URL, in root: URL, singleLink: Bool = false) throws -> MacWorkspaceFileIdentity {
         let (descriptor, _) = try openVerifiedRegularFile(url, in: root)
         defer { close(descriptor) }
         var info = stat()
-        guard fstat(descriptor, &info) == 0 else { throw MacWorkspaceFileEditError.vanished }
+        guard fstat(descriptor, &info) == 0, !singleLink || info.st_nlink == 1 else {
+            throw MacWorkspaceFileEditError.vanished
+        }
         return MacWorkspaceFileIdentity(info)
     }
 
@@ -3285,6 +4215,7 @@ enum MacWorkspaceFileEditingSmoke {
 
 struct MacWorkspaceQuickLook: NSViewRepresentable {
     let url: URL
+    var unavailableMessage: String? = nil
 
     func makeNSView(context: Context) -> NSView {
         let container = NSView()
@@ -3297,12 +4228,27 @@ struct MacWorkspaceQuickLook: NSViewRepresentable {
                 view.topAnchor.constraint(equalTo: container.topAnchor),
                 view.bottomAnchor.constraint(equalTo: container.bottomAnchor),
             ])
+        } else if let unavailableMessage {
+            let label = NSTextField(wrappingLabelWithString: unavailableMessage)
+            label.alignment = .center
+            label.textColor = .secondaryLabelColor
+            label.translatesAutoresizingMaskIntoConstraints = false
+            container.addSubview(label)
+            NSLayoutConstraint.activate([
+                label.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 8),
+                label.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -8),
+                label.centerYAnchor.constraint(equalTo: container.centerYAnchor),
+            ])
         }
         return container
     }
 
     func updateNSView(_ container: NSView, context: Context) {
-        (container.subviews.first as? QLPreviewView)?.previewItem = url as NSURL
+        if let view = container.subviews.first as? QLPreviewView {
+            view.previewItem = url as NSURL
+        } else if let label = container.subviews.first as? NSTextField, let unavailableMessage {
+            label.stringValue = unavailableMessage
+        }
     }
 }
 
@@ -3366,15 +4312,13 @@ private struct FileActionSheet: View {
 private struct MacWorkspaceOfficeEditorBody: View {
     let page: FloeMacOfficePage
     @Binding var values: [String: String]
+    @Binding var cell: MacOfficeCellDraft
+    let addCell: (MacOfficeCellDraft) -> Void
     let saving: Bool
     let canEdit: Bool
 
     @Environment(\.locale) private var locale
     @State private var filter = ""
-    @State private var showAddCell = false
-    @State private var newCellSheet = ""
-    @State private var newCellReference = ""
-    @State private var newCellValue = ""
 
     private enum Row: Identifiable {
         case section(String, Int)
@@ -3492,10 +4436,10 @@ private struct MacWorkspaceOfficeEditorBody: View {
 
     @ViewBuilder private var addCellSection: some View {
         Divider().padding(.top, 4)
-        if !showAddCell {
+        if !cell.expanded {
             Button(t("添加单元格…", "Add Cell…"), systemImage: "plus") {
-                if newCellSheet.isEmpty { newCellSheet = page.sheets.first?.part ?? "" }
-                showAddCell = true
+                let sheet = cell.sheet.isEmpty ? (page.sheets.first?.part ?? "") : cell.sheet
+                cell = MacOfficeCellDraft(sheet: sheet, expanded: true)
             }
             .buttonStyle(.borderless)
             .font(.callout)
@@ -3505,22 +4449,24 @@ private struct MacWorkspaceOfficeEditorBody: View {
             VStack(alignment: .leading, spacing: 8) {
                 Text(t("在可见工作表中新建单元格", "Create a Cell in a Visible Sheet"))
                     .font(.caption.weight(.semibold))
-                Picker(t("工作表", "Sheet"), selection: $newCellSheet) {
+                Picker(t("工作表", "Sheet"), selection: $cell.sheet) {
                     ForEach(page.sheets) { sheet in
                         Text(verbatim: sheet.name).tag(sheet.part)
                     }
                 }
+                .disabled(!editable)
                 .accessibilityIdentifier("workspace.files.officeNewCellSheet")
                 HStack(spacing: 8) {
-                    TextField(t("单元格（如 B2）", "Cell (e.g. B2)"), text: $newCellReference)
+                    TextField(t("单元格（如 B2）", "Cell (e.g. B2)"), text: $cell.reference)
                         .textFieldStyle(.roundedBorder)
                         .frame(maxWidth: 130)
                         .accessibilityIdentifier("workspace.files.officeNewCellRef")
-                    TextField(t("内容", "Value"), text: $newCellValue, axis: .vertical)
+                    TextField(t("内容", "Value"), text: $cell.value, axis: .vertical)
                         .lineLimit(1...3)
                         .textFieldStyle(.roundedBorder)
                         .accessibilityIdentifier("workspace.files.officeNewCellValue")
                 }
+                .disabled(!editable)
                 if let reason = newCellRejection {
                     Text(verbatim: reason).font(.caption).foregroundStyle(.orange)
                 } else {
@@ -3531,51 +4477,38 @@ private struct MacWorkspaceOfficeEditorBody: View {
                 }
                 HStack {
                     Spacer()
-                    Button(t("取消", "Cancel")) { resetAddCell() }
-                    Button(t("添加", "Add"), action: addCell)
-                        .keyboardShortcut(.defaultAction)
-                        .disabled(newCellRejection != nil)
-                        .accessibilityIdentifier("workspace.files.officeConfirmAddCell")
+                    Button(t("取消新增", "Cancel New Cell")) {
+                        cell = cell.closed()
+                    }
+                    .disabled(saving)
+                    .accessibilityIdentifier("workspace.files.officeCancelAddCell")
+                    Button(t("添加", "Add")) {
+                        guard editable, cell.rejection(on: page, values: values) == nil else { return }
+                        addCell(cell)
+                    }
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(!editable || cell.rejection(on: page, values: values) != nil)
+                    .accessibilityIdentifier("workspace.files.officeConfirmAddCell")
                 }
             }
             .controlSize(.small)
         }
     }
 
-    private var normalizedNewCellReference: String {
-        newCellReference.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
-    }
-
     private var newCellRejection: String? {
-        let reference = normalizedNewCellReference
-        guard !reference.isEmpty else { return nil }
-        guard FloeMacOfficeProjection.canonicalCellPosition(reference) != nil else {
+        guard let problem = cell.rejection(on: page, values: values) else { return nil }
+        switch problem {
+        case .missing:
+            return cell.hasInput ? t("请输入单元格地址。", "Enter a cell reference.") : nil
+        case .invalid:
             return t("请输入 A1 到 XFD1048576 之间的单元格地址。", "Enter a cell reference between A1 and XFD1048576.")
-        }
-        guard !newCellSheet.isEmpty, page.allowsCell(reference, inSheet: newCellSheet) else {
+        case .hidden:
             return t("该单元格位于隐藏行、隐藏列或不可见工作表中，不能编辑。", "That cell is in a hidden row, hidden column, or non-visible sheet and can’t be edited.")
-        }
-        let id = "\(newCellSheet)|c|\(reference)"
-        guard values[id] == nil else {
+        case .duplicate:
             return t("该单元格已在上方列表中，请直接编辑。", "That cell is already listed above; edit it directly.")
-        }
-        guard !newCellValue.isEmpty, newCellValue.utf8.count <= 65_536 else {
+        case .value:
             return t("请输入非空且不超过 65,536 字节的内容。", "Enter a non-empty value of at most 65,536 UTF-8 bytes.")
         }
-        return nil
-    }
-
-    private func addCell() {
-        guard newCellRejection == nil else { return }
-        let reference = normalizedNewCellReference
-        values["\(newCellSheet)|c|\(reference)"] = newCellValue
-        resetAddCell()
-    }
-
-    private func resetAddCell() {
-        showAddCell = false
-        newCellReference = ""
-        newCellValue = ""
     }
 
     private func t(_ chinese: String, _ english: String) -> String {

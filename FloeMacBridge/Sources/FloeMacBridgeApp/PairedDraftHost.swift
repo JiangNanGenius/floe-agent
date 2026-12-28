@@ -6,11 +6,25 @@ import FloeMacBridgeProtocol
 /// A peer grant gets a dedicated storage root. The transport has no route
 /// into the local Bridge RPC dispatcher or the Mac user's other workspaces.
 actor PairedDraftHost {
+    struct Project: Sendable {
+        let id: String
+        let rules: [BridgeProjectFollowUp.FollowUpRule]
+        let tasks: [BridgeProjectFollowUp.QuoteDraftTask]
+    }
+
+    nonisolated static func clientID(peer: String, project: String) -> String {
+        BridgeWire.digest(Data(("device-draft-v1/" + peer + "/" + project).utf8))
+    }
+
     private let directory: URL
     private var engines: [UUID: BridgeProjectFollowUpEngine] = [:]
     private var lastTick = Date.distantPast
 
-    init(directory: URL) {
+    typealias Authorization = @MainActor @Sendable (UUID) -> String?
+    private let authorization: Authorization?
+
+    init(directory: URL, authorization: Authorization? = nil) {
+        self.authorization = authorization
         self.directory = directory
     }
 
@@ -22,6 +36,9 @@ actor PairedDraftHost {
             }
             try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true,
                                                     attributes: [.posixPermissions: 0o700])
+        }
+        for relative in ["Library/Application Support/Floe Bridge", "Library/Caches/Floe Bridge", "Library/Logs/Floe Bridge"] {
+            _ = try BridgePaths.safe(relative, under: home)
         }
         return try BridgePaths(home: home)
     }
@@ -36,17 +53,37 @@ actor PairedDraftHost {
         }
     }
 
-    func poll(active: Set<UUID>, now: Date = Date()) {
+    func projects(peer: String, grant: UUID) async throws -> [Project] {
+        if let authorization, await authorization(grant) != peer { throw BridgeFailure.authentication }
+        try prepare(grant)
+        guard let result = try engines[grant]?.pairedProjects(peer: peer) else { throw BridgeFailure.authentication }
+        return result
+    }
+
+    // Local Mac UI only. Never dispatch this method from handle(request:).
+    func localPreview(peer: String, grant: UUID, project: String, taskID: String) async throws
+        -> (BridgeProjectFollowUp.QuoteDraftReceipt, String) {
+        if let authorization, await authorization(grant) != peer { throw BridgeFailure.authentication }
+        try prepare(grant)
+        let client = Self.clientID(peer: peer, project: project)
+        let result = try engines[grant]!.localPreview(clientID: client, taskID: taskID)
+        guard result.0.workspaceID == project, result.0.projectID == project else { throw BridgeFailure.authentication }
+        if let authorization, await authorization(grant) != peer { throw BridgeFailure.authentication }
+        return result
+    }
+
+    func poll(active: Set<UUID>, now: Date = Date()) async {
         engines = engines.filter { active.contains($0.key) }
         guard now < lastTick || now.timeIntervalSince(lastTick) >= 30 else { return }
         lastTick = now
         for grant in active {
+            if let authorization, await authorization(grant) == nil { continue }
             do { try prepare(grant) } catch { continue }
             engines[grant]?.runDueScans(now: now)
         }
     }
 
-    func handle(peer: String, grant: UUID, request: Data) throws -> Data {
+    func handle(peer: String, grant: UUID, request: Data) async throws -> Data {
         guard request.count <= 600 * 1024 else { throw BridgeFailure.invalidResponse }
         let envelope = try BridgeWire.decode([String: BridgeValue].self, from: request)
         guard envelope["version"]?.integer == 1, let action = envelope["action"]?.string,
@@ -56,7 +93,8 @@ actor PairedDraftHost {
               p["workspaceID"].map({ $0.string == project }) ?? true else { throw BridgeFailure.invalidResponse }
         // ID-only operations (including cancel/revoke) must select the
         // project's own journal before the engine resolves a task or rule.
-        let client = BridgeWire.digest(Data(("device-draft-v1/" + peer + "/" + project).utf8))
+        let client = Self.clientID(peer: peer, project: project)
+        if let authorization, await authorization(grant) != peer { throw BridgeFailure.authentication }
         try prepare(grant)
         let answer: [String: BridgeValue]
         func task() throws -> String {

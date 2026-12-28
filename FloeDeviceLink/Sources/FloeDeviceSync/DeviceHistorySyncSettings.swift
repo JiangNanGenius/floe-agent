@@ -552,6 +552,155 @@ private struct NetworkGrantSection: View {
     @ObservedObject var center: DeviceHistorySyncCenter
     let peerID: String
     @State private var projects: [DeviceLocalProject] = []
+    #if os(macOS)
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var refreshID = UUID()
+    @State private var checked: CodeRequest?
+    @State private var remembered: [MacProjectGrantRow] = []
+    @State private var pendingRevoke: UUID?
+    @State private var revokeIssue: (row: MacProjectGrantRow, failure: MacProjectRevokeFailure)?
+    @State private var listed: CodeRequest?
+    @State private var codes: [DeviceTaskProject: String]?
+
+    private struct CodeRequest: Equatable {
+        let peerID: String
+        let grants: [UUID: DeviceTaskGrant]?
+        let visible: Bool
+        let eligible: Bool
+        let refreshID: UUID
+    }
+
+    private var codeRequest: CodeRequest {
+        CodeRequest(peerID: peerID, grants: peer?.taskGrants,
+                    visible: scenePhase == .active && !center.busy && center.networkRoles.executor,
+                    eligible: center.enabled && center.status != .idle && center.status != .unableToStart,
+                    refreshID: refreshID)
+    }
+
+    // The local list includes projects for other peers. Show a prefix only
+    // after the host's own live directory agrees with this peer's grant rows.
+    private func refreshCodes(_ request: CodeRequest) async {
+        guard !Task.isCancelled, request == codeRequest else { return }
+        checked = nil
+        listed = nil
+        codes = nil
+        remembered.removeAll { !$0.matches(peer: request.peerID, grants: request.grants) }
+        guard request.visible else { return }
+        let local = await center.localProjects()
+        guard !Task.isCancelled, request == codeRequest else { return }
+        projects = local
+        listed = request
+        let granted = local.compactMap { center.taskProject($0, for: request.peerID) }
+        guard request.eligible, !granted.isEmpty,
+              let directory = try? await center.grantedProjects(for: request.peerID),
+              !Task.isCancelled, request == codeRequest, directory.count == granted.count,
+              Set(directory) == Set(granted) else { return }
+        guard let labels = DeviceProjectCode.labels(for: directory) else { return }
+        codes = labels
+        checked = request
+        let visibleIDs = Set(local.map(\.id))
+        remembered.removeAll { visibleIDs.contains($0.id) }
+        let unique = MacProjectGrantRow.unambiguous(local + remembered.map(\.project))
+        remembered.removeAll { !unique.contains($0.id) }
+        remembered += local.compactMap { project in
+            guard unique.contains(project.id) else { return nil }
+            return MacProjectGrantRow(peerID: request.peerID, project: project, grants: request.grants)
+        }
+    }
+
+    private var unavailableRows: [MacProjectGrantRow] {
+        let request = codeRequest
+        guard listed == request, request.visible else { return [] }
+        let liveIDs = Set(projects.map(\.id))
+        let missing = remembered.filter { !liveIDs.contains($0.id) }
+        let unique = MacProjectGrantRow.unambiguous(projects + missing.map(\.project))
+        return missing.filter {
+            $0.matches(peer: request.peerID, grants: request.grants) && unique.contains($0.id)
+        }
+    }
+
+    private var revokeMessage: String? {
+        guard let issue = revokeIssue, let peer, center.status == .unableToStart,
+              issue.failure.applies(to: issue.row, peer: peer.id, grants: peer.taskGrants) else { return nil }
+        switch issue.failure {
+        case .save:
+            return label("未能保存，授权仍保留。", "Couldn’t save. Access is still granted.")
+        case .refresh:
+            return label("本机已撤销，设备同步刷新失败。", "Access was revoked on this Mac. Device sync couldn’t refresh.")
+        }
+    }
+
+    private func revoke(_ row: MacProjectGrantRow, from request: CodeRequest, unavailable: Bool) {
+        guard pendingRevoke == nil, request == codeRequest, listed == request else { return }
+        let token = UUID()
+        revokeIssue = nil
+        pendingRevoke = token
+        Task { @MainActor in
+            defer {
+                if pendingRevoke == token {
+                    pendingRevoke = nil
+                    refreshID = UUID()
+                }
+            }
+            let current: @MainActor () -> Bool = {
+                pendingRevoke == token && request == codeRequest && listed == request &&
+                    request.visible && row.matches(peer: request.peerID, grants: request.grants) &&
+                    (!unavailable || remembered.contains(row))
+            }
+            guard current() else { return }
+            let local = await center.localProjects()
+            guard !Task.isCancelled, current(), row.canRevoke(unavailable: unavailable, in: local) else { return }
+            // Saving changes the grants and invalidates the pre-save directory.
+            // Check the originating page here and the resulting grant in revokeMessage.
+            if let failure = await center.revokeProjectAccess(row, current: current),
+               pendingRevoke == token, !Task.isCancelled {
+                revokeIssue = (row, failure)
+            }
+        }
+    }
+
+    @ViewBuilder private func projectToggle(_ project: DeviceLocalProject) -> some View {
+        let request = codeRequest
+        let row = MacProjectGrantRow(peerID: request.peerID, project: project, grants: request.grants)
+        Toggle(project.name, isOn: Binding(
+            get: { center.taskProject(project, for: peerID) != nil },
+            set: { enabled in
+                if !enabled, let row {
+                    revoke(row, from: request, unavailable: false)
+                } else if enabled, row == nil {
+                    Task { await center.setTaskAccess(project, for: peerID, enabled: true) }
+                }
+            }))
+    }
+
+    @ViewBuilder private var unavailableActions: some View {
+        let request = codeRequest
+        ForEach(unavailableRows) { row in
+            HStack {
+                VStack(alignment: .leading) {
+                    Text(verbatim: row.project.name)
+                    Text(label("原项目当前不可用", "Original project currently unavailable"))
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                Spacer()
+                Button(label("撤销授权", "Revoke Access"), role: .destructive) {
+                    revoke(row, from: request, unavailable: true)
+                }
+                .buttonStyle(.borderless)
+            }
+        }
+    }
+
+    private func comparison(_ grant: DeviceTaskProject) -> String {
+        guard checked == codeRequest, let codes else {
+            return label("请刷新项目授权", "Refresh project access")
+        }
+        guard let code = codes[grant] else {
+            return label("项目码无法区分，请核对电脑上的项目", "Project codes match. Check the projects on your computer.")
+        }
+        return label("项目码 ", "Project code ") + code
+    }
+    #endif
     private var fileAccessLabel: String {
         #if os(macOS)
         label("允许读取、下载和审批写入项目文件", "Allow reading, downloading and approving writes to project files")
@@ -574,10 +723,19 @@ private struct NetworkGrantSection: View {
             }
             if center.networkRoles.executor {
                 ForEach(projects) { project in
+                    #if os(macOS)
+                    projectToggle(project)
+                    #else
                     Toggle(project.name, isOn: Binding(
                         get: { center.taskProject(project, for: peerID) != nil },
                         set: { enabled in Task { await center.setTaskAccess(project, for: peerID, enabled: enabled) } }))
+                    #endif
                     if let grant = center.taskProject(project, for: peerID) {
+                        #if os(macOS)
+                        Text(verbatim: comparison(grant))
+                            .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                        #endif
                         Toggle(fileAccessLabel, isOn: Binding(
                             get: { grant.files }, set: { enabled in Task {
                                 await center.setTaskAccess(project, for: peerID, enabled: true, files: enabled)
@@ -590,9 +748,28 @@ private struct NetworkGrantSection: View {
                         #endif
                     }
                 }
+                #if os(macOS)
+                unavailableActions
+                #endif
                 if projects.isEmpty { Text(label("没有可用项目", "No available projects")).foregroundStyle(.secondary) }
             }
-        } header: { Text(label("本机授权", "Permissions on this computer")) }
+        } header: {
+            #if os(macOS)
+            HStack {
+                Text(label("本机授权", "Permissions on this computer"))
+                if center.networkRoles.executor {
+                    Button { refreshID = UUID() } label: {
+                        Image(systemName: "arrow.clockwise")
+                    }
+                    .buttonStyle(.borderless)
+                    .help(label("刷新项目授权", "Refresh project access"))
+                    .accessibilityLabel(label("刷新项目授权", "Refresh project access"))
+                }
+            }
+            #else
+            Text(label("本机授权", "Permissions on this computer"))
+            #endif
+        }
         footer: {
             #if os(macOS)
             Text(label("勾选项目后，对方可交办任务、查看进度、处理审批和取回回复。开启文件访问后，模型可读取项目文件，对方可下载文件并逐次批准写入。无需开启全部任务远控。",
@@ -602,20 +779,89 @@ private struct NetworkGrantSection: View {
                        "A selected project allows task creation, progress, approvals and replies. File downloads are separate. Global remote control is not required."))
             #endif
         }
+        #if os(macOS)
+        .task(id: codeRequest) { [request = codeRequest] in
+            await refreshCodes(request)
+        }
+        .disabled(pendingRevoke != nil)
+        .alert(label("项目授权", "Project Access"), isPresented: Binding(
+            get: { revokeMessage != nil }, set: { if !$0 { revokeIssue = nil } }
+        ), presenting: revokeMessage) { _ in
+            Button(label("好", "OK"), role: .cancel) {}
+        } message: { text in
+            Text(verbatim: text)
+        }
+        .onChange(of: center.status) {
+            if center.status != .unableToStart { revokeIssue = nil }
+        }
+        .onChange(of: peer?.taskGrants) {
+            if revokeMessage == nil { revokeIssue = nil }
+        }
+        .onChange(of: peerID) {
+            pendingRevoke = nil
+            revokeIssue = nil
+            remembered = []
+            refreshID = UUID()
+        }
+        .onChange(of: scenePhase) {
+            pendingRevoke = nil
+            revokeIssue = nil
+            refreshID = UUID()
+        }
+        .onDisappear {
+            pendingRevoke = nil
+            revokeIssue = nil
+            remembered = []
+            checked = nil
+            listed = nil
+            codes = nil
+            refreshID = UUID()
+        }
+        #else
         .task(id: peerID) { projects = await center.localProjects() }
+        #endif
         .disabled(center.busy)
     }
 }
 
 #if os(macOS)
+// One poll at a time. A confirmed control supersedes that read, and owns
+// the next refresh. Folder visibility can change without a new plan revision.
+private struct HostedPlanReads {
+    private var pending: UUID?
+    private(set) var changing = false
+
+    mutating func beginChange() -> Bool {
+        guard !changing else { return false }
+        pending = nil
+        changing = true
+        return true
+    }
+
+    mutating func begin(afterChange: Bool = false) -> UUID? {
+        guard changing == afterChange, pending == nil else { return nil }
+        let id = UUID()
+        pending = id
+        return id
+    }
+
+    mutating func finish(_ id: UUID) -> Bool {
+        guard pending == id else { return false }
+        pending = nil
+        changing = false
+        return !Task.isCancelled
+    }
+}
+
 private struct HostedProjectPlans: View {
     @ObservedObject var center: DeviceHistorySyncCenter
     let project: DeviceLocalProject
     let peer: String
     @State private var plans: [DeviceFollowPlan] = []
     @State private var stopping: DeviceFollowPlan?
-    @State private var failed = false
-    @State private var changing = false
+    @State private var reads = HostedPlanReads()
+    @State private var readFailed = false
+    @State private var changeFailed = false
 
     var body: some View {
         Group {
@@ -644,7 +890,7 @@ private struct HostedProjectPlans: View {
                                 }
                             }
                             Button(label("停止", "Stop"), role: .destructive) { stopping = plan }
-                        }.disabled(changing)
+                        }.disabled(reads.changing)
                     }
                 } label: {
                     HStack {
@@ -654,7 +900,7 @@ private struct HostedProjectPlans: View {
                     }
                 }.padding(.leading)
             }
-            if failed { Text(label("未能更新跟进计划，请重试。", "Could not update plans. Try again.")) }
+            if readFailed || changeFailed { Text(label("未能更新跟进计划，请重试。", "Could not update plans. Try again.")) }
         }
         .task {
             while !Task.isCancelled {
@@ -677,23 +923,23 @@ private struct HostedProjectPlans: View {
         }
     }
 
-    private func refresh() async {
-        do {
-            let current = try await center.hostedPlans(project, peer: peer)
-            if !Task.isCancelled && plans != current { plans = current }
-        } catch { plans = []; failed = true }
+    private func refresh(afterChange: Bool = false) async {
+        guard let id = reads.begin(afterChange: afterChange) else { return }
+        let current = try? await center.hostedPlans(project, peer: peer)
+        guard reads.finish(id) else { return }
+        readFailed = current == nil
+        let snapshot = current ?? []
+        if plans != snapshot { plans = snapshot }
     }
 
     private func change(_ plan: DeviceFollowPlan, _ action: DeviceFollowAction) {
-        guard !changing else { return }
-        changing = true
+        guard reads.beginChange() else { return }
         Task {
-            defer { changing = false }
             do {
                 try await center.changeHostedPlan(plan, action: action, project: project, peer: peer)
-                failed = false
-            } catch { failed = true }
-            await refresh()
+                changeFailed = false
+            } catch { changeFailed = true }
+            await refresh(afterChange: true)
         }
     }
 }

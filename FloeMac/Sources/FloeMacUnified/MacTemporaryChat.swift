@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
+import AppKit
 import SwiftUI
 import FloeCore
 import FloeModels
@@ -140,7 +141,103 @@ final class MacTemporaryChatModel: ObservableObject {
     }
 }
 
+// The action can arrive after AppKit has already committed the marked range.
+// Only the very same native event is suppressed. Never arm a future send.
+enum MacTemporarySubmit {
+    static func permitsPress(marked: Bool, event: AnyObject, endingEvent: AnyObject?, repeated: Bool) -> Bool {
+        !marked && event !== endingEvent && !repeated
+    }
+
+    static func permitsAction(origin: UUID?, current: UUID?, marked: Bool,
+                              visible: String, draft: String, sending: Bool, keeping: Bool) -> Bool {
+        origin != nil && origin == current && !marked && !sending && !keeping &&
+            visible.utf8.elementsEqual(draft.utf8)
+    }
+}
+
+@MainActor
+final class MacTemporaryInputGuard {
+    weak var editor: NSTextView? {
+        didSet { if editor !== oldValue { endingEvent = nil } }
+    }
+    private weak var endingEvent: NSEvent?
+
+    func noteComposition(in view: NSTextView) {
+        guard editor === view, view.hasMarkedText(), let event = NSApp.currentEvent,
+              event.type == .leftMouseDown || event.type == .keyDown else { return }
+        endingEvent = event
+    }
+
+    func suppressesCommandReturn(_ event: NSEvent) -> Bool {
+        event.type == .keyDown && (event.keyCode == 36 || event.keyCode == 76) &&
+            event.modifierFlags.intersection([.command, .option, .control, .shift]) == .command &&
+            !permitsPress(event)
+    }
+
+    func permitsPress(_ event: NSEvent) -> Bool {
+        guard let editor, let window = editor.window, event.window === window else { return false }
+        return MacTemporarySubmit.permitsPress(marked: editor.hasMarkedText(),
+                                              event: event, endingEvent: endingEvent,
+                                              repeated: event.type == .keyDown && event.isARepeat)
+    }
+}
+
+private struct MacTemporarySendButton: NSViewRepresentable {
+    let input: MacTemporaryInputGuard
+    let send: () -> Void
+    @Environment(\.isEnabled) private var enabled
+
+    final class SendButton: NSButton {
+        weak var input: MacTemporaryInputGuard?
+        var send: (() -> Void)?
+
+        override func mouseDown(with event: NSEvent) {
+            guard isEnabled, input?.permitsPress(event) == true else { return }
+            // Native button tracking decides whether a drag/release is a click.
+            super.mouseDown(with: event)
+        }
+
+        override func performKeyEquivalent(with event: NSEvent) -> Bool {
+            if input?.suppressesCommandReturn(event) == true { return true }
+            return super.performKeyEquivalent(with: event)
+        }
+
+        // Also used for accessibility activation, without a synthetic mouse click.
+        @objc func activateSend(_ sender: NSButton) {
+            guard isEnabled, window != nil, input?.editor?.window === window else { return }
+            send?()
+        }
+    }
+
+    func makeNSView(context: Context) -> SendButton {
+        let button = SendButton(frame: .zero)
+        button.bezelStyle = .rounded
+        button.title = String(localized: "host.chat.send")
+        button.keyEquivalent = "\r"
+        button.keyEquivalentModifierMask = .command
+        button.target = button
+        button.action = #selector(SendButton.activateSend(_:))
+        button.setContentHuggingPriority(.required, for: .horizontal)
+        return button
+    }
+
+    func updateNSView(_ button: SendButton, context: Context) {
+        button.input = input
+        button.send = send
+        button.isEnabled = enabled
+    }
+
+    static func dismantleNSView(_ button: SendButton, coordinator: ()) {
+        button.send = nil
+        button.input = nil
+        button.target = nil
+    }
+}
+
 struct MacTemporaryChatView: View {
+    @State private var input = MacTemporaryInputGuard()
+    @Environment(\.floeHolidayTheme) private var theme
+    @Environment(\.colorScheme) private var colorScheme
     @ObservedObject var model: MacTemporaryChatModel
     let provider: HostAgentProvider?
     var search: MacSearchAccess? = nil
@@ -200,26 +297,40 @@ struct MacTemporaryChatView: View {
             } else if let provider {
                 Text(verbatim: provider.model.displayName).font(.caption).foregroundStyle(.secondary)
             }
+            let origin = model.session?.id
             HStack(alignment: .bottom) {
-                MacComposerTextInput(text: $model.draft, placeholder: String(localized: "host.chat.prompt"),
-                                     isEditable: !model.keeping, submit: submit)
-                    .overlay { RoundedRectangle(cornerRadius: 5).strokeBorder(.quaternary) }
+                MacComposerTextInput(text: Binding(
+                    get: { model.session?.id == origin ? model.draft : "" },
+                    set: { if origin != nil, model.session?.id == origin { model.draft = $0 } }),
+                    placeholder: String(localized: "host.chat.prompt"), isEditable: !model.keeping,
+                    submit: { submit(for: origin) }, temporaryInput: input)
+                    .overlay {
+                        let border = RoundedRectangle(cornerRadius: 5)
+                        if let theme {
+                            border.strokeBorder(theme.accent(colorScheme).opacity(0.20)).allowsHitTesting(false)
+                        } else {
+                            border.strokeBorder(.quaternary)
+                        }
+                    }
                 if model.sending {
                     Button("host.chat.stop", action: model.stop)
                 } else {
-                    Button("host.chat.send", action: submit)
-                        .keyboardShortcut(.return, modifiers: .command)
+                    MacTemporarySendButton(input: input, send: { submit(for: origin) })
                         .disabled(provider == nil || model.keeping || !MacComposerTextInput.hasText(model.draft))
                 }
             }
+            .id(origin)
             if model.keeping { ProgressView(MacPermissionsText.t("正在保留会话…", "Saving chat…")).controlSize(.small) }
         }
         .padding().frame(maxWidth: 800).frame(maxWidth: .infinity)
         .accessibilityIdentifier("mac.temporary.chat")
     }
 
-    private func submit() {
-        guard let provider, !model.sending, !model.keeping else { return }
+    private func submit(for origin: UUID?) {
+        guard let provider, let editor = input.editor, editor.window != nil, editor.isEditable,
+              MacTemporarySubmit.permitsAction(origin: origin, current: model.session?.id,
+                  marked: editor.hasMarkedText(), visible: editor.string, draft: model.draft,
+                  sending: model.sending, keeping: model.keeping) else { return }
         model.send(provider: provider.binding(), search: search)
     }
 }

@@ -800,14 +800,23 @@ public final class DeviceHistorySyncCenter: ObservableObject {
         return .v2
     }
 
-    private func update(_ next: Settings, rebind: Bool = true) async {
+    private func update(_ proposed: Settings, rebind: Bool = true,
+                        revoking: (@MainActor (inout Settings) -> Bool)? = nil,
+                        revokeFailed: (@MainActor (_ savedLocally: Bool) -> Void)? = nil) async {
         guard !busy, !loadFailed else { return }
+        var next = proposed
+        if let revoking {
+            next = settings
+            guard revoking(&next) else { return }
+        }
         busy = true
         defer { finishWork() }
+        var savedLocally = false
         do {
             let needsRoutes = next.network != settings.network ||
                 next.peers.map(\.address) != settings.peers.map(\.address)
             try save(next)
+            savedLocally = true
             if !rebind, let service {
                 try await configureNetwork(service)
                 if needsRoutes { startNetworkLoops(service) }
@@ -819,6 +828,7 @@ public final class DeviceHistorySyncCenter: ObservableObject {
             }
         } catch {
             status = .unableToStart
+            if revoking != nil { revokeFailed?(savedLocally) }
         }
     }
 
@@ -1107,6 +1117,27 @@ extension DeviceHistorySyncCenter {
     }
     #endif
 
+    #if os(macOS)
+    @discardableResult
+    func revokeProjectAccess(_ row: MacProjectGrantRow,
+                             current: @escaping @MainActor () -> Bool) async -> MacProjectRevokeFailure? {
+        // A nil failure includes stale requests. It never acknowledges delivery to a peer.
+        var failure: MacProjectRevokeFailure?
+        // Rebuild against the live settings in update's synchronous save section.
+        // A delayed click must never revoke a later grant of the same project.
+        await update(settings, rebind: false, revoking: { [self] next in
+            guard !Task.isCancelled, current(), supportsProjectTasks, networkRoles.executor,
+                  let index = next.peers.firstIndex(where: { $0.id == row.peerID }),
+                  next.peers.lazy.filter({ $0.id == row.peerID }).count == 1 else { return false }
+            let peer = next.peers[index].id
+            return row.remove(peer: peer, grants: &next.peers[index].taskGrants)
+        }, revokeFailed: { savedLocally in
+            failure = MacProjectRevokeFailure(savedLocally: savedLocally)
+        })
+        return failure
+    }
+    #endif
+
     public func setTaskAccess(_ project: DeviceLocalProject, for peer: String, enabled: Bool, files: Bool = false) async {
         guard !busy, supportsProjectTasks else { return }
         if enabled, !(await localProjects()).contains(project) { return }
@@ -1274,3 +1305,68 @@ extension DeviceHistorySyncCenter {
         throw DeviceHistorySyncError.disconnected
     }
 }
+
+#if os(macOS)
+enum MacProjectRevokeFailure: Equatable {
+    case save, refresh
+
+    init(savedLocally: Bool) {
+        self = savedLocally ? .refresh : .save
+    }
+
+    func applies(to row: MacProjectGrantRow, peer: String, grants: [UUID: DeviceTaskGrant]?) -> Bool {
+        guard row.peerID == peer else { return false }
+        switch self {
+        case .save: return row.matches(peer: peer, grants: grants)
+        case .refresh: return grants?[row.id] == nil
+        }
+    }
+}
+
+/// A revoke-only action from one visible Mac permissions page. Never route
+/// by display code, name, position or a project UUID alone.
+struct MacProjectGrantRow: Equatable, Identifiable {
+    let peerID: String
+    let project: DeviceLocalProject
+    let grant: DeviceTaskGrant
+    var id: UUID { project.id }
+
+    init?(peerID: String, project: DeviceLocalProject, grants: [UUID: DeviceTaskGrant]?) {
+        guard let grant = grants?[project.id], grant.scope == project.scope else { return nil }
+        self.peerID = peerID
+        self.project = project
+        self.grant = grant
+    }
+
+    func matches(peer: String, grants: [UUID: DeviceTaskGrant]?) -> Bool {
+        peerID == peer && project.scope == grant.scope && grants?[project.id] == grant
+    }
+
+    /// Only mutate a proposal. The center publishes it only if the normal save succeeds.
+    func remove(peer: String, grants: inout [UUID: DeviceTaskGrant]?) -> Bool {
+        guard matches(peer: peer, grants: grants) else { return false }
+        grants?[project.id] = nil
+        return true
+    }
+
+    /// Names can exclude ambiguous rows but are never an authority.
+    static func unambiguous(_ projects: [DeviceLocalProject]) -> Set<UUID> {
+        let groups = Dictionary(grouping: projects) { item in
+            item.name.split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
+                .folding(options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive], locale: nil)
+        }
+        return Set(groups.compactMap { key, rows -> UUID? in
+            guard !key.isEmpty, rows.count == 1 else { return nil }
+            return rows.first?.id
+        })
+    }
+
+    func canRevoke(unavailable: Bool, in projects: [DeviceLocalProject]) -> Bool {
+        let matching = projects.filter { $0.id == id }
+        if unavailable {
+            return matching.isEmpty && Self.unambiguous(projects + [project]).contains(id)
+        }
+        return matching == [project]
+    }
+}
+#endif

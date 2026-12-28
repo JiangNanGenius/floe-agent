@@ -716,10 +716,9 @@ actor BridgeService {
         _ = try followUp.revokeRule(clientID: clientID, payload: ["ruleID": .string(ruleID)])
     }
 
-    func followUpReceipt(clientID: String, taskID: String) throws -> (BridgeProjectFollowUp.QuoteDraftReceipt, String) {
+    func localFollowUpPreview(clientID: String, taskID: String) throws -> (BridgeProjectFollowUp.QuoteDraftReceipt, String) {
         guard pairs[clientID] != nil else { throw BridgeFailure.authentication }
-        let reply = try followUp.receipt(clientID: clientID, taskID: taskID)
-        return try BridgeProjectFollowUp.parseReceipt(reply)
+        return try followUp.localPreview(clientID: clientID, taskID: taskID)
     }
 }
 #endif

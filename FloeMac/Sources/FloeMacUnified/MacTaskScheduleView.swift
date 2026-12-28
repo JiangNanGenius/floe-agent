@@ -4,12 +4,37 @@ import FloeModels
 import FloePersistence
 import SwiftUI
 
+// Occurrences retain their trigger, but no immutable copy of the plan's name or instructions.
+enum MacScheduleHistoryText {
+    static func title(task: String?, currentPlan: String?) -> String {
+        if let task, !task.isEmpty { return task }
+        if let currentPlan, !currentPlan.isEmpty {
+            return MacPermissionsText.t("当前计划 · ", "Current schedule · ") + currentPlan
+        }
+        return MacPermissionsText.t("定时任务", "Scheduled Task")
+    }
+
+    static func trigger(_ occurrence: TaskScheduleOccurrence) -> String {
+        if occurrence.isManualRun { return MacPermissionsText.t("手动", "Manual") }
+        if occurrence.isUpstreamArmed { return MacPermissionsText.t("后续任务", "Follow-up") }
+        return MacPermissionsText.t("定时", "Scheduled")
+    }
+
+    static func currentFollowUp(in runs: [TaskScheduleOccurrence], scheduleID: UUID,
+                                upstreamID: UUID?) -> TaskScheduleOccurrence? {
+        guard let upstreamID else { return nil }
+        let key = "upstream:\(upstreamID.uuidString)"
+        return runs.first { $0.scheduleID == scheduleID && $0.dedupeKey == key }
+    }
+}
+
 struct MacTaskScheduleView: View {
     @ObservedObject var center: MacTaskScheduleCenter
     @ObservedObject var workspace: HostAgentWorkspace
     let projectID: UUID?
     var originTaskID: UUID? = nil
     let openTask: (UUID) -> Void
+    let reviewTask: (UUID) -> Bool
 
     private struct Edit: Identifiable {
         let id = UUID()
@@ -20,9 +45,13 @@ struct MacTaskScheduleView: View {
     @State private var edit: Edit?
     @State private var deleting: TaskScheduleRecord?
     @State private var linkedIDs: Set<UUID> = []
+    @State private var source: HostAgentWorkspace.ScheduleSource = .unrelated
+    @State private var linkRequest: UUID?
     /// Result line for the last successful Skip Next (iPad parity).
     @State private var skipNotice: String?
     @State private var manualLaunchRequest: UUID?
+    @State private var reviewRequest: UUID?
+    @State private var reviewUnavailable: UUID?
     #if FLOE_MAC_HOST_SMOKE
     static var smokeRunNowFrames: [UUID: CGRect] = [:]
     #endif
@@ -38,15 +67,87 @@ struct MacTaskScheduleView: View {
         return center.recent.filter { $0.conversationID == originTaskID || schedules.contains($0.scheduleID) }
     }
 
+    // This is a label for a verified binding, never a selection by title or
+    // by list position. Retargeting the plan does not move the original task.
+    private var sourcePlan: TaskScheduleRecord? {
+        guard let task = originTaskID,
+              let plan = workspace.currentScheduleID(source, for: task, projectID: projectID),
+              linkedIDs.contains(plan), let record = center.records.first(where: { $0.id == plan }),
+              record.workspaceID == projectID else { return nil }
+        return record
+    }
+
+    private var projectCaption: String {
+        let personal = MacPermissionsText.t("无项目", "No Project")
+        guard let projectID else { return personal }
+        let projects = workspace.workspaces.filter { $0.kind == .project }.map { ($0.id, $0.name) }
+        return MacTaskSwitchNames.projectCaptions(projects, noProject: personal)[projectID]
+            ?? MacPermissionsText.t("项目", "Project")
+    }
+
+    private struct LinkRead: Equatable {
+        let recent: [TaskScheduleOccurrence]
+        let task: UUID?
+        let membership: UUID?
+        let loading: Bool
+    }
+
+    private var expectsSource: Bool {
+        if case .unrelated = source { return false }
+        return true
+    }
+
+    private var historyNotice: some View {
+        Text(MacPermissionsText.t("过去的运行可能使用了不同的设置。", "Earlier runs may have used different settings."))
+            .font(.caption).foregroundStyle(.secondary)
+    }
+
+    private var plans: some View {
+        Section {
+            let original = sourcePlan
+            if let original {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(MacPermissionsText.t("本次运行所属计划", "Schedule for This Run") + " · " + projectCaption)
+                        .font(.caption).foregroundStyle(.secondary)
+                    planRow(original, fromHistory: true).disabled(reviewRequest != nil)
+                    historyNotice
+                }
+                .accessibilityIdentifier("mac.schedule.source")
+            } else if expectsSource {
+                Text(MacPermissionsText.t("无法核对本次运行的计划与原项目。", "Could not verify this run’s schedule and original project."))
+                    .foregroundStyle(.secondary)
+            }
+            let other = visibleRecords.filter { record in
+                if expectsSource && original == nil { return record.originConversationID == originTaskID }
+                return record.id != original?.id
+            }
+            if originTaskID != nil, !other.isEmpty {
+                Text(original == nil ? MacPermissionsText.t("此任务关联的计划", "Schedules Linked to This Task") :
+                    MacPermissionsText.t("其他关联计划", "Other Linked Schedules"))
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            ForEach(other) { record in planRow(record).disabled(reviewRequest != nil) }
+            if other.isEmpty && original == nil && !expectsSource {
+                Text(MacPermissionsText.t("暂无定时任务", "No scheduled tasks yet")).foregroundStyle(.secondary)
+            }
+        } footer: {
+            Text(MacPermissionsText.t("Agent 运行时执行。错过的运行可从这里补跑。", "Runs while Agent is active. Run missed tasks here."))
+        }
+    }
+
     var body: some View {
         VStack(spacing: 0) {
             HStack {
                 Text(MacPermissionsText.t("定时任务", "Scheduled Tasks")).font(.headline)
                 Spacer()
-                Button(MacPermissionsText.t("新建", "New"), systemImage: "plus") { edit = Edit(record: nil) }
+                Button(MacPermissionsText.t("新建", "New"), systemImage: "plus") {
+                    reviewRequest = nil
+                    edit = Edit(record: nil)
+                }
                     .buttonStyle(.borderless)
                     .accessibilityIdentifier("mac.schedule.create")
                 Button(MacPermissionsText.t("完成", "Done")) {
+                    reviewRequest = nil
                     manualLaunchRequest = nil
                     dismiss()
                 }
@@ -61,32 +162,26 @@ struct MacTaskScheduleView: View {
                 if let error = center.errorMessage { Text(error).foregroundStyle(.red) }
                 if let skipNotice { Text(skipNotice).foregroundStyle(.secondary) }
                 if let notifications = workspace.taskNotifications { MacNotificationAuthorizationRow(center: notifications) }
-                Section {
-                    ForEach(visibleRecords) { record in planRow(record) }
-                    if visibleRecords.isEmpty {
-                        Text(MacPermissionsText.t("暂无定时任务", "No scheduled tasks yet")).foregroundStyle(.secondary)
-                    }
-                } footer: {
-                    Text(MacPermissionsText.t("Agent 运行时执行。错过的运行可从这里补跑。", "Runs while Agent is active. Run missed tasks here."))
-                }
+                plans
                 if !visibleRuns.isEmpty {
+                    let names = reviewNames
                     Section(MacPermissionsText.t("最近运行", "Recent Runs")) {
+                        if sourcePlan == nil { historyNotice }
                         ForEach(visibleRuns) { occurrence in
                             HStack {
                                 VStack(alignment: .leading, spacing: 3) {
-                                    Text(center.records.first(where: { $0.id == occurrence.scheduleID })?.title ??
-                                         MacPermissionsText.t("定时任务", "Scheduled Task"))
-                                    Text(occurrence.scheduledFor, format: .dateTime.day().month().hour().minute())
+                                    Text(verbatim: MacScheduleHistoryText.title(
+                                        task: names[occurrence.id],
+                                        currentPlan: center.records.first(where: { $0.id == occurrence.scheduleID })?.title))
+                                    Text(verbatim: MacScheduleHistoryText.trigger(occurrence) + " · " +
+                                        occurrence.scheduledFor.formatted(.dateTime.day().month().hour().minute()))
                                         .font(.caption).foregroundStyle(.secondary)
                                     if let error = occurrence.errorText { Text(error).font(.caption).foregroundStyle(.secondary) }
                                 }
                                 Spacer()
                                 Text(status(occurrence.state, skippedByUser: occurrence.summary == TaskScheduleOccurrence.userSkippedSummary))
                                     .foregroundStyle(.secondary)
-                                if let taskID = occurrence.conversationID,
-                                   workspace.conversations.contains(where: { $0.id == taskID }) {
-                                    Button(MacPermissionsText.t("打开任务", "Open Task")) { dismiss(); openTask(taskID) }
-                                }
+                                runAction(occurrence)
                             }
                         }
                     }
@@ -96,9 +191,27 @@ struct MacTaskScheduleView: View {
         }
         .frame(width: 690, height: 560)
         .task { await center.reload() }
-        .onDisappear { manualLaunchRequest = nil }
-        .task(id: center.recent) {
-            if let originTaskID { linkedIDs = await center.linkedSchedules(for: originTaskID) }
+        .onDisappear { reviewRequest = nil; manualLaunchRequest = nil; linkRequest = nil }
+        .onChange(of: workspace.draftSelectionID) { _, _ in
+            guard originTaskID != nil else { return }
+            linkRequest = nil
+            reviewRequest = nil
+            manualLaunchRequest = nil
+            dismiss()
+        }
+        .task(id: LinkRead(recent: center.recent, task: originTaskID,
+                           membership: workspace.scheduleMembership, loading: workspace.isLoadingHistory)) {
+            guard let task = originTaskID, workspace.selectedID == task, !workspace.isLoadingHistory else { return }
+            let request = UUID()
+            let selection = workspace.draftSelectionID
+            linkRequest = request
+            let links = await center.linkedSchedules(for: task)
+            guard !Task.isCancelled, linkRequest == request, selection == workspace.draftSelectionID else { return }
+            let result = await workspace.originalScheduleSource(for: task, selection: selection)
+            guard !Task.isCancelled, linkRequest == request, selection == workspace.draftSelectionID,
+                  workspace.selectedID == task else { return }
+            linkedIDs = links
+            source = result
         }
         .sheet(item: $edit) { edit in
             MacTaskScheduleEditor(center: center, workspace: workspace, editing: edit.record,
@@ -111,12 +224,75 @@ struct MacTaskScheduleView: View {
         }
     }
 
-    private func planRow(_ record: TaskScheduleRecord) -> some View {
+    // A plan can be renamed or retargeted. For bound runs use the
+    // visible task label, with the same disambiguation as the task switcher.
+    private var reviewNames: [UUID: String] {
+        let ids = Set(visibleRuns.compactMap { item -> UUID? in
+            guard item.conversationID == item.id, item.runID != nil else { return nil }
+            return item.id
+        })
+        guard !ids.isEmpty else { return [:] }
+        let prefixes = workspace.taskSwitchPrefixes(noProject: MacPermissionsText.t("无项目", "No Project"))
+        var names: [UUID: String] = [:]
+        for task in workspace.conversations where ids.contains(task.id) && task.isVisibleInOrdinaryList {
+            names[task.id] = (prefixes[task.id] ?? "") + task.workbenchDisplayTitle
+        }
+        return names
+    }
+
+    @ViewBuilder
+    private func runAction(_ item: TaskScheduleOccurrence) -> some View {
+        if item.state == .failed || item.state == .interrupted || item.state == .completed || item.state == .cancelled {
+            if let task = item.conversationID, item.runID != nil {
+                VStack(alignment: .trailing, spacing: 3) {
+                    Button(MacPermissionsText.t("查看原任务", "View Original Task")) { review(item, task: task) }
+                        .accessibilityIdentifier("mac.schedule.review." + item.id.uuidString)
+                    if reviewUnavailable == item.id {
+                        Text(MacPermissionsText.t("无法核对原任务与运行", "Could not verify the original task and run"))
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+            } else {
+                Text(MacPermissionsText.t("无关联任务", "No linked task")).font(.caption).foregroundStyle(.secondary)
+            }
+        } else if workspace.isLiveScheduleRun(item) {
+            Button(MacPermissionsText.t("打开任务", "Open Task")) {
+                guard visibleRuns.contains(item), workspace.isLiveScheduleRun(item), reviewTask(item.id) else { return }
+                reviewRequest = nil
+                manualLaunchRequest = nil
+                dismiss()
+            }
+        }
+    }
+
+    private func review(_ item: TaskScheduleOccurrence, task: UUID) {
+        let request = UUID()
+        let selection = workspace.draftSelectionID
+        manualLaunchRequest = nil
+        reviewRequest = request
+        reviewUnavailable = nil
+        Task { @MainActor in
+            let valid = await workspace.canReviewScheduledRun(item, selection: selection)
+            guard reviewRequest == request else { return }
+            reviewRequest = nil
+            guard !Task.isCancelled, edit == nil, deleting == nil,
+                  selection == workspace.draftSelectionID else { return }
+            guard valid, visibleRuns.contains(item), reviewTask(task) else {
+                reviewUnavailable = item.id
+                return
+            }
+            dismiss()
+        }
+    }
+
+    private func planRow(_ record: TaskScheduleRecord, fromHistory: Bool = false) -> some View {
         HStack {
             VStack(alignment: .leading, spacing: 3) {
-                Text(record.title).lineLimit(1)
+                Text(verbatim: fromHistory ? MacScheduleHistoryText.title(task: nil, currentPlan: record.title) : record.title)
+                    .lineLimit(1)
                 if record.isEnabled, let next = record.nextExpectedAt {
-                    Text(next, format: .dateTime.day().month().hour().minute())
+                    Text(verbatim: MacPermissionsText.t("下次运行 · ", "Next run · ") +
+                        next.formatted(.dateTime.day().month().hour().minute()))
                         .font(.caption).foregroundStyle(.secondary)
                         .accessibilityIdentifier("mac.schedule.nextRun")
                 } else if record.isEnabled, record.cadence == .afterSuccess {
@@ -128,6 +304,7 @@ struct MacTaskScheduleView: View {
             Spacer()
             Button(MacPermissionsText.t("立即运行", "Run Now")) {
                 let request = UUID()
+                reviewRequest = nil
                 manualLaunchRequest = request
                 Task {
                     await center.runNow(record) { conversationID in
@@ -183,8 +360,9 @@ struct MacTaskScheduleView: View {
     }
 
     private func upstreamStatus(_ record: TaskScheduleRecord) -> String {
-        if let run = center.recent.first(where: { $0.scheduleID == record.id && $0.isUpstreamArmed }) {
-            return status(run.state)
+        if let run = MacScheduleHistoryText.currentFollowUp(in: center.recent, scheduleID: record.id,
+                                                          upstreamID: record.upstreamRunID) {
+            return MacPermissionsText.t("后续任务 · ", "Follow-up · ") + status(run.state)
         }
         return MacPermissionsText.t("所选运行成功后执行", "Runs after the selected run succeeds")
     }
@@ -235,7 +413,7 @@ private struct MacTaskScheduleEditor: View {
         VStack(spacing: 0) {
             HStack {
                 Text(editing == nil ? MacPermissionsText.t("新建定时任务", "New Schedule") :
-                     MacPermissionsText.t("编辑定时任务", "Edit Schedule")).font(.headline)
+                     MacPermissionsText.t("编辑当前计划", "Edit Current Schedule")).font(.headline)
                 Spacer()
                 Button("host.chat.cancel") { dismiss() }
                     .buttonStyle(.borderless)

@@ -1383,6 +1383,7 @@ public struct SubagentRunner: Sendable {
                 // definitions and the name ceiling keeps compat-name mapping
                 // total.
                 let bounded = try Self.boundedRequest(
+                    childID: canonicalChild ? childRunID : nil,
                     provider: provider,
                     model: model,
                     messages: messages,
@@ -1857,6 +1858,7 @@ public struct SubagentRunner: Sendable {
                 // keeps the run's original ceiling so compat-name reverse
                 // mapping stays total even though schemas are empty.
                 let boundedWrapUp = try Self.boundedRequest(
+                    childID: canonicalChild ? childRunID : nil,
                     provider: provider,
                     model: model,
                     messages: finalMessages,
@@ -2501,6 +2503,7 @@ public struct SubagentRunner: Sendable {
     /// findings/iterations preserved, never an over-budget request on the
     /// wire and never a cut schema or paging page.
     private static func boundedRequest(
+        childID: UUID?,
         provider: ProviderProfile,
         model: ModelProfile,
         messages: [(role: String, content: String)],
@@ -2535,6 +2538,10 @@ public struct SubagentRunner: Sendable {
         // child (no canonical dispatcher), a failed/evicted retention attempt
         // or a paging page carries no receipt, so no hash of a run id is
         // fabricated for it.
+        let canPage = toolSchemas.contains { $0.name == ToolResultPagingTool.name }
+        let inlinePaging = canPage && provider.kind != .local
+        let uniqueIDs = FloeAgentRuntime.unambiguousResultIDs(
+            calls: pendingCalls, results: pendingSettled.map { $0.result.callID }, history: replayedPairs)
         var wireInputs: [ToolResultSelectionInput] = []
         var inlinePrefixes: [String: String] = [:]
         var clippedSettled: [(call: ToolCall, result: ToolResult)] = []
@@ -2555,7 +2562,15 @@ public struct SubagentRunner: Sendable {
             let captured = item.result.capturedOutput
             let receipt = item.result.captureInfo
             let retained = receipt?.available == true ? receipt : nil
-            let reference = (sensitive == nil && !isPaging) ? retained?.ref : nil
+            // A saved receipt is not proof that the capture still exists.
+            // Only the current settlement with its actual body can advertise it.
+            var reference: String?
+            if canPage, sensitive == nil, !isPaging, captured != nil,
+               item.result.callID == item.call.id, uniqueIDs.contains(item.call.id),
+               let childID, let ref = retained?.ref,
+               ref == ToolResultCaptureStore.reference(runID: childID, callID: item.call.id) {
+                reference = ref
+            }
             let modelVisibleText: String
             let totalBytes: Int
             if let sensitive {
@@ -2582,19 +2597,8 @@ public struct SubagentRunner: Sendable {
                     modelVisibleText = captured
                 }
                 totalBytes = modelVisibleText.utf8.count
-            } else if let retained, let retainedRef = retained.ref,
-                      retained.retainedBytes > 0 {
-                // A resumed/replayed durable projection has no in-memory
-                // body. Say so and name the verified ref instead of either
-                // pretending the bounded summary is the complete output or
-                // claiming retention never happened. A store-truncated record
-                // is described as truncated, never as complete.
-                let retentionState = retained.retentionTruncated
-                    ? "the store retained only \(retained.retainedBytes) bytes (truncated)"
-                    : "complete captured output retained (\(retained.retainedBytes) bytes)"
-                modelVisibleText = "[" + retentionState
-                    + " and pageable via tools.readResult ref=" + retainedRef
-                    + "; this request carries only the bounded durable summary]\n"
+            } else if retained != nil {
+                modelVisibleText = "[Bounded summary only. Earlier retention is unverified; do not repeat the operation.]\n"
                     + durableSummary
                 totalBytes = modelVisibleText.utf8.count
             } else {
@@ -2659,7 +2663,8 @@ public struct SubagentRunner: Sendable {
         // exact captured bytes. A complete metadata header is never sliced.
         let inlineBytes = inlinePrefixes.values.reduce(0) { $0 + $1.utf8.count }
         func selectingResults(budget: Int) -> ToolResultSelection {
-            var plan = ToolResultPlanner.plan(inputs: wireInputs, budgetBytes: max(0, budget - inlineBytes))
+            var plan = ToolResultPlanner.plan(inputs: wireInputs, budgetBytes: max(0, budget - inlineBytes),
+                                                pagingOffered: inlinePaging)
             for index in plan.items.indices {
                 let prefix = inlinePrefixes[plan.items[index].callID] ?? ""
                 plan.items[index].output = prefix + plan.items[index].output
@@ -2744,7 +2749,7 @@ public struct SubagentRunner: Sendable {
         keptReplay.reverse()
         let droppedReplay = replayedPairs.count - keptReplay.count
 
-        let request = ProviderStreamRequest(
+        var request = ProviderStreamRequest(
             provider: provider,
             model: model,
             messages: baseMessages + keptAssistants,
@@ -2757,6 +2762,11 @@ public struct SubagentRunner: Sendable {
             toolSchemas: toolSchemas,
             allToolNames: allToolNames
         )
+        if provider.kind == .local && canPage {
+            for item in wireInputs {
+                if let ref = item.ref { request.bindLocalPagingReference(ref, callID: item.callID) }
+            }
+        }
         return BoundedRequest(
             request: request,
             messages: baseMessages + keptAssistants,

@@ -173,7 +173,7 @@ public enum EverydayCalculator {
             guard let token = advance() else { throw ToolboxError.invalid("calculator syntax") }
             switch token {
             case .number(let value): return value
-            case .constant(let name): return name == "pi" ? Double.pi : M_E
+            case .constant(let name): return name == "pi" ? Double.pi : 2.718281828459045
             case .function(let name):
                 guard case .leftParenthesis? = advance() else { throw ToolboxError.invalid("calculator syntax") }
                 let argument = try parseExpression()
@@ -188,6 +188,25 @@ public enum EverydayCalculator {
         }
     }
 
+    // A libm estimate can be one ULP off even for an exact cube. Check both
+    // products on normalized magnitudes so neither overflow nor underflow
+    // can hide a rounding residual. Never round an inexact root to an integer.
+    static func checkedCubeRoot(_ input: Double, estimate: Double) -> Double {
+        guard input.isFinite, input != 0, estimate.isNormal else { return estimate }
+        for candidate in [estimate.nextDown, estimate.nextUp] where candidate.sign == input.sign {
+            let m = candidate.significand
+            let square = m * m
+            let cube = square * m
+            if cube.significand == input.significand,
+               cube.exponent + 3 * candidate.exponent == input.exponent,
+               (-square).addingProduct(m, m) == 0,
+               (-cube).addingProduct(square, m) == 0 {
+                return candidate
+            }
+        }
+        return estimate
+    }
+
     private static func apply(_ function: String, to raw: Double, angleMode: AngleMode) throws -> Double {
         let radians = angleMode == .degrees ? raw * Double.pi / 180 : raw
         let value: Double
@@ -195,7 +214,7 @@ public enum EverydayCalculator {
         case "sqrt":
             guard raw >= 0 else { throw ToolboxError.invalid("outside the function domain") }
             value = raw.squareRoot()
-        case "cbrt": value = cbrt(raw)
+        case "cbrt": value = checkedCubeRoot(raw, estimate: cbrt(raw))
         case "log":
             guard raw > 0 else { throw ToolboxError.invalid("outside the function domain") }
             value = log10(raw)

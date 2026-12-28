@@ -136,8 +136,9 @@ public enum MacSafeFileWriter {
 
     // The injectable checkpoints exercise real pre-commit cleanup without
     // making the production implementation depend on synthetic file APIs.
+    @discardableResult
     static func write(_ data: Data, to url: URL,
-                      checkpoint: ((Checkpoint) throws -> Void)?) throws {
+                      checkpoint: ((Checkpoint) throws -> Void)?) throws -> Bool {
         guard !data.isEmpty else { throw MacMediaFailure.emptyExport }
         guard data.count <= maximumBytes else { throw MacMediaFailure.exportTooLarge }
         guard url.isFileURL else { throw MacMediaFailure.writeFailed("not-file-url") }
@@ -222,6 +223,15 @@ public enum MacSafeFileWriter {
                 }
                 throw MacMediaFailure.writeFailed("commit")
             }
+            // Once published, a failed identity check means uncertain, not a
+            // failed write. Never remove a potentially replaced destination.
+            var published = stat()
+            return fstatat(directory, name, &published, AT_SYMLINK_NOFOLLOW) == 0
+                && published.st_dev == info.st_dev && published.st_ino == info.st_ino
+                && published.st_size == info.st_size
+                && Darwin.lstat(parent.path, &currentParent) == 0
+                && currentParent.st_dev == parentIdentity.st_dev
+                && currentParent.st_ino == parentIdentity.st_ino
         } catch is CancellationError { throw CancellationError() }
         catch let failure as MacMediaFailure { throw failure }
         catch { throw MacMediaFailure.writeFailed("staging") }

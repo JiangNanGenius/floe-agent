@@ -19,6 +19,7 @@ public struct MacToolboxScannerView: View {
     @State private var windowReference = MacMediaWindowReference()
     @State private var importFailure: String?
     @State private var captureFailure: String?
+    @State private var pdfJob: Task<Void, Never>?
     @State private var exportFailure: String?
     @State private var copiedNote: String?
     @State private var confirmClear = false
@@ -77,7 +78,7 @@ public struct MacToolboxScannerView: View {
             }
         }
         .onAppear { surfaceVisible = true; openSurface() }
-        .onDisappear { surfaceVisible = false; closeSurface() }
+        .onDisappear { pdfJob?.cancel(); pdfJob = nil; surfaceVisible = false; closeSurface() }
         .onChange(of: cameraRegistry.cameraEpoch) { _, _ in
             if surfaceVisible { closeSurface(); openSurface() }
         }
@@ -332,6 +333,24 @@ public struct MacToolboxScannerView: View {
                         .help(macToolboxText("已识别文字", "Text recognized", locale))
                 }
             }
+            HStack {
+                ForEach([-1, 1], id: \.self) { delta in
+                    let title = delta < 0 ? macToolboxText("前移", "Move earlier", locale)
+                                          : macToolboxText("后移", "Move later", locale)
+                    Button {
+                        guard let ticket = surfaceTicket else { return }
+                        do {
+                            try scan.movePage(page.id, by: delta, ticket: ticket)
+                            importFailure = nil
+                        } catch { importFailure = scannerErrorText(error) }
+                    } label: {
+                        Image(systemName: delta < 0 ? "arrow.left" : "arrow.right").frame(width: 40, height: 28)
+                    }
+                    .accessibilityLabel(title + " \(index)")
+                    .help(title)
+                    .disabled(scan.hasPendingWork || (delta < 0 ? index == 1 : index == scan.pageCount))
+                }
+            }
             Text("\(page.pixelWidth) × \(page.pixelHeight)")
                 .font(.caption2)
                 .foregroundStyle(.secondary)
@@ -477,7 +496,7 @@ public struct MacToolboxScannerView: View {
             Label(copiedNote, systemImage: "doc.on.doc")
                 .font(.callout)
                 .foregroundStyle(.secondary)
-        } else if let receipt = scan.lastReceipt {
+        } else if let receipt = scan.lastReceipt, receipt.revision == scan.currentRevision {
             Label(exportReceiptText(receipt), systemImage: receipt.outcome == .committed ? "checkmark.circle" : "exclamationmark.triangle")
                 .font(.callout)
                 .foregroundStyle(.secondary)
@@ -525,7 +544,7 @@ public struct MacToolboxScannerView: View {
                 Button(macToolboxText("导出 PNG…", "Export PNG…", locale)) { exportPNG() }
                     .disabled(!scan.canExportPNG)
                 Button(macToolboxText("导出 PDF…", "Export PDF…", locale)) { exportPDF() }
-                    .disabled(!scan.canExportPDF)
+                    .disabled(!scan.canExportPDF || scan.hasPendingWork || pdfJob != nil)
                 Button(macToolboxText("导出 TXT…", "Export TXT…", locale)) { exportTXT() }
                     .disabled(!scan.canExportTXT)
             } label: {
@@ -604,7 +623,19 @@ public struct MacToolboxScannerView: View {
     }
 
     private func exportPDF() {
-        export(.pdf)
+        guard let ticket = surfaceTicket, pdfJob == nil else { return }
+        exportFailure = nil
+        copyNotice(nil)
+        pdfJob = Task {
+            defer { if !Task.isCancelled { pdfJob = nil } }
+            do {
+                let request = try await scan.preparePDF(ticket: ticket)
+                guard !Task.isCancelled, scan.isCurrentSurface(ticket) else { return }
+                try save(request, ticket: ticket)
+            } catch {
+                if !Task.isCancelled, scan.isCurrentSurface(ticket) { exportFailure = scannerErrorText(error) }
+            }
+        }
     }
 
     private func exportTXT() {
@@ -617,13 +648,17 @@ public struct MacToolboxScannerView: View {
         guard let ticket = surfaceTicket else { return }
         do {
             let request = try scan.prepareExport(format, pageID: pageID, ticket: ticket)
-            guard let url = environment.exporter.chooseDestination(format: request.format,
-                suggestedFilename: request.suggestedFilename,
-                isStillAuthorized: { scan.isCurrentSurface(ticket) }) else { return }
-            try scan.commitExport(request, to: url)
+            try save(request, ticket: ticket)
         } catch {
             exportFailure = scannerErrorText(error)
         }
+    }
+
+    private func save(_ request: MacScannerDraftOwner.ExportRequest, ticket: UUID) throws {
+        guard let url = environment.exporter.chooseDestination(format: request.format,
+            suggestedFilename: request.suggestedFilename,
+            isStillAuthorized: { scan.isCurrentSurface(ticket) }) else { return }
+        try scan.commitExport(request, to: url)
     }
 
     private func copyAll() {

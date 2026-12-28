@@ -201,6 +201,8 @@ final class BridgeAppModel: ObservableObject {
     var smokeStorageSettingsMounted = false
     var smokeSettingsBackFrame: CGRect?
     var smokeDeviceSyncMounted = false
+    var smokeFollowUpFrame: CGRect?
+    weak var smokeFollowUp: MacProjectFollowUpCenter?
     var smokeSettingsWindow: NSWindow? { settingsWindow }
     var smokeAgentSettingsSheet: NSWindow? { macWorkspace?.settingsSheet }
     private(set) var smokeSwitchFrame: CGRect?
@@ -431,7 +433,7 @@ final class BridgeAppModel: ObservableObject {
             #endif
         }
         NSApp.setActivationPolicy(.regular)
-        macWorkspace?.openAgent(openSettings: { [weak self] in self?.openSettings() },
+        macWorkspace?.openAgent(openSettings: { [weak self] in self?.openSettings(.general) },
                                 openImageSettings: { [weak self] in self?.openSettings(.models, media: .image) },
                                 openVideoSettings: { [weak self] in self?.openSettings(.models, media: .video) },
                                 openModelSettings: { [weak self] in self?.openSettings(.models) },
@@ -584,6 +586,8 @@ private struct BridgeBrandMark: View {
 
 #if FLOE_UNIFIED_MAC
 private struct UnifiedMacSettingsView: View {
+    @Environment(\.floeHolidayTheme) private var theme
+    @Environment(\.colorScheme) private var colorScheme
     @ObservedObject var model: BridgeAppModel
 
     @State private var providerEditor = MacProviderEditorState()
@@ -611,6 +615,7 @@ private struct UnifiedMacSettingsView: View {
                 let compact = geometry.size.width < 740
                 VStack(spacing: 0) {
                     header(compact: compact)
+                        .floeHolidayRibbon()
                     Divider()
                     if compact {
                         if showsCompactDetail {
@@ -644,7 +649,9 @@ private struct UnifiedMacSettingsView: View {
     }
 
     private func header(compact: Bool) -> some View {
-        HStack {
+        let showsDeviceTitle = model.settingsPane == .deviceSync &&
+            (compact ? showsCompactDetail : !destinations.contains(.deviceSync))
+        return HStack {
             if compact && showsCompactDetail {
                 Button {
                     if model.providerDetail != nil { model.providerDetail = nil }
@@ -660,10 +667,15 @@ private struct UnifiedMacSettingsView: View {
                 #if FLOE_MAC_HOST_SMOKE
                 .background(MacWorkbenchButtonFrameReader { model.smokeSettingsBackFrame = $0 })
                 #endif
-            } else {
+            } else if !showsDeviceTitle {
                 Text("mac.settings.title").font(.headline)
             }
             Spacer()
+            if showsDeviceTitle {
+                Text(BridgeAppModel.SettingsPane.deviceSync.title)
+                    .font(.headline).lineLimit(1).minimumScaleFactor(0.85)
+                Spacer()
+            }
             Button(action: model.closeSettingsWindow) {
                 Text("Done").frame(minWidth: 44, minHeight: FloeTheme.minimumTarget).contentShape(Rectangle())
             }
@@ -720,6 +732,7 @@ private struct UnifiedMacSettingsView: View {
                         }
                     }
                     .listStyle(.sidebar)
+                    .tint(theme?.accent(colorScheme))
                     .environment(\.defaultMinListRowHeight, FloeTheme.minimumTarget)
                     .accessibilityIdentifier("settings.sections")
                     .onChange(of: model.settingsPane) { _, pane in
@@ -742,7 +755,11 @@ private struct UnifiedMacSettingsView: View {
                 .font(.system(size: 15, weight: .medium))
                 .frame(width: 22)
                 .accessibilityHidden(true)
-            Text(pane.title).font(.body)
+            if pane == .deviceSync {
+                Text(pane.title).font(.body).lineLimit(1).minimumScaleFactor(0.85)
+            } else {
+                Text(pane.title).font(.body)
+            }
             Spacer(minLength: 0)
             if compact {
                 Image(systemName: "chevron.forward")
@@ -856,7 +873,7 @@ private struct UnifiedMacSettingsView: View {
             MacPermissionsSettingsView(workspace: workspace, bridge: model)
         case .deviceSync:
             if let center = workspace.deviceHistorySync {
-                DeviceHistorySyncSettings(center: center)
+                MacProjectFollowUpEntry(model: model, sync: center, host: workspace.taskSchedules.draftHost)
                     #if FLOE_MAC_HOST_SMOKE
                     .onAppear { model.smokeDeviceSyncMounted = true }
                     .onDisappear { model.smokeDeviceSyncMounted = false }
@@ -925,6 +942,7 @@ private struct HostAgentGeneralSettings: View {
                 Text("mac.settings.appearance.light").tag(BridgeAppModel.Appearance.light)
                 Text("mac.settings.appearance.dark").tag(BridgeAppModel.Appearance.dark)
             }
+            FloeThemeSettingsLink()
             Picker("mac.settings.defaultMode", selection: $workspace.defaultMode) {
                 ForEach(HostAgentMode.allCases, id: \.self) { mode in
                     Label(mode.title, systemImage: mode.symbol).tag(mode)
@@ -937,6 +955,7 @@ private struct HostAgentGeneralSettings: View {
             .pickerStyle(.segmented)
             .accessibilityIdentifier("settings.general.runningInput")
             Toggle("mac.settings.verifyAnswers", isOn: $workspace.verifyAgentAnswers)
+            MacWebUISettings(workspace: workspace, web: workspace.webUI)
             BridgeUpdateSettingsView(updates: model.updates)
         }
         .formStyle(.grouped)
@@ -997,7 +1016,7 @@ private extension BridgeAppModel.SettingsPane {
 
     var searchTerms: String {
         switch self {
-        case .general: "通用 外观 默认模式 排队 引导 答案核验 自动检查更新 General appearance mode queue steer verify software updates"
+        case .general: "通用 外观 默认模式 排队 引导 答案核验 自动检查更新 本机浏览器 打开网页 WebUI Web UI General appearance mode queue steer verify software updates"
         case .models: "供应商 服务商 账户 模型 模型配置 密钥 连接 生图 绘图 图片 视频生成 图像 模型 Provider Accounts Models API key endpoints image video generation"
         case .localModels: "本地模型 下载 模型权重 离线 Apple Silicon On-device local models download offline"
         case .auxiliary: "辅助模型 通用辅助 视觉 推理 审批模型 Auxiliary Models vision reasoning reviewer"
@@ -1008,7 +1027,7 @@ private extension BridgeAppModel.SettingsPane {
         case .skills: "技能 技能库 Skills Catalog"
         case .connectors: "连接器 外部工具 MCP Connectors tools"
         case .permissions: "权限 审批 自动审批 完全访问 命令 执行 屏幕录制 辅助功能 磁盘 Kimi CU Permissions approvals command access disk screen"
-        case .deviceSync: "跨设备同步 配对 会话同步 设备 Device Sync Pairing Conversation History"
+        case .deviceSync: "跨设备同步 配对 会话同步 设备 Device Sync Pairing Conversation History Beta"
         case .iCloud: "iCloud 配置同步 密钥 钥匙串 模型 Settings Sync Keychain Credentials"
         case .dataStorage: "数据 管理 存储 空间 缓存 清理 Data Storage Caches Cleanup"
         case .diagnostics: "诊断 版本 本地数据 Diagnostics version storage"
@@ -1163,6 +1182,21 @@ private struct BridgeUpdateSettingsView: View {
                 Toggle("Automatically download updates", isOn: Binding(
                     get: { updates.automaticallyDownloads }, set: { updates.automaticallyDownloads = $0 }))
             }
+            Picker(Locale.preferredLanguages.first?.hasPrefix("zh") == true ? "更新下载源" : "Download source",
+                   selection: $updates.downloadSource) {
+                ForEach(BridgeUpdateSource.allCases, id: \.self) { source in
+                    Text(verbatim: source.title).tag(source)
+                }
+            }
+            .disabled(!updates.canCheckForUpdates)
+            .accessibilityIdentifier("settings.updates.downloadSource")
+            #if FLOE_UNIFIED_MAC && FLOE_MAC_HOST_SMOKE
+            .background(MacWorkbenchButtonFrameReader { updates.smokeDownloadSourceFrame = $0 })
+            .onDisappear { updates.smokeDownloadSourceFrame = nil }
+            #endif
+            .help(Locale.preferredLanguages.first?.hasPrefix("zh") == true
+                  ? "自动模式会在 GitHub 下载失败时尝试镜像。所有安装包均使用 Floe 公钥验签。"
+                  : "Automatic mode tries mirrors if GitHub fails. Every download is verified with Floe’s public key.")
             CheckForUpdatesButton(updates: updates)
             if updates.installation.waitingForIdle { Text("Updates will install when current work finishes.") }
             if updates.needsRestartAfterFailure {

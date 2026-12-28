@@ -1718,6 +1718,49 @@ struct AgentRuntimeTests {
         }
     }
 
+    @Test("Only a native unverified Apple save fences a new call ID in this run",
+          arguments: ["apple.calendar.update", "apple.reminders.update"])
+    func unverifiedAppleCreation(tool: String) async throws {
+        let field = tool == "apple.calendar.update" ? "start" : "due"
+        let body = #"{"action":"create","title":"Review","\#(field)":"2026-12-25T15:00:00+08:00"}"#
+        let reordered = #"{"\#(field)":"2026-12-25T15:00:00+08:00","title":"Review","action":"create"}"#
+        let first = try TestFixtures.toolCall(id: "a", toolName: tool, arguments: body)
+        let replay = try TestFixtures.toolCall(id: "b", toolName: tool, arguments: reordered)
+        let changed = try TestFixtures.toolCall(id: "c", toolName: tool,
+            arguments: body.replacingOccurrences(of: "15:00", with: "16:00"))
+        for scenario in ["saved", "failed", "textOnly"] {
+            let registry = ToolRunnerRegistry()
+            let calls = AsyncLock<[String]>([])
+            let descriptor = ToolCatalog.Descriptor(name: tool, riskLabels: [.persistsPersonalData], isSideEffecting: true)
+            registry.register(AnyAgentTool(descriptor: descriptor, run: { _, context in
+                calls.withLock { $0.append(context.toolCallID ?? "") }
+                if context.toolCallID == "a" {
+                    if scenario == "failed" { return ToolExecutionOutput(digesting: "Not saved", exitStatus: 1) }
+                    if scenario == "textOnly" {
+                        return ToolExecutionOutput(digesting: "status=saved action=create verified=false readback=unconfirmed doNotRetry=true", exitStatus: 0)
+                    }
+                }
+                return AppleCreationReceipt.savedWithoutReadback()
+            }))
+            let adapter = MockAdapter()
+            adapter.script = [[.toolRequest(first)], [.toolRequest(replay)], [.toolRequest(changed)],
+                [.textDelta(.init(text: "I could not verify the items. Check the app before adding them again.")),
+                 .completed(.init(stopReason: .endTurn))]]
+            let provider = TestFixtures.localhostProvider()
+            let runtime = FloeAgentRuntime(
+                configuration: .init(provider: provider, model: TestFixtures.testModel(providerID: provider.id),
+                                     allowedToolNames: [tool], maxProviderRetries: 0),
+                adapter: adapter, policy: FullControlPolicy(grant: .init(hostID: UUID(), expiresAt: nil)),
+                executor: CatalogToolExecutor(runners: registry), auditSink: MockAuditSink(),
+                checkpointStore: MockCheckpointStore())
+            try await runtime.start(goal: "Schedule a review.")
+            let actual = calls.withLock { $0 }
+            let expected = scenario == "saved" ? ["a", "c"] : ["a", "b", "c"]
+            try #require(actual == expected)
+            try #require(await runtime.state.name == "completed")
+        }
+    }
+
     @Test("Idempotency: re-requested tool call with same key is not re-executed")
     func idempotencyDedup() async throws {
         let adapter = MockAdapter()

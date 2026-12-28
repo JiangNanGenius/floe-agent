@@ -69,7 +69,9 @@ struct MacProviderSettingsView: View {
 
     private var planModelIDs: [String] {
         guard role == .conversation, [.volcengineAgentPlan, .alibabaTokenPlan].contains(resolvedPreset.id) else { return [] }
-        return catalogEntry?.models ?? []
+        guard let entry = catalogEntry else { return [] }
+        let policy = ConversationCandidatePolicy()
+        return entry.models.filter { policy.accepts($0, metadata: entry.modelMetadata?[$0]) }
     }
 
     private var role: ProviderCatalogServiceRole { draft.role }
@@ -742,10 +744,11 @@ struct MacProviderSettingsView: View {
             let kind = formSpec.kind
             let mediaIDs = Set(ProviderServiceOfferResolver.officialModelIDs(for: kind, role: .image)
                 + ProviderServiceOfferResolver.officialModelIDs(for: kind, role: .video))
+            let policy = ConversationCandidatePolicy()
             let metadata = catalogEntry?.modelMetadata ?? [:]
             return workspace.discoveredModels.filter {
                 $0.supportsChatAgentSurface && !mediaIDs.contains($0.remoteModelID)
-                    && !ProviderCatalogCapabilityResolver.isGenerationModel(metadata[$0.remoteModelID])
+                    && policy.accepts($0.remoteModelID, metadata: metadata[$0.remoteModelID])
             }
         }
         let spec = formSpec

@@ -52,23 +52,44 @@ struct HostAgentQuestionCardView: View {
     let note: String?
     let submit: (UserQuestionAnswerTarget, UserQuestionAnswer) async -> Bool
     let cancel: (String) async -> Void
-    let draftChanged: ((UserQuestionAnswerTarget, UserQuestionAnswer) -> Void)?
+    let draftChanged: ((UserQuestionAnswerTarget, UserQuestionAnswer, String?) -> Void)?
 
     @StateObject private var model: UserQuestionCardModel
 
     init(
         question: HostAgentQuestion,
+        inactiveText: String? = nil,
         note: String? = nil,
         submit: @escaping (UserQuestionAnswerTarget, UserQuestionAnswer) async -> Bool,
         cancel: @escaping (String) async -> Void,
-        draftChanged: ((UserQuestionAnswerTarget, UserQuestionAnswer) -> Void)? = nil
+        draftChanged: ((UserQuestionAnswerTarget, UserQuestionAnswer, String?) -> Void)? = nil
     ) {
         self.question = question
         self.note = note
         self.submit = submit
         self.cancel = cancel
         self.draftChanged = draftChanged
-        _model = StateObject(wrappedValue: UserQuestionCardModel(snapshot: question.snapshot))
+        _model = StateObject(wrappedValue: Self.makeEditor(question.snapshot, inactiveText: inactiveText))
+    }
+
+    // Seed before installing any callbacks. The shared card keeps the field
+    // when Other is deselected, but its typed answer deliberately omits it.
+    static func makeEditor(_ snapshot: UserQuestionWaitingSnapshot, inactiveText: String?) -> UserQuestionCardModel {
+        let editor = UserQuestionCardModel(snapshot: snapshot)
+        guard !snapshot.isEphemeral, let question = editor.currentQuestion, !question.isTextOnly,
+              question.answerSensitivity != .credential, !editor.isCustomSelected,
+              let text = inactiveText, !text.isEmpty, let original = editor.currentAnswer else { return editor }
+        editor.setCustomText(text)
+        if question.selectionMode == .single {
+            guard let option = original.selectedOptionIDs.first else { return UserQuestionCardModel(snapshot: snapshot) }
+            editor.toggleOption(option)
+        } else {
+            editor.selectCustomAnswer()
+        }
+        guard !editor.isCustomSelected, editor.currentAnswer == original else {
+            return UserQuestionCardModel(snapshot: snapshot)
+        }
+        return editor
     }
 
     var body: some View {
@@ -96,7 +117,12 @@ struct HostAgentQuestionCardView: View {
                 onRequestDictation: nil
             )
             .onAppear {
-                if let draftChanged { model.onDraftChanged = draftChanged }
+                if let draftChanged {
+                    model.onDraftChanged = { [weak model] target, answer in
+                        guard let model, target == model.currentTarget else { return }
+                        draftChanged(target, answer, model.isCustomSelected ? nil : model.customText)
+                    }
+                }
             }
             if let note {
                 Text(note)

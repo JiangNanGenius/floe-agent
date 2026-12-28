@@ -233,9 +233,9 @@ public struct MacRemoteConnectionsView: View {
                 }
                 .disabled(!canDisconnectSSH)
                 Button(t("重新连接", "Reconnect")) {
-                    Task { await reconnectSSH() }
+                    Task { await reconnectSSH(selectedID: host.id) }
                 }
-                .disabled(!canReconnectSSH)
+                .disabled(!canConnectSSH || (owner.lastSSHHostID ?? owner.activeSSHHostID) != host.id)
             }
             .buttonStyle(.bordered)
             Text(t(
@@ -303,11 +303,6 @@ public struct MacRemoteConnectionsView: View {
         return false
     }
 
-    private var canReconnectSSH: Bool {
-        guard owner.lastSSHHostID != nil || owner.activeSSHHostID != nil else { return false }
-        return canConnectSSH
-    }
-
     private func canReconnectVNC(endpointID: UUID) -> Bool {
         guard owner.vncOwner.canConnect else { return false }
         guard (owner.lastVNCEndpointID ?? owner.activeVNCEndpointID) == endpointID else { return false }
@@ -323,10 +318,10 @@ public struct MacRemoteConnectionsView: View {
         }
     }
 
-    private func reconnectSSH() async {
+    private func reconnectSSH(selectedID: UUID) async {
         actionError = nil
         do {
-            try await owner.reconnectSSH()
+            try await owner.reconnectSSH(selectedID: selectedID)
         } catch {
             actionError = errorMessage(error)
         }

@@ -1,8 +1,147 @@
 // SPDX-License-Identifier: MPL-2.0
 
+import Foundation
+import FloeDeviceSync
 import FloeMacSelfCore
 import FloePersistence
 import SwiftUI
+
+/// Presentation only. Duplicate names never determine the destination or authority.
+enum MacAttentionMenuNames {
+    static func labels(_ rows: [(id: UUID, title: String, device: String)]) -> [UUID: String] {
+        func clean(_ text: String) -> String {
+            text.split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
+        }
+        let names = rows.map { clean($0.title) }
+        let repeated = Set(Dictionary(grouping: names, by: { $0 }).filter { $0.value.count > 1 }.keys)
+        let qualified = zip(rows, names).map { row, name in
+            let device = clean(row.device)
+            return repeated.contains(name) && !device.isEmpty ? name + " · " + device : name
+        }
+        var labels: [UUID: String] = [:]
+        let duplicates = Dictionary(grouping: rows.indices, by: { qualified[$0] })
+        for (name, indices) in duplicates {
+            if indices.count == 1, let index = indices.first {
+                labels[rows[index].id] = name
+                continue
+            }
+            let ids = indices.map { rows[$0].id.uuidString.replacingOccurrences(of: "-", with: "") }
+            var width = 6
+            while width < 32 && Set(ids.map { $0.prefix(width) }).count != ids.count { width += 1 }
+            for (index, id) in zip(indices, ids) {
+                labels[rows[index].id] = name + " · " + String(id.prefix(width))
+            }
+        }
+        return labels
+    }
+}
+
+/// A local caption only. Repeated message hits in one conversation count once.
+/// Use the whole visible scope before filtering so reordering doesn't change ownership.
+enum MacTaskSwitchNames {
+    private static func clean(_ value: String) -> String {
+        value.split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
+    }
+
+    // Never lengthen a prefix into a full ID, even for imported IDs with identical starts.
+    private static func tags(_ ids: Set<UUID>) -> [UUID: String] {
+        var result: [UUID: String] = [:]
+        for (prefix, group) in Dictionary(grouping: ids, by: { String($0.uuidString.prefix(6)) }) {
+            if group.count == 1, let only = group.first {
+                result[only] = "#" + prefix
+            } else {
+                for (i, id) in group.sorted(by: { $0.uuidString < $1.uuidString }).enumerated() {
+                    result[id] = "#\(prefix)-\(i + 1)"
+                }
+            }
+        }
+        return result
+    }
+
+    static func projectCaptions(_ projects: [(id: UUID, name: String)], noProject: String) -> [UUID: String] {
+        var names: [UUID: String] = [:]
+        for project in projects {
+            let name = clean(project.name)
+            guard !name.isEmpty, !name.contains("/"), !name.contains("\\") else { continue }
+            names[project.id] = name.count > 18 ? String(name.prefix(17)) + "…" : name
+        }
+        let projectTags = tags(Set(names.keys))
+        let counts = Dictionary(grouping: names.values, by: { $0.lowercased() })
+        for (id, name) in names where counts[name.lowercased()]?.count != 1 || name.lowercased() == noProject.lowercased() {
+            names[id] = name + " " + (projectTags[id] ?? "")
+        }
+        return names
+    }
+
+    static func prefixes(tasks: [UUID: String], projects: [(id: UUID, name: String)],
+                         membership: [UUID: Set<UUID>]?, unlisted: Set<UUID> = [], noProject: String) -> [UUID: String] {
+        guard tasks.count > 1 else { return [:] }
+        let groups = Dictionary(grouping: tasks.keys, by: { clean(tasks[$0] ?? "").lowercased() })
+        let repeated = groups.values.filter { $0.count > 1 }
+        guard !repeated.isEmpty else { return [:] }
+        let ids = Set(repeated.joined())
+        let taskTags = tags(ids)
+        let names = projectCaptions(projects, noProject: noProject)
+        var owners: [UUID: [UUID]] = [:]
+        for (project, members) in membership ?? [:] {
+            for id in members where ids.contains(id) { owners[id, default: []].append(project) }
+        }
+        var result: [UUID: String] = [:]
+        for group in repeated {
+            let captions = Dictionary(grouping: group) { id -> String in
+                guard membership != nil, !unlisted.contains(id) else { return "" }
+                guard let assigned = owners[id] else { return noProject }
+                guard assigned.count == 1, let owner = assigned.first, let name = names[owner] else { return "" }
+                return name
+            }
+            for (caption, members) in captions {
+                for id in members {
+                    var label = caption
+                    if caption.isEmpty || members.count > 1 {
+                        label += (caption.isEmpty ? "" : " ") + (taskTags[id] ?? "")
+                    }
+                    result[id] = label + " · "
+                }
+            }
+        }
+        return result
+    }
+}
+
+extension MacTaskSwitchNames {
+    static func display(_ hits: [ConversationSearchMatch], prefixes: [UUID: String]) -> [ConversationSearchMatch] {
+        return hits.map { hit in
+            var display = hit
+            if let prefix = prefixes[hit.conversationID] {
+                display.conversationTitle = prefix + hit.conversationTitle
+            }
+            return display
+        }
+    }
+}
+
+extension HostAgentWorkspace {
+    func taskSwitchPrefixes(archived: Bool = false, extra: [(UUID, String)] = [],
+                            noProject: String) -> [UUID: String] {
+        var titles: [UUID: String] = [:]
+        for record in conversations {
+            if archived {
+                guard record.purpose == .ordinary, record.visibility == .normal,
+                      record.editorOwnership == nil, record.archivedAt != nil else { continue }
+            } else if !record.isVisibleInOrdinaryList { continue }
+            titles[record.id] = record.workbenchDisplayTitle
+        }
+        // A hit may arrive before the corresponding list row. Do not infer its workspace.
+        var unlisted = Set<UUID>()
+        for (id, title) in extra where titles[id] == nil {
+            titles[id] = title
+            unlisted.insert(id)
+        }
+        return MacTaskSwitchNames.prefixes(tasks: titles,
+            projects: workspaces.filter { $0.kind == .project }.map { ($0.id, $0.name) },
+            membership: projectTasksUnavailable ? nil : projectTaskMembership, unlisted: unlisted, noProject: noProject)
+    }
+}
 
 /// Mac task center: the durable conversation list with the newest persisted
 /// run state per task. Every status comes from real `ConversationRecord` /
@@ -27,6 +166,7 @@ struct MacWorkspaceTaskCenter: View {
     @ObservedObject var workspace: HostAgentWorkspace
     let projectID: UUID?
     let onOpen: (UUID) -> Void
+    let onReviewSchedule: (UUID) -> Bool
     let onNew: () -> Void
     let onArchive: (UUID, Bool) -> Void
     let onMove: (ConversationRecord) -> Void
@@ -65,6 +205,11 @@ struct MacWorkspaceTaskCenter: View {
     @State private var batchStopRequested = false
     @State private var batchSummary: TaskBulkSummary?
     @State private var showsSchedules = false
+    private struct AttentionTap: Equatable {
+        let id = UUID()
+        let item: HostAgentWorkspace.DeviceAttention
+    }
+    @State private var openingAttention: AttentionTap?
     private let relativeFormatter: RelativeDateTimeFormatter
 
     #if FLOE_MAC_HOST_SMOKE
@@ -79,7 +224,8 @@ struct MacWorkspaceTaskCenter: View {
     #endif
 
     init(workspace: HostAgentWorkspace, projectID: UUID? = nil, findRequest: UUID? = nil,
-         onOpen: @escaping (UUID) -> Void, onNew: @escaping () -> Void,
+         onOpen: @escaping (UUID) -> Void, onReviewSchedule: @escaping (UUID) -> Bool,
+         onNew: @escaping () -> Void,
          onArchive: @escaping (UUID, Bool) -> Void, onMove: @escaping (ConversationRecord) -> Void,
          onDelete: @escaping (ConversationRecord) -> Void, didDeleteArchived: @escaping (UUID) -> Void,
          onDeletedTask: ((UUID) async -> Void)? = nil,
@@ -90,6 +236,7 @@ struct MacWorkspaceTaskCenter: View {
         self.workspace = workspace
         self.projectID = projectID
         self.onOpen = onOpen
+        self.onReviewSchedule = onReviewSchedule
         self.onNew = onNew
         self.onArchive = onArchive
         self.onMove = onMove
@@ -147,9 +294,13 @@ struct MacWorkspaceTaskCenter: View {
             Task { await workspace.loadTaskRuns() }
             refreshContentSearch()
         }
-        .onChange(of: workspace.taskCenterQuery) { _, _ in refreshContentSearch() }
+        .onChange(of: workspace.taskCenterQuery) { _, _ in
+            openingAttention = nil
+            refreshContentSearch()
+        }
         .onChange(of: projectMembers) { _, _ in refreshContentSearch() }
         .onChange(of: workspace.taskCenterShowsArchived) { _, _ in
+            openingAttention = nil
             selectingTasks = false
             selection.removeAll()
             batchSummary = nil
@@ -173,7 +324,8 @@ struct MacWorkspaceTaskCenter: View {
             renamePopover(for: record)
         }
         .sheet(isPresented: $showsSchedules) {
-            MacTaskScheduleView(center: workspace.taskSchedules, workspace: workspace, projectID: projectID, openTask: onOpen)
+            MacTaskScheduleView(center: workspace.taskSchedules, workspace: workspace, projectID: projectID,
+                                openTask: onOpen, reviewTask: onReviewSchedule)
         }
         .alert(t("清空归档？", "Clear Archive?"), isPresented: $confirmsClearArchive) {
             Button(t("取消", "Cancel"), role: .cancel) {}
@@ -236,6 +388,9 @@ struct MacWorkspaceTaskCenter: View {
                         .disabled(clearingArchive || workspace.isTerminating || workspace.isAcceptingPlan)
                         .accessibilityIdentifier("workspace.task.clearArchive")
                 }
+            }
+            if !selectingTasks && !workspace.taskCenterShowsArchived && !workspace.deviceAttention.isEmpty {
+                deviceAttentionMenu
             }
             if selectingTasks { selectionControls }
             if workspace.taskRunLookupFailed {
@@ -429,6 +584,67 @@ struct MacWorkspaceTaskCenter: View {
         .background(.fill.quaternary, in: .rect(cornerRadius: 6))
     }
 
+    @ViewBuilder private var deviceAttentionMenu: some View {
+        let byID = workspace.deviceAttention
+        let records = tasks.filter { byID[$0.id] != nil }
+        let peers = workspace.deviceHistorySync?.peers ?? []
+        let labels = MacAttentionMenuNames.labels(records.compactMap { record in
+            guard let item = byID[record.id] else { return nil }
+            let name = peers.first(where: { $0.id == item.peer })?.name ?? ""
+            return (record.id, attentionLabel(item, title: title(for: record)), name)
+        })
+        if !records.isEmpty {
+            Menu {
+                ForEach(records) { record in
+                    if let item = byID[record.id] {
+                        Button {
+                            guard workspace.deviceAttention[record.id] == item else { return }
+                            openingAttention = AttentionTap(item: item)
+                        } label: {
+                            Text(verbatim: labels[record.id] ?? title(for: record))
+                        }
+                        .accessibilityIdentifier("workspace.deviceAttention.\(item.id)")
+                    }
+                }
+            } label: {
+                Label(t("设备任务待处理 · \(records.count)", "Device tasks needing attention · \(records.count)"),
+                      systemImage: "exclamationmark.bubble")
+                    .lineLimit(1)
+            }
+            .fixedSize(horizontal: false, vertical: true)
+            .disabled(workspace.isTerminating || workspace.isAcceptingPlan)
+            .accessibilityIdentifier("workspace.deviceAttention")
+            .task(id: openingAttention) {
+                guard let tap = openingAttention else { return }
+                let item = tap.item
+                let valid = await workspace.canOpenAttention(item)
+                guard !Task.isCancelled, openingAttention == tap, !selectingTasks,
+                      !workspace.taskCenterShowsArchived else { return }
+                if valid, workspace.deviceAttention[item.id] == item, projectMembers?.contains(item.id) != false {
+                    openingAttention = nil
+                    onOpen(item.id)
+                } else {
+                    await workspace.refreshDeviceAttention()
+                    if openingAttention == tap { openingAttention = nil }
+                }
+            }
+            .onDisappear { openingAttention = nil }
+        }
+    }
+
+    private func attentionLabel(_ item: HostAgentWorkspace.DeviceAttention, title: String) -> String {
+        let reason = switch item.reason {
+        case .approval: t("等待审批", "Awaiting approval")
+        case .question: t("等待回答", "Waiting for your answer")
+        case .failed: statusText(for: "failed")
+        case .interrupted: statusText(for: "interrupted")
+        case .blocked: statusText(for: "blocked")
+        case .budget: statusText(for: "budgetLimited")
+        case .truncated: statusText(for: "truncated")
+        }
+        return "\(reason) · \(item.project.name) · \(title)"
+    }
+
     @ViewBuilder private var content: some View {
         if tasks.isEmpty && workspace.taskCenterShowsArchived {
             ContentUnavailableView(t("暂无已归档任务", "No Archived Tasks"), systemImage: "archivebox")
@@ -450,9 +666,11 @@ struct MacWorkspaceTaskCenter: View {
                                    systemImage: "magnifyingglass")
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
+            let prefixes = workspace.taskSwitchPrefixes(archived: workspace.taskCenterShowsArchived,
+                noProject: t("无项目", "No Project"))
             List {
                 ForEach(visible) { record in
-                    row(for: record)
+                    row(for: record, prefix: prefixes[record.id] ?? "")
                 }
             }
             .listStyle(.inset)
@@ -526,7 +744,7 @@ struct MacWorkspaceTaskCenter: View {
             + (upper < goal.endIndex ? "…" : "")
     }
 
-    private func row(for record: ConversationRecord) -> some View {
+    private func row(for record: ConversationRecord, prefix: String) -> some View {
         let run = workspace.recentTaskRuns[record.id]
         let snippet = matchSnippet(for: record)
         // A persisted nonterminal row is the LAST RECORDED state, not proof of
@@ -539,6 +757,7 @@ struct MacWorkspaceTaskCenter: View {
                     return
                 }
                 guard !workspace.taskCenterShowsArchived else { return }
+                openingAttention = nil
                 // A verified durable content hit opens at its exact message;
                 // anything else opens the conversation as before.
                 if let match = workspace.taskContentMatchesByID[record.id],
@@ -569,7 +788,7 @@ struct MacWorkspaceTaskCenter: View {
                     // the status line stays the Mac state caption with its own
                     // colors, and the pin stays a Mac-only title accessory.
                     TaskHistoryPresentation.HistoryRow(
-                        title: title(for: record),
+                        title: prefix + title(for: record),
                         subtitle: snippet,
                         subtitleLineLimit: 2,
                         subtitleAccessibilityIdentifier: "workspace.task.snippet",

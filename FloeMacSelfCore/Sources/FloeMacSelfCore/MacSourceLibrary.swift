@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 import Foundation
+import Synchronization
 import FloeCore
 import FloeProviders
 import FloeAgentRuntime
@@ -21,14 +22,67 @@ public struct MacSourceResult: Sendable, Identifiable, Encodable {
     public let offset: Int
     public let workspaceID, conversationID, messageID: UUID?
     public let semantic: Bool
-    init(_ hit: GlobalSourceHit) {
+    // Settings display only. Neither the query generation nor a directory
+    // component belongs in the tool response, model context or persistence.
+    fileprivate let observation: UUID?
+    private let parent: String?
+    private enum CodingKeys: String, CodingKey {
+        case id, sourceID, title, excerpt, revision, offset, workspaceID, conversationID, messageID, semantic
+    }
+
+    init(_ hit: GlobalSourceHit, observation: UUID? = nil) {
         let s = hit.source
+        self.observation = observation
+        if observation != nil, s.kind == .workspaceFile,
+           MacWorkspaceSourcePolicy.isPermittedRelativePath(s.locator, maximumDepth: MacIndexedWorkspaceProviderLimits().maximumDepth),
+           let leaf = s.locator.split(separator: "/").dropLast().last,
+           MacWorkspaceSourcePolicy.isSafeTitle(String(leaf)) {
+            parent = String(leaf)
+        } else { parent = nil }
         id = hit.id; sourceID = s.id; title = s.title; excerpt = hit.excerpt
         revision = s.revision; offset = hit.offset
         conversationID = s.conversationID; workspaceID = s.workspaceID
         messageID = s.messageID; semantic = hit.semantic
     }
 }
+extension MacSourceResult {
+    /// Only distinguish distinct visible sources. Multiple chunks of one
+    /// source share a label. Never show a full path, token or identifier.
+    public static func captions(_ visible: [Self], projects: [UUID: String]) -> [String: String] {
+        func key(_ text: String) -> String {
+            text.split(whereSeparator: { $0.isWhitespace }).joined(separator: " ").lowercased()
+        }
+        var result: [String: String] = [:]
+        for group in Dictionary(grouping: visible, by: { key($0.title) }).values {
+            let sources = Dictionary(grouping: group, by: \.sourceID).compactMap { $0.value.first }
+            guard sources.count > 1 else { continue }
+            func choices(_ hit: Self) -> [String] {
+                let project = hit.workspaceID.flatMap { projects[$0] }.flatMap { name -> String? in
+                    guard !key(name).isEmpty, !name.contains("/"), !name.contains("\\"),
+                          MacWorkspaceSourcePolicy.isSafeTitle(name) else { return nil }
+                    return name
+                }
+                let parts = [project, hit.parent].compactMap { $0 }
+                return parts.count == 2 ? parts + [parts.joined(separator: " · ")] : parts
+            }
+            let names = sources.map(choices)
+            let ordered = sources.map(\.sourceID).sorted()
+            var assigned = Set<String>()
+            for (i, source) in sources.enumerated() {
+                let choices = names[i].filter { name in
+                    !key(name).hasPrefix("#") && names.filter { $0.map(key).contains(key(name)) }.count == 1
+                }
+                if let name = choices.min(by: { $0.count < $1.count }), assigned.insert(key(name)).inserted {
+                    result[source.sourceID] = name
+                } else if let j = ordered.firstIndex(of: source.sourceID) {
+                    result[source.sourceID] = "#\(j + 1)"
+                }
+            }
+        }
+        return result
+    }
+}
+
 struct MacSourceScope: Sendable {
     let conversation: UUID?
     let workspace: UUID?
@@ -257,7 +311,17 @@ public actor MacSourceLibrary {
     private let summary: MacSourceSummarizer
     private let service: GlobalSourceMemoryService
     private var prepared = false, failed = false, closed = false, changing = false
-    private var epoch = UUID()
+    // One generation shared with the final synchronous UI handoff. No
+    // second authorization store. Keep the existing update/stop boundaries.
+    private nonisolated let currentEpoch = Mutex(UUID())
+    private var epoch: UUID {
+        get { currentEpoch.withLock { $0 } }
+        set { currentEpoch.withLock { $0 = newValue } }
+    }
+
+    public nonisolated func isCurrent(_ hit: MacSourceResult) -> Bool {
+        currentEpoch.withLock { hit.observation == $0 }
+    }
     private var scan: Task<Void,Never>?
     private var timer: Task<Void,Never>?
 
@@ -375,9 +439,16 @@ public actor MacSourceLibrary {
             semanticChinese:status.semanticChinese,semanticModel:status.semanticModel)
     }
     public func search(_ text:String) async throws -> [MacSourceResult] {
-        try await search(text,scope:.settings,limit:20)
+        try await search(text,scope:.settings,limit:20,display:true)
     }
-    func search(_ text:String,scope:MacSourceScope,limit:Int) async throws -> [MacSourceResult] {
+
+    public func search(_ text: String, owner: UUID, kind: MacSourceOwner) async throws -> [MacSourceResult] {
+        let scope = MacSourceScope(conversation: kind == .conversation ? owner : nil,
+                                   workspace: kind == .project ? owner : nil, all: false)
+        return try await search(text,scope:scope,limit:20,display:true)
+    }
+
+    func search(_ text:String,scope:MacSourceScope,limit:Int,display:Bool = false) async throws -> [MacSourceResult] {
         try await prepare()
         let token = epoch
         guard !changing else { throw GlobalSourceJobError.unavailable }
@@ -387,7 +458,7 @@ public actor MacSourceLibrary {
         let result = try await service.search(text, context: context, allowed: scope.allows)
         try Task.checkCancellation()
         guard !changing, token == epoch else { throw GlobalSourceJobError.sourceChanged }
-        return result.map(MacSourceResult.init)
+        return result.map { MacSourceResult($0, observation: display ? token : nil) }
     }
     func read(id:String,revision:String,scope:MacSourceScope,offset:Int,limit:Int) async throws -> MacSourceResult {
         try await prepare()
@@ -398,8 +469,12 @@ public actor MacSourceLibrary {
         return .init(hit)
     }
     public func validate(_ result:MacSourceResult) async throws -> String {
+        guard isCurrent(result) else { throw GlobalSourceJobError.sourceChanged }
         _ = try await read(id:result.sourceID,revision:result.revision,scope:.settings,offset:result.offset,limit:1)
-        guard let source = try await index.source(result.sourceID), source.revision == result.revision else { throw GlobalSourceJobError.sourceChanged }
+        guard let source = try await index.source(result.sourceID), source.revision == result.revision,
+              source.id == result.sourceID, source.workspaceID == result.workspaceID,
+              source.conversationID == result.conversationID, source.messageID == result.messageID,
+              !changing, !closed, isCurrent(result) else { throw GlobalSourceJobError.sourceChanged }
         return source.locator
     }
     func forget(_ id:UUID) async throws {
@@ -414,12 +489,65 @@ public actor MacSourceLibrary {
 
 extension MacSourceLibrary {
     public func fileLocation(_ hit: MacSourceResult, relative: String) async throws -> URL {
-        guard let workspace = hit.workspaceID, hit.conversationID == nil,
-              try await validate(hit) == relative else { throw GlobalSourceJobError.unavailable }
-        let lease = try await roots.resolve(workspace).0
-        let url = lease.root.appendingPathComponent(relative).resolvingSymlinksInPath()
-        await lease.release()
-        guard url.path.hasPrefix(lease.root.path + "/") else { throw GlobalSourceJobError.unavailable }
-        return url
+        try await withFile(hit, relative: relative) { $0 }
+    }
+
+    /// The original scope and descriptor stay live until the synchronous
+    /// selection request returns. No claim about a later Finder window.
+    public func revealFile(_ hit: MacSourceResult,
+                           select: @MainActor @Sendable (URL) throws -> Void) async throws {
+        try await withFile(hit, relative: nil, select)
+    }
+
+    private func withFile<T: Sendable>(_ hit: MacSourceResult, relative expected: String?,
+                                       _ use: @MainActor @Sendable (URL) throws -> T) async throws -> T {
+        guard let id = hit.workspaceID, hit.conversationID == nil, hit.messageID == nil else {
+            throw GlobalSourceJobError.unavailable
+        }
+        let relative = try await validate(hit)
+        guard expected == nil || expected == relative else { throw GlobalSourceJobError.sourceChanged }
+        let lease = try await roots.resolve(id).0
+        do {
+            try Task.checkCancellation()
+            guard lease.ownerID == id.uuidString, lease.workspaceID == id, !changing, !closed,
+                  isCurrent(hit) else { throw GlobalSourceJobError.excluded }
+            let root = lease.root
+            let value = try await MainActor.run {
+                try Task.checkCancellation()
+                return try Self.withCurrentFile(hit, root: root, relative: relative) { url in
+                    try Task.checkCancellation()
+                    guard self.isCurrent(hit) else { throw GlobalSourceJobError.excluded }
+                    return try use(url)
+                }
+            }
+            await lease.release()
+            return value
+        } catch {
+            await lease.release()
+            throw error
+        }
+    }
+
+    /// Metadata only. Re-open the exact indexed path via the same checked
+    /// directory chain as extraction. Never look for a similar name.
+    static func withCurrentFile<T>(_ hit: MacSourceResult, root: URL, relative: String,
+                                   _ use: (URL) throws -> T) throws -> T {
+        let limits = MacIndexedWorkspaceProviderLimits()
+        guard let id = hit.workspaceID, hit.conversationID == nil, hit.messageID == nil,
+              MacWorkspaceSourcePolicy.isPermittedRelativePath(relative, maximumDepth: limits.maximumDepth)
+        else { throw GlobalSourceJobError.excluded }
+        let identity = try MacWorkspaceRootIdentity.verify(root)
+        guard MacWorkspaceSourcePolicy.expectedRootToken(fromRevision: hit.revision) == identity.token,
+              MacWorkspaceSourcePolicy.sourceID(workspaceID: id, rootToken: identity.token,
+                                                 relativePath: relative) == hit.sourceID
+        else { throw GlobalSourceJobError.sourceChanged }
+        let file = try MacAnchoredFile.open(rootIdentity: identity, relativePath: relative,
+                                            maximumBytes: limits.maximumFileBytes)
+        defer { file.close() }
+        guard MacWorkspaceSourcePolicy.revision(rootToken: identity.token,
+                                                fingerprint: file.fingerprint) == hit.revision
+        else { throw GlobalSourceJobError.sourceChanged }
+        try file.verifyStillAnchored()
+        return try use(file.url)
     }
 }

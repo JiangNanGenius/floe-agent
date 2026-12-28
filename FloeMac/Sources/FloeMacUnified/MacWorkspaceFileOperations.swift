@@ -13,7 +13,8 @@ enum MacExternalFileOpening {
             ?? NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.microsoft.VSCodeInsiders")
     }
 
-    static func chooseApplication(for item: URL, isCurrent: @escaping () -> Bool = { true }) {
+    static func chooseApplication(for item: URL, isCurrent: @escaping () -> Bool = { true },
+                                  opened: @escaping () -> Void = {}) {
         let panel = NSOpenPanel()
         panel.title = String(localized: "mac.external.openWith")
         panel.directoryURL = FileManager.default.urls(for: .applicationDirectory, in: .localDomainMask).first
@@ -21,16 +22,20 @@ enum MacExternalFileOpening {
         panel.allowsMultipleSelection = false
         panel.begin { result in
             guard result == .OK, let application = panel.url, isCurrent() else { return }
-            open(item, in: application)
+            open(item, in: application, isCurrent: isCurrent, opened: opened)
         }
     }
 
-    static func open(_ item: URL, in application: URL) {
+    static func open(_ item: URL, in application: URL,
+                     isCurrent: @escaping () -> Bool = { true }, opened: @escaping () -> Void = {}) {
         Task {
+            guard isCurrent() else { return }
             do {
                 _ = try await NSWorkspace.shared.open([item], withApplicationAt: application,
                                                        configuration: NSWorkspace.OpenConfiguration())
+                opened()
             } catch {
+                guard isCurrent() else { return }
                 let alert = NSAlert()
                 alert.messageText = String(localized: "mac.external.openFailed")
                 alert.alertStyle = .warning
@@ -40,6 +45,51 @@ enum MacExternalFileOpening {
                     _ = alert.runModal()
                 }
             }
+        }
+    }
+}
+
+/// Only the UI check, pinned metadata and one exclusive syscall run together.
+/// The main actor awaits the detached worker without blocking it. Never
+/// synchronously wait for that worker on the main queue.
+struct MacFileCopyPublication: Sendable {
+    let current: @MainActor @Sendable () -> Bool
+
+    enum Outcome<Value: Sendable>: Sendable {
+        case failure(Error)
+        case unverified(String)
+        case success(Value)
+    }
+
+    // Synchronous, local to this worker. Only an exclusive installation can
+    // report a name. Once installed, a failed check is never a fresh conflict.
+    static func tracking<Value: Sendable>(
+        _ save: (_ published: (String) -> Void) throws -> Value
+    ) -> Outcome<Value> {
+        var installed: String?
+        do { return .success(try save { installed = $0 }) }
+        catch {
+            if let installed { return .unverified(installed) }
+            return .failure(error)
+        }
+    }
+
+    // Capture errno on the thread that issued the syscall.
+    private static func result(_ status: Int32) -> Int32 { status == 0 ? 0 : errno }
+
+    @MainActor private func commit(_ install: @Sendable () throws -> Int32) throws -> Int32 {
+        guard current() else { throw CocoaError(.fileWriteNoPermission) }
+        return Self.result(try install())
+    }
+
+    static func attempt(_ request: Self?, install: @Sendable () throws -> Int32) throws -> Int32 {
+        guard let request else { return result(try install()) }
+        try Task.checkCancellation()
+        if Thread.isMainThread {
+            return try MainActor.assumeIsolated { try request.commit(install) }
+        }
+        return try DispatchQueue.main.sync {
+            try MainActor.assumeIsolated { try request.commit(install) }
         }
     }
 }
@@ -141,6 +191,14 @@ struct MacWorkspaceFileOperations: Sendable {
         path == actual || (["/tmp", "/var"].contains { path == $0 || path.hasPrefix($0 + "/") } && "/private" + path == actual)
     }
 
+    /// Foundation can present /private/var and /private/tmp without /private.
+    /// Permit only the two existing canonical aliases, never an arbitrary link.
+    func matchesCurrentDirectory(_ visible: URL) -> Bool {
+        Self.canonicalInput(visible.path, matches: directory.path)
+            && MacAgentWorkspacePinSupport.physicalPath(visible.path) == directory.path
+            && parentIsCurrent()
+    }
+
     private func withParent<T>(_ work: (Int32) throws -> T) throws -> T {
         guard let base = root.physicalPath else { throw CocoaError(.fileWriteNoPermission) }
         return try MacAgentWorkspacePinSupport.withPinnedTarget(physicalRoot: base, relative: directoryPath, root: root) { pin in
@@ -177,6 +235,10 @@ struct MacWorkspaceFileOperations: Sendable {
     }
 
     private static func failure() -> NSError { NSError(domain: NSPOSIXErrorDomain, code: Int(errno)) }
+
+    func parentIsCurrent() -> Bool {
+        (try? withParent { _ in true }) == true
+    }
 
     func capture(_ name: String) throws -> Item {
         guard Self.validName(name) else { throw CocoaError(.fileWriteInvalidFileName) }
@@ -444,7 +506,9 @@ struct MacWorkspaceFileOperations: Sendable {
     /// file is never overwritten. External edits to the original — both path
     /// replacement and in-place writes — are rejected as `.changedDocument`.
     func saveOfficeCopy(_ item: Item, updates: [String: String],
-                        expectedRevision: String, suffix: String) throws -> OfficeCopyResult {
+                        expectedRevision: String, suffix: String,
+                        publication: MacFileCopyPublication? = nil,
+                        published didPublish: (String) -> Void = { _ in }) throws -> OfficeCopyResult {
         guard Self.validName(suffix), !updates.isEmpty else {
             throw FloeMacOfficeError.invalidUpdate
         }
@@ -472,11 +536,15 @@ struct MacWorkspaceFileOperations: Sendable {
                   fchmod(output, before.st_mode & 0o777) == 0, fsync(output) == 0 else {
                 throw CocoaError(.fileWriteNoPermission)
             }
-            // Re-validate the source immediately before publishing the copy.
-            try verifyOfficeSourceUnchanged(item, open: source, expected: before, in: parent)
-
+            let verifiedOutput = Identity(staged)
             let publishedName = try publishOfficeCopy(stage: stage, leaf: outputLeaf, parent: parent,
-                                                     originalName: item.name, suffix: suffix)
+                                                       originalName: item.name, suffix: suffix, publication: publication) {
+                try verifyOfficeSourceUnchanged(item, open: source, expected: before, in: parent)
+                guard try Self.identity(at: outputLeaf, in: stage) == verifiedOutput else {
+                    throw FloeMacOfficeError.changedDocument
+                }
+            }
+            didPublish(publishedName)
             var published = stat()
             guard fstatat(parent, publishedName, &published, AT_SYMLINK_NOFOLLOW) == 0,
                   published.st_dev == staged.st_dev, published.st_ino == staged.st_ino,
@@ -620,7 +688,8 @@ struct MacWorkspaceFileOperations: Sendable {
     /// `RENAME_EXCL` (or `linkat` where exchange flags are unsupported) makes
     /// overwriting an existing workspace entry impossible, even under a race.
     private func publishOfficeCopy(stage: Int32, leaf: String, parent: Int32,
-                                   originalName: String, suffix: String) throws -> String {
+                                   originalName: String, suffix: String, publication: MacFileCopyPublication?,
+                                   validate: @Sendable () throws -> Void) throws -> String {
         let ext = (originalName as NSString).pathExtension
         let ending = ext.isEmpty ? "" : "." + ext
         let stem = (originalName as NSString).deletingPathExtension
@@ -631,16 +700,23 @@ struct MacWorkspaceFileOperations: Sendable {
             while !prefix.isEmpty && prefix.utf8.count + tail.utf8.count > 255 { prefix.removeLast() }
             let name = prefix + tail
             guard Self.validName(name) else { throw CocoaError(.fileWriteInvalidFileName) }
-            if renameatx_np(stage, leaf, parent, name, UInt32(RENAME_EXCL)) == 0 { return name }
-            if errno == EEXIST { continue }
-            if errno == ENOTSUP || errno == EOPNOTSUPP {
-                if linkat(stage, leaf, parent, name, 0) == 0 {
+            var code = try MacFileCopyPublication.attempt(publication) {
+                try validate()
+                return renameatx_np(stage, leaf, parent, name, UInt32(RENAME_EXCL))
+            }
+            if code == 0 { return name }
+            if code == ENOTSUP || code == EOPNOTSUPP {
+                code = try MacFileCopyPublication.attempt(publication) {
+                    try validate()
+                    return linkat(stage, leaf, parent, name, 0)
+                }
+                if code == 0 {
                     _ = unlinkat(stage, leaf, 0)
                     return name
                 }
-                if errno == EEXIST { continue }
             }
-            throw Self.failure()
+            if code == EEXIST { continue }
+            throw NSError(domain: NSPOSIXErrorDomain, code: Int(code))
         }
         throw CocoaError(.fileWriteFileExists)
     }

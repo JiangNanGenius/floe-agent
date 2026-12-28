@@ -19,15 +19,13 @@ enum MacWorkbenchText {
 /// and forwards explicit user actions.
 public struct MacWorkbenchSkillsView: View {
     private struct Selection: Identifiable {
+        // Reopening the same entry is a new inspection, even during dismissal.
+        let id = UUID()
         let entry: SkillHubCatalogEntry
-        var id: String { entry.id }
     }
 
     @ObservedObject public var service: MacWorkbenchSkillsService
     @State private var inspected: Selection?
-    @State private var detail: SkillHubCatalogDetail?
-    @State private var loadingDetail = false
-    @State private var detailError: String?
     @State private var confirmsRemove: PersistedSkill?
     @State private var actionError: String?
 
@@ -40,6 +38,10 @@ public struct MacWorkbenchSkillsView: View {
             HStack {
                 Text(MacWorkbenchText.t("技能", "Skills")).font(.headline)
                 Spacer()
+                if service.refreshingCatalog {
+                    ProgressView().controlSize(.small)
+                        .accessibilityLabel(MacWorkbenchText.t("正在刷新目录", "Refreshing catalog"))
+                }
                 catalogStateView
                 Button(MacWorkbenchText.t("刷新目录", "Refresh Catalog")) {
                     Task { await service.refreshCatalog() }
@@ -50,6 +52,16 @@ public struct MacWorkbenchSkillsView: View {
             .padding(.horizontal, 16)
             .frame(minHeight: 40)
             Divider()
+            if case .loaded = service.catalogState, service.errorMessage != nil, !service.refreshingCatalog {
+                Text(MacWorkbenchText.t("刷新失败，仍显示上次验证的目录。", "Refresh failed. Showing the last verified catalog."))
+                    .font(.caption)
+                    .foregroundStyle(.red)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 16)
+                    .padding(.top, 6)
+                    .accessibilityIdentifier("workbench.skills.refreshError")
+            }
             Form {
                 installedSection
                 catalogSection
@@ -60,7 +72,8 @@ public struct MacWorkbenchSkillsView: View {
         .accessibilityIdentifier("workbench.skills.view")
         .task { await service.restore() }
         .sheet(item: $inspected) { selection in
-            detailSheet(selection.entry)
+            MacSkillDetailSheet(service: service, entry: selection.entry)
+                .id(selection.id)
         }
         .alert(item: $confirmsRemove) { row in
             Alert(
@@ -180,52 +193,79 @@ public struct MacWorkbenchSkillsView: View {
             }
         }
     }
+}
 
-    // MARK: Detail sheet
+// MARK: Detail sheet
 
-    private func detailSheet(_ entry: SkillHubCatalogEntry) -> some View {
+private struct MacSkillDetailSheet: View {
+    private enum Phase {
+        case loading
+        case ready(SkillHubCatalogDetail)
+        case unavailable
+    }
+
+    @ObservedObject var service: MacWorkbenchSkillsService
+    let entry: SkillHubCatalogEntry
+    @Environment(\.dismiss) private var dismiss
+    @State private var phase: Phase = .loading
+    @State private var attempt = UUID()
+
+    var body: some View {
         VStack(spacing: 0) {
             HStack {
                 Text(entry.name.en).font(.headline)
                 Spacer()
-                Button(MacWorkbenchText.t("关闭", "Close")) { inspected = nil }
+                Button(MacWorkbenchText.t("关闭", "Close")) { dismiss() }
                     .keyboardShortcut(.defaultAction)
             }
             .padding(.horizontal, 16)
             .frame(minHeight: 40)
             Divider()
             Group {
-                if loadingDetail {
-                    ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
-                } else if let error = detailError {
-                    VStack(spacing: 8) {
-                        Text(error).foregroundStyle(.red)
-                        Button(MacWorkbenchText.t("重试", "Retry")) { loadDetail(entry) }
-                    }
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                } else if let detail {
-                    detailContent(entry, detail)
+                if !service.entries.contains(entry) {
+                    Text(MacWorkbenchText.t("目录已更新，请关闭后重新查看。", "The catalog changed. Close and inspect the entry again."))
                 } else {
-                    ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
+                    switch phase {
+                    case .loading:
+                        ProgressView()
+                    case .ready(let detail):
+                        detailContent(entry, detail)
+                    case .unavailable:
+                        VStack(spacing: 8) {
+                            Text(MacWorkbenchText.t("暂时无法读取技能说明。", "Couldn’t load the skill instructions."))
+                                .foregroundStyle(.red)
+                            Button(MacWorkbenchText.t("重试", "Retry")) {
+                                phase = .loading
+                                attempt = UUID()
+                            }
+                            .accessibilityIdentifier("workbench.skills.detail.retry")
+                        }
+                    }
                 }
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .frame(width: 560, height: 480)
         .accessibilityIdentifier("workbench.skills.detail")
-        .onAppear { loadDetail(entry) }
+        .task(id: attempt) { [attempt] in
+            await loadDetail(attempt)
+        }
     }
 
-    private func loadDetail(_ entry: SkillHubCatalogEntry) {
-        loadingDetail = true
-        detailError = nil
-        Task {
-            do {
-                detail = try await service.detail(id: entry.id)
-            } catch {
-                detailError = error.localizedDescription
-            }
-            loadingDetail = false
+    private func loadDetail(_ request: UUID) async {
+        guard !Task.isCancelled, request == attempt else { return }
+        guard service.entries.contains(entry) else {
+            phase = .unavailable
+            return
         }
+        let result = try? await service.detail(id: entry.id)
+        guard !Task.isCancelled, request == attempt else { return }
+        // Equality includes the signed provenance, not just the display ID.
+        guard let result, result.entry == entry, service.entries.contains(entry) else {
+            phase = .unavailable
+            return
+        }
+        phase = .ready(result)
     }
 
     private func detailContent(_ entry: SkillHubCatalogEntry, _ detail: SkillHubCatalogDetail) -> some View {

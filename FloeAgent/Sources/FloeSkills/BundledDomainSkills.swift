@@ -91,7 +91,7 @@ public enum BundledDomainSkills {
             id: "floe-apple",
             name: "Apple Capabilities",
             description: "Common Apple tools, system entry points, native alarms and their permission boundaries.",
-            version: "1.2.0",
+            version: "1.2.1",
             exposed: false,
             markdown: """
             ## Apple capability rules
@@ -100,8 +100,8 @@ public enum BundledDomainSkills {
             - **Mail**: `apple.mail.compose` only opens the compose UI — it never sends. `mail.send` sends through the configured SMTP account with approval. Read/search/download via `mail.*` connector tools.
             - **Photos**: capture new images to the workspace through `apple.camera.capture` (bounded, user-visible). Do not claim a Photos-library save tool exists; use the app's explicit export UI when needed.
             - **Home**: control only writable characteristics with both exact IDs from `apple.home.list`.
-            - **Reminders/Calendar**: create with clear titles/times; edits always go list-first and carry the listed calendar occurrence token plus the intended scope.
-            - **Shortcuts**: `apple.shortcuts.run` executes an installed shortcut by exact name with bounded input/output.
+            - **Reminders/Calendar**: create directly for clear requests, with local dates expressed as ISO 8601 with offset. Do not repeat native approval questions. Report saved but unverified items honestly and never retry them automatically. Edits always go list-first and carry the listed calendar occurrence token plus the intended scope.
+            - **Shortcuts**: `apple.shortcuts.run` asks the system to open a named shortcut with optional text. Report the handoff only. Execution and output are not observable.
             - **Clipboard**: reads/writes are approval-gated and one-shot; never stash clipboard content into memory or files unless the user asked.
             - **Contacts**: `apple.contacts.list` reads the authorized directory by name, organization, phone or email. Limited authorization covers only the contacts the person selected. It does not create contacts or make calls.
             - **Health**: `apple.health.read` reads only its declared metrics and bounded date/sample scope. Empty results do not establish that read permission was granted or denied; preserve the returned authorization uncertainty. Do not invent write access or broader health types.

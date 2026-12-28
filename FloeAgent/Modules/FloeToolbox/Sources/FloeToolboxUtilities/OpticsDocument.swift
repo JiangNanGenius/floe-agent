@@ -10,40 +10,29 @@ public struct OpticsDocument: Sendable {
         public let image: CGImage
         public let items: [OpticsScanItem]
     }
-    public private(set) var pages: [Page] = []
-    public private(set) var revision = UUID()
-    private static let maximumBytes = 96 * 1024 * 1024
+    private var order = OpticsPageOrder<Page> { page in
+        (page.image.width, page.image.height, page.image.bytesPerRow)
+    }
+    public var pages: [Page] { order.pages }
+    public var revision: UUID { order.revision }
     public init() {}
 
     public mutating func append(_ image: CGImage, items: [OpticsScanItem]) throws {
-        guard pages.count < OpticsScanExport.maximumPages,
-              image.width > 0, image.height > 0, image.width <= 8192, image.height <= 8192,
-              image.bytesPerRow > 0, image.bytesPerRow <= Self.maximumBytes / image.height,
-              pages.reduce(0, { $0 + $1.image.bytesPerRow * $1.image.height })
-                <= Self.maximumBytes - image.bytesPerRow * image.height,
-              items.count <= OpticsRecognition.maximumResults,
-              items.allSatisfy({ $0.payload.utf8.count <= OpticsRecognition.maximumPayloadCharacters }) else {
+        guard items.count <= OpticsRecognition.maximumResults,
+              items.allSatisfy({ $0.payload.utf8.count <= OpticsRecognition.maximumPayloadCharacters }),
+              order.append(Page(image: image, items: items)) else {
             throw ToolboxError.limit("scan pages")
         }
-        pages.append(Page(image: image, items: items))
-        revision = UUID()
     }
 
     @discardableResult
     public mutating func move(_ id: UUID, by delta: Int) -> Bool {
-        guard delta == -1 || delta == 1, let index = pages.firstIndex(where: { $0.id == id }),
-              pages.indices.contains(index + delta) else { return false }
-        pages.swapAt(index, index + delta)
-        revision = UUID()
-        return true
+        order.move(id, by: delta)
     }
 
     @discardableResult
     public mutating func remove(_ id: UUID) -> Bool {
-        guard let index = pages.firstIndex(where: { $0.id == id }) else { return false }
-        pages.remove(at: index)
-        revision = UUID()
-        return true
+        order.remove(id)
     }
 
     public func pdf() throws -> Data {

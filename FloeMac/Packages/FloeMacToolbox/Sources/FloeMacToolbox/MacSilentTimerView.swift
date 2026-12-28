@@ -1,10 +1,15 @@
 // SPDX-License-Identifier: MPL-2.0
 import SwiftUI
+import UniformTypeIdentifiers
+import FloeToolboxWorkbenches
 import FloeToolboxUtilities
 
 struct MacSilentTimerView: View {
     @ObservedObject var service: MacSilentTimekeeping
     @Environment(\.locale) private var locale
+    @State private var exporting = false
+    @State private var exportFailed = false
+    @State private var document = ToolboxCSVDocument(text: "")
     @State private var name = ""
     @State private var minutes = 5
     @State private var confirmUnconfirmedExit = false
@@ -16,7 +21,20 @@ struct MacSilentTimerView: View {
             let sample = ToolboxTimeSample.now
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
-                    Text(t("秒表与倒计时", "Stopwatch and timers")).font(.title2.weight(.semibold))
+                    HStack {
+                        Text(t("秒表与倒计时", "Stopwatch and timers")).font(.title2.weight(.semibold))
+                        Spacer()
+                        Button(t("导出记录", "Export"), systemImage: "square.and.arrow.up") {
+                            document = ToolboxCSVDocument(text: service.archive.csv(at: .now))
+                            exportFailed = false
+                            exporting = true
+                        }
+                        .disabled(!service.loaded || exporting)
+                        .accessibilityIdentifier("mac.toolbox.timer.export")
+                    }
+                    if exportFailed {
+                        Text(t("导出失败，请重试。", "Export failed. Try again.")).foregroundStyle(.red)
+                    }
                     Text(t("当前版本为静音计时，不会发送通知。关闭工具箱窗口后仍会计时；重新打开应用后可恢复记录。",
                            "Timers are silent in this version and do not send notifications. They continue when the toolbox window closes; saved records can be restored when the app reopens."))
                         .foregroundStyle(.secondary)
@@ -56,6 +74,10 @@ struct MacSilentTimerView: View {
             }
         }
         .task { await service.load() }
+        .fileExporter(isPresented: $exporting, document: document, contentType: .commaSeparatedText,
+                      defaultFilename: "Floe-Timers.csv") { result in
+            if case .failure = result { exportFailed = true }
+        }
         .confirmationDialog(t("允许退出？", "Allow quit?"), isPresented: $confirmUnconfirmedExit, titleVisibility: .visible) {
             Button(t("允许退出", "Allow quit"), role: .destructive) { service.allowExitWithoutConfirmedSave() }
             Button(t("取消", "Cancel"), role: .cancel) { }

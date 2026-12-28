@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 
 import FloeCore
+import FloeMacTerminal
 import FloeModels
 import FloePersistence
 import Foundation
@@ -37,6 +38,16 @@ actor MacRemoteDatabase: MacRemoteHostStore, MacRemoteSessionRegistry {
                     MacRemoteVNCEndpoint(id: $0.id, displayName: $0.displayName, host: $0.host, port: $0.port)
                 })
         }
+    }
+
+    // Resolve one exact row again. A stale UI entry must not project a pinned,
+    // jumped, removed or otherwise non-system profile onto the local PTY.
+    func currentSystemSSH(id: UUID) async throws -> MacSSHHost? {
+        let store = try await storage().hosts
+        guard let row = try await store.host(id: id), row.id == id,
+              Self.isSystemHost(row), !row.address.isEmpty else { return nil }
+        return try MacRemoteHostProfile(id: row.id, displayName: row.displayName,
+            address: row.address, port: row.port, user: row.user).sshHost()
     }
 
     func saveHost(_ host: MacRemoteHostProfile) async throws {

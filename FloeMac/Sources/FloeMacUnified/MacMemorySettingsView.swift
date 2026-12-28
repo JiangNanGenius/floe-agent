@@ -53,7 +53,7 @@ struct MacMemorySettingsView: View {
                 #endif
             }
             if let library = workspace.sourceLibrary {
-                MacSourceSettings(workspace:workspace,library:library)
+                MacSourceSettings(workspace:workspace,library:library,scope:scope).id(scope)
             }
             Section(t("已保存", "Saved")) {
                 if entries.isEmpty { Text(t("此范围暂无记忆。", "No saved memories in this scope.")).foregroundStyle(.secondary) }
@@ -277,6 +277,10 @@ private struct MacMemoryEditor: View {
 private struct MacSourceSettings: View {
     @ObservedObject var workspace: HostAgentWorkspace
     let library: MacSourceLibrary
+    let scope: MemoryScope?
+    @State private var opening: Task<Void, Never>?
+    @State private var needsRefresh = false
+    @State private var searchID = UUID()
     @State private var status: MacSourceState?
     @State private var configuring = false
     @State private var query = ""
@@ -315,6 +319,8 @@ private struct MacSourceSettings: View {
                 do { try await Task.sleep(for:.seconds(status?.running == true ? 1 : 5)) } catch { return }
             }
         }
+        .onDisappear { invalidateSearch() }
+        .onChange(of: workspace.draftSelectionID) { _, _ in invalidateSearch(stale: true) }
         .confirmationDialog(t("允许后台模型摘要？","Allow model summaries?"),isPresented:Binding(
             get:{consent != nil},set:{if !$0 {consent = nil}}),titleVisibility:.visible,presenting:consent) { id in
             Button(t("启用摘要","Enable Summaries")) {
@@ -380,59 +386,143 @@ private struct MacSourceSettings: View {
         Toggle(title,isOn:Binding(get:{selected},set:{ value in perform { try await library.setOwner(id,kind:kind,enabled:value) } }))
             .toggleStyle(.checkbox).lineLimit(1).help(title)
     }
+    private func invalidateSearch(stale: Bool = false) {
+        revision = UUID()
+        opening?.cancel()
+        opening = nil
+        hits = []
+        needsRefresh = stale && !query.isEmpty
+    }
+
+    private func visible(_ hit: MacSourceResult) -> Bool {
+        guard let status, library.isCurrent(hit), workspace.sourceLibrary === library else { return false }
+        if let task = hit.conversationID {
+            guard status.conversations.contains(task), hit.messageID != nil,
+                  workspace.conversations.contains(where: { $0.id == task && $0.isVisibleInOrdinaryList })
+            else { return false }
+            if case .task(let id) = scope { return id == task && workspace.selectedID == id }
+            if case .workspace = scope { return false }
+            return true
+        }
+        guard let id = hit.workspaceID, status.projects.contains(id),
+              workspace.workspaces.contains(where: { $0.kind == .project && $0.id == id }) else { return false }
+        if case .workspace(let selected) = scope { return selected == id }
+        if case .task = scope { return false }
+        return true
+    }
+
+    private struct Lookup: Equatable {
+        let query: String
+        let refresh: UUID
+    }
+
     private var search: some View {
-        VStack(alignment:.leading) {
+        let rows = hits.filter(visible)
+        let projects = workspace.workspaces.filter { $0.kind == .project && status?.projects.contains($0.id) == true }
+        let names = Dictionary(projects.map { ($0.id, $0.name) }, uniquingKeysWith: { _, _ in "" })
+        let captions = MacSourceResult.captions(rows, projects: names)
+        return VStack(alignment:.leading) {
             TextField(t("搜索本机资料","Search local sources"),text:$query)
                 .textFieldStyle(.roundedBorder)
-                .task(id:query) {
+                .task(id: Lookup(query: query, refresh: searchID)) {
+                    guard !Task.isCancelled else { return }
+                    invalidateSearch()
                     let token = revision, text = query
-                    hits = []
                     guard !text.isEmpty else { return }
                     do {
                         try await Task.sleep(for:.milliseconds(250))
-                        let result = try await library.search(text)
-                        guard !Task.isCancelled, token == revision else { return }
-                        hits = result
-                    } catch { if !Task.isCancelled { self.error = true } }
+                        let result: [MacSourceResult]
+                        switch scope {
+                        case .workspace(let id):
+                            result = try await library.search(text, owner: id, kind: .project)
+                        case .task(let id):
+                            guard id == workspace.selectedID else { return }
+                            result = try await library.search(text, owner: id, kind: .conversation)
+                        default:
+                            result = try await library.search(text)
+                        }
+                        guard !Task.isCancelled, token == revision, query == text else { return }
+                        hits = result.filter(visible)
+                    } catch { if !Task.isCancelled && token == revision { invalidateSearch(stale: true) } }
                 }
-            ForEach(hits) { hit in
+            if needsRefresh {
+                HStack {
+                    Text(t("来源已变化或不可用。","The source changed or is unavailable."))
+                        .font(.caption).foregroundStyle(.secondary)
+                    Button(t("刷新","Refresh")) { searchID = UUID() }
+                }
+            }
+            ForEach(rows) { hit in
                 Button { reveal(hit) } label: {
                     VStack(alignment:.leading) {
                         Label(hit.title,systemImage:hit.conversationID == nil ? "doc" : "bubble.left").lineLimit(1)
+                        if let caption = captions[hit.sourceID] {
+                            Text(verbatim: caption).font(.caption).lineLimit(1).truncationMode(.middle)
+                        }
                         Text(hit.excerpt).lineLimit(2).font(.caption).foregroundStyle(.secondary)
                     }.frame(maxWidth:.infinity,alignment:.leading).contentShape(Rectangle())
                 }.buttonStyle(.plain)
             }
         }
     }
-    private func reveal(_ hit:MacSourceResult) {
-        perform {
-            let relative = try await library.validate(hit)
-            if let task = hit.conversationID {
-                guard workspace.conversations.contains(where: { $0.id == task && $0.isVisibleInOrdinaryList }) else { throw CocoaError(.fileReadNoSuchFile) }
-                workspace.sourceReveal = hit
-                dismiss()
-            } else {
-                let url = try await library.fileLocation(hit,relative:relative)
-                NSWorkspace.shared.activateFileViewerSelecting([url])
+
+    private func reveal(_ hit: MacSourceResult) {
+        guard !busy, visible(hit), hits.contains(where: { $0.id == hit.id && $0.revision == hit.revision }) else { return }
+        opening?.cancel()
+        revision = UUID()
+        let request = MacSourceVisit(ticket: revision, owner: workspace.draftSelectionID, query: query)
+        opening = Task { @MainActor in
+            defer { if request.ticket == revision { opening = nil } }
+            do {
+                if let task = hit.conversationID {
+                    _ = try await library.validate(hit)
+                    guard request.matches(revision, workspace.draftSelectionID, query, cancelled: Task.isCancelled),
+                          visible(hit), workspace.isReady,
+                          !workspace.isTerminating, !workspace.isAcceptingPlan else { throw CancellationError() }
+                    workspace.sourceReveal = hit
+                    dismiss()
+                } else {
+                    try await library.revealFile(hit) { url in
+                        guard request.matches(revision, workspace.draftSelectionID, query, cancelled: Task.isCancelled),
+                              visible(hit) else { throw CancellationError() }
+                        NSWorkspace.shared.activateFileViewerSelecting([url])
+                    }
+                }
+            } catch {
+                if !Task.isCancelled, request.ticket == revision { invalidateSearch(stale: true) }
             }
         }
     }
     private func reload() async {
         do {
-            status = try await library.state()
+            let updated = try await library.state()
+            guard !Task.isCancelled else { return }
+            status = updated
+            if hits.contains(where: { !visible($0) }) { invalidateSearch(stale: true) }
             #if FLOE_MAC_HOST_SMOKE
             MacMemorySettingsView.smokeSourcesReady = true
             #endif
         }
-        catch { if !Task.isCancelled { self.error = true } }
+        catch {
+            if !Task.isCancelled { self.error = true; invalidateSearch(stale: true) }
+        }
     }
     private func perform(_ action:@escaping @MainActor () async throws -> Void) {
         guard !busy else { return }
-        busy = true; error = false; revision = UUID(); hits = []; query = ""
+        busy = true; error = false; invalidateSearch(); query = ""
         Task {
             do { try await action() } catch { self.error = true }
             await reload(); busy = false
         }
+    }
+}
+
+struct MacSourceVisit: Equatable {
+    let ticket: UUID
+    let owner: UUID
+    let query: String
+
+    func matches(_ current: UUID, _ selection: UUID, _ text: String, cancelled: Bool) -> Bool {
+        !cancelled && ticket == current && owner == selection && query == text
     }
 }
