@@ -1,0 +1,73 @@
+name: Linux 114 hosted x64 kernel gate PM01
+on:
+  push:
+    branches:
+      - 'codex/qa-linux114-hosted99-pm01'
+    paths:
+      - '.github/workflows/linux114-hosted99-kernel-pm01.yml'
+
+permissions: {}
+concurrency:
+  group: linux114-hosted99-kernel-pm01
+  cancel-in-progress: false
+
+jobs:
+  kernel:
+    if: >-
+      github.repository == 'JiangNanGenius/floe-agent' &&
+      github.ref == 'refs/heads/codex/qa-linux114-hosted99-pm01' &&
+      github.event_name == 'push' && github.event.created &&
+      !github.event.deleted && !github.event.forced
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Check nested namespace and Landlock support
+        shell: bash
+        env:
+          FLOE_RUNNER_CLASS: ${{ runner.environment }}
+        run: |
+          set -euo pipefail
+          umask 077
+          path=/usr/sbin:/usr/bin:/sbin:/bin
+          export PATH=$path LC_ALL=C
+          [[ $EUID != 0 && $FLOE_RUNNER_CLASS == github-hosted && $RUNNER_OS == Linux && $RUNNER_ARCH == X64 ]]
+          [[ $GITHUB_REPOSITORY == JiangNanGenius/floe-agent && $GITHUB_EVENT_NAME == push && $GITHUB_REF == refs/heads/codex/qa-linux114-hosted99-pm01 ]]
+          [[ $GITHUB_SHA =~ ^[0-9a-f]{40}$ && $(uname -m) == x86_64 ]]
+          [[ ! -e /.dockerenv && ! -e /run/.containerenv && ! -e /run/credentials/ssh-agent.socket ]]
+          sudo -n true
+          [[ $(awk '/MemAvailable:/{print $2}' /proc/meminfo) -ge 2097152 ]]
+          [[ $(df -Pk /var/tmp | awk 'END{print $4}') -ge 10485760 ]]
+          if unshare --user --map-root-user -- /bin/true 2>/dev/null; then
+            echo USERNS_UNPRIVILEGED_AVAILABLE
+          else
+            echo USERNS_UNPRIVILEGED_UNAVAILABLE
+          fi
+          # The original supervisor uses a privileged *outer* mount/pid/net namespace,
+          # then a distinct unprivileged uid. It does not use CLONE_NEWUSER.
+          host_net=$(readlink /proc/self/ns/net)
+          ns=(sudo -n env -i "PATH=$path" HOME=/ LC_ALL=C /usr/bin/unshare --mount --propagation private --pid --fork --kill-child=KILL --ipc --uts)
+          "${ns[@]}" --net --mount-proc /bin/bash -seu -- "$host_net" <<'KERNEL'
+          [[ $$ == 1 && $(readlink /proc/self/ns/net) != "$1" ]]
+          mount -t tmpfs -o nodev,nosuid,noexec,size=1m tmpfs /tmp
+          mount -o remount,ro,nodev,nosuid,noexec tmpfs /tmp
+          unshare --mount --pid --fork --net --ipc --uts --mount-proc \
+            setpriv --reuid=61921 --regid=61921 --clear-groups --no-new-privs --bounding-set=-all --inh-caps=-all --ambient-caps=-all \
+            /usr/bin/python3 -IB - <<'PY'
+          import os, ctypes as c
+          assert os.getresuid()==os.getresgid()==(61921,)*3 and not os.getgroups()
+          assert os.statvfs('/tmp').f_flag & os.ST_RDONLY
+          status=dict(s.split(':',1) for s in open('/proc/self/status') if ':' in s)
+          assert status['NoNewPrivs'].strip()=='1'
+          assert all(int(status['Cap'+n],16)==0 for n in ['Inh','Prm','Eff','Bnd','Amb'])
+          assert [s.split(':')[0].strip() for s in open('/proc/net/dev').readlines()[2:]]==['lo']
+          assert not open('/proc/net/route').readlines()[1:]
+          lib=c.CDLL(None)
+          abi=lib.syscall(444,None,0,1)
+          assert abi>=1
+          mask=c.c_uint64(1)
+          fd=lib.syscall(444,c.byref(mask),c.sizeof(mask),0)
+          assert fd>=0 and lib.syscall(446,fd,0)==0
+          os.close(fd)
+          print('KERNEL_OK landlock_abi=%d uid=61921 no_caps=1 readonly=1 isolated_net=1'%abi)
+          PY
+          KERNEL
