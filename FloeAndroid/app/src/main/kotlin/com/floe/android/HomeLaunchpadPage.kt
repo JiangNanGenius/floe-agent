@@ -48,6 +48,8 @@ import com.floe.android.design.FloeLayout
 import com.floe.android.design.FloeText
 import com.floe.android.design.FloeToolbar
 import com.floe.android.design.ComposerAvailability
+import com.floe.android.design.ComposerSendPolicy
+import com.floe.android.design.dismissComposerImeOnTap
 import com.floe.android.host.HomeSendToken
 import com.floe.android.host.RuntimeHost
 import com.floe.android.feature.conversation.ApprovalModeUi
@@ -86,6 +88,7 @@ fun HomeLaunchpadPage(
 ) {
     val colors = Floe.colors
     val freshTaskUiScope = rememberCoroutineScope()
+    var composerFocused by remember { mutableStateOf(false) }
     var field by remember {
         mutableStateOf(TextFieldValue(HomeDraftTransfer.draft(FloeFoundation.draftStore)))
     }
@@ -303,7 +306,9 @@ fun HomeLaunchpadPage(
                 FloeCircleButton(
                     icon = FloeIcons.Bubble,
                     contentDescription = stringResource(R.string.temporary_chat),
-                    onClick = {
+                    enabled = !ComposerSendPolicy.compositionActive(field),
+                    onClick = startTemporary@{
+                        if (ComposerSendPolicy.compositionActive(field)) return@startTemporary
                         if (runtimeHost != null && availability.temporaryChatAvailable) {
                             val text = field.text
                             runtimeHost.home.send(
@@ -338,6 +343,7 @@ fun HomeLaunchpadPage(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth()
+                .dismissComposerImeOnTap(composerFocused)
                 .floeAmbient()
                 .onGloballyPositioned { heroTop = it.positionInWindow().y }
                 .verticalScroll(rememberScrollState()),
@@ -403,6 +409,7 @@ fun HomeLaunchpadPage(
         }
         FloeComposer(
             value = field,
+            onFieldFocusChanged = { composerFocused = it },
             onValueChange = { next ->
                 field = next
                 HomeDraftTransfer.update(FloeFoundation.draftStore, next.text)
@@ -428,7 +435,7 @@ fun HomeLaunchpadPage(
             },
             onVoice = { dialog = HomeDialog.VOICE },
             onSend = {
-                if (runtimeHost != null && !sending) {
+                if (runtimeHost != null && !sending && !ComposerSendPolicy.compositionActive(field)) {
                     val text = field.text
                     HomeDraftTransfer.update(FloeFoundation.draftStore, "")
                     field = TextFieldValue("")

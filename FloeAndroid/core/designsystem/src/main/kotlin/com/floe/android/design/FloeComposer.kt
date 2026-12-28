@@ -3,6 +3,12 @@
 
 package com.floe.android.design
 
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerType
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.ui.focus.onFocusChanged
@@ -59,6 +65,36 @@ import io.github.robinpcrd.cupertino.CupertinoTextField
 import io.github.robinpcrd.cupertino.CupertinoTextFieldDefaults
 import io.github.robinpcrd.cupertino.ExperimentalCupertinoApi
 import io.github.robinpcrd.cupertino.MenuPickerAction
+
+/** Listen after the row and scroll handlers. No focus transfer, synthetic click
+ * or draft edit. This modifier belongs on the reading area, never the window. */
+@Composable
+fun Modifier.dismissComposerImeOnTap(fieldFocused: Boolean): Modifier {
+    val keyboard = LocalSoftwareKeyboardController.current
+    if (!fieldFocused || keyboard == null) return this
+    return pointerInput(keyboard) {
+        awaitEachGesture {
+            val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Final)
+            if (down.isConsumed || down.type != PointerType.Touch) return@awaitEachGesture
+            val origin = down.position
+            val started = down.uptimeMillis
+            while (true) {
+                val change = awaitPointerEvent(PointerEventPass.Final).changes.singleOrNull()
+                    ?: return@awaitEachGesture
+                if (change.id != down.id || change.isConsumed ||
+                    change.uptimeMillis - started >= viewConfiguration.longPressTimeoutMillis ||
+                    (change.position - origin).getDistance() > viewConfiguration.touchSlop ||
+                    change.position.x !in 0f..size.width.toFloat() ||
+                    change.position.y !in 0f..size.height.toFloat()
+                ) return@awaitEachGesture
+                if (!change.pressed) {
+                    if (change.previousPressed) keyboard.hide()
+                    return@awaitEachGesture
+                }
+            }
+        }
+    }
+}
 
 /* ----------------------------- pure state model ----------------------------- */
 
@@ -159,6 +195,7 @@ fun FloeComposer(
     maxLines: Int = FloeLayout.ComposerMaxLinesRegular,
     layout: FloeComposerLayout = FloeComposerLayout.Default,
     onInlineFieldWidthChanged: ((Dp) -> Unit)? = null,
+    onFieldFocusChanged: (Boolean) -> Unit = {},
 ) {
     val colors = Floe.colors
     val scene = LocalFloeScene.current
@@ -280,7 +317,10 @@ fun FloeComposer(
                         value = value,
                         onValueChange = onValueChange,
                         modifier = Modifier
-                            .onFocusChanged { focused.value = it.isFocused }
+                            .onFocusChanged {
+                                focused.value = it.isFocused
+                                onFieldFocusChanged(it.isFocused)
+                            }
                             .fillMaxWidth()
                             .heightIn(min = FloeLayout.MinimumTarget, max = heightCapDp)
                             .semantics { contentDescription = placeholder },

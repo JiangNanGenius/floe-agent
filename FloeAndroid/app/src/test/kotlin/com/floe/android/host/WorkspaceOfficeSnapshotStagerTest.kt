@@ -197,4 +197,76 @@ class WorkspaceOfficeSnapshotStagerTest {
         assertEquals(1, oversize.closes)
         assertEquals(1, root.listFiles()!!.size) // only the accepted snapshot remains
     }
+
+    @Test fun workspaceViewerOffersOnlyTheSelectedSnapshotOnce() {
+        "%PDF-1.7".toByteArray().copyInto(body)
+        val channel = Transport().apply { path = "Reports/报告.PDF" }
+        val request = WorkspaceReadOnlyCopy(owner, channel.path)
+        val root = temporary.newFolder()
+        request.prepare(WorkspaceOfficeSnapshotStager(root, channel)) { true }
+        var handed: File? = null
+        assertTrue(request.requestViewer({ true }) { file, name, mime ->
+            assertEquals("报告.PDF", name)
+            assertEquals("application/pdf", mime)
+            assertArrayEquals(body, file.readBytes())
+            handed = file
+        })
+        assertFalse(request.requestViewer({ true }) { _, _, _ -> fail("duplicate chooser") })
+        request.release()
+        assertTrue(checkNotNull(handed).isFile)
+        assertEquals(1, channel.opens)
+        assertEquals(1, channel.closes)
+    }
+
+    @Test fun cancelledOrRetiredCopyNeverLaunchesEvenAfterReturn() {
+        for (cancel in listOf(true, false)) {
+            val channel = Transport().apply { path = "Parts/frame.step" }
+            val root = temporary.newFolder()
+            val request = WorkspaceReadOnlyCopy(owner, channel.path)
+            request.prepare(WorkspaceOfficeSnapshotStager(root, channel)) { true }
+            if (cancel) request.release()
+            else assertFalse(request.requestViewer({ false }) { _, _, _ -> fail("retired task") })
+            assertFalse(request.requestViewer({ true }) { _, _, _ -> fail("late tap") })
+            request.release()
+            assertTrue(root.listFiles()!!.isEmpty())
+            assertEquals(1, channel.closes)
+        }
+    }
+
+    @Test fun unavailableViewerLeavesNoEditableSessionOrAutomaticRetry() {
+        val channel = Transport().apply { path = "Parts/one.STP" }
+        val request = WorkspaceReadOnlyCopy(owner, channel.path)
+        val root = temporary.newFolder()
+        request.prepare(WorkspaceOfficeSnapshotStager(root, channel)) { true }
+        try {
+            request.requestViewer({ true }) { file, label, mime ->
+                assertEquals("application/step", mime)
+                assertEquals("one.STP", label)
+                assertArrayEquals(body, file.readBytes())
+                throw IllegalStateException("no viewer")
+            }
+            fail("launch refusal lost")
+        } catch (failure: IllegalStateException) {
+            assertEquals("no viewer", failure.message)
+        }
+        assertFalse(request.requestViewer({ true }) { _, _, _ -> fail("unexpected retry") })
+        request.release()
+        assertTrue(root.listFiles()!!.isEmpty())
+        assertEquals(1, channel.opens)
+    }
+
+    @Test fun workspaceViewerRefusesPackagesUnsafePathsAndInvalidPdf() {
+        for (path in listOf("a.floecad", "a.p12", "../part.dxf", "/outside.pdf", ".hidden.pdf")) {
+            assertFalse(WorkspaceReadOnlyCopy(owner, path).supported)
+        }
+        val channel = Transport().apply { path = "Reports/blank.pdf" }
+        val request = WorkspaceReadOnlyCopy(owner, channel.path)
+        val root = temporary.newFolder()
+        assertEquals("invalidPDF", expectFailure {
+            request.prepare(WorkspaceOfficeSnapshotStager(root, channel)) { true }
+        }.code)
+        assertFalse(request.requestViewer({ true }) { _, _, _ -> fail("invalid PDF") })
+        assertTrue(root.listFiles()!!.isEmpty())
+        assertEquals(1, channel.closes)
+    }
 }

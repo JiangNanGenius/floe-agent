@@ -2195,6 +2195,8 @@ class LinuxShellPump(context: Context, private val scope: CoroutineScope) {
                 .put("outputBase64", "")
                 .put("cursor", payload.optLong("cursor", 0L))
                 .put("gapBytes", 0L).put("more", false).put("droppedBytes", 0L)
+                // This is proof of exit only. The live output page is gone.
+                .put("capturedOutputTruncated", true)
                 .put("leaseReleased", true)
                 .put("cancelled", proof.optBoolean("cancelled", false))
             for (key in listOf("stopReason", "exitCode", "termSig", "waitErrno")) {

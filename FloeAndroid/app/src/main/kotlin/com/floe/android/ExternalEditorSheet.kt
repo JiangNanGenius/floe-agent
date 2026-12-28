@@ -3,6 +3,10 @@
 package com.floe.android
 
 import android.app.Activity
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import java.util.concurrent.atomic.AtomicReference
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -25,11 +29,40 @@ internal fun ExternalEditorSheet(host: RuntimeHost, taskID: String, workspaceID:
     suggestedPath: String, visible: Boolean, onOpenLinux: (String) -> Unit, onDismiss: () -> Unit,
     requestIsCurrent: () -> Boolean = { true }) {
     if (!visible) return
+    // The service may finish staging after dismissal, a task switch or pause.
+    // Only the foreground presentation that received this tap can launch it.
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    val foreground = remember(lifecycle, taskID, workspaceID, suggestedPath) { AtomicReference<Any?>(null) }
+    DisposableEffect(foreground) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_RESUME -> foreground.set(Any())
+                Lifecycle.Event.ON_PAUSE -> foreground.set(null)
+                else -> Unit
+            }
+        }
+        lifecycle.addObserver(observer)
+        onDispose {
+            foreground.set(null)
+            lifecycle.removeObserver(observer)
+        }
+    }
+    fun admission(): () -> Boolean {
+        // A newer manual view supersedes an editor still staging its copy.
+        if (foreground.get() == null || !requestIsCurrent()) return { false }
+        val origin = Any()
+        foreground.set(origin)
+        return { origin === foreground.get() && requestIsCurrent() }
+    }
+    fun closeEditor() {
+        foreground.set(null)
+        onDismiss()
+    }
     val service = host.externalEdits
     val state by service.state.collectAsState()
     val activity = LocalContext.current as? Activity
     val wide = LocalConfiguration.current.screenWidthDp >= 700
-    var path by remember(taskID, workspaceID, suggestedPath) { mutableStateOf(suggestedPath.trim()) }
+    var path by remember(taskID, workspaceID, suggestedPath) { mutableStateOf(suggestedPath) }
     val owner = remember(taskID, workspaceID) { ExternalEditOwner(taskID, workspaceID) }
     val rows = state.records.filter { it.owner.taskID.equals(taskID, true) &&
         it.owner.workspaceID.equals(workspaceID, true) }
@@ -47,12 +80,12 @@ internal fun ExternalEditorSheet(host: RuntimeHost, taskID: String, workspaceID:
                 it.phase in setOf(ExternalEditPhase.EDITING, ExternalEditPhase.SAVED, ExternalEditPhase.PAUSED) }
             // suggestedPath now comes from the user's explicit file-tree selection.
             // Resume/rotation does not relaunch this service-owned handoff.
-            service.openAndroid(activity, owner, suggestedPath.trim(), existing?.id,
-                forceChooser = false, allowed = requestIsCurrent)
+            service.openAndroid(activity, owner, suggestedPath, existing?.id,
+                forceChooser = false, allowed = admission())
         }
     }
     FloeSettingsContentDensity(compact = !wide) {
-        FloePageSheet(visible = true, onDismiss = onDismiss,
+        FloePageSheet(visible = true, onDismiss = ::closeEditor,
             widthFraction = if (wide) 0.62f else 1f, heightFraction = 0.78f,
             placement = if (wide) FloeSheetPlacement.CENTER else FloeSheetPlacement.BOTTOM,
             topInset = if (wide) 0.dp else FloeLayout.SettingsSheetTopInset) {
@@ -60,7 +93,7 @@ internal fun ExternalEditorSheet(host: RuntimeHost, taskID: String, workspaceID:
                 Row(Modifier.fillMaxWidth(), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
                     FloeText(stringResource(R.string.external_edit_title), style = Floe.typography.title,
                         modifier = Modifier.weight(1f))
-                    FloeCapsuleAction(label = stringResource(R.string.external_edit_done), onClick = onDismiss)
+                    FloeCapsuleAction(label = stringResource(R.string.external_edit_done), onClick = ::closeEditor)
                 }
                 Column(Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -70,17 +103,22 @@ internal fun ExternalEditorSheet(host: RuntimeHost, taskID: String, workspaceID:
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         FloeCapsuleAction(label = stringResource(if (state.preparing) R.string.external_edit_preparing else R.string.external_edit_open),
                             enabled = activity != null && path.isNotBlank() && !state.preparing && !selectedBusy,
-                            onClick = { activity?.let { service.openAndroid(it, owner, path) } })
+                            onClick = { activity?.let { service.openAndroid(it, owner, path, allowed = admission()) } })
                         FloeCapsuleAction(label = stringResource(R.string.external_edit_choose_app),
                             enabled = activity != null && path.isNotBlank() && !state.preparing && !selectedBusy,
                             onClick = { activity?.let {
                                 val existing = rows.firstOrNull { row -> row.logicalPath == path && row.linuxWorkingPath == null &&
                                     row.phase in setOf(ExternalEditPhase.EDITING, ExternalEditPhase.SAVED, ExternalEditPhase.PAUSED) }
-                                service.openAndroid(it, owner, path, existing?.id, forceChooser = true)
+                                service.openAndroid(it, owner, path, existing?.id, forceChooser = true, allowed = admission())
                             } })
                         FloeCapsuleAction(label = stringResource(R.string.external_edit_linux),
                             enabled = path.isNotBlank() && !state.preparing && !selectedBusy,
-                            onClick = { onOpenLinux(path) })
+                            onClick = {
+                                if (foreground.get() != null && requestIsCurrent()) {
+                                    foreground.set(null)
+                                    onOpenLinux(path)
+                                }
+                            })
                     }
                     state.failure?.let { code ->
                         FloeText(stringResource(when (code) {
@@ -118,15 +156,24 @@ internal fun ExternalEditorSheet(host: RuntimeHost, taskID: String, workspaceID:
                                 enabled = activity != null && !busy && !state.preparing,
                                 onClick = {
                                     path = row.logicalPath
-                                    activity?.let { service.openAndroid(it, owner, row.logicalPath, row.id) }
+                                    activity?.let { service.openAndroid(it, owner, row.logicalPath, row.id, allowed = admission()) }
                                 })
                         }
+                        var viewerFailed by remember(owner, row.id) { mutableStateOf(false) }
                         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             FloeCapsuleAction(label = stringResource(R.string.external_edit_view_copy), enabled = activity != null,
-                                onClick = { activity?.let { service.viewCopy(it, row.id) } })
+                                onClick = {
+                                    if (admission().invoke()) activity?.let { viewerFailed = !service.viewCopy(it, row.id) }
+                                })
                             FloeCapsuleAction(label = stringResource(R.string.external_edit_view_original), enabled = activity != null,
-                                onClick = { activity?.let { service.viewOriginal(it, row.id) } })
+                                onClick = {
+                                    if (admission().invoke()) activity?.let { viewerFailed = !service.viewOriginal(it, row.id) }
+                                })
                         }
+                        if (viewerFailed) FloeText(
+                            stringResource(R.string.message_attachment_external_unavailable),
+                            style = Floe.typography.metadata,
+                        )
                         if (row.phase == ExternalEditPhase.CONFLICT) FloeText(
                             stringResource(R.string.external_edit_conflict_description), style = Floe.typography.metadata)
                         if (row.id != selected?.id) ExternalEditActions(service, row, busy)

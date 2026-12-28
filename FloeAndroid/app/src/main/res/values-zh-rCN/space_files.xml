@@ -39,7 +39,7 @@
     <string name="space_files_capability_hint">部分操作不可用，因为该提供方不支持。</string>
     <string name="space_files_folder_copy_hint">这里可以移动文件夹，但不能复制文件夹。</string>
     <string name="space_files_preview">预览</string>
-    <string name="space_files_open_with">用其他应用打开</string>
+    <string name="space_files_open_with">用其他应用只读打开原件</string>
     <string name="space_files_rename">重命名</string>
     <string name="space_files_copy_to">复制到…</string>
     <string name="space_files_move_to">移动到…</string>

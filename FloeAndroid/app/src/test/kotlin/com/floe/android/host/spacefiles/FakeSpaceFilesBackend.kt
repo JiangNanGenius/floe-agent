@@ -270,8 +270,11 @@ internal class FakeSpaceFilesBackend(
     override fun documentIdOf(uri: SafUriRef): String? =
         uri.uriString.substringAfterLast("/document/", "").takeIf { it.isNotEmpty() }
 
-    override fun probeAccess(uri: SafUriRef, needsRead: Boolean, needsWrite: Boolean): AccessProbe =
-        if (probeGranted) {
+    @Volatile var beforeAccessProbe: (() -> Unit)? = null
+
+    override fun probeAccess(uri: SafUriRef, needsRead: Boolean, needsWrite: Boolean): AccessProbe {
+        beforeAccessProbe?.invoke()
+        return if (probeGranted) {
             AccessProbe(
                 read = if (needsRead) ProbeFlag.GRANTED else ProbeFlag.UNKNOWN,
                 write = writeProbe(needsWrite),
@@ -282,6 +285,7 @@ internal class FakeSpaceFilesBackend(
                 write = if (needsWrite) ProbeFlag.DENIED else ProbeFlag.UNKNOWN,
             )
         }
+    }
 
     private fun writeProbe(needsWrite: Boolean): ProbeFlag = when {
         !needsWrite -> ProbeFlag.UNKNOWN

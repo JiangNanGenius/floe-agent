@@ -327,6 +327,7 @@ internal class DeviceHistorySyncHost(
 
     private val routes = DeviceNetworkRoutes({ preferences }, ::isPaired)
     val members get() = routes.listings
+    private val followJournal = DeviceFollowJournal(java.io.File(this.context.noBackupFilesDir, "remote-follow-plans"))
     private val taskJournal = DeviceTaskJournal(java.io.File(this.context.noBackupFilesDir, "remote-project-tasks"))
 
     fun setCenter(peerId: String, primary: Boolean, on: Boolean) = run {
@@ -349,17 +350,56 @@ internal class DeviceHistorySyncHost(
         }
     }
 
+    // Polling and a returning document picker must not apply directories out of order.
+    private val projectReads = java.util.concurrent.ConcurrentHashMap<String, Mutex>()
+
     suspend fun projects(peerId: String) = withContext(Dispatchers.IO) {
         val current = requireActive()
-        val available = try { taskRequest(peerId) { it.directory() } }
-        catch (e: DeviceHistorySyncException) {
-            if (active === current && e.error == DeviceHistorySyncError.NOT_SHARED)
-                taskJournal.retain(peerId, emptyList())
-            throw e
+        val id = com.floe.android.core.devicelink.deviceNetworkID(peerId)
+        val lane = projectReads.getOrPut(id) { Mutex() }
+        fun currentPeer() = active === current && isPaired(peerId) && projectReads[id] === lane
+        fun retain(projects: List<com.floe.android.core.devicelink.DeviceProject>) = synchronized(taskJournal) {
+            check(currentPeer())
+            followJournal.retainWithTasks(peerId, projects) { taskJournal.retain(peerId, projects) }
         }
-        check(active === current && isPaired(peerId))
-        taskJournal.retain(peerId, available)
-        available
+        lane.withLock {
+            check(currentPeer())
+            val available = try { taskRequest(peerId) { it.directory() } }
+            catch (e: DeviceHistorySyncException) {
+                // A directory change during the request can also yield NOT_SHARED.
+                // Fence the old cards now. Only a confirmed list or unpair may prune IDs.
+                if (e.error == DeviceHistorySyncError.NOT_SHARED) synchronized(taskJournal) {
+                    if (currentPeer()) {
+                        taskJournal.invalidate(peerId)
+                        followJournal.forgetLive(peerId)
+                    }
+                }
+                throw e
+            }
+            retain(available)
+            check(currentPeer())
+            available
+        }
+    }
+
+    fun followReader(peerId: String, project: com.floe.android.core.devicelink.DeviceProject): DeviceFollowReader {
+        val bound = active
+        val id = com.floe.android.core.devicelink.deviceNetworkID(peerId)
+        val lane = projectReads.getOrPut(id) { Mutex() }
+        return DeviceFollowReader(peerId, project, followJournal,
+            { active === bound && projectReads[id] === lane && isPaired(peerId) }, lane,
+            { operation -> taskRequest(peerId, operation) })
+    }
+
+    // No client creation or I/O. Project and legacy task sheets must never share a draft.
+    fun answerDraftScope(peerId: String, project: com.floe.android.core.devicelink.DeviceProject?): Pair<Long, Any>? {
+        val current = active ?: return null
+        if (!isPaired(peerId)) return null
+        val binding = if (project != null) taskJournal.grantIdentity(peerId, project)
+        else synchronized(remoteClientLock) {
+            remoteClients[peerId]?.takeIf { it.generation == current.generation && it.epoch == current.epoch }?.token
+        }
+        return if (binding != null && active === current) current.generation to binding else null
     }
 
     fun projectTasks(peerId: String, project: com.floe.android.core.devicelink.DeviceProject): ProjectTaskGateway {
@@ -484,7 +524,10 @@ internal class DeviceHistorySyncHost(
         closeRemoteClient(peerId)
         val previous = requirePreferences()
         replacePeers(previous, previous.peers.filterNot { it.id == peerId })
-        taskJournal.retain(peerId, emptyList())
+        synchronized(taskJournal) {
+            projectReads.remove(com.floe.android.core.devicelink.deviceNetworkID(peerId))
+            followJournal.retainWithTasks(peerId, emptyList()) { taskJournal.retain(peerId, emptyList()) }
+        }
         active?.let { routes.start(scope, it.link, it.sync) }
         workspaces.forget(peerId)
         if (mutable.value.viewedPeer == peerId) {
@@ -1186,6 +1229,7 @@ internal class DeviceHistorySyncHost(
         closeAllRemoteClients()
         val previous = active
         active = null
+        followJournal.forgetLive()
         generation += 1
         synchronized(interactivePeerLock) { interactivePeer = null }
         attachmentSession?.close()

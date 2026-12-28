@@ -97,6 +97,21 @@ public struct WebSearchTool: AgentTool {
             $0.url.absoluteString.count <= maximumCitationURLLength
         }
         let omittedOversizeURLRows = available - eligible.count
+        // Preserve the initial, bounded and attributed set before reducing
+        // snippets and whole rows to fit the small model-facing JSON preview.
+        let retained = serialize(response, eligibleResults: eligible, included: eligible.count,
+                                 snippetLimit: 4_000, extraLimit: 2_000, answerLimit: 1_500,
+                                 titleCap: 300, queryCap: 2_000, failureCap: 1_500,
+                                 omittedOversizeURLRows: omittedOversizeURLRows)
+        let captured = SecretRedactor.redact(retained.summary)
+        func projected(_ preview: String) -> ToolExecutionOutput {
+            ToolExecutionOutput(summary: SecretRedactor.redact(preview),
+                                fullOutputSHA256: FloeDigest.sha256Hex(Data(captured.utf8)),
+                                exitStatus: 0, maximumSummaryCharacters: maximumCharacters,
+                                capturedOutput: captured,
+                                capturedOutputTruncated: retained.truncated || captured.isEmpty)
+        }
+        if retained.summary.count <= maximumCharacters { return projected(retained.summary) }
         var included = eligible.count
         var snippetLimit = 4_000
         var extraLimit = 2_000
@@ -118,13 +133,7 @@ public struct WebSearchTool: AgentTool {
                 omittedOversizeURLRows: omittedOversizeURLRows
             )
             if summary.count <= maximumCharacters {
-                let digest = FloeDigest.sha256Hex(Data(summary.utf8))
-                return ToolExecutionOutput(
-                    summary: summary,
-                    fullOutputSHA256: digest,
-                    exitStatus: 0,
-                    maximumSummaryCharacters: maximumCharacters
-                )
+                return projected(summary)
             }
             // 1. shrink a provider-generated answer first; it is auxiliary
             // text, while URL citations must stay whole and visible;
@@ -157,11 +166,12 @@ public struct WebSearchTool: AgentTool {
             // Even a single row with minimal metadata exceeds the budget (for
             // example an escape-heavy query): emit an explicit, valid,
             // bounded error page instead of truncated JSON.
-            return try budgetFallback(
+            let fallback = try budgetFallback(
                 response,
                 maximumCharacters: maximumCharacters,
                 omittedOversizeURLRows: omittedOversizeURLRows
             )
+            return projected(fallback.summary)
         }
     }
 

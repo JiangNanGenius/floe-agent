@@ -826,6 +826,8 @@ public struct LinuxShellPollReply: Sendable, Equatable {
     public var cursor: UInt64
     /// Bytes skipped because the caller's cursor lagged the engine ring.
     public var gapBytes: Int
+    /// Source drain ended without proven EOF, or only an exit receipt remains.
+    public var capturedOutputTruncated: Bool = false
     public var more: Bool
     /// Cumulative bytes the engine ring had to drop (unread overflow).
     public var droppedBytes: Int

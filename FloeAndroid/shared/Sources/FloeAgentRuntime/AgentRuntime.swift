@@ -668,6 +668,38 @@ public actor FloeAgentRuntime {
     /// `tools.readResult` can page them after provider-context compaction or
     /// an ordinary task restart. RAM-only for a temporary conversation.
     private let toolResultCaptures: ToolResultCaptureStore
+
+    // Both serial and parallel dispatch still go through the normal executor,
+    // live registry, approval identity and cancellation. Bind only this reader
+    // to the same store that owns this run's captures (including RAM-only).
+    private nonisolated func executeWithResultReader(
+        _ call: ToolCall, expectedAuthorizationIdentity: String?, context: ToolContext
+    ) async throws -> ToolResult {
+        if call.toolName == DelegateTool.name {
+            // Only a live delegation gets this task-scoped receipt lookup.
+            // It gives the child request composer no body or storage access.
+            let store = toolResultCaptures
+            let task = configuration.conversationID
+            return try await SubagentRunner.$receiptIndex.withValue({ child in
+                await store.readableReferences(conversationID: task, runID: child)
+            }) {
+                try await self.executor.execute(call, expectedAuthorizationIdentity: expectedAuthorizationIdentity, context: context)
+            }
+        }
+        guard call.toolName == ToolResultPagingTool.name else {
+            return try await executor.execute(call, expectedAuthorizationIdentity: expectedAuthorizationIdentity, context: context)
+        }
+        let restricted = context.callOrigin?.childID != nil || configuration.temporaryReadOnly || configuration.conversationMode == .plan
+            || configuration.explicitExecutionMode == .chat || configuration.explicitExecutionMode == .plan
+            || configuration.publicWebOnly || configuration.allowedToolNames != nil
+        let binding = ToolResultPagingTool.Binding(
+            store: toolResultCaptures,
+            onlyRun: restricted ? (context.callOrigin?.childID ?? context.runID) : nil
+        )
+        return try await ToolResultPagingTool.$binding.withValue(binding) {
+            try await self.executor.execute(call, expectedAuthorizationIdentity: expectedAuthorizationIdentity, context: context)
+        }
+    }
     private let adapter: any ProviderAdapter
     private let policy: any ApprovalPolicy
     private let gate: CatastrophicActionGate?
@@ -2407,10 +2439,20 @@ public actor FloeAgentRuntime {
                 }
             )
         }
+        // Admit the existing reader when evidence is available. Never widen
+        // the catalog or force the model to make another request.
+        let mayHaveCapture = pendingToolResults.contains { $0.captureInfo?.available == true }
+            || pendingToolCalls.contains { $0.toolName == ToolResultPagingTool.name }
+            || replayableToolHistory.contains { $0.result.captureInfo?.available == true }
+        let readableRefs = mayHaveCapture && catalogDescriptors.contains(where: { $0.name == ToolResultPagingTool.name })
+            ? await toolResultCaptures.readableReferences(conversationID: configuration.conversationID, runID: runID)
+            : [:]
+        let hasCapture = !readableRefs.isEmpty
         // Restore recently used groups without replaying a discovery call.
         let recentGroups = Set(executionLedger.entries.suffix(6).map { ToolDiscovery.group($0.toolName) })
         catalogDescriptors = catalogDescriptors.filter {
-            coreNames.contains($0.name) || discoveredToolNames.contains($0.name) || recentGroups.contains(ToolDiscovery.group($0.name))
+            (hasCapture && $0.name == ToolResultPagingTool.name)
+                || coreNames.contains($0.name) || discoveredToolNames.contains($0.name) || recentGroups.contains(ToolDiscovery.group($0.name))
         }
         let statefulGroups: Set<String> = ["vnc", "executor", "terminal"]
         var pinned = Set(catalogDescriptors.filter { statefulGroups.contains(ToolDiscovery.group($0.name)) && recentGroups.contains(ToolDiscovery.group($0.name)) }.map(\.name))
@@ -2429,7 +2471,7 @@ public actor FloeAgentRuntime {
         }
         catalogDescriptors = ToolSchemaOfferPlanner.prioritized(
             catalogDescriptors,
-            priority: discoveryPriority,
+            priority: hasCapture ? [ToolResultPagingTool.name] + discoveryPriority : discoveryPriority,
             pinned: pinned,
             coreNames: coreNames
         )
@@ -2752,26 +2794,6 @@ public actor FloeAgentRuntime {
             legacyMessages.insert((role: "system", content: temporalContext), at: 0)
             contentMessages.insert(ProviderMessage(role: "system", content: [.text(temporalContext)]), at: 0)
         }
-        // Replay every settled pair from earlier turns as provider history.
-        // The pending batch keeps its existing follow-up semantics, so pairs
-        // awaiting this dispatch are excluded here to avoid double evidence.
-        let replayedToolPairs = Self.replayedToolPairsForDispatch(
-            history: replayableToolHistory,
-            pendingCalls: pendingToolCalls
-        )
-        let providerInvariantViolations = HarnessInvariantRegistry.validateProviderBoundary(
-            calls: pendingToolCalls,
-            results: pendingToolResults,
-            lifecycleByCallID: toolLifecycleByCallID,
-            replayedPairs: replayedToolPairs
-        )
-        guard providerInvariantViolations.isEmpty else {
-            await failRun(
-                message: "Harness invariant failed before model dispatch: \(HarnessInvariantRegistry.summary(providerInvariantViolations))",
-                recoverable: true
-            )
-            return
-        }
         if configuration.model.capabilities.contains(.vision) {
             // Every supported artifact from this dispatch's tool results
             // reaches the provider exactly once: duplicates (same path+bytes)
@@ -2836,6 +2858,29 @@ public actor FloeAgentRuntime {
                 "toolSchemaPlan run=\(runID.uuidString) provider=\(configuration.provider.kind.rawValue) offered=\(toolSchemasForRequest.count) deferred=\(schemaDeferredNames.count) oversized=\(schemaOversizedNames.count) budget=\(schemaOfferBudget) tokens=\(schemaOfferTokens) canonicalDigest=\(Self.toolSchemaOfferDigest(toolSchemasForRequest)) names=\(Self.boundedToolList(toolSchemasForRequest.map { CompatToolNames.wireName($0.name, for: configuration.provider) })) deferredNames=\(Self.boundedToolList(schemaDeferredNames.map { CompatToolNames.wireName($0, for: configuration.provider) })) oversizedNames=\(Self.boundedToolList(schemaOversizedNames.map { CompatToolNames.wireName($0, for: configuration.provider) }))"
             )
         }
+        // A retained receipt is not permission to page it. Decide after the
+        // capability ceiling, model budget and tool-free finalization.
+        let readerOffered = toolSchemasForRequest.contains { $0.name == ToolResultPagingTool.name }
+        // Replay every settled pair from earlier turns as provider history.
+        // The pending batch keeps its existing follow-up semantics, so pairs
+        // awaiting this dispatch are excluded here to avoid double evidence.
+        let replayedToolPairs = Self.replayedToolPairsForDispatch(
+            history: replayableToolHistory,
+            pendingCalls: pendingToolCalls, readerOffered: readerOffered, runID: runID, readableRefs: readableRefs
+        )
+        let providerInvariantViolations = HarnessInvariantRegistry.validateProviderBoundary(
+            calls: pendingToolCalls,
+            results: pendingToolResults,
+            lifecycleByCallID: toolLifecycleByCallID,
+            replayedPairs: replayedToolPairs
+        )
+        guard providerInvariantViolations.isEmpty else {
+            await failRun(
+                message: "Harness invariant failed before model dispatch: \(HarnessInvariantRegistry.summary(providerInvariantViolations))",
+                recoverable: true
+            )
+            return
+        }
         let freshRequest = ProviderStreamRequest(
             provider: configuration.provider,
             model: configuration.model,
@@ -2868,7 +2913,7 @@ public actor FloeAgentRuntime {
                         callID: result.callID,
                         output: Self.summaryWithCaptureReference(
                             visible,
-                            captureInfo: result.captureInfo
+                            captureInfo: Self.currentReceipt(result, runID: runID, readableRefs: readableRefs), readerOffered: readerOffered
                         )
                     )
                 }
@@ -2876,7 +2921,7 @@ public actor FloeAgentRuntime {
                     callID: result.callID,
                     output: Self.summaryWithCaptureReference(
                         ToolReplayPlanner.compactResultSummary(visible),
-                        captureInfo: result.captureInfo
+                        captureInfo: Self.currentReceipt(result, runID: runID, readableRefs: readableRefs), readerOffered: readerOffered
                     )
                 )
             },
@@ -4586,7 +4631,7 @@ public actor FloeAgentRuntime {
                 childExecution: childExecution,
                 cancellation: effectiveCancellation
             ) {
-                try await executor.execute(
+                try await self.executeWithResultReader(
                     call,
                     expectedAuthorizationIdentity: grant.scope.toolAuthorizationIdentity,
                     context: context
@@ -4834,10 +4879,6 @@ public actor FloeAgentRuntime {
                 )
                 if let receipt {
                     settled.captureInfo = Self.captureInfo(from: receipt)
-                    settled.outputSummary = Self.summaryWithCaptureReference(
-                        settled.outputSummary,
-                        captureInfo: settled.captureInfo
-                    )
                 }
                 settled = settled.durableProjection()
             }
@@ -5511,10 +5552,8 @@ public actor FloeAgentRuntime {
                 ? item.result.outputSummary
                 : ToolReplayPlanner.compactResultSummary(item.result.outputSummary)
             if compactedSummary != item.result.outputSummary { compactedCount += 1 }
-            storedResult.outputSummary = Self.summaryWithCaptureReference(
-                compactedSummary,
-                captureInfo: item.result.captureInfo
-            )
+            // Generate hints at dispatch only, using the then-current offer.
+            storedResult.outputSummary = compactedSummary
             replayableToolHistory.append(ReplayedToolPair(
                 call: item.call,
                 result: storedResult,
@@ -5698,6 +5737,9 @@ public actor FloeAgentRuntime {
         for call: ToolCall
     ) -> ToolResult {
         var finalized = result
+        if call.toolName != ToolResultPagingTool.name {
+            finalized.outputSummary = SecretRedactor.redact(result.outputSummary, secret: credentials.apiKey)
+        }
         var identity = Data(runID.uuidString.utf8)
         identity.append(Data(call.id.utf8))
         identity.append(Data(call.toolName.utf8))
@@ -5786,8 +5828,9 @@ public actor FloeAgentRuntime {
             status: result.status.rawValue,
             text: captureText,
             temporary: configuration.temporaryReadOnly,
-            executionReportedTruncation: result.capturedOutputTruncated
-                || Self.reportsExecutionCaptureTruncation(captureText),
+            // Android's shell and job receipts carry an explicit flag. Never
+            // interpret command stdout, JSON or page text as host metadata.
+            executionReportedTruncation: Self.executionWasTruncated(toolName: call.toolName, result: result),
             originalDigest: result.outputDigest.isEmpty ? nil : result.outputDigest
         )
     }
@@ -5806,22 +5849,54 @@ public actor FloeAgentRuntime {
         )
     }
 
-    /// Evidence that the TOOL truncated what it captured (its own output
-    /// bound), which is reported separately from provider-context compaction.
-    static func reportsExecutionCaptureTruncation(_ text: String) -> Bool {
-        text.contains("[output truncated]")
-            || text.contains("[line truncated]")
-            || text.contains("stdoutTruncated")
-            || text.contains("stderrTruncated")
-            || text.contains("outputTruncated")
+    // Failure without an execution receipt carries only a diagnostic. A
+    // successful empty response, or a completed command with a nonzero exit,
+    // can be complete. No body strings participate in this decision.
+    static func executionWasTruncated(toolName: String, result: ToolResult) -> Bool {
+        if result.capturedOutputTruncated || result.outcomeUnknown || result.status == .cancelled { return true }
+        return result.status == .failed && result.exitStatus == nil && result.capturedOutput == nil
+            && ["exec.shell", "web.fetch", "web.search", "web.searchAI", "network.http"].contains(toolName)
     }
 
-    private static func summaryWithCaptureReference(
+    static func currentReceipt(
+        _ result: ToolResult, runID: UUID, readableRefs: [String: Int]
+    ) -> ToolResultCaptureInfo? {
+        guard var info = result.captureInfo else { return nil }
+        guard info.available, let ref = info.ref,
+              ref == ToolResultCaptureStore.reference(runID: runID, callID: result.callID),
+              readableRefs[ref] == info.retainedBytes else {
+            info.available = false
+            return info
+        }
+        return info
+    }
+
+    static func summaryWithCaptureReference(
         _ summary: String,
-        captureInfo: ToolResultCaptureInfo?
+        captureInfo: ToolResultCaptureInfo?,
+        readerOffered: Bool
     ) -> String {
-        guard let info = captureInfo, info.available, let ref = info.ref else {
-            return summary
+        guard let info = captureInfo else { return summary }
+        guard readerOffered && info.available else {
+            // Older checkpoints can contain the original reference suffix.
+            // Remove only a generated note matching this receipt's exact ID.
+            var visible = summary
+            if let ref = info.ref, ToolResultCaptureStore.isGeneratedReference(ref),
+               let suffix = visible.range(of: "\n[full post-redaction output ref=\(ref);", options: .backwards),
+               visible[suffix.lowerBound...].contains("tools.readResult") {
+                visible = String(visible[..<suffix.lowerBound])
+            }
+            if !info.available || info.retentionTruncated || info.executionReportedTruncation {
+                return visible + "\n[Incomplete evidence. Report the gap. Do not repeat the operation.]"
+            }
+            return visible
+        }
+        guard info.available, let ref = info.ref else {
+            return ToolResultProjection.annotated(
+                summary, ref: nil, totalBytes: nil,
+                executionReportedTruncation: info.executionReportedTruncation,
+                captureUnavailable: true
+            )
         }
         return ToolResultProjection.annotated(
             summary,
@@ -5882,10 +5957,6 @@ public actor FloeAgentRuntime {
         projected.outputSummary = isPagingPage
             ? result.outputSummary
             : ToolReplayPlanner.compactResultSummary(result.outputSummary)
-        projected.outputSummary = summaryWithCaptureReference(
-            projected.outputSummary,
-            captureInfo: result.captureInfo
-        )
         return projected
     }
 
@@ -5896,15 +5967,19 @@ public actor FloeAgentRuntime {
     /// would receive, and the replay budget drops oldest whole pairs.
     private static func replayedToolPairsForDispatch(
         history: [ReplayedToolPair],
-        pendingCalls: [ToolCall]
+        pendingCalls: [ToolCall],
+        readerOffered: Bool, runID: UUID, readableRefs: [String: Int]
     ) -> [ReplayedToolPair] {
         let pendingIDs = Set(pendingCalls.map(\.id))
         let candidates = history.filter { !pendingIDs.contains($0.call.id) }.map { pair in
             var result = pair.result
-            result.outputSummary = ToolReplayPlanner.compactResultSummary(
-                modelVisibleToolResult(pair.result)
-            )
-            return ReplayedToolPair(call: pair.call, result: result)
+            let visible = modelVisibleToolResult(pair.result)
+            result.outputSummary = ToolResultProjection.isPagingPage(toolName: pair.call.toolName)
+                ? visible
+                : summaryWithCaptureReference(ToolReplayPlanner.compactResultSummary(visible),
+                                              captureInfo: currentReceipt(pair.result, runID: runID, readableRefs: readableRefs),
+                                              readerOffered: readerOffered)
+            return ReplayedToolPair(call: pair.call, result: result, assistantReasoning: pair.assistantReasoning)
         }
         return ToolReplayPlanner.trimToBudget(candidates)
     }
@@ -5918,7 +5993,11 @@ public actor FloeAgentRuntime {
         var characters = 0
         for pair in history.suffix(ToolReplayPlanner.defaultMaxPairs) {
             characters += pair.call.argumentsJSON.count + 64
-            characters += min(pair.result.outputSummary.count, 2_048)
+            if ToolResultProjection.isPagingPage(toolName: pair.call.toolName) {
+                characters += pair.result.outputSummary.utf8.count
+            } else {
+                characters += min(pair.result.outputSummary.count, 2_048) + ToolResultProjection.maximumReferenceNoteBytes
+            }
         }
         return min(characters / 4, ToolReplayPlanner.defaultMaxResultBytes / 4)
     }
@@ -6017,7 +6096,6 @@ public actor FloeAgentRuntime {
             // Suppressed/denied/recovered reads never reach here.
         }
 
-        let executor = self.executor
         let sink = self.sink
         let environmentID = configuration.environmentID
         let results = await withTaskGroup(
@@ -6044,7 +6122,7 @@ public actor FloeAgentRuntime {
                             childExecution: nil,
                             cancellation: context.cancellation
                         ) {
-                            try await executor.execute(
+                            try await self.executeWithResultReader(
                                 call,
                                 expectedAuthorizationIdentity: grant.scope.toolAuthorizationIdentity,
                                 context: context

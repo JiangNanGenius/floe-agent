@@ -21,4 +21,8 @@
     <string name="workspace_document_zoom_out">Zoom out</string>
     <string name="workspace_document_zoom_in">Zoom in</string>
     <string name="workspace_document_zoom_fit">Fit</string>
+    <string name="workspace_view_copy">View in another app</string>
+    <string name="workspace_view_select">Select a PDF or CAD file</string>
+    <string name="workspace_view_notice">Only a copy of the saved file will open. Unsaved changes and linked files are excluded.</string>
+    <string name="workspace_view_unsupported">Choose a PDF or a single CAD file.</string>
 </resources>

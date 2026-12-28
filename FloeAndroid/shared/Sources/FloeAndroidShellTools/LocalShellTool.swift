@@ -111,7 +111,7 @@ public struct LocalShellTool: AgentTool {
       "env":{"type":"object","additionalProperties":{"type":"string"},"description":"Extra environment variables for this run only"},
       "stdin":{"type":"string","description":"Optional stdin content (max 256 KiB)"},
       "timeout":{"type":"number","description":"Process execution timeout in seconds, starting when the process is accepted. Environment preparation and result settlement have separate limits (foreground default 10, max 120; jobs.submit background default/max 600). An explicit smaller timeout is honored."},
-      "maxOutputBytes":{"type":"integer","description":"Combined output cap (default 65536, max 262144)"},
+      "maxOutputBytes":{"type":"integer","description":"Local capture cap in bytes (default and max 1048576). Remote limits can be smaller. The preview may be shorter than the captured output."},
       "environmentTransaction":{"type":"boolean","description":"Opt-in local guest filesystem transaction for package changes. Requires idle sessions and recovery space. Failure/cancellation restores guest files after real process settlement; workspace/external/SSH effects are excluded. Not available for managed services."}},
      "additionalProperties":false}
     """#
@@ -207,28 +207,30 @@ public struct LocalShellTool: AgentTool {
     ) -> ToolExecutionOutput {
         switch outcome {
         case .exited(let code, let stdout, let stderr, let truncated, let stderrTruncated, let durationMs):
-            let cleanOut = SecretRedactor.redact(ShellOutputSanitizer.sanitize(stdout))
-            let cleanErr = SecretRedactor.redact(ShellOutputSanitizer.sanitize(stderr))
+            let rawOut = ShellOutputSanitizer.sanitizeCapture(stdout)
+            let cleanOut = SecretRedactor.redact(rawOut.text)
+            let rawErr = ShellOutputSanitizer.sanitizeCapture(stderr)
+            let cleanErr = SecretRedactor.redact(rawErr.text)
             var text = "exit=\(code) durationMs=\(durationMs) cwd=\(cwd) effectiveTimeoutSeconds=\(effectiveTimeout)"
             if truncated { text += " stdoutTruncated" }
             if stderrTruncated { text += " stderrTruncated" }
             text += "\n--- output (merged PTY) ---\n\(cleanOut)"
             if !cleanErr.isEmpty { text += "\n--- stderr (backend metadata) ---\n\(cleanErr)" }
-            return Self.output(text, exitStatus: code, captureTruncated: truncated || stderrTruncated)
+            return Self.output(text, exitStatus: code, captureTruncated: truncated || stderrTruncated || rawOut.truncated || rawErr.truncated)
         case .timedOut(let partialStdout, let partialStderr, let durationMs):
             var text = "exit=124 durationMs=\(durationMs) cwd=\(cwd) status=timedOut effectiveTimeoutSeconds=\(effectiveTimeout)"
             text += isBackground
                 ? "\nThe background command reached its effective deadline. Inspect existing outputs before explicitly continuing; do not blindly repeat side effects."
                 : "\nThe foreground command reached its effective deadline. Inspect existing outputs before explicitly continuing long work through jobs.submit; do not blindly repeat side effects."
-            let cleanOut = SecretRedactor.redact(ShellOutputSanitizer.sanitize(partialStdout))
+            let cleanOut = SecretRedactor.redact(ShellOutputSanitizer.sanitizeCapture(partialStdout).text)
             if !cleanOut.isEmpty { text += "\n--- output (merged PTY) ---\n\(cleanOut)" }
-            let cleanErr = SecretRedactor.redact(ShellOutputSanitizer.sanitize(partialStderr))
+            let cleanErr = SecretRedactor.redact(ShellOutputSanitizer.sanitizeCapture(partialStderr).text)
             if !cleanErr.isEmpty { text += "\n--- stderr (backend metadata) ---\n\(cleanErr)" }
             // A timed-out command only returns its partial output; the
             // outcome does not carry a separate capture-limit flag.
             return Self.output(text, exitStatus: 124, captureTruncated: true)
         case .cancelled:
-            return Self.output("exit=130 status=cancelled cwd=\(cwd)", exitStatus: 130)
+            return Self.output("exit=130 status=cancelled cwd=\(cwd)", exitStatus: 130, captureTruncated: true)
         case .notStarted(let reason):
             // The engine slot was still owned by another workload. Nothing of
             // this command ran, so there is no exit code and no output to
@@ -239,7 +241,7 @@ public struct LocalShellTool: AgentTool {
                 digesting: "status=outcomeUnknown reference=\(operation)\nRemote receipt missing. Reconnect and check the existing operation before any further action. Do not submit it again.",
                 exitStatus: 125, outcomeUnknown: true)
         case .failed(let message):
-            return Self.output("exit=125 status=engineUnavailable\n\(message)", exitStatus: 125)
+            return Self.output("exit=125 status=engineUnavailable\n\(message)", exitStatus: 125, captureTruncated: true)
         }
     }
 

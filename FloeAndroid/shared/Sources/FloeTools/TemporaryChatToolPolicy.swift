@@ -97,6 +97,9 @@ public enum TemporaryChatToolPolicy {
         "web.searchAI",
     ]
 
+    /// Same-run RAM results only, with no additional file or network access.
+    public static let resultReader = "tools.readResult"
+
     /// The only risk label a public web read may carry. Every other label —
     /// including `readsFiles`, `accessesCredentials` and
     /// `persistsPersonalData` — describes capabilities outside the temporary
@@ -107,10 +110,14 @@ public enum TemporaryChatToolPolicy {
     ]
 
     /// A descriptor is inside the temporary ceiling only when it is one of
-    /// the named public web tools AND its compiled metadata still describes
+    /// the named web tools or RAM reader AND its compiled metadata describes
     /// a pure public read. A descriptor with a spoofed name but a broader
     /// effect, host scope or risk label is never offered or executed.
     public static func isReadOnlySafe(_ descriptor: ToolCatalog.Descriptor) -> Bool {
+        if descriptor.name == resultReader {
+            return descriptor.effect == .readOnly && !descriptor.isSideEffecting
+                && !descriptor.requiresHostScope && descriptor.riskLabels.isEmpty
+        }
         guard publicWebToolNames.contains(descriptor.name) else { return false }
         guard descriptor.effect == .readOnly, !descriptor.isSideEffecting else { return false }
         guard !descriptor.requiresHostScope else { return false }
@@ -128,7 +135,7 @@ public enum TemporaryChatToolPolicy {
     }
 
     /// The name ceiling derived from the run's actually offered descriptors.
-    /// Only the public web search/fetch tools survive.
+    /// Only public web search/fetch and the in-memory result reader survive.
     public static func allowedToolNames(from descriptors: [ToolCatalog.Descriptor]) -> Set<String> {
         Set(descriptors.lazy.compactMap { descriptor in
             readOnlyDescriptor(descriptor) == nil ? nil : descriptor.name
@@ -144,7 +151,7 @@ public enum TemporaryChatToolPolicy {
         descriptor: ToolCatalog.Descriptor,
         arguments: Data
     ) -> String? {
-        guard publicWebToolNames.contains(descriptor.name) else {
+        guard descriptor.name == resultReader || publicWebToolNames.contains(descriptor.name) else {
             return "The '\(descriptor.name)' tool is outside the temporary chat's public-web-only ceiling."
         }
         guard isReadOnlySafe(descriptor) else {

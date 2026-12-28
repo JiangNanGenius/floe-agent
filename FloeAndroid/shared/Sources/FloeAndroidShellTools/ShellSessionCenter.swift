@@ -7,8 +7,9 @@
 //      session tool (ShellSessionTools.swift mirror) and threaded
 //      unchanged into `ShellOpenRequest`. The ORIGINAL DTO lacks the
 //      owner field the engine `shell.start` payload requires; it is
-//      NEVER inferred from session text. Every other ownership, expiry,
-//      buffer, policy, redaction and lease rule is byte-equal.
+//      NEVER inferred from session text.
+//   A2: a tracked model session can collect released PTY pages up to
+//      the original per-call limit. Raw UI terminal bytes stay separate.
 // Dependencies `SessionExpiryScheduler` and `DesignGuestWriteGate` are the
 // per-file ORIGINAL links in this module; the excluded iOS guest-shape
 // helpers are documented in LocalShellBackend.swift (D1).
@@ -250,7 +251,7 @@ public actor ShellSessionCenter {
             await finalOwnership?.settle(.failedBeforeStart)
             throw error
         }
-        let request = ShellOpenRequest(
+        var request = ShellOpenRequest(
             command: command,
             cwd: cwd,
             rootURL: rootURL,
@@ -269,6 +270,9 @@ public actor ShellSessionCenter {
             workspaceReuse: workspaceReuse, // G07.3A validated same-workspace participation
             projectSoftware: projectSoftware
         )
+        if finalOwnership != nil && !forTerminal {
+            request.modelOutputLimit = max(1, min(configuration.maximumBufferBytes, 256 * 1024))
+        }
         let result: ShellOpenResult
         do { result = try await backend.openSession(request, cancellation: cancellation) }
         catch {
@@ -295,9 +299,13 @@ public actor ShellSessionCenter {
             await lease.finish()
             await finalOwnership?.settle(.closed)
         }
-        return ShellOpenResult(
+        let initial = ShellInputValidation.prefix(result.initialOutput, maxBytes: configuration.maximumBufferBytes)
+        let clean = request.modelOutputLimit != nil
+            ? ShellOutputSanitizer.sanitizeCapture(initial)
+            : ShellOutputSanitizer.sanitizeReportingTruncation(initial)
+        var opened = ShellOpenResult(
             sessionID: resolvedSessionID,
-            initialOutput: SecretRedactor.redact(ShellOutputSanitizer.sanitize(ShellInputValidation.prefix(result.initialOutput, maxBytes: configuration.maximumBufferBytes))),
+            initialOutput: SecretRedactor.redact(clean.text),
             alive: result.alive,
             terminalOutput: forTerminal ? (result.terminalOutput ?? Data(result.initialOutput.utf8)) : nil,
             runtimeGeneration: result.runtimeGeneration,
@@ -313,6 +321,9 @@ public actor ShellSessionCenter {
             // `sessionID`; only the live-files RPC uses this value.
             runtimeSessionID: result.runtimeSessionID
         )
+        opened.capturedOutputTruncated = result.capturedOutputTruncated || clean.truncated
+            || result.initialOutput.utf8.count > configuration.maximumBufferBytes
+        return opened
     }
 
     public func exchange(
@@ -348,12 +359,15 @@ public actor ShellSessionCenter {
         if let input = routedInput {
             try ShellInputValidation.validate(command: "", cwd: ".", environment: [:], stdin: input)
         }
-        let request = ShellExchangeRequest(
+        var request = ShellExchangeRequest(
             sessionID: sessionID,
             input: routedInput,
             waitMs: max(50, min(waitMs, 30_000)),
             maxBytes: max(1, min(maxBytes, configuration.maximumBufferBytes))
         )
+        if entry.ownership != nil && !forTerminal {
+            request.modelOutputLimit = min(request.maxBytes, 256 * 1024)
+        }
         var result: ShellExchangeResult
         do {
             result = try await backend.exchangeSession(request, cancellation: cancellation)
@@ -368,22 +382,31 @@ public actor ShellSessionCenter {
             throw error
         }
         guard sessions[sessionID]?.schedulerID == entry.schedulerID else {
-            return ShellExchangeResult(output: "", alive: false, exitCode: result.exitCode, cancelled: result.cancelled, failure: result.failure, bytesRead: result.bytesRead, bytesWritten: result.bytesWritten, workspaceStatus: result.workspaceStatus)
+            var stale = ShellExchangeResult(output: "", alive: false, exitCode: result.exitCode, cancelled: result.cancelled, failure: result.failure, bytesRead: result.bytesRead, bytesWritten: result.bytesWritten, workspaceStatus: result.workspaceStatus)
+            stale.capturedOutputTruncated = true
+            return stale
         }
         entry.alive = result.alive
         entry.expiresAt = Date().addingTimeInterval(configuration.sessionLifetime)
         var drained = result.output
         if drained.utf8.count > configuration.maximumBufferBytes {
+            result.capturedOutputTruncated = true
             drained = ShellInputValidation.prefix(drained, maxBytes: configuration.maximumBufferBytes)
         }
-        let cleanOutput = SecretRedactor.redact(ShellOutputSanitizer.sanitize(drained))
+        let clean = request.modelOutputLimit != nil
+            ? ShellOutputSanitizer.sanitizeCapture(drained)
+            : ShellOutputSanitizer.sanitizeReportingTruncation(drained)
+        let cleanOutput = SecretRedactor.redact(clean.text)
+        result.capturedOutputTruncated = result.capturedOutputTruncated || clean.truncated
         sessions[sessionID] = entry
         if entry.alive {
             await scheduleExpiry(for: sessionID, schedulerID: entry.schedulerID)
         } else {
             await closeUnchecked(sessionID: sessionID)
         }
-        return ShellExchangeResult(output: cleanOutput, alive: result.alive, exitCode: result.exitCode, cancelled: result.cancelled, terminalOutput: forTerminal ? (result.terminalOutput ?? Data(result.output.utf8)) : nil, failure: result.failure, bytesRead: result.bytesRead, bytesWritten: result.bytesWritten, workspaceStatus: result.workspaceStatus)
+        result.terminalOutput = forTerminal ? (result.terminalOutput ?? Data(result.output.utf8)) : nil
+        result.output = cleanOutput
+        return result
     }
 
     /// Closes the caller's own session. `ownerMismatch` means a live session

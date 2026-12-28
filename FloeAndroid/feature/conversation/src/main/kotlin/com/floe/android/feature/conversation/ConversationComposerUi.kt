@@ -106,6 +106,7 @@ fun ConversationComposerSection(
     modifier: Modifier = Modifier,
     paneGeometry: ConversationPaneGeometry? = null,
     onOpenExecutionTarget: (() -> Unit)? = null,
+    onFieldFocusChanged: (Boolean) -> Unit = {},
 ) {
     val state = holder.snapshot.value ?: return
     val attachDescription = stringResource(R.string.composer_attach)
@@ -198,6 +199,7 @@ fun ConversationComposerSection(
         FloeComposer(
             value = holder.draft.value,
             onValueChange = holder::onDraftChange,
+            onFieldFocusChanged = onFieldFocusChanged,
             availability = ComposerAvailability(
                 providerConfigured = !state.needsProvider,
                 attachmentsProcessing = holder.anyAttachmentProcessing(),

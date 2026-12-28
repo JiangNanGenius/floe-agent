@@ -38,7 +38,7 @@ data class PtyJobPolicy(
     val maxWriteChunkBytes: Int = 8 * 1024,
     val maxStdinWriteRetries: Int = 32,
     val stdinRetryDelayMs: Long = 5,
-    /** Bounded extra reads after the root exited, so late output is still retained. */
+    /** Maximum timed reads after exit. Ready bytes can then drain without waiting. */
     val terminalDrainRounds: Int = 4,
     val terminalDrainWaitMs: Long = 50,
     /** Spawn handshake bound, forwarded to the transport (its own cap is 60 000). */
@@ -498,7 +498,10 @@ class SupervisedPtyJob internal constructor(
      * continuous output.
      */
     override fun output(cursor: Long, maxBytes: Int): OutputPage =
-        stateLock.withLock { ring.read(cursor, maxBytes) }
+        stateLock.withLock {
+            val page = ring.read(cursor, maxBytes)
+            if (state == JobState.TERMINATED && !eof) page.copy(capturedOutputTruncated = true) else page
+        }
 
     /** Whole-UID census view for the owner's diagnostics (no signal side effects). */
     fun inspectCensus(): CensusSnapshot = census.snapshot()
@@ -735,10 +738,17 @@ class SupervisedPtyJob internal constructor(
 
     /** Bounded final drain so late output is still retained and paging stays truthful. */
     private fun drainLeftoverOutput() {
+        if (policy.terminalDrainRounds == 0) return
+        val chunkLimit = minOf(policy.maxReadChunkBytes, policy.maxRetainedOutputBytes)
+        // The root can be reaped before its last burst reaches the consumer.
+        // Keep the timed-read budget, then only drain immediately ready bytes.
+        // A descendant holding the PTY open cannot block quiescence forever.
         var rounds = 0
-        while (rounds++ < policy.terminalDrainRounds && !eof) {
+        var remaining = 1024 * 1024
+        while (!eof && remaining >= 0 && rounds < 512) {
+            val wait = if (rounds++ < policy.terminalDrainRounds) policy.terminalDrainWaitMs else 0L
             val chunk = try {
-                session.read(minOf(policy.maxReadChunkBytes, policy.maxRetainedOutputBytes), policy.terminalDrainWaitMs)
+                session.read(chunkLimit, wait)
             } catch (_: Exception) {
                 return
             }
@@ -746,8 +756,9 @@ class SupervisedPtyJob internal constructor(
                 eof = true
                 return
             }
-            if (chunk.isNotEmpty()) stateLock.withLock { ring.append(chunk) }
             if (chunk.isEmpty()) return
+            stateLock.withLock { ring.append(chunk) }
+            remaining -= chunk.size
         }
     }
 

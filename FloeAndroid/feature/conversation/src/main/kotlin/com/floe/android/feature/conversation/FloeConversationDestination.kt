@@ -22,6 +22,7 @@
 package com.floe.android.feature.conversation
 
 import com.floe.android.design.floeAmbient
+import com.floe.android.design.dismissComposerImeOnTap
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -105,6 +106,7 @@ fun FloeConversationDestination(
     statusContent: (@Composable () -> Unit)? = null,
 ) {
     val state = holder.snapshot.value
+    var composerFocused by remember(holder, holder.session) { mutableStateOf(false) }
     // Timeline density follows the ACTUAL pane when the host measured one;
     // a narrow split column inside a wide window must not keep tablet layout
     // just because the window is wide. The window fallback is only evaluated
@@ -149,6 +151,7 @@ fun FloeConversationDestination(
             }
             ThreadTimeline(
                 holder = holder,
+                composerFocused = composerFocused,
                 isWide = isWide,
                 modifier = Modifier.weight(1f),
                 onAttachmentDesign = if (state.isTemporary) null else onAttachmentDesign,
@@ -164,6 +167,7 @@ fun FloeConversationDestination(
                 ConversationComposerSection(
                     holder = holder,
                     onSend = { holder.send() },
+                    onFieldFocusChanged = { composerFocused = it },
                     onStop = { holder.cancel() },
                     paneGeometry = paneGeometry,
                     onOpenExecutionTarget = onOpenExecutionTarget,
@@ -398,6 +402,7 @@ private fun ThreadTopBar(
 @Composable
 private fun ThreadTimeline(
     holder: ConversationFlowHolder,
+    composerFocused: Boolean,
     isWide: Boolean,
     modifier: Modifier = Modifier,
     onAttachmentDesign: ((AttachmentDesignRequest) -> Unit)? = null,
@@ -482,7 +487,7 @@ private fun ThreadTimeline(
         ) {
         LazyColumn(
             state = listState,
-            modifier = Modifier.fillMaxSize(),
+            modifier = Modifier.fillMaxSize().dismissComposerImeOnTap(composerFocused),
             contentPadding = PaddingValues(
                 horizontal = if (isWide) 24.dp else 12.dp,
                 vertical = 12.dp,

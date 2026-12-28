@@ -42,6 +42,7 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.getAndUpdate
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -99,7 +100,6 @@ internal class SpaceFilesController(
     private val previewGeneration = AtomicLong(0)
     private val pickIncarnation = AtomicLong(0)
     private val openIncarnation = AtomicLong(0)
-    private val editIncarnation = AtomicLong(0)
     private val pageSize = 200
 
     /** One in-flight "load more" per listing; two overlapping requests would
@@ -176,6 +176,13 @@ internal class SpaceFilesController(
             editSessions.values.filter { it.phase != SpaceFilesEditPhase.FINISHED }.map { it.id }
         }
         active.forEach { reconcileEditInternal(it) }
+    }
+
+    // A new viewing or editing gesture supersedes any unissued launch of
+    // either kind. Do not cancel a verified copy, editor session or save.
+    fun cancelPendingLaunches() {
+        openIncarnation.incrementAndGet()
+        _state.update { it.copy(openRequest = null, editLaunch = null) }
     }
 
     /**
@@ -274,6 +281,7 @@ internal class SpaceFilesController(
             current == null -> markRootUnusable(null)
             !current.usable -> markRootUnusable(current)
             else -> {
+                if (!current.write && _state.value.browse?.root?.write == true) cancelPendingLaunches()
                 _state.update { s ->
                     s.browse?.takeIf { it.root.uri == current.uri }
                         ?.let { b -> s.copy(browse = b.copy(root = current)) } ?: s
@@ -303,6 +311,7 @@ internal class SpaceFilesController(
     }
 
     private fun markRootUnusable(root: SpaceRootUi?) {
+        cancelPendingLaunches()
         _state.update { current ->
             val browse = current.browse ?: return@update current
             if (root == null) {
@@ -1277,7 +1286,10 @@ internal class SpaceFilesController(
     // ------------------------------------------------------------------
 
     fun preview(entry: SpaceFileEntry) {
-        launchOwned { previewInternal(entry) }
+        if (entry.isDirectory) return
+        cancelPendingLaunches()
+        val generation = previewGeneration.incrementAndGet()
+        launchOwned { previewInternal(entry, generation) }
     }
 
     fun dismissPreview() {
@@ -1286,11 +1298,16 @@ internal class SpaceFilesController(
         _state.update { it.copy(preview = null, previewLoading = false) }
     }
 
-    internal suspend fun previewInternal(entry: SpaceFileEntry) {
+    internal suspend fun previewInternal(
+        entry: SpaceFileEntry,
+        generation: Long = previewGeneration.incrementAndGet(),
+    ) {
         if (entry.isDirectory) return
-        val generation = previewGeneration.incrementAndGet()
-        clearPreviewFile(_state.value.preview)
-        _state.update { it.copy(preview = null, previewLoading = true) }
+        val previous = _state.getAndUpdate {
+            if (generation != previewGeneration.get()) return
+            it.copy(preview = null, previewLoading = true)
+        }
+        clearPreviewFile(previous.preview)
         val meta = awaitProvider { cancel -> service.operations.metadata(entry.ref, cancel) }
         val document = if (meta is SafOutcome.Success) meta.value else null
         val ref = document?.ref ?: entry.ref
@@ -1312,8 +1329,8 @@ internal class SpaceFilesController(
                 )
             }
         } catch (cancelled: CancellationException) {
-            if (generation == previewGeneration.get()) {
-                _state.update { it.copy(previewLoading = false) }
+            _state.update {
+                if (generation == previewGeneration.get()) it.copy(previewLoading = false) else it
             }
             throw cancelled
         } catch (error: Exception) {
@@ -1326,11 +1343,13 @@ internal class SpaceFilesController(
                 failure = SpaceFilesFailure(SpaceFilesProblem.IO, error.javaClass.simpleName),
             )
         }
-        if (generation != previewGeneration.get()) {
-            if (result is SpaceFilesPreview.Image) deletePreviewFile(result.file)
-            return
+        _state.update {
+            if (generation != previewGeneration.get()) {
+                if (result is SpaceFilesPreview.Image) deletePreviewFile(result.file)
+                return
+            }
+            it.copy(preview = result, previewLoading = false)
         }
-        _state.update { it.copy(preview = result, previewLoading = false) }
     }
 
     private suspend fun textPreview(
@@ -1430,26 +1449,30 @@ internal class SpaceFilesController(
 
     fun requestExternalOpen(entry: SpaceFileEntry) {
         if (entry.isDirectory) return
-        launchOwned {
-            openExternally(
-                ref = entry.ref,
-                isVirtual = entry.isVirtual,
-                name = entry.name,
-                mimeType = entry.mimeType,
-            )
-        }
+        requestViewer(entry.ref, entry.isVirtual, entry.name, entry.mimeType)
     }
 
     /** External open of the EXACT document the preview was read from. */
     fun openPreviewExternally(preview: SpaceFilesPreview) {
-        launchOwned {
-            openExternally(
-                ref = preview.ref,
-                isVirtual = preview.isVirtual,
-                name = preview.name,
-                mimeType = preview.mimeType,
-            )
-        }
+        if (_state.value.preview !== preview) return
+        dismissPreview()
+        requestViewer(preview.ref, preview.isVirtual, preview.name, preview.mimeType)
+    }
+
+    private fun requestViewer(ref: SafDocumentRef, isVirtual: Boolean, name: String, mimeType: String) {
+        // Capture before dispatch: the process-owned controller outlives the sheet.
+        val id = openIncarnation.incrementAndGet()
+        val generation = browseGeneration.get()
+        launchOwned { openExternally(ref, isVirtual, name, mimeType, id, generation) }
+    }
+
+    private fun viewerCurrent(id: Long, generation: Long): Boolean =
+        !closed.get() && id == openIncarnation.get() && generation == browseGeneration.get()
+
+    fun isOpenRequestCurrent(request: SpaceFilesOpenRequest): Boolean {
+        val state = _state.value
+        return state.openRequest == request && state.browse?.root?.usable == true &&
+            viewerCurrent(request.id, request.browseGeneration)
     }
 
     /** Resolve a real read grant before the composition starts ACTION_VIEW. */
@@ -1458,35 +1481,44 @@ internal class SpaceFilesController(
         isVirtual: Boolean,
         name: String,
         mimeType: String,
+        id: Long = openIncarnation.incrementAndGet(),
+        generation: Long = browseGeneration.get(),
     ) {
+        if (!viewerCurrent(id, generation)) return
         val anchor = ref.tree ?: ref.uri
         val evidence = withContext(ioDispatcher) { runCatching { service.grants.currentAccess(anchor) }.getOrNull() }
-        if (evidence?.read != true) {
-            publishFailure(SpaceFilesOperation.OPEN, SpaceFilesProblem.GRANT_REVOKED)
-            return
-        }
-        if (isVirtual) {
-            publishFailure(
-                SpaceFilesOperation.OPEN,
+        val failure = when {
+            evidence?.read != true -> SpaceFilesFailure(SpaceFilesProblem.GRANT_REVOKED)
+            isVirtual -> SpaceFilesFailure(
                 SpaceFilesProblem.UNSUPPORTED,
                 "virtual document has no raw byte representation for an external viewer",
             )
-            return
+            else -> null
         }
-        val request = SpaceFilesOpenRequest(
-            id = openIncarnation.incrementAndGet(),
-            uri = ref.uri,
-            mimeType = mimeType,
-            name = name,
-        )
-        _state.update { it.copy(openRequest = request) }
+        val type = if ((mimeType.isBlank() || mimeType == "*/*" || mimeType == "application/octet-stream") &&
+            SpaceFilesNames.extensionOf(name) == "pdf"
+        ) "application/pdf" else mimeType
+        _state.update { state ->
+            val root = state.browse?.root
+            when {
+                !viewerCurrent(id, generation) || root == null || root.uri != anchor -> state
+                failure != null -> state.copy(
+                    openRequest = null, notice = SpaceFilesNotice.Failed(SpaceFilesOperation.OPEN, failure),
+                )
+                !root.usable -> state
+                else -> state.copy(
+                    openRequest = SpaceFilesOpenRequest(id, generation, ref.uri, type, name),
+                    notice = state.notice?.takeUnless { it.operation == SpaceFilesOperation.OPEN },
+                )
+            }
+        }
     }
 
     /** [result] is what the composition actually observed, never an assumption. */
     fun completeOpenRequest(id: Long, result: SpaceFilesOpenResult) {
-        val request = _state.value.openRequest ?: return
-        if (request.id != id) return
         _state.update { current ->
+            val request = current.openRequest ?: return@update current
+            if (request.id != id || !viewerCurrent(id, request.browseGeneration)) return@update current
             current.copy(
                 openRequest = null,
                 notice = when (result) {
@@ -1512,13 +1544,18 @@ internal class SpaceFilesController(
      *  write flag; the tree grant must currently allow read+write so the
      *  verified bytes can land back at the same source. */
     fun requestEdit(entry: SpaceFileEntry) {
-        launchOwned { startEditInternal(entry) }
+        val id = openIncarnation.incrementAndGet()
+        val generation = browseGeneration.get()
+        launchOwned { startEditInternal(entry, id, generation) }
     }
 
     /** Re-launch the editor for one live session (or resume an existing
      *  session for the exact same provider document). */
     fun requestEditLaunch(sessionId: String) {
+        val id = openIncarnation.incrementAndGet()
+        val generation = browseGeneration.get()
         launchOwned {
+            if (!viewerCurrent(id, generation)) return@launchOwned
             val row = editLock.withLock { editSessions[sessionId] } ?: return@launchOwned
             if (row.phase == SpaceFilesEditPhase.FINISHED) return@launchOwned
             runCatching { measuredEdit(row.workingFile) }.onFailure {
@@ -1527,11 +1564,16 @@ internal class SpaceFilesController(
                     errorCode = "copyUnavailable",
                     updatedAtMillis = clock(),
                 ))
-            }.onSuccess { publishEditLaunch(row) }
+            }.onSuccess { publishEditLaunch(row, id, generation) }
         }
     }
 
-    internal suspend fun startEditInternal(entry: SpaceFileEntry): String? {
+    internal suspend fun startEditInternal(
+        entry: SpaceFileEntry,
+        id: Long = openIncarnation.incrementAndGet(),
+        generation: Long = browseGeneration.get(),
+    ): String? {
+        if (!viewerCurrent(id, generation)) return null
         if (entry.isDirectory) return null
         if (!SpaceFilesEditPolicy.supportsEdit(
                 isDirectory = entry.isDirectory,
@@ -1556,6 +1598,7 @@ internal class SpaceFilesController(
         val evidence = withContext(ioDispatcher) {
             runCatching { service.grants.currentAccess(anchor) }.getOrNull()
         }
+        if (!viewerCurrent(id, generation)) return null
         when {
             evidence?.read != true -> {
                 publishFailure(SpaceFilesOperation.EDIT, SpaceFilesProblem.GRANT_REVOKED)
@@ -1570,7 +1613,7 @@ internal class SpaceFilesController(
             editSessions.values.firstOrNull {
                 it.target.uri == entry.ref.uri && it.phase != SpaceFilesEditPhase.FINISHED
             }?.let { existing ->
-                return existing.id.also { publishEditLaunch(existing) }
+                return existing.id.also { publishEditLaunch(existing, id, generation) }
             }
             if (editSessions.values.count { it.phase != SpaceFilesEditPhase.FINISHED } >=
                 SpaceFilesEditPolicy.MAX_ACTIVE_SESSIONS
@@ -1637,15 +1680,18 @@ internal class SpaceFilesController(
         runCatching { editJournal?.save(row) }
         runCatching { watchEdit(row) }
         publishEditSessions()
-        publishEditLaunch(row)
+        publishEditLaunch(row, id, generation)
         return sessionId
     }
 
     /** The composition observed the real ACTION_EDIT result. */
     fun completeEditLaunch(id: Long, result: SpaceFilesEditLaunchResult) {
-        val launch = _state.value.editLaunch ?: return
-        if (launch.id != id) return
-        _state.update { it.copy(editLaunch = null) }
+        val before = _state.getAndUpdate {
+            if (it.editLaunch?.id == id && viewerCurrent(id, it.editLaunchGeneration))
+                it.copy(editLaunch = null) else it
+        }
+        val launch = before.editLaunch ?: return
+        if (launch.id != id || !viewerCurrent(id, before.editLaunchGeneration)) return
         when (result) {
             SpaceFilesEditLaunchResult.LAUNCHED -> Unit
             SpaceFilesEditLaunchResult.NO_HANDLER -> settleEditLaunchFailure(
@@ -1993,10 +2039,18 @@ internal class SpaceFilesController(
 
     // ---- edit plumbing -------------------------------------------------
 
-    private fun publishEditLaunch(row: SpaceFilesEditSession) {
+    fun isEditLaunchCurrent(request: SpaceFilesEditLaunch): Boolean {
+        val state = _state.value
+        return state.editLaunch == request && viewerCurrent(request.id, state.editLaunchGeneration) &&
+            state.editSessions.any { it.id == request.sessionId && it.workingFile == request.file &&
+                it.phase != SpaceFilesEditPhase.FINISHED }
+    }
+
+    private fun publishEditLaunch(row: SpaceFilesEditSession, id: Long, generation: Long) {
         _state.update {
-            it.copy(editLaunch = SpaceFilesEditLaunch(
-                id = editIncarnation.incrementAndGet(),
+            if (!viewerCurrent(id, generation)) return@update it
+            it.copy(editLaunchGeneration = generation, editLaunch = SpaceFilesEditLaunch(
+                id = id,
                 sessionId = row.id,
                 file = row.workingFile,
                 mimeType = row.mimeType.ifBlank { "*/*" },

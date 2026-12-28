@@ -9,7 +9,11 @@ import kotlinx.coroutines.ensureActive
 import org.json.JSONArray
 import org.json.JSONObject
 
-data class DeviceProject(val projectID: UUID, val grantID: UUID, val name: String, val files: Boolean)
+data class DeviceProject(
+    val projectID: UUID, val grantID: UUID, val name: String, val files: Boolean, val followVersion: Int? = null,
+) {
+    val supportsFollow: Boolean get() = files && followVersion == 1
+}
 data class DeviceTaskReceipt(val state: String, val conversationID: UUID?, val runID: UUID?,
     val response: DeviceRemoteControlResponse?)
 data class DeviceProgress(val cursor: String, val snapshot: DeviceRemoteTaskDetail?)
@@ -66,6 +70,7 @@ class DeviceV2Session(private val exchange: suspend (ByteArray) -> ByteArray) {
         if (reply.size > 720 * 1024) throw DeviceHistorySyncException(DeviceHistorySyncError.TOO_LARGE)
         return JSONObject(reply.decodeToString(throwOnInvalidSequence = true)).also {
             verifyV2(it.opt("version") == 2 && it.opt("operation") == request.getString("operation"))
+            verifyV2(it.isNull("plan") || it.opt("operation") == "followStatus")
         }
     }
 
@@ -77,7 +82,7 @@ class DeviceV2Session(private val exchange: suspend (ByteArray) -> ByteArray) {
             val id = p.id("projectID")
             val name = p.text("name", 1024)
             verifyV2(seen.add(id) && name.none { it.isISOControl() || it == '/' || it == '\\' })
-            DeviceProject(id, p.id("grantID"), name, p.flag("files"))
+            DeviceProject(id, p.id("grantID"), name, p.flag("files"), p.opt("followVersion") as? Int)
         }
     }
 
@@ -93,6 +98,7 @@ class DeviceV2Session(private val exchange: suspend (ByteArray) -> ByteArray) {
         }
         val request = if (lookup) project.scope("receipt").put("operationID", id.toString().uppercase()) else body
         val receipt = send(request).getJSONObject("receipt")
+        verifyV2(receipt.isNull("planID"))
         val state = receipt.text("state", 12)
         verifyV2(receipt.id("operationID") == id && state in setOf("unknown", "pending", "accepted", "rejected"))
         val conversation = if (receipt.has("conversationID")) receipt.id("conversationID") else null
@@ -108,6 +114,43 @@ class DeviceV2Session(private val exchange: suspend (ByteArray) -> ByteArray) {
                 .validatedFor(command)
         } else null
         return DeviceTaskReceipt(state, conversation, run, response)
+    }
+
+    private fun followScope(project: DeviceProject, operation: String): JSONObject {
+        if (!project.files) throw DeviceHistorySyncException(DeviceHistorySyncError.NOT_SHARED)
+        if (!project.supportsFollow) throw DeviceHistorySyncException(DeviceHistorySyncError.UNSUPPORTED_VERSION)
+        return project.scope(operation)
+    }
+
+    /** Only the explicit once variant. Omitting once would enable a daily schedule. */
+    suspend fun followStartOnce(project: DeviceProject, operationID: UUID, folder: String,
+                                kind: DeviceFollowKind): DeviceFollowReceipt {
+        val request = followScope(project, "followStart")
+        verifyV2(DeviceFollowPlan.permitsFolder(folder))
+        request.put("operationID", operationID.toString().uppercase())
+            .put("folder", folder).put("kind", kind.wire).put("once", true)
+        val row = send(request).optJSONObject("receipt") ?: invalidV2()
+        return DeviceFollowReceipt.decode(row, operationID, operationID)
+    }
+
+    suspend fun followReceipt(project: DeviceProject, operationID: UUID, planID: UUID): DeviceFollowReceipt {
+        val request = followScope(project, "receipt").put("operationID", operationID.toString().uppercase())
+        val row = send(request).optJSONObject("receipt") ?: invalidV2()
+        return DeviceFollowReceipt.decode(row, operationID, planID)
+    }
+
+    suspend fun followStatus(project: DeviceProject, planID: UUID, after: String? = null): DeviceFollowProgress {
+        val request = followScope(project, "followStatus").put("planID", planID.toString().uppercase())
+        if (after != null) {
+            verifyV2(after.isNotBlank() && after.encodeToByteArray(throwOnInvalidSequence = true).size <= 160)
+            request.put("after", after)
+        }
+        val reply = send(request)
+        val next = reply.text("nextCursor", 160)
+        val changed = reply.flag("changed")
+        verifyV2(changed == !reply.isNull("plan") && changed == (next != after))
+        val plan = if (!changed) null else DeviceFollowPlan.decode(reply.optJSONObject("plan") ?: invalidV2(), planID)
+        return DeviceFollowProgress(next, plan)
     }
 
     suspend fun progress(project: DeviceProject, conversation: UUID, after: String?): DeviceProgress {

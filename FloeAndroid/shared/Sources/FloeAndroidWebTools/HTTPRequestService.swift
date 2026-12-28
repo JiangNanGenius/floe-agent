@@ -163,6 +163,19 @@ public struct HTTPRequestService: Sendable {
         timeout: TimeInterval,
         maxResponseBytes: Int
     ) async throws -> HTTPResponse {
+        try await send(method: method, url: url, headers: headers, body: body,
+                       timeout: timeout, byteLimit: max(1, min(maxResponseBytes, 256 * 1024)))
+    }
+
+    /// One request, no range re-fetch. Keep the raw-HTTP tool's budget unchanged.
+    func fetchText(url: URL, timeout: TimeInterval) async throws -> HTTPResponse {
+        try await send(method: "GET", url: url,
+                       headers: ["Accept": "text/html,application/json,text/plain,application/pdf"],
+                       body: nil, timeout: timeout, byteLimit: 1024 * 1024)
+    }
+
+    private func send(method: String, url: URL, headers: [String: String],
+                      body: Data?, timeout: TimeInterval, byteLimit cap: Int) async throws -> HTTPResponse {
         guard ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"].contains(method.uppercased()) else {
             throw HTTPRequestError.invalidMethod(method)
         }
@@ -197,7 +210,7 @@ public struct HTTPRequestService: Sendable {
             (data, response) = try await WebBoundedStream.execute(
                 request,
                 via: session,
-                cap: max(1, min(maxResponseBytes, 256 * 1024)))
+                cap: cap)
         } catch {
             throw Self.transportFailure(error)
         }
@@ -205,7 +218,6 @@ public struct HTTPRequestService: Sendable {
         do {
             let (bytes, receivedResponse) = try await session.bytes(for: request)
             var bounded = Data()
-            let cap = max(1, min(maxResponseBytes, 256 * 1024))
             for try await byte in bytes {
                 bounded.append(byte)
                 if bounded.count > cap { break }
@@ -216,17 +228,27 @@ public struct HTTPRequestService: Sendable {
             throw Self.transportFailure(error)
         }
         #endif
+        return Self.textResponse(data: data, response: response, cap: cap, method: method)
+    }
+
+    static func textResponse(data: Data, response: URLResponse, cap: Int, method: String) -> HTTPResponse {
         let http = response as? HTTPURLResponse
         let statusCode = http?.statusCode ?? 0
         let contentType = http?.value(forHTTPHeaderField: "Content-Type") ?? ""
-        let cap = max(1, min(maxResponseBytes, 256 * 1024))
-        let accepted = data.prefix(cap)
-        let body = String(decoding: accepted, as: UTF8.self)
+        let accepted = data.prefix(max(0, cap))
+        let decoded = String(data: accepted, encoding: .utf8)
+        let body = decoded ?? String(decoding: accepted, as: UTF8.self)
+        // A partial response or damaged UTF-8 cannot represent complete source
+        // text even if the preview fits. URLSession may have decoded gzip.
+        let declared = http?.value(forHTTPHeaderField: "Content-Length").flatMap(Int.init)
+        let shortBody = method.uppercased() == "GET" &&
+            http?.value(forHTTPHeaderField: "Content-Encoding") == nil &&
+            (declared ?? 0) > data.count
         return HTTPResponse(
             statusCode: statusCode,
             contentType: contentType,
             body: body,
-            truncated: accepted.count < data.count,
+            truncated: accepted.count < data.count || shortBody || statusCode == 206 || decoded == nil,
             finalURL: response.url?.absoluteString,
             headers: Self.resultHeaders(http)
         )
@@ -420,16 +442,17 @@ public struct HTTPRequestService: Sendable {
 ///   or an error still reports `IncrementalTransportError.noHTTPResponse`.
 enum WebBoundedStream {
     /// In-flight ceiling between the delegate callback and this consumer.
-    /// The body read stops at `cap + 1` (cap ≤ 256 KiB), so 1 MiB of queued
+    /// The body read stops at `cap + 1` (cap ≤ 1 MiB), so 2 MiB of queued
     /// chunks can never be needed by a successful read; saturating it means
     /// the consumer task was starved, and the original would have kept
     /// buffering unboundedly — we cancel with an explicit recoverable error
     /// instead, matching the qualified provider/MCP seams.
-    static let maxInFlightBytes = 1_024 * 1024
+    static let maxInFlightBytes = 2 * 1024 * 1024
 
     static func execute(_ request: URLRequest,
                         via session: URLSession,
                         cap: Int) async throws -> (Data, URLResponse) {
+        guard cap > 0 && cap < Int.max else { throw FloeError.validationFailed("Invalid web capture bound") }
         let stream = try StreamingTransport.stream(request, via: session,
                                                    maxBufferedBytes: maxInFlightBytes)
         let response: URLResponse
@@ -442,7 +465,7 @@ enum WebBoundedStream {
         var bounded = Data()
         do {
             for try await chunk in stream {
-                bounded.append(chunk)
+                bounded.append(chunk.prefix(cap - bounded.count + 1))
                 if bounded.count > cap { break }
             }
         } catch let error as IncrementalTransportError {

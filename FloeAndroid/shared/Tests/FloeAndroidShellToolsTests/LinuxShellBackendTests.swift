@@ -143,6 +143,59 @@ final class LinuxShellBackendTests: XCTestCase {
 
     // MARK: - Merged-output honesty
 
+    func testTerminalWithoutProvenEofReportsCaptureLoss() async throws {
+        let root = try ShellTestRoot.make()
+        let (backend, transport, _) = makeBackendWithExplicitEofAck()
+        transport.pollScript = { session, cursor, _ in
+            var page = FakeLinuxShellTransport.page(session: session, cursor: cursor, text: "partial",
+                state: .terminated, released: true, exit: 0)
+            page.capturedOutputTruncated = true
+            return page
+        }
+        let result = await backend.run(runRequest(root: root), cancellation: nil)
+        guard case .exited(0, let output, _, let cut, _, _) = result else { return XCTFail("expected exit") }
+        XCTAssertTrue(cut)
+        XCTAssertTrue(output.contains("partial"))
+        XCTAssertEqual(transport.starts.count, 1)
+    }
+
+    func testReleasedBurstContinuesByCursorWithoutExecutingAgain() async throws {
+        let root = try ShellTestRoot.make()
+        let (backend, transport, _) = makeBackendWithExplicitEofAck()
+        let text = "头部足够\n" + String(repeating: "甲乙🌊\n", count: 30_000) + "中段唯一\n"
+            + String(repeating: "丙丁\n", count: 50_000) + "末尾唯一"
+        let bytes = Data(text.utf8)
+        transport.pollScript = { session, cursor, _ in
+            let segment = bytes.dropFirst(Int(cursor)).prefix(16_384)
+            var page = FakeLinuxShellTransport.page(session: session, cursor: cursor, text: "",
+                state: .terminated, released: true, exit: 0)
+            page.mergedOutput = Data(segment)
+            page.cursor += UInt64(segment.count)
+            page.more = page.cursor < UInt64(bytes.count)
+            return page
+        }
+        let result = await backend.run(runRequest(root: root, maxOutputBytes: 1_048_576), cancellation: nil)
+        guard case .exited(0, let output, _, let cut, _, _) = result else { return XCTFail("expected exit") }
+        XCTAssertEqual(transport.starts.count, 1)
+        XCTAssertEqual(Data(output.utf8), bytes)
+        XCTAssertFalse(cut)
+    }
+
+    func testLostTerminalPageDoesNotRepeatCommandOrPretendComplete() async throws {
+        let root = try ShellTestRoot.make()
+        let (backend, transport) = makeBackend()
+        transport.pollScript = { session, cursor, nth in
+            FakeLinuxShellTransport.page(session: session, cursor: cursor, text: nth == 1 ? "first" : "",
+                more: nth == 1, state: .terminated, released: true, exit: 0)
+        }
+        let result = await backend.run(runRequest(root: root), cancellation: nil)
+        guard case .exited(0, let output, _, let cut, _, _) = result else { return XCTFail("expected exit") }
+        XCTAssertTrue(output.contains("terminal tail unavailable"))
+        XCTAssertTrue(cut)
+        XCTAssertEqual(transport.starts.count, 1)
+        XCTAssertEqual(transport.pollCount, 2)
+    }
+
     func testRunMapsMergedPTYOutputToExitedWithEmptyStderr() async {
         // Corrected against the CURRENT explicit-EOF protocol (private
         // postimage, job-cfeb544233f74be2). Original failure (attempt-02):
@@ -367,6 +420,187 @@ final class LinuxShellBackendTests: XCTestCase {
     }
 
     // MARK: - Sessions
+
+    // MARK: - Owned Agent interactive output after a proven exit
+
+    private func ownedShell() throws -> (ShellSessionCenter, FakeLinuxShellTransport, ToolContext) {
+        let (backend, transport) = makeBackend()
+        let center = ShellSessionCenter(backend: backend, ownershipHook: { _ in
+            LinuxShellSessionOwnership(settlement: { _ in })
+        })
+        let context = ToolContext(runID: UUID(), toolCallID: "call-open",
+                                  workspaceRootURL: try ShellTestRoot.make(),
+                                  cancellation: CancellationToken(), conversationID: UUID(),
+                                  clientSessionID: "run:owner")
+        return (center, transport, context)
+    }
+
+    private func ownedPrompt(_ center: ShellSessionCenter, _ context: ToolContext) async throws -> String {
+        let opened = try await ShellOpenTool(center: center).execute(.init(), context: context)
+        XCTAssertTrue(opened.summary.contains("alive=true"))
+        let ids = await center.activeSessionIDs(runID: context.runID)
+        return try XCTUnwrap(ids.first)
+    }
+
+    private static func burst(_ bytes: Data, session: String, cursor: UInt64, base: UInt64 = 0) -> LinuxShellPollReply {
+        let chunk = Data(bytes.dropFirst(Int(cursor - base)).prefix(16_384))
+        var page = FakeLinuxShellTransport.page(session: session, cursor: cursor, text: "",
+                                                state: .terminated, released: true, exit: 0)
+        page.mergedOutput = chunk
+        page.cursor += UInt64(chunk.count)
+        page.more = page.cursor - base < UInt64(bytes.count)
+        return page
+    }
+
+    func testOwnedOpenRetainsSingleLongLineAcrossUTF8Pages() async throws {
+        let (center, transport, context) = try ownedShell()
+        let text = String(repeating: "甲乙🌊", count: 5_000) + "中段唯一"
+            + String(repeating: "丙丁", count: 12_000) + "末尾唯一"
+        let bytes = Data(text.utf8)
+        transport.pollScript = { session, cursor, _ in
+            Self.burst(bytes, session: session, cursor: cursor)
+        }
+        let result = try await ShellOpenTool(center: center).execute(.init(), context: context)
+        XCTAssertTrue(result.summary.contains("alive=false"))
+        XCTAssertTrue(result.summaryTruncated)
+        XCTAssertTrue(try XCTUnwrap(result.capturedOutput).hasSuffix(text))
+        XCTAssertFalse(result.capturedOutputTruncated)
+        XCTAssertEqual(transport.recordedStartCount, 1)
+        XCTAssertEqual(transport.recordedPollCount, (bytes.count + 16_383) / 16_384)
+        XCTAssertTrue(transport.written.isEmpty)
+        XCTAssertEqual(transport.recordedCancelCount, 0)
+        let active = await center.activeSessionIDs(runID: context.runID)
+        XCTAssertTrue(active.isEmpty)
+    }
+
+    func testOwnedExchangeDrainsOnlyOwnerOnceWithoutRewritingInput() async throws {
+        let (center, transport, context) = try ownedShell()
+        let text = String(repeating: "甲乙🌊", count: 5_000) + "尾段唯一"
+        let bytes = Data(text.utf8)
+        transport.pollScript = { session, cursor, nth in
+            if nth == 1 { return FakeLinuxShellTransport.page(session: session, cursor: cursor, text: "$ ") }
+            return Self.burst(bytes, session: session, cursor: cursor, base: 2)
+        }
+        let id = try await ownedPrompt(center, context)
+        let tool = ShellExchangeTool(center: center)
+        var sibling = context
+        sibling.clientSessionID = "child:other"
+        let denied = try await tool.execute(.init(sessionID: id, input: "no\n"), context: sibling)
+        XCTAssertEqual(denied.exitStatus, 126)
+        let foreign = ToolContext(runID: UUID(), workspaceRootURL: context.workspaceRootURL,
+                                  cancellation: CancellationToken(), clientSessionID: context.clientSessionID)
+        do {
+            _ = try await tool.execute(.init(sessionID: id, input: "no\n"), context: foreign)
+            XCTFail("foreign run reached another session")
+        } catch FloeError.notFound(_) {}
+        XCTAssertEqual(transport.recordedPollCount, 1)
+        XCTAssertTrue(transport.written.isEmpty)
+        var owner = context
+        owner.toolCallID = "call-exchange"
+        let result = try await tool.execute(.init(sessionID: id, input: "once\n"), context: owner)
+        XCTAssertTrue(result.summary.contains("alive=false exitCode=0"))
+        XCTAssertTrue(result.summary.contains("bytesRead=\(bytes.count + 2)"))
+        XCTAssertTrue(try XCTUnwrap(result.capturedOutput).hasSuffix(text))
+        XCTAssertFalse(result.capturedOutputTruncated)
+        XCTAssertEqual(transport.written.map { $0.bytes }, [Data("once\n".utf8)])
+        XCTAssertEqual(transport.recordedStartCount, 1)
+        XCTAssertEqual(transport.recordedCancelCount, 0)
+        let active = await center.activeSessionIDs(runID: context.runID)
+        XCTAssertTrue(active.isEmpty)
+    }
+
+    func testOwnedOpenRejectsMissingForeignAndStalledTail() async throws {
+        for fault in ["missing", "foreign", "stalled", "changedExit", "gap", "noEOF"] {
+            let (center, transport, context) = try ownedShell()
+            transport.pollScript = { session, cursor, nth in
+                var page = FakeLinuxShellTransport.page(session: session, cursor: cursor,
+                    text: nth == 1 ? "first" : "unrelated", more: nth == 1,
+                    state: .terminated, released: true, exit: 0)
+                if nth == 1 { return page }
+                switch fault {
+                case "missing": page.mergedOutput = Data(); page.cursor = cursor
+                case "foreign": page.sessionID = "foreign"
+                case "stalled": page.cursor = cursor
+                case "changedExit": page.exitCode = 2
+                case "gap": page.gapBytes = 1
+                default: page.mergedOutput = Data(); page.cursor = cursor; page.capturedOutputTruncated = true
+                }
+                return page
+            }
+            let result = try await ShellOpenTool(center: center).execute(.init(), context: context)
+            XCTAssertTrue(result.capturedOutputTruncated, fault)
+            XCTAssertTrue(result.summary.contains("outputIncomplete=true"), fault)
+            XCTAssertTrue(result.summary.hasSuffix("first"), fault)
+            XCTAssertEqual(transport.recordedPollCount, 2)
+            XCTAssertEqual(transport.recordedStartCount, 1)
+        }
+    }
+
+    func testOwnedExchangeStopsAtExplicitBudgetWithoutRetry() async throws {
+        let (center, transport, context) = try ownedShell()
+        transport.pollScript = { session, cursor, nth in
+            if nth == 1 { return FakeLinuxShellTransport.page(session: session, cursor: cursor, text: "$ ") }
+            return FakeLinuxShellTransport.page(session: session, cursor: cursor, text: "abc",
+                                                more: true, state: .terminated, released: true, exit: 0)
+        }
+        let id = try await ownedPrompt(center, context)
+        let result = try await ShellExchangeTool(center: center).execute(
+            .init(sessionID: id, input: "once\n", maxBytes: 6), context: context)
+        XCTAssertTrue(result.summary.hasSuffix("abcabc"))
+        XCTAssertTrue(result.capturedOutputTruncated)
+        XCTAssertTrue(result.summary.contains("outputIncomplete=true"))
+        XCTAssertEqual(transport.recordedPollCount, 3)
+        XCTAssertEqual(transport.written.count, 1)
+        XCTAssertEqual(transport.recordedCancelCount, 0)
+    }
+
+    func testOwnedExchangeCancellationDuringReleasedReadDropsLatePage() async throws {
+        let (center, transport, context) = try ownedShell()
+        transport.pollScript = { session, cursor, nth in
+            if nth == 1 { return FakeLinuxShellTransport.page(session: session, cursor: cursor, text: "$ ") }
+            if nth == 3 { context.cancellation.cancel() }
+            return FakeLinuxShellTransport.page(session: session, cursor: cursor,
+                text: nth == 2 ? "first" : "late", more: nth == 2, state: .terminated, released: true, exit: 0)
+        }
+        let id = try await ownedPrompt(center, context)
+        let result = try await ShellExchangeTool(center: center).execute(
+            .init(sessionID: id, input: "once\n"), context: context)
+        XCTAssertTrue(result.capturedOutputTruncated)
+        XCTAssertTrue(result.summary.hasSuffix("first"))
+        XCTAssertEqual(transport.recordedPollCount, 3)
+        XCTAssertEqual(transport.written.count, 1)
+        XCTAssertEqual(transport.recordedCancelCount, 0)
+    }
+
+    func testOwnedOpenOnlyReceiptOrStoppedPageIsIncomplete() async throws {
+        for stopped in [true, false] {
+            let (center, transport, context) = try ownedShell()
+            transport.pollScript = { session, cursor, _ in
+                var page = FakeLinuxShellTransport.page(session: session, cursor: cursor, text: "",
+                    more: stopped, state: .terminated, released: true, cancelled: stopped, exit: 0)
+                page.capturedOutputTruncated = !stopped
+                return page
+            }
+            let result = try await ShellOpenTool(center: center).execute(.init(), context: context)
+            XCTAssertTrue(result.capturedOutputTruncated)
+            XCTAssertTrue(result.summary.contains("outputIncomplete=true"))
+            XCTAssertEqual(transport.recordedPollCount, 1)
+            XCTAssertEqual(transport.recordedCancelCount, 0)
+        }
+    }
+
+    func testOwnedOpenRedactsAfterJoiningSplitPages() async throws {
+        let (center, transport, context) = try ownedShell()
+        transport.pollScript = { session, cursor, nth in
+            FakeLinuxShellTransport.page(session: session, cursor: cursor,
+                text: nth == 1 ? "Bea" : "rer synthetic_sample\n末尾", more: nth == 1,
+                state: .terminated, released: true, exit: 0)
+        }
+        let result = try await ShellOpenTool(center: center).execute(.init(), context: context)
+        XCTAssertFalse(result.capturedOutputTruncated)
+        XCTAssertTrue(result.summary.hasSuffix("末尾"))
+        XCTAssertFalse((result.capturedOutput ?? result.summary).contains("synthetic_sample"))
+    }
 
     func testOpenSessionDrainsInitialPromptAndKeepsAlive() async throws {
         let root = try! ShellTestRoot.make()

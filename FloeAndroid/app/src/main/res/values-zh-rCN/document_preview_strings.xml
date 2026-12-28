@@ -21,4 +21,8 @@
     <string name="workspace_document_zoom_out">缩小</string>
     <string name="workspace_document_zoom_in">放大</string>
     <string name="workspace_document_zoom_fit">适应</string>
+    <string name="workspace_view_copy">使用其他应用查看</string>
+    <string name="workspace_view_select">选择 PDF 或 CAD 文件</string>
+    <string name="workspace_view_notice">仅打开已保存文件的只读副本，不含未保存的修改和关联文件。</string>
+    <string name="workspace_view_unsupported">请选择 PDF 或单个 CAD 文件。</string>
 </resources>

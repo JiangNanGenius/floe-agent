@@ -9,6 +9,25 @@ import org.junit.Test
 /** Bounded retention and truthful paging gaps. */
 class BoundedOutputRingTest {
 
+    @Test
+    fun growthKeepsAbsoluteCursorsAndReportsOnlyRealGaps() {
+        val capacity = 1024 * 1024
+        val ring = BoundedOutputRing(capacity)
+        val input = ByteArray(capacity + 137) { (it % 251).toByte() }
+        var start = 0
+        while (start < input.size) {
+            val count = minOf(8191, input.size - start)
+            ring.append(input, start, count)
+            val page = ring.read(start.toLong(), 16_384)
+            assertEquals(0L, page.gapBytes)
+            assertTrue(page.bytes.contentEquals(input.copyOfRange(start, start + count)))
+            start += count
+        }
+        val missed = ring.read(0L, capacity)
+        assertEquals(137L, missed.gapBytes)
+        assertTrue(missed.bytes.contentEquals(input.copyOfRange(137, input.size)))
+    }
+
     private fun bytes(vararg values: Int) = ByteArray(values.size) { values[it].toByte() }
 
     @Test

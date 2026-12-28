@@ -1,4 +1,3 @@
-import Crypto
 import Foundation
 import FloeCore
 import FloeTools
@@ -13,12 +12,12 @@ public struct WebFetchTool: AgentTool {
 
     public static let name = "web.fetch"
     public static let toolDescription =
-        "Fetch readable HTML, JSON or text without opening the browser. Prefer this over network.http when the goal is reading page content as markdown rather than issuing a raw request with custom method/headers/body. Public targets require HTTPS; for user-requested LAN diagnostics, set localNetwork=true to allow local HTTP URLs. Every redirect is revalidated; credential URLs and metadata endpoints are blocked. Returns source metadata and a browserFallback reason for binary, interactive or insufficient content."
+        "Fetch readable HTML, JSON or text without opening the browser. Prefer this over network.http when the goal is reading page content as text rather than issuing a raw request with custom method/headers/body. Public targets require HTTPS; for user-requested LAN diagnostics, set localNetwork=true to allow local HTTP URLs. Every redirect is revalidated; credential URLs and metadata endpoints are blocked. Returns source metadata and a browserFallback reason for binary, interactive or insufficient content."
     public static let parametersJSON = #"""
     {"type":"object","properties":{
       "url":{"type":"string","description":"HTTPS URL, or local HTTP URL for user-requested diagnostics"},
       "localNetwork":{"type":"boolean","description":"Enable only for a local-network target requested by the user"},
-      "maxCharacters":{"type":"integer","minimum":1000,"maximum":200000},
+      "maxCharacters":{"type":"integer","minimum":1000,"maximum":200000,"description":"Preview limit, also subject to context budget."},
       "timeout":{"type":"number","minimum":1,"maximum":120}
     },"required":["url"],"additionalProperties":false}
     """#
@@ -56,8 +55,8 @@ public struct WebFetchTool: AgentTool {
         } else {
             try PublicNetworkTargetPolicy.validate(url)
         }
-        let traceID = UUID().uuidString
         let startedAt = Date()
+        let traceID = UUID().uuidString
         let maxCharacters = max(1_000, min(args.maxCharacters ?? 80_000, 200_000))
         FloeLogger(category: .tools).info(
             "webFetchStarted trace=\(traceID) host=\(url.host ?? "none") maxCharacters=\(maxCharacters) timeoutSeconds=\(Int(args.timeout ?? 30))"
@@ -65,11 +64,7 @@ public struct WebFetchTool: AgentTool {
         let response: HTTPResponse
         do {
             let transport = args.localNetwork == true ? HTTPRequestService(allowsPrivateNetwork: true) : service
-            response = try await transport.send(
-                method: "GET", url: url, headers: ["Accept": "text/html,application/json,text/plain,application/pdf"],
-                body: nil, timeout: args.timeout ?? 30,
-                maxResponseBytes: min(256 * 1_024, maxCharacters * 4)
-            )
+            response = try await transport.fetchText(url: url, timeout: args.timeout ?? 30)
         } catch {
             let nsError = error as NSError
             FloeLogger(category: .tools).warning(
@@ -77,42 +72,37 @@ public struct WebFetchTool: AgentTool {
             )
             throw error
         }
-        let extracted = Self.extract(response.body, contentType: response.contentType)
-        let lower = extracted.lowercased()
-        let isBinary = response.contentType.lowercased().contains("pdf")
-            || response.contentType.lowercased().contains("octet-stream")
-        let fallback: String? = isBinary ? "binary_use_network_download"
-            : lower.contains("enable javascript") || lower.contains("sign in to continue")
-                ? "page_may_require_browser_interaction"
-                : nil
+        try context.cancellation.throwIfCancelled()
+        let output = try Self.output(response, url: url, maxCharacters: maxCharacters)
         FloeLogger(category: .tools).info(
-            "webFetchFinished trace=\(traceID) host=\(url.host ?? "none") status=\(response.statusCode) contentType=\(String(response.contentType.prefix(80))) extractedCharacters=\(extracted.count) truncated=\(response.truncated) fallback=\(fallback ?? "none") durationMs=\(Int(Date().timeIntervalSince(startedAt) * 1_000))"
+            "webFetchFinished trace=\(traceID) status=\(response.statusCode) truncated=\(output.capturedOutputTruncated) durationMs=\(Int(Date().timeIntervalSince(startedAt) * 1_000))"
         )
-        let payload: [String: Any] = [
-            "url": response.finalURL ?? url.absoluteString, "statusCode": response.statusCode,
-            "contentType": response.contentType, "truncated": response.truncated,
-            "browserFallback": fallback ?? "",
-            "text": isBinary ? "" : String(extracted.prefix(maxCharacters))
-        ]
-        let data = try JSONSerialization.data(withJSONObject: payload, options: [.sortedKeys])
-        let summary = String(decoding: data, as: UTF8.self)
-        let digest = FloeDigest.sha256Hex(data)
-        return ToolExecutionOutput(summary: summary, fullOutputSHA256: digest, exitStatus: (200...399).contains(response.statusCode) ? 0 : 22)
+        return output
     }
 
-    static func extract(_ source: String, contentType: String) -> String {
-        guard contentType.lowercased().contains("html") || source.contains("<html") else { return source }
-        var text = source
-        for tag in ["script", "style", "noscript", "svg"] {
-            text = text.replacingOccurrences(
-                of: "<\(tag)\\b[^>]*>[\\s\\S]*?</\(tag)>", with: " ", options: [.regularExpression, .caseInsensitive]
-            )
+    static func output(_ response: HTTPResponse, url: URL, maxCharacters: Int) throws -> ToolExecutionOutput {
+        var result = try WebFetchPage.output(
+            body: response.body, statusCode: response.statusCode,
+            contentType: response.contentType, url: response.finalURL ?? url.absoluteString,
+            truncated: response.truncated, format: .text, startCharacter: 0,
+            maxCharacters: min(maxCharacters, 2_000)
+        )
+        // Keep Android's existing binary fallback vocabulary. Do not rewrite
+        // user text or expose binary bytes, even if they resemble HTML.
+        if result.summary.contains("\"binary_use_browser_download\""),
+           var metadata = try JSONSerialization.jsonObject(with: Data(result.summary.utf8)) as? [String: Any],
+           metadata["browserFallback"] as? String == "binary_use_browser_download" {
+            metadata["browserFallback"] = "binary_use_network_download"
+            metadata["title"] = ""
+            let data = try JSONSerialization.data(withJSONObject: metadata, options: [.sortedKeys])
+            return ToolExecutionOutput(summary: String(decoding: data, as: UTF8.self),
+                                       fullOutputSHA256: FloeDigest.sha256Hex(data),
+                                       exitStatus: result.exitStatus, capturedOutputTruncated: true)
         }
-        text = text.replacingOccurrences(of: "<[^>]+>", with: " ", options: .regularExpression)
-        let entities = ["&nbsp;": " ", "&amp;": "&", "&lt;": "<", "&gt;": ">", "&quot;": "\""]
-        for (entity, value) in entities { text = text.replacingOccurrences(of: entity, with: value) }
-        return text.replacingOccurrences(of: "[\\t ]+", with: " ", options: .regularExpression)
-            .replacingOccurrences(of: "\\n{3,}", with: "\n\n", options: .regularExpression)
-            .trimmingCharacters(in: .whitespacesAndNewlines)
+        // Preserve the whole admitted capture before the runtime's 4K summary.
+        if result.capturedOutput == nil, result.summary.count > 4096 {
+            result.capturedOutput = result.summary
+        }
+        return result
     }
 }

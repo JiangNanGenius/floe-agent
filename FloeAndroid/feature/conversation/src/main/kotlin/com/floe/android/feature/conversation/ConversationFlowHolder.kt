@@ -1221,6 +1221,9 @@ class ConversationFlowHolder(
     ): ConversationFlowResult {
         val state = snapshot.value ?: return rejected(ConversationRejectedReason.NO_SESSION)
         if (state.isConversationMissing) return rejected(ConversationRejectedReason.INPUT_INSUFFICIENT)
+        // An inline click can race recomposition when the IME starts marking text.
+        if (ComposerSendPolicy.compositionActive(draft.value))
+            return rejected(ConversationRejectedReason.INPUT_INSUFFICIENT)
         // The canonical pipeline enforces the SAME provider gate as the
         // inline guard (first JVM-run finding: a programmatic send must not
         // dispatch a launch the disabled send circle could never start).

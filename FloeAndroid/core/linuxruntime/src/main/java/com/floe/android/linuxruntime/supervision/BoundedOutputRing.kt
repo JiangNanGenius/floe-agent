@@ -19,6 +19,8 @@ data class OutputPage(
     val truncatedMore: Boolean,
     val totalRetainedBytes: Int,
     val totalDroppedBytes: Long,
+    /** The terminal did not prove EOF. No byte count is invented for this loss. */
+    val capturedOutputTruncated: Boolean = false,
 ) {
     val isEmpty: Boolean get() = bytes.isEmpty()
 }
@@ -51,7 +53,10 @@ class BoundedOutputRing(val capacityBytes: Int) {
         const val MAX_PAGE_BYTES = 1 shl 20
     }
 
-    private val buffer = ByteArray(capacityBytes)
+    // Up to 32 completed sessions can remain readable. Allocate the larger
+    // burst window only when used. Before reaching capacity the ring has
+    // never wrapped, so a growing buffer preserves absolute cursor positions.
+    private var buffer = ByteArray(minOf(capacityBytes, 64 * 1024))
     private var writeIndex = 0
     private var retained = 0
 
@@ -75,6 +80,9 @@ class BoundedOutputRing(val capacityBytes: Int) {
         val skip = if (length > capacityBytes) length - capacityBytes else 0
         var index = offset + skip
         var remaining = length - skip
+        if (buffer.size < capacityBytes && writeIndex + remaining > buffer.size) {
+            buffer = buffer.copyOf(minOf(capacityBytes, maxOf(buffer.size * 2, writeIndex + remaining)))
+        }
         while (remaining > 0) {
             buffer[writeIndex] = data[index]
             index++

@@ -41,7 +41,7 @@
     <string name="space_files_capability_hint">Some actions are unavailable because this provider doesn\'t support them.</string>
     <string name="space_files_folder_copy_hint">Folders can be moved here, not copied.</string>
     <string name="space_files_preview">Preview</string>
-    <string name="space_files_open_with">Open with another app</string>
+    <string name="space_files_open_with">Open original in another app (read-only)</string>
     <string name="space_files_rename">Rename</string>
     <string name="space_files_copy_to">Copy to…</string>
     <string name="space_files_move_to">Move to…</string>

@@ -992,12 +992,61 @@ final class AndroidWebToolsTests: XCTestCase {
     func testWebFetchToolExtractAndPassthrough() throws {
         let html = "<html><head><script>var evil=1;</script><style>a{}</style></head>"
             + "<body><noscript>ns</noscript><h1>Title &amp; \"Quotes\"</h1><p>Body&nbsp;text</p></body></html>"
-        let extracted = WebFetchTool.extract(html, contentType: "text/html")
+        func read(_ body: String, type: String) throws -> String {
+            let response = HTTPResponse(statusCode: 200, contentType: type, body: body, truncated: false)
+            let value = try WebFetchTool.output(response, url: XCTUnwrap(URL(string: "https://example.invalid")), maxCharacters: 1_000)
+            let payload = try JSONSerialization.jsonObject(with: Data(value.summary.utf8)) as? [String: Any]
+            return try XCTUnwrap(payload?["text"] as? String)
+        }
+        let extracted = try read(html, type: "text/html")
         XCTAssertFalse(extracted.contains("evil"))
         XCTAssertFalse(extracted.contains("ns"))
         XCTAssertTrue(extracted.contains("Title & \"Quotes\""))
         XCTAssertTrue(extracted.contains("Body text"))
-        XCTAssertEqual(WebFetchTool.extract("plain text", contentType: "text/plain"), "plain text", "non-HTML passes through")
+        XCTAssertEqual(try read("plain text", type: "text/plain"), "plain text", "non-HTML passes through")
+    }
+
+    func testWebFetchRetainsLongResponseOnceAndMarksOnlyActualLoss() async throws {
+        let server = try startFixture()
+        let text = "头部足够\n" + String(repeating: "甲乙🌊\n", count: 30_000) + "中段唯一\n"
+            + String(repeating: "丙丁\n", count: 50_000) + "末尾唯一"
+        let bytes = Data(text.utf8)
+        server.register(path: "/long") { connection in
+            connection.sendHead(status: 200, headers: ["content-type": "text/plain",
+                                                         "content-length": String(bytes.count)])
+            connection.sendRaw(bytes)
+        }
+        let url = webURL(server, "/long")
+        let tool = WebFetchTool()
+        let answer = try await tool.execute(.init(url: url.absoluteString, maxCharacters: 1_000,
+                                                 timeout: 20, localNetwork: true), context: context())
+        XCTAssertEqual(answer.capturedOutput, text)
+        XCTAssertFalse(answer.capturedOutputTruncated)
+        XCTAssertFalse(answer.summary.contains("中段唯一"))
+        XCTAssertEqual(server.count(for: "/long"), 1)
+    }
+
+    func testWebFetchUsesActualTransportFlagsBeforePreviewing() throws {
+        let url = try XCTUnwrap(URL(string: "https://example.invalid/long"))
+        let text = "头部足够\n" + String(repeating: "甲乙🌊\n", count: 30_000) + "中段唯一\n"
+            + String(repeating: "丙丁\n", count: 50_000) + "末尾唯一"
+        let bytes = Data(text.utf8)
+        let ok = try XCTUnwrap(HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil,
+                                               headerFields: ["Content-Type": "text/plain"]))
+        let complete = HTTPRequestService.textResponse(data: bytes, response: ok, cap: bytes.count, method: "GET")
+        let output = try WebFetchTool.output(complete, url: url, maxCharacters: 1_000)
+        XCTAssertEqual(output.capturedOutput, text)
+        XCTAssertFalse(output.capturedOutputTruncated)
+        XCTAssertFalse(output.summary.contains("中段唯一"))
+        XCTAssertTrue(HTTPRequestService.textResponse(data: Data([0xff]), response: ok,
+                                                       cap: 32, method: "GET").truncated)
+        for (status, count, cap) in [(206, bytes.count, bytes.count), (200, bytes.count + 1, bytes.count),
+                                     (200, bytes.count, 256 * 1024)] {
+            let head = try XCTUnwrap(HTTPURLResponse(url: url, statusCode: status, httpVersion: nil,
+                                                    headerFields: ["Content-Length": String(count)]))
+            let received = HTTPRequestService.textResponse(data: bytes, response: head, cap: cap, method: "GET")
+            XCTAssertTrue(try WebFetchTool.output(received, url: url, maxCharacters: 1_000).capturedOutputTruncated)
+        }
     }
 
     func testWebFetchToolExecutesAndBoundsOutput() async throws {

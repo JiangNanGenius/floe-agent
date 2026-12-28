@@ -129,6 +129,8 @@ data class DeviceRemoteApproval(
     val rememberToolScopes: List<DeviceRemoteToolGrantScope> = emptyList(),
     /** Unix epoch milliseconds, converted from Swift's reference-date wire value. */
     val requestedAtMillis: Long = 0L,
+    /** Local evidence only. Never trust a peer to set or clear it. */
+    val previewTruncated: Boolean = false,
 ) {
     val id: String get() = "${runID.toString().uppercase(Locale.US)}:$callID"
 
@@ -147,13 +149,23 @@ data class DeviceRemoteApproval(
         ) {
             throw DeviceRemoteWire.invalid()
         }
+        val shownPath = path?.let { DeviceRemoteWire.clamp(it, DeviceRemoteControlLimits.MAXIMUM_TITLE_BYTES) }
+        val original = previousText?.let { DeviceRemoteWire.clamp(it, DeviceRemoteControlLimits.MAXIMUM_APPROVAL_TEXT_BYTES) }
+        val proposed = text?.let { DeviceRemoteWire.clamp(it, DeviceRemoteControlLimits.MAXIMUM_APPROVAL_TEXT_BYTES) }
+        // A second bounded() pass sees only prefixes. Never re-enable a clipped card.
+        val clipped = previewTruncated || shownPath?.truncated == true ||
+            original?.truncated == true || proposed?.truncated == true
         return copy(
             workspaceName = workspaceName?.let { DeviceRemoteWire.clamp(it, DeviceRemoteControlLimits.MAXIMUM_TITLE_BYTES).text },
             reason = DeviceRemoteWire.clamp(reason, DeviceRemoteControlLimits.MAXIMUM_PREVIEW_BYTES).text,
             actionTitle = actionTitle?.let { DeviceRemoteWire.clamp(it, DeviceRemoteControlLimits.MAXIMUM_PREVIEW_BYTES).text },
-            path = path?.let { DeviceRemoteWire.clamp(it, DeviceRemoteControlLimits.MAXIMUM_TITLE_BYTES).text },
-            text = text?.let { DeviceRemoteWire.clamp(it, DeviceRemoteControlLimits.MAXIMUM_APPROVAL_TEXT_BYTES).text },
-            previousText = previousText?.let { DeviceRemoteWire.clamp(it, DeviceRemoteControlLimits.MAXIMUM_APPROVAL_TEXT_BYTES).text },
+            path = shownPath?.text,
+            text = proposed?.text,
+            previousText = original?.text,
+            previewTruncated = clipped,
+            canAllow = canAllow && !clipped,
+            rememberFileScopes = if (clipped) emptyList() else rememberFileScopes,
+            rememberToolScopes = if (clipped) emptyList() else rememberToolScopes,
             riskLabels = riskLabels.take(16).map { DeviceRemoteWire.clamp(it, 128).text },
         )
     }
@@ -214,7 +226,7 @@ data class DeviceRemoteApprovalDecision(
 
     fun validated(approval: DeviceRemoteApproval): DeviceRemoteApprovalDecision {
         val decision = normalized
-        if (decision.allow && !approval.canAllow) throw DeviceRemoteWire.invalid()
+        if (decision.allow && !approval.validated().canAllow) throw DeviceRemoteWire.invalid()
         if (decision.rememberFileScope != null && decision.rememberFileScope !in approval.rememberFileScopes) {
             throw DeviceRemoteWire.invalid()
         }

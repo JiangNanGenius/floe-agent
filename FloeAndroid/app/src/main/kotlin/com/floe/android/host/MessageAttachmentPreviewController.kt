@@ -2,6 +2,7 @@
 package com.floe.android.host
 
 import android.content.ClipData
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.webkit.MimeTypeMap
@@ -24,6 +25,7 @@ internal class MessageAttachmentPreviewController(private val host: RuntimeHost)
     internal data class Preview(
         val request: AttachmentOpenRequest,
         val token: UUID,
+        val ownerCurrent: () -> Boolean,
         val loading: Boolean = true,
         val file: File? = null,
         val text: String? = null,
@@ -37,7 +39,7 @@ internal class MessageAttachmentPreviewController(private val host: RuntimeHost)
     fun open(request: AttachmentOpenRequest, ownerCurrent: () -> Boolean): Boolean {
         val attachmentID = request.attachmentId ?: return false
         if (runCatching { UUID.fromString(attachmentID) }.isFailure) return false
-        val pending = Preview(request, UUID.randomUUID())
+        val pending = Preview(request, UUID.randomUUID(), ownerCurrent)
         val unavailable = pending.copy(loading = false)
         mutable.value = pending
         val current = { ownerCurrent() && mutable.value?.token == pending.token }
@@ -84,14 +86,16 @@ internal class MessageAttachmentPreviewController(private val host: RuntimeHost)
     fun openWith(context: Context, entry: Preview) {
         val file = entry.file ?: return
         if (mutable.value != entry) return
+        if (!entry.ownerCurrent() || !file.isFile) {
+            mutable.compareAndSet(entry, entry.copy(file = null, text = null, externalOpenFailed = false))
+            return
+        }
         try {
-            val uri = FileProvider.getUriForFile(context, "${context.packageName}.externaledits", file)
             val mime = MimeTypeMap.getSingleton().getMimeTypeFromExtension(SpaceFilesNames.extensionOf(file.name))
                 ?: "application/octet-stream"
-            val view = Intent(Intent.ACTION_VIEW).setDataAndType(uri, mime)
-                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            view.clipData = ClipData.newUri(context.contentResolver, file.name, uri)
-            context.startActivity(Intent.createChooser(view, null))
+            showReadOnlyCopy(context, file, file.name, mime)
+            // Returning from the chooser, including cancellation, is not a save receipt.
+            if (entry.externalOpenFailed) mutable.compareAndSet(entry, entry.copy(externalOpenFailed = false))
         } catch (_: Exception) {
             mutable.compareAndSet(entry, entry.copy(externalOpenFailed = true))
         }
@@ -108,14 +112,7 @@ internal class MessageAttachmentPreviewController(private val host: RuntimeHost)
         val size = checkNotNull(receipt["byteCount"]?.toLongOrNull())
         check(size in 0..MAX_BYTES)
         val context = checkNotNull(host.appContextOrNull)
-        val root = File(context.cacheDir, "message-attachment-previews")
-        val cutoff = System.currentTimeMillis() - CACHE_LIFETIME_MILLIS
-        root.listFiles()?.filter { it.lastModified() < cutoff }?.forEach { previous ->
-            if (runCatching { UUID.fromString(previous.name) }.isSuccess) {
-                previous.listFiles()?.forEach(File::delete)
-                previous.delete()
-            }
-        }
+        val root = previewCache(context)
         val directory = File(root, pending.token.toString())
         check(directory.mkdirs())
         val name = pending.request.displayName.takeIf(SpaceFilesNames::isSafeSegment) ?: "attachment"
@@ -159,9 +156,38 @@ internal class MessageAttachmentPreviewController(private val host: RuntimeHost)
         }
     }
 
-    private companion object {
-        const val MAX_BYTES = 128L * 1024 * 1024
-        const val TEXT_BYTES = 32L * 1024
-        const val CACHE_LIFETIME_MILLIS = 24 * 60 * 60 * 1000L
+    companion object {
+        /** Same UUID lifetime for both kinds of manually selected private copies. */
+        internal fun previewCache(context: Context): File {
+            val root = File(context.cacheDir, "message-attachment-previews")
+            val cutoff = System.currentTimeMillis() - CACHE_LIFETIME_MILLIS
+            root.listFiles()?.filter { it.lastModified() < cutoff }?.forEach { previous ->
+                if (runCatching { UUID.fromString(previous.name) }.isSuccess) {
+                    previous.listFiles()?.forEach(File::delete)
+                    previous.delete()
+                }
+            }
+            return root
+        }
+
+        internal fun showReadOnlyCopy(context: Context, file: File, label: String, mime: String) {
+            val directory = requireNotNull(file.parentFile)
+            require(directory.parentFile == File(context.cacheDir, "message-attachment-previews"))
+            require(UUID.fromString(directory.name).toString() == directory.name && file.isFile)
+            val authority = "${context.packageName}.externaledits"
+            val uri = if (file.name == label) FileProvider.getUriForFile(context, authority, file)
+                else FileProvider.getUriForFile(context, authority, file, label)
+            val view = Intent(Intent.ACTION_VIEW).setDataAndType(uri, mime)
+                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            view.clipData = ClipData.newUri(context.contentResolver, label, uri)
+            // Like received project files, never offer this copy to Floe's own import screen.
+            val self = ComponentName(context, com.floe.android.MainActivity::class.java)
+            context.startActivity(Intent.createChooser(view, null)
+                .putExtra(Intent.EXTRA_EXCLUDE_COMPONENTS, arrayOf(self)))
+        }
+
+        private const val MAX_BYTES = 128L * 1024 * 1024
+        private const val TEXT_BYTES = 32L * 1024
+        private const val CACHE_LIFETIME_MILLIS = 24 * 60 * 60 * 1000L
     }
 }

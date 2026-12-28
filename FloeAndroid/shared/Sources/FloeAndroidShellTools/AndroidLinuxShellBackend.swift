@@ -648,10 +648,16 @@ public actor AndroidLinuxShellBackend: LocalShellBackend {
                 return (.failed(message: message), closePhases(.failed))
             }
             let room = merged.remaining
+            if page.capturedOutputTruncated { gapSeen = true }
+            if page.gapBytes > 0 {
+                merged.append(Data("\n[output gap: \(page.gapBytes) bytes unavailable]\n".utf8))
+                gapSeen = true
+            }
             merged.append(page.mergedOutput)
             engine.cursor = page.cursor
             engine.bytesRead += page.mergedOutput.count
-            if page.gapBytes > 0 || page.droppedBytes > 0 { gapSeen = true }
+            // droppedBytes includes data already read. Only a gap at
+            // our cursor indicates actual loss.
             engine.state = page.state
             engine.leaseReleased = page.leaseReleased
             engine.cancelled = page.cancelled
@@ -674,6 +680,16 @@ public actor AndroidLinuxShellBackend: LocalShellBackend {
                 sessions.removeValue(forKey: holdKey)
                 releaseGate(heldBy: holdKey, role: .agent)
                 let durationMs = Int(Date().timeIntervalSince(started) * 1000)
+                // A released lease proves the exit, not end-of-output.
+                // Keep the first terminal proof. Only page the same immutable
+                // read index, never retry the command or issue another stop.
+                if page.more && !page.cancelled {
+                    let drained = await drainTerminal(page, cancellation: cancellation) { merged.append($0) }
+                    if !drained {
+                        gapSeen = true
+                        merged.append(Data("\n[output gap: terminal tail unavailable]\n".utf8))
+                    }
+                }
                 let mergedText = merged.text
                 var metaErr = stdinFailureNote.map { "[metadata] \($0)" } ?? ""
                 if request.environmentTransaction {
@@ -779,6 +795,56 @@ public actor AndroidLinuxShellBackend: LocalShellBackend {
     }
 
     // MARK: - LocalShellBackend: interactive sessions
+
+    private func drainTerminal(
+        _ terminal: LinuxShellPollReply, cancellation: CancellationToken?,
+        maxBytes: Int = 2 * 1024 * 1024, append: (Data) -> Void
+    ) async -> Bool {
+        guard terminal.leaseReleased, !terminal.cancelled else { return false }
+        var remaining = maxBytes
+        var cursor = terminal.cursor
+        let deadline = ContinuousClock.now.advanced(by: .seconds(5))
+        // At most 2 MiB of already-produced bytes, even for a broken peer.
+        for _ in 0..<128 {
+            let capacity = min(16_384, remaining)
+            guard capacity > 0, !Task.isCancelled, cancellation?.isCancelled != true,
+                  ContinuousClock.now < deadline,
+                  let next = try? await transport.shellPoll(.init(
+                    sessionID: terminal.sessionID, cursor: cursor, maxBytes: capacity)),
+                  !Task.isCancelled, cancellation?.isCancelled != true,
+                  next.sessionID == terminal.sessionID, next.leaseReleased, next.state == terminal.state,
+                  !next.cancelled, next.gapBytes == 0, next.exitCode == terminal.exitCode,
+                  next.termSig == terminal.termSig, next.waitErrno == terminal.waitErrno,
+                  !next.mergedOutput.isEmpty, next.mergedOutput.count <= capacity,
+                  next.cursor > cursor, next.cursor - cursor == UInt64(next.mergedOutput.count)
+            else { return false }
+            append(next.mergedOutput)
+            remaining -= next.mergedOutput.count
+            cursor = next.cursor
+            if next.capturedOutputTruncated && !terminal.capturedOutputTruncated { return false }
+            if !next.more { return true }
+        }
+        return false
+    }
+
+    // A byte budget can cut the final scalar. Do not invent a replacement
+    // character for bytes outside the captured range. Join pages before decoding.
+    private static func interactiveText(_ bytes: Data, incomplete: Bool) -> String {
+        if incomplete, let start = bytes.suffix(4).lastIndex(where: { $0 & 0xc0 != 0x80 }),
+           String(data: bytes[start...], encoding: .utf8) == nil {
+            return String(decoding: bytes[..<start], as: UTF8.self)
+        }
+        return String(decoding: bytes, as: UTF8.self)
+    }
+
+    private static func checkOwnedPage(
+        _ page: LinuxShellPollReply, engine: EngineSession, capacity: Int
+    ) throws {
+        guard page.sessionID == engine.engineSessionID, page.mergedOutput.count <= capacity,
+              page.gapBytes >= 0, page.cursor >= engine.cursor,
+              page.cursor - engine.cursor == UInt64(page.gapBytes) + UInt64(page.mergedOutput.count)
+        else { throw LinuxShellTransportError.replyMalformed }
+    }
 
     public func openSession(_ request: ShellOpenRequest, cancellation: CancellationToken?) async throws -> ShellOpenResult {
         guard let runID = request.runID else {
@@ -897,12 +963,21 @@ public actor AndroidLinuxShellBackend: LocalShellBackend {
         // Brief bounded initial drain so the first prompt/program output
         // reaches the caller (the original open() returned initial output).
         var initial = Data()
+        var initialIncomplete = false
+        var terminalPage: LinuxShellPollReply?
         let initialDeadline = Date().addingTimeInterval(0.75)
         while Date() < initialDeadline {
             do {
+                let capacity = min(16_384, request.modelOutputLimit.map { $0 - initial.count } ?? 16_384)
+                guard capacity > 0 else { break }
                 let page = try await transport.shellPoll(
                     LinuxShellPollRequest(sessionID: engine.engineSessionID,
-                                          cursor: engine.cursor, maxBytes: 16_384))
+                                          cursor: engine.cursor, maxBytes: capacity))
+                if request.modelOutputLimit != nil {
+                    try Self.checkOwnedPage(page, engine: engine, capacity: capacity)
+                    initialIncomplete = initialIncomplete || page.gapBytes > 0 || page.capturedOutputTruncated || page.cancelled
+                    if page.leaseReleased && page.more { terminalPage = page }
+                }
                 initial.append(page.mergedOutput)
                 engine.cursor = page.cursor
                 engine.bytesRead += page.mergedOutput.count
@@ -929,9 +1004,14 @@ public actor AndroidLinuxShellBackend: LocalShellBackend {
             // center treats a non-alive open as its own close path.
             sessions.removeValue(forKey: request.sessionID)
             releaseGate(heldBy: request.sessionID, role: role)
+            if let terminalPage, let limit = request.modelOutputLimit {
+                let complete = await drainTerminal(terminalPage, cancellation: cancellation,
+                                                   maxBytes: limit - initial.count) { initial.append($0) }
+                if !complete { initialIncomplete = true }
+            }
         }
-        let text = String(decoding: initial, as: UTF8.self)
-        return ShellOpenResult(
+        let text = Self.interactiveText(initial, incomplete: initialIncomplete)
+        var opened = ShellOpenResult(
             sessionID: request.sessionID,
             initialOutput: text,
             alive: !engine.leaseReleased,
@@ -949,6 +1029,8 @@ public actor AndroidLinuxShellBackend: LocalShellBackend {
             // live files address this exact runtime session only.
             runtimeSessionID: reply.sessionID
         )
+        opened.capturedOutputTruncated = initialIncomplete
+        return opened
     }
 
     public func exchangeSession(_ request: ShellExchangeRequest, cancellation: CancellationToken?) async throws -> ShellExchangeResult {
@@ -977,19 +1059,26 @@ public actor AndroidLinuxShellBackend: LocalShellBackend {
         let deadline = Date().addingTimeInterval(TimeInterval(waitMs) / 1000.0)
         var gapSeen = false
         var droppedSeen = false
+        var terminalPage: LinuxShellPollReply?
+        var incomplete = false
         while true {
             if cancellation?.isCancelled == true || Task.isCancelled {
                 record.engine = engine
                 sessions[request.sessionID] = record
                 throw CancellationError()
             }
-            let remaining = max(1, request.maxBytes - collected.count)
+            let remaining = max(1, (request.modelOutputLimit ?? request.maxBytes) - collected.count)
             let page: LinuxShellPollReply
             do {
                 page = try await transport.shellPoll(
                     LinuxShellPollRequest(sessionID: engine.engineSessionID,
                                           cursor: engine.cursor,
                                           maxBytes: min(16_384, remaining)))
+                if request.modelOutputLimit != nil {
+                    try Self.checkOwnedPage(page, engine: engine, capacity: min(16_384, remaining))
+                    incomplete = incomplete || page.gapBytes > 0 || page.capturedOutputTruncated || page.cancelled
+                    if page.leaseReleased && page.more { terminalPage = page }
+                }
             } catch {
                 handoffReconciliation(request.sessionID)
                 throw mapBackendError(error)
@@ -1006,7 +1095,7 @@ public actor AndroidLinuxShellBackend: LocalShellBackend {
             engine.workspaceRecovery = page.workspaceRecovery ?? engine.workspaceRecovery
             engine.exitCode = page.exitCode ?? engine.exitCode
             engine.termSig = page.termSig ?? engine.termSig
-            if page.gapBytes > 0 { gapSeen = true }
+            if page.gapBytes > 0 || page.capturedOutputTruncated { gapSeen = true }
             if page.droppedBytes > 0 { droppedSeen = true }
             record.engine = engine
             sessions[request.sessionID] = record
@@ -1018,6 +1107,15 @@ public actor AndroidLinuxShellBackend: LocalShellBackend {
             // comes from the engine's real terminal fields (EOF != exit).
             sessions.removeValue(forKey: request.sessionID)
             releaseGate(heldBy: request.sessionID, role: engine.role)
+            // Only the immutable, already released read index is consulted.
+            // Never write input, re-open a session, or send a stop while paging.
+            if let terminalPage, let limit = request.modelOutputLimit {
+                let prior = collected.count
+                let complete = await drainTerminal(terminalPage, cancellation: cancellation,
+                                                   maxBytes: limit - prior) { collected.append($0) }
+                engine.bytesRead += collected.count - prior
+                if !complete { incomplete = true }
+            }
         }
         var failureParts: [String] = []
         if engine.leaseReleased, engine.workspaceStatus != "synced",
@@ -1043,8 +1141,8 @@ public actor AndroidLinuxShellBackend: LocalShellBackend {
             failureParts.append("recovery-evidence\n" + detail)
         }
         let failure = failureParts.isEmpty ? nil : failureParts.joined(separator: "; ")
-        return ShellExchangeResult(
-            output: String(decoding: collected, as: UTF8.self),
+        var result = ShellExchangeResult(
+            output: Self.interactiveText(collected, incomplete: incomplete),
             alive: !engine.leaseReleased,
             exitCode: engine.reportedExit,
             cancelled: engine.cancelled,
@@ -1057,6 +1155,8 @@ public actor AndroidLinuxShellBackend: LocalShellBackend {
             // a receipt for a still-live page.
             workspaceStatus: engine.leaseReleased ? engine.workspaceStatus : nil
         )
+        result.capturedOutputTruncated = incomplete
+        return result
     }
 
     public func closeSession(sessionID: String) async {

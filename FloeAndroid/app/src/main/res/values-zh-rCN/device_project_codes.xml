@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="device_project_code">项目码 %1$s</string>
+    <string name="device_project_code_unavailable">项目码无法区分，请核对电脑上的项目。</string>
+    <string name="device_project_code_refresh">请刷新以核对项目授权。</string>
+</resources>

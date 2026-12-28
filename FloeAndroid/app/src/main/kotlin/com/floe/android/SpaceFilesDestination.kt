@@ -130,6 +130,7 @@ internal fun SpaceFilesDestination(onClose: () -> Unit) {
     DisposableEffect(controller, lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             // A background revoke must not leave rows looking accessible.
+            if (event == Lifecycle.Event.ON_PAUSE) controller.cancelPendingLaunches()
             if (event == Lifecycle.Event.ON_RESUME) controller.revalidate()
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -186,7 +187,7 @@ internal fun SpaceFilesDestination(onClose: () -> Unit) {
     // ---- ACTION_VIEW with a real temporary read grant --------------------
     val openRequest = state.openRequest
     LaunchedEffect(openRequest) {
-        val request = openRequest ?: return@LaunchedEffect
+        val request = openRequest?.takeIf(controller::isOpenRequestCurrent) ?: return@LaunchedEffect
         val intent = Intent(Intent.ACTION_VIEW).apply {
             setDataAndType(Uri.parse(request.uri.uriString), request.mimeType.ifBlank { "*/*" })
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
@@ -208,7 +209,7 @@ internal fun SpaceFilesDestination(onClose: () -> Unit) {
     // ---- ACTION_EDIT with a per-document writable working-copy grant -----
     val editLaunch = state.editLaunch
     LaunchedEffect(editLaunch) {
-        val request = editLaunch ?: return@LaunchedEffect
+        val request = editLaunch?.takeIf(controller::isEditLaunchCurrent) ?: return@LaunchedEffect
         val fileUri = runCatching {
             FileProvider.getUriForFile(context, "${context.packageName}.externaledits", request.file)
         }.getOrElse {
@@ -472,10 +473,7 @@ internal fun SpaceFilesDestination(onClose: () -> Unit) {
         preview = state.preview,
         loading = state.previewLoading,
         onDismiss = controller::dismissPreview,
-        onOpenWith = { preview ->
-            controller.dismissPreview()
-            controller.openPreviewExternally(preview)
-        },
+        onOpenWith = controller::openPreviewExternally,
         onEdit = { preview ->
             controller.dismissPreview()
             controller.requestEdit(preview.toEntry())
@@ -1349,6 +1347,7 @@ private fun SpaceFilesEntrySheet(
                     )
                     FloeCapsuleButton(
                         label = stringResource(R.string.space_files_open_with),
+                        maxLines = 3,
                         onClick = { onOpenWith(entry) },
                         enabled = !busy && !entry.isVirtual,
                     )
@@ -2019,6 +2018,7 @@ private fun SpaceFilesPreviewSheet(
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         FloeCapsuleButton(
                             label = stringResource(R.string.space_files_open_with),
+                            maxLines = 3,
                             onClick = { onOpenWith(preview) },
                             modifier = Modifier.weight(1f),
                             enabled = !preview.isVirtual,

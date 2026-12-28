@@ -28,7 +28,8 @@ class ProjectTaskGatewayTest {
             else result.put("state","unknown")
             JSONObject().put("version",2).put("operation",op).put("receipt",result).toString().toByteArray()
         }
-        fun open() = ProjectTaskGateway(target, project, DeviceTaskJournal(dir), { true }) { it(session) }
+        fun open() = ProjectTaskGateway(target, project,
+            DeviceTaskJournal(dir).apply { retain(target, listOf(project)) }, { true }) { it(session) }
         try {
             assertTrue(runCatching { open().create("original") }.isFailure)
             assertTrue(runCatching { open().create("different") }.isFailure)

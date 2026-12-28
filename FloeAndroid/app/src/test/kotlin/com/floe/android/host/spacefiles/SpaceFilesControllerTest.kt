@@ -12,6 +12,7 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
@@ -431,6 +432,125 @@ class SpaceFilesControllerTest {
             SpaceFilesProblem.UNSUPPORTED,
             (controller.state.value.notice as SpaceFilesNotice.Failed).failure.problem,
         )
+    }
+
+    @Test(timeout = 20_000)
+    fun delayedViewerCannotReappearAfterExitOrReplaceAnotherDocument() = runBlocking {
+        backend.addFile("pdf", "report.PDF", mimeType = "application/octet-stream")
+        backend.addFile("cad", "part.step", mimeType = "model/step")
+        addRoot(SafGrantFlagBits.GRANT_READ)
+        val entries = controller.state.value.browse!!.entries
+        val pdf = entries.single { it.documentId == "pdf" }
+        val cad = entries.single { it.documentId == "cad" }
+        controller.previewInternal(pdf)
+        val preview = controller.state.value.preview as SpaceFilesPreview.Unavailable
+        val jobs = checkNotNull(scope.coroutineContext[Job])
+        suspend fun delayed(open: () -> Unit, whileWaiting: suspend () -> Unit) {
+            val entered = CountDownLatch(1)
+            val release = CountDownLatch(1)
+            backend.beforeAccessProbe = {
+                entered.countDown()
+                check(release.await(5, TimeUnit.SECONDS))
+            }
+            try {
+                open()
+                assertTrue(entered.await(5, TimeUnit.SECONDS))
+                backend.beforeAccessProbe = null
+                whileWaiting()
+            } finally {
+                backend.beforeAccessProbe = null
+                release.countDown()
+                jobs.children.toList().forEach { it.join() }
+            }
+        }
+
+        delayed({ controller.openPreviewExternally(preview) }) { controller.viewDetached() }
+        assertNull(controller.state.value.openRequest)
+        assertNull(controller.state.value.preview)
+        controller.openPreviewExternally(preview)
+        jobs.children.toList().forEach { it.join() }
+        assertNull(controller.state.value.openRequest)
+
+        controller.openExternally(pdf.ref, false, pdf.name, pdf.mimeType)
+        val first = checkNotNull(controller.state.value.openRequest)
+        assertEquals("application/pdf", first.mimeType)
+        assertEquals(pdf.uri, first.uri)
+        assertTrue(controller.isOpenRequestCurrent(first))
+        delayed({ controller.requestExternalOpen(pdf) }) {
+            assertFalse(controller.isOpenRequestCurrent(first))
+            controller.openExternally(cad.ref, false, cad.name, cad.mimeType)
+        }
+        val current = checkNotNull(controller.state.value.openRequest)
+        assertEquals("model/step", current.mimeType)
+        assertEquals(cad.uri, current.uri)
+        controller.completeOpenRequest(first.id, SpaceFilesOpenResult.NO_HANDLER)
+        assertTrue(controller.isOpenRequestCurrent(current))
+        controller.viewDetached()
+        assertFalse(controller.isOpenRequestCurrent(current))
+        assertEquals(0, backend.openReadCalls.get())
+    }
+
+    @Test(timeout = 20_000)
+    fun delayedEditCannotStealAViewerOrSurviveDetach() = runBlocking {
+        backend.addFile("note", "note.txt", bytes = "draft".toByteArray())
+        backend.addFile("plan", "plan.pdf", bytes = "%PDF-1.7".toByteArray(), mimeType = "application/pdf")
+        addRoot()
+        val entries = controller.state.value.browse!!.entries
+        val note = entries.single { it.documentId == "note" }
+        val pdf = entries.single { it.documentId == "plan" }
+        val jobs = checkNotNull(scope.coroutineContext[Job])
+        suspend fun delayedEdit(duringProbe: suspend () -> Unit) {
+            val entered = CountDownLatch(1)
+            val release = CountDownLatch(1)
+            backend.beforeAccessProbe = {
+                entered.countDown()
+                check(release.await(5, TimeUnit.SECONDS))
+            }
+            try {
+                controller.requestEdit(note)
+                assertTrue(entered.await(5, TimeUnit.SECONDS))
+                backend.beforeAccessProbe = null
+                duringProbe()
+            } finally {
+                backend.beforeAccessProbe = null
+                release.countDown()
+                jobs.children.toList().forEach { it.join() }
+            }
+            assertNull(controller.state.value.editLaunch)
+        }
+
+        delayedEdit { controller.viewDetached() }
+        delayedEdit { controller.openExternally(pdf.ref, false, pdf.name, pdf.mimeType) }
+        val read = checkNotNull(controller.state.value.openRequest)
+        assertTrue(controller.isOpenRequestCurrent(read))
+        val session = checkNotNull(controller.startEditInternal(note))
+        val edit = checkNotNull(controller.state.value.editLaunch)
+        assertFalse(controller.isOpenRequestCurrent(read))
+        assertTrue(controller.isEditLaunchCurrent(edit))
+        controller.cancelPendingLaunches()
+        assertFalse(controller.isEditLaunchCurrent(edit))
+        controller.requestEditLaunch(session)
+        jobs.children.toList().forEach { it.join() }
+        val next = checkNotNull(controller.state.value.editLaunch)
+        controller.completeEditLaunch(edit.id, SpaceFilesEditLaunchResult.NO_HANDLER)
+        assertTrue(controller.isEditLaunchCurrent(next))
+        assertEquals("draft", next.file.readText())
+        controller.openExternally(pdf.ref, false, pdf.name, pdf.mimeType)
+        assertFalse(controller.isEditLaunchCurrent(next))
+        assertTrue(controller.isOpenRequestCurrent(checkNotNull(controller.state.value.openRequest)))
+        assertEquals(session, controller.state.value.editSessions.single().id)
+        controller.requestEditLaunch(session)
+        jobs.children.toList().forEach { it.join() }
+        val beforeRevoke = checkNotNull(controller.state.value.editLaunch)
+        assertTrue(controller.isEditLaunchCurrent(beforeRevoke))
+        backend.persisted.clear()
+        backend.probeGranted = false
+        controller.refreshCatalogInternal(openFirstUsable = false)
+        assertFalse(controller.isEditLaunchCurrent(beforeRevoke))
+        assertNull(controller.state.value.openRequest)
+        assertNull(controller.state.value.editLaunch)
+        controller.viewDetached()
+        assertTrue(next.file.isFile)
     }
 
     @Test(timeout = 20_000)

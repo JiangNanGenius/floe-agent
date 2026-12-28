@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="device_project_code">Project code %1$s</string>
+    <string name="device_project_code_unavailable">No distinct project code. Check the projects on your computer.</string>
+    <string name="device_project_code_refresh">Refresh to check project access.</string>
+</resources>

@@ -67,6 +67,68 @@ class DeviceV2Test {
         }
     }
 
+    @Test fun followVectors() = runBlocking {
+        val cases = vectors("follow")
+        assertEquals(17, cases.size)
+        val project = DeviceProject(UUID.fromString("11111111-1111-4111-8111-111111111111"),
+            UUID.fromString("22222222-2222-4222-8222-222222222222"), "报价", true, 1)
+        for (row in cases) {
+            val r = row.getJSONObject("request")
+            val op = r.getString("operation")
+            if (op == "followStart" || op == "followControl") {
+                // Decode captured mutation responses only. This read client never sends mutations.
+                val wire = DeviceHistorySync.decodeRequest(row.getJSONObject("wireRequest").toString().toByteArray())
+                assertTrue(JSONObject(wire.remotePayload!!.decodeToString()).similar(r))
+                val id = UUID.fromString(r.getString("operationID"))
+                val plan = if (op == "followStart") id else UUID.fromString(r.getString("planID"))
+                try {
+                    val reply = DeviceHistorySync.decodeReply(row.getJSONObject("wireResponse").toString().toByteArray())
+                    assertFalse(row.has("failure"))
+                    val body = JSONObject(reply.remotePayload!!.decodeToString())
+                    assertTrue(body.similar(row.getJSONObject("response")))
+                    assertEquals(op, body.getString("operation"))
+                    assertEquals(DeviceFollowReceipt(id, DeviceFollowReceipt.State.ACCEPTED, plan),
+                        DeviceFollowReceipt.decode(body.getJSONObject("receipt"), id, plan))
+                } catch (e: DeviceHistorySyncException) {
+                    assertEquals(row.getString("failure"), e.error.wire)
+                }
+                continue
+            }
+            exercise(row) { session ->
+                when (op) {
+                    "directory" -> assertEquals(listOf(project), session.directory())
+                    "receipt" -> {
+                        val id = UUID.fromString(r.getString("operationID"))
+                        assertEquals(DeviceFollowReceipt(id, DeviceFollowReceipt.State.ACCEPTED, id),
+                            session.followReceipt(project, id, id))
+                    }
+                    "followStatus" -> {
+                        val id = UUID.fromString(r.getString("planID"))
+                        val status = session.followStatus(project, id, if (r.has("after")) r.getString("after") else null)
+                        val response = row.getJSONObject("response")
+                        assertEquals(response.getString("nextCursor"), status.cursor)
+                        assertEquals(response.getBoolean("changed"), status.plan != null)
+                        status.plan?.let { plan ->
+                            val expected = response.getJSONObject("plan")
+                            assertEquals(id, plan.planID)
+                            assertEquals(expected.getString("state"), plan.state.wire)
+                            assertEquals(expected.optBoolean("once", false), plan.once)
+                            assertEquals(expected.getInt("revision"), plan.revision)
+                            assertEquals(expected.getString("kind"), plan.kind.wire)
+                            assertEquals(expected.getString("folder"), plan.folder)
+                            assertEquals(if (expected.has("nextAt")) expected.getLong("nextAt") else null, plan.nextAt)
+                            val check = expected.getJSONArray("checks").getJSONObject(0)
+                            assertEquals(check.getLong("at"), plan.checks.single().at)
+                            assertEquals(check.getString("outcome"), plan.checks.single().outcome.wire)
+                            assertEquals(check.opt("draft"), plan.checks.single().draft)
+                        }
+                    }
+                    else -> fail(op)
+                }
+            }
+        }
+    }
+
     @Test fun networkVectors() = runBlocking {
         val cases = vectors("network")
         assertEquals(6, cases.size)

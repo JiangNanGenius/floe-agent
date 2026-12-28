@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="device_once_computer">电脑 · %1$s</string>
+    <string name="device_once_project">项目 · %1$s</string>
+    <string name="device_once_title">电脑跟进</string>
+    <string name="device_once_quote">报价草稿</string>
+    <string name="device_once_brief">简报</string>
+    <string name="device_once_folder">目录（留空为项目根目录）</string>
+    <string name="device_once_root">项目根目录</string>
+    <string name="device_once_scope">只检查一次，仅读本层 MD、TXT 和 CSV。草稿在电脑上生成，不改原件，不外发。</string>
+    <string name="device_once_invalid">请输入项目内的相对目录，或留空。</string>
+    <string name="device_once_submit">仅检查一次</string>
+    <string name="device_once_history">本机检查记录</string>
+    <string name="device_once_back">返回检查记录</string>
+    <string name="device_once_busy">请先查看之前的检查记录，确认原请求的状态。</string>
+    <string name="device_once_changed">请重新核对项目和访问权限。</string>
+    <string name="device_once_unconfirmed">状态未确认，请重新连接后查看原记录。</string>
+    <string name="device_once_rejected">电脑未接受这次检查。</string>
+    <string name="device_once_unknown">尚未确认电脑是否接收。</string>
+    <string name="device_once_receipt_missing">暂未找到回执，无法确认电脑是否接收。</string>
+    <string name="device_once_pending">等待电脑确认请求。</string>
+    <string name="device_once_accepted">电脑已接收，检查尚未结束。</string>
+    <string name="device_once_draft">已生成草稿。</string>
+    <string name="device_once_unchanged">没有新增或修改的资料。</string>
+    <string name="device_once_empty">此目录没有可用资料。</string>
+    <string name="device_once_failed">检查失败，请在电脑上查看。</string>
+    <string name="device_once_stopped">检查已结束，当前没有可查看的结果。</string>
+    <string name="device_once_view">查看原任务</string>
+    <string name="device_once_result_unknown">电脑已接收，结果尚未确认。</string>
+    <string name="device_once_unavailable">电脑暂不可用，请稍后重试。</string>
+</resources>

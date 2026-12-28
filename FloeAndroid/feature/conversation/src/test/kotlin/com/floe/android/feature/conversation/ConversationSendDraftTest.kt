@@ -29,6 +29,29 @@ import org.junit.Test
 class ConversationSendDraftTest {
 
     @Test
+    fun markedInputCannotLaunchAndCommitKeepsSelectionAndAttachmentsUntilExplicitSend() {
+        val host = RecordingHost()
+        val holder = holder(host)
+        val staged = listOf(stagedAttachment())
+        holder.applySendHandoff(null, staged)
+        val marked = TextFieldValue("Azhong", selection = TextRange(6), composition = TextRange(1, 6))
+        holder.onDraftChange(marked)
+        assertTrue(holder.send() is ConversationFlowResult.Rejected)
+        assertEquals(marked, holder.draft.value)
+        assertEquals(staged, holder.stagedAttachments.value)
+        val confirmed = TextFieldValue("A中\nB", selection = TextRange(1, 2))
+        holder.onDraftChange(confirmed)
+        assertEquals(0, host.count("startRun"))
+        assertEquals(confirmed, holder.draft.value)
+        assertEquals(staged, holder.stagedAttachments.value)
+        assertEquals(ConversationFlowResult.Accepted, holder.send())
+        assertEquals(1, host.count("startRun"))
+        val request = host.lastArgs("startRun")!![0] as RunLaunchRequest
+        assertEquals(confirmed.text, request.goalText)
+        assertEquals(staged, request.attachments)
+    }
+
+    @Test
     fun acceptedSendReturnsToLiveEndButRejectedSendKeepsTheReadingPosition() {
         val host = RecordingHost()
         val holder = holder(host)

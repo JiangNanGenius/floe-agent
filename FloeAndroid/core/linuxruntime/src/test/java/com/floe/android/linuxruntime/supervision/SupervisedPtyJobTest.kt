@@ -45,6 +45,84 @@ class SupervisedPtyJobTest {
     }
 
     @Test
+    fun fastExitPreservesUtf8BurstAndMoreAfterRelease() {
+        val h = Harness(PtyJobPolicy(maxRetainedOutputBytes = 1024 * 1024))
+        val job = h.job()
+        val text = "头部足够\n" + "甲乙🌊\n".repeat(30_000) + "中段唯一\n" +
+            "丙丁\n".repeat(50_000) + "末尾唯一"
+        val bytes = text.toByteArray()
+        for (offset in bytes.indices step 8191) {
+            h.pty.reads.add(FakePty.ReadStep.Data(bytes.copyOfRange(offset, minOf(offset + 8191, bytes.size))))
+        }
+        h.pty.reads.add(FakePty.ReadStep.Eof)
+        h.pty.polls.add(ExitResult(0, signaled = false, termSig = 0))
+        assertTrue(job.pump() is PumpOutcome.Terminated)
+        assertEquals(1, h.terminals.size)
+        val output = java.io.ByteArrayOutputStream()
+        var cursor = 0L
+        do {
+            val page = job.output(cursor, 16_384)
+            assertEquals(0L, page.gapBytes)
+            assertFalse(page.capturedOutputTruncated)
+            assertTrue(page.nextCursor > cursor)
+            output.write(page.bytes)
+            cursor = page.nextCursor
+            if (cursor == 16_384L) assertTrue(page.truncatedMore)
+        } while (page.truncatedMore)
+        assertEquals(bytes.size, output.size())
+        assertTrue(bytes.contentEquals(output.toByteArray()))
+    }
+
+    @Test
+    fun exitWithoutEofKeepsEvidenceButDoesNotInventALossCount() {
+        for (final in listOf(FakePty.ReadStep.Throw("unavailable"), FakePty.ReadStep.Data(byteArrayOf()))) {
+            val h = Harness()
+            val job = h.job()
+            h.pty.reads.add(FakePty.ReadStep.Data("first".toByteArray()))
+            h.pty.reads.add(final)
+            h.pty.polls.add(ExitResult(0, signaled = false, termSig = 0))
+            assertTrue(job.pump() is PumpOutcome.Terminated)
+            val page = job.output(0, 256)
+            assertTrue(page.capturedOutputTruncated)
+            assertEquals("first", page.bytes.decodeToString())
+            assertEquals(0L, page.gapBytes)
+            assertFalse(page.truncatedMore)
+            assertEquals(1, h.terminals.size)
+        }
+    }
+
+    @Test
+    fun fastExitIsBoundedEvenIfAttachedWriterNeverCloses() {
+        val h = Harness(PtyJobPolicy(maxRetainedOutputBytes = 1024 * 1024))
+        val job = h.job()
+        repeat(600) { h.pty.reads.add(FakePty.ReadStep.Data(byteArrayOf(65))) }
+        h.pty.polls.add(ExitResult(0, signaled = false, termSig = 0))
+        assertTrue(job.pump() is PumpOutcome.Terminated)
+        val page = job.output(0, 16_384)
+        assertTrue(page.capturedOutputTruncated)
+        assertTrue(page.bytes.size in 1..513)
+        assertTrue(h.pty.reads.isNotEmpty())
+        assertEquals(1, h.terminals.size)
+    }
+
+    @Test
+    fun fastExitReportsRingOverflowSeparatelyFromAnUnobservedEof() {
+        val h = Harness(PtyJobPolicy(maxRetainedOutputBytes = 64 * 1024))
+        val job = h.job()
+        repeat(12) { h.pty.reads.add(FakePty.ReadStep.Data(ByteArray(8192) { 65 })) }
+        h.pty.reads.add(FakePty.ReadStep.Eof)
+        h.pty.polls.add(ExitResult(0, signaled = false, termSig = 0))
+        assertTrue(job.pump() is PumpOutcome.Terminated)
+        val page = job.output(0, 16_384)
+        assertEquals(32_768L, page.gapBytes)
+        assertTrue(page.truncatedMore)
+        assertFalse(page.capturedOutputTruncated)
+        val next = job.output(page.nextCursor, 16_384)
+        assertEquals(0L, next.gapBytes)
+        assertEquals(32_768L, next.totalDroppedBytes)
+    }
+
+    @Test
     fun pumpUntilIsBoundedByStepsByDeadlineAndByTerminalState() {
         // (a) It returns as soon as the workload is terminal.
         val a = Harness()

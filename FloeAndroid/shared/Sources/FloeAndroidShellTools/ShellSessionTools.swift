@@ -1,6 +1,7 @@
 // FloeAndroidShellTools — Android platform mirror of the ORIGINAL
 // FloeAgent/Sources/FloeExecution/Tools/ShellSessionTools.swift.
-// Every statement is byte-equal to the original except ONE additive line:
+// Android deltas:
+//   S2: propagate typed capture loss independently of preview shortening.
 //   S1 (owner threading, job-1bd4fcce5eca4856): `ShellOpenTool.execute`
 //      passes `conversationID: context.conversationID` into the session
 //      center (mirror delta in ShellSessionCenter.swift A1). The value is
@@ -99,8 +100,10 @@ public struct ShellOpenTool: AgentTool {
             ownershipContext: context
         )
         var text = "status=ok sessionID=\(result.sessionID) alive=\(result.alive)"
+        if result.capturedOutputTruncated { text += " outputIncomplete=true" }
         if !result.initialOutput.isEmpty { text += "\noutput:\n\(result.initialOutput)" }
-        return ToolExecutionOutput(digesting: text, exitStatus: 0)
+        return ToolExecutionOutput(digesting: text, exitStatus: 0,
+                                   capturedOutputTruncated: result.capturedOutputTruncated)
     }
 }
 
@@ -187,13 +190,15 @@ public struct ShellExchangeTool: AgentTool {
         // "output was written and already drained", so a short exchange is
         // never mistaken for a broken channel.
         text += " bytesRead=\(result.bytesRead) bytesWritten=\(result.bytesWritten) outputBytes=\(result.output.utf8.count)"
-        if result.output.isEmpty && result.alive {
+        if result.capturedOutputTruncated { text += " outputIncomplete=true" }
+        if result.output.isEmpty && result.alive && !result.capturedOutputTruncated {
             text += result.bytesRead == 0
                 ? "\nnote=no-output-yet (the program is alive and has written nothing)"
                 : "\nnote=no-new-output (earlier output was already drained)"
         }
         if !result.output.isEmpty { text += "\noutput:\n\(result.output)" }
-        return ToolExecutionOutput(digesting: text, exitStatus: result.alive ? 0 : (result.exitCode ?? 0))
+        return ToolExecutionOutput(digesting: text, exitStatus: result.alive ? 0 : (result.exitCode ?? 0),
+                                   capturedOutputTruncated: result.capturedOutputTruncated)
     }
 }
 

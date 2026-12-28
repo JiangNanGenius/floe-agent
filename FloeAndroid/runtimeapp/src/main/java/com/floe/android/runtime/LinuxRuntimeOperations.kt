@@ -261,7 +261,11 @@ internal class LinuxRuntimeOperations(
         val signals = PosixSignalBoundary()
         census = ProcCensus(boundary, LinuxProcReader, signals)
         val quiescer = RuntimeUidQuiescer(boundary, census, signals)
-        supervisor = RuntimeWorkSupervisor(boundary, DefaultLinuxRuntimeBackend(), census, signals, quiescer)
+        supervisor = RuntimeWorkSupervisor(
+            boundary, DefaultLinuxRuntimeBackend(), census, signals, quiescer,
+            // Keep short bursts until the existing 16 KiB reader catches up.
+            jobPolicy = PtyJobPolicy(maxRetainedOutputBytes = 1024 * 1024),
+        )
         val handshake = authority.handshake()
         check(handshake.getInt("wireVersion") == 1 && !handshake.getBoolean("activeLease"))
         recover()
@@ -1959,7 +1963,6 @@ internal class LinuxRuntimeOperations(
         val cursor = payload.optLong("cursor", 0)
         val max = payload.optInt("maxBytes", 16_384)
         require(cursor >= 0 && max in 1..16_384)
-        val page = owned.job.output(cursor, max)
         // ONE immutable release snapshot for the WHOLE frame. finish() assigns
         // workspaceResult BEFORE owned.finished becomes true, so re-reading
         // finished separately from the workspace metadata could mix
@@ -1968,11 +1971,15 @@ internal class LinuxRuntimeOperations(
         // malformed. Publish export/workspace metadata ONLY from the same true
         // snapshot (the decoder contract: a deferred status only ever rides a
         // released terminal).
+        // Acquire completion BEFORE reading the ring. A pre-completion
+        // empty page must never be mistaken for the final drained page.
         val released = owned.finished.get()
+        val page = owned.job.output(cursor, max)
         return JSONObject().put("sessionID", owned.lease.id)
             .put("state", if (owned.nativeReleaseFailed) "lease_retained" else owned.job.stateNow.name.lowercase())
             .put("outputBase64", Base64.encodeToString(page.bytes, Base64.NO_WRAP))
             .put("cursor", page.nextCursor).put("gapBytes", page.gapBytes).put("more", page.truncatedMore)
+            .put("capturedOutputTruncated", page.capturedOutputTruncated)
             .put("droppedBytes", page.totalDroppedBytes).put("leaseReleased", released)
             .also { value ->
                 if (released) owned.transactionReceipt?.let { receipt ->

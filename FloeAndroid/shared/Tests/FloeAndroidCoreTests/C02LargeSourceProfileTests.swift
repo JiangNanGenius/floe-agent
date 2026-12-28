@@ -659,8 +659,8 @@ final class C02LargeSourceProfileTests: XCTestCase {
             owner: CuratedSkillHub.owner, repository: CuratedSkillHub.repository,
             ref: "main", path: "android/catalog-large-source-v1.json")
         return CuratedSkillHub.Publication(
-            source: source, publicationCommit: commit,
-            verifiedFeed: verified, mode: Self.fixtureMode(), layout: .largeSourceV1)
+            source: source, layout: .largeSourceV1, publicationCommit: commit,
+            verifiedFeed: verified, mode: Self.fixtureMode())
     }
 
     static func stagingRoot() -> URL {

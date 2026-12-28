@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="device_once_computer">Computer · %1$s</string>
+    <string name="device_once_project">Project · %1$s</string>
+    <string name="device_once_title">Computer follow-up</string>
+    <string name="device_once_quote">Quote draft</string>
+    <string name="device_once_brief">Brief</string>
+    <string name="device_once_folder">Folder (blank for project root)</string>
+    <string name="device_once_root">Project root</string>
+    <string name="device_once_scope">Check MD, TXT and CSV files in this folder once. The computer prepares a draft without editing originals or sending it externally.</string>
+    <string name="device_once_invalid">Enter a relative folder within the project or leave it blank.</string>
+    <string name="device_once_submit">Check once</string>
+    <string name="device_once_history">Checks from this device</string>
+    <string name="device_once_back">Back to checks</string>
+    <string name="device_once_busy">Check the previous request in your history first.</string>
+    <string name="device_once_changed">Check the project and your access again.</string>
+    <string name="device_once_unconfirmed">Status unconfirmed. Reconnect and check the original record.</string>
+    <string name="device_once_rejected">The computer declined this check.</string>
+    <string name="device_once_unknown">Receipt not yet confirmed.</string>
+    <string name="device_once_receipt_missing">No receipt found. Acceptance is unconfirmed.</string>
+    <string name="device_once_pending">Waiting for the computer to confirm the request.</string>
+    <string name="device_once_accepted">Accepted. The check is still active.</string>
+    <string name="device_once_draft">Draft ready.</string>
+    <string name="device_once_unchanged">No new or changed files.</string>
+    <string name="device_once_empty">No usable files in this folder.</string>
+    <string name="device_once_failed">Check failed. See the computer for details.</string>
+    <string name="device_once_stopped">Check ended. No result is available to view.</string>
+    <string name="device_once_view">View original task</string>
+    <string name="device_once_result_unknown">Accepted by the computer. Result not yet confirmed.</string>
+    <string name="device_once_unavailable">The computer is unavailable. Try again later.</string>
+</resources>

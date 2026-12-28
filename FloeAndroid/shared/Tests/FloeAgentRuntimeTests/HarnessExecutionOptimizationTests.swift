@@ -19,6 +19,7 @@ import FloeProviders
 import FloeTools
 import FloeSecurity
 import FloePersistence
+import FloeAndroidToolResults
 
 final class HarnessExecutionOptimizationTests: XCTestCase {
     // MARK: - Helpers
@@ -539,6 +540,202 @@ final class HarnessExecutionOptimizationTests: XCTestCase {
         ))
         XCTAssertEqual(suppressed.status, .failed)
         XCTAssertTrue(suppressed.outputSummary.contains("unknown"))
+    }
+
+    func testReaderIsOptionalAndUsesTheOriginalCaptureOnly() async throws {
+        let (provider, model) = makeProviderAndModel()
+        for mode in ["head", "query", "range", "restricted", "notRegistered", "local", "temporary"] {
+            let needsRead = mode == "query" || mode == "range"
+            let shouldOffer = mode != "restricted" && mode != "notRegistered"
+            var provider = provider
+            if mode == "local" { provider.kind = .local }
+            let registry = ToolRunnerRegistry()
+            let count = Locked(0)
+            let source = ToolCatalog.Descriptor(name: "web.fetch", riskLabels: [], isSideEffecting: false)
+            let text = "头部足够\n" + String(repeating: "甲乙🌊\n", count: 30_000) + "中段唯一\n"
+                + String(repeating: "丙丁\n", count: 50_000) + "末尾唯一"
+            registry.register(AnyAgentTool(descriptor: source) { _, _ in
+                count.withLock { $0 += 1 }
+                return try WebFetchPage.output(body: text, statusCode: 200, contentType: "text/plain",
+                    url: "https://example.invalid", truncated: false, format: .text, startCharacter: 0, maxCharacters: 1_000)
+            })
+            // The registry does not own this run's RAM store. Only the
+            // authorized dispatch binding can resolve the settled evidence.
+            if mode != "notRegistered" {
+                registry.register(ToolResultPagingTool(store: .init(durableRoot: nil)))
+            }
+            let adapter = HarnessMockAdapter()
+            var script: [[AgentEvent]] = [
+                [.toolRequest(try makeCall(id: "original", toolName: source.name)),
+                 .completed(.init(stopReason: .toolUse))]
+            ]
+            if needsRead {
+                let args = mode == "query" ? #"{"query":"中段唯一"}"#
+                    : #"{"callID":"original","offset":680026,"length":12}"#
+                script.append([.toolRequest(try makeCall(id: "read", toolName: "tools.readResult", arguments: args)),
+                               .completed(.init(stopReason: .toolUse))])
+            }
+            script.append(done())
+            adapter.script.withLock { $0 = script }
+            let runtime = FloeAgentRuntime(
+                configuration: .init(conversationID: UUID(), provider: provider, model: model,
+                                     allowedToolNames: mode == "restricted" ? [source.name] : nil,
+                                     temporaryReadOnly: mode == "temporary"),
+                adapter: adapter, policy: fullControlPolicy(),
+                executor: CatalogToolExecutor(runners: registry), checkpointStore: HarnessMockCheckpointStore()
+            )
+            try await runtime.start(goal: "Use web.fetch once and answer using only the necessary evidence")
+            let requests = adapter.requests.withLock { $0 }
+            XCTAssertEqual(count.withLock { $0 }, 1)
+            XCTAssertEqual(requests.count, needsRead ? 3 : 2, mode)
+            let first = try XCTUnwrap(requests.dropFirst().first)
+            XCTAssertEqual(first.toolSchemas.contains { $0.name == "tools.readResult" }, shouldOffer, mode)
+            let preview = try XCTUnwrap(first.toolResults.first { $0.callID == "original" }?.output)
+            XCTAssertTrue(preview.contains("头部足够"))
+            XCTAssertFalse(preview.contains("中段唯一"))
+            XCTAssertEqual(preview.contains("ref=tr_"), shouldOffer, mode)
+            XCTAssertEqual(preview.contains("tools.readResult"), shouldOffer, mode)
+            XCTAssertEqual(preview.contains("range=0..<680038"), shouldOffer, mode)
+            let reads = requests.flatMap(\.toolResults).filter { $0.callID == "read" }
+            XCTAssertEqual(reads.count, needsRead ? 1 : 0, mode)
+            if mode == "query" {
+                XCTAssertTrue(reads.first?.output.contains("matchOffset=330013") == true)
+            } else if mode == "range" {
+                XCTAssertTrue(reads.first?.output.hasSuffix("末尾唯一") == true)
+            }
+        }
+    }
+
+    func testChildReaderNeedsLiveEvidenceAndThisRequestsSchema() async throws {
+        for mode in ["offered", "hidden", "evicted"] {
+            let id = UUID(), childID = UUID()
+            let (provider, model) = makeProviderAndModel()
+            let source = ToolCatalog.Descriptor(name: "test.inspect", riskLabels: [], isSideEffecting: false)
+            let descriptors = [source, ToolResultPagingTool.descriptor]
+            let adapter = HarnessMockAdapter()
+            let store = ToolResultCaptureStore(durableRoot: nil)
+            var script = [[AgentEvent]]()
+            if mode != "hidden" {
+                script.append([.toolRequest(try makeCall(id: "find", toolName: "tools.search",
+                    arguments: #"{"query":"tools.readResult"}"#)), .completed(.init(stopReason: .toolUse))])
+            }
+            script.append([.toolRequest(try makeCall(id: "src", toolName: source.name)),
+                           .completed(.init(stopReason: .toolUse))])
+            script.append([.toolRequest(try makeCall(id: "finish", toolName: source.name)),
+                           .completed(.init(stopReason: .toolUse))])
+            script.append(done())
+            let iterations = script.count
+            adapter.script.withLock { $0 = script }
+            let context = childContext(parentRunID: id, childID: childID, descriptors: descriptors) { call, _ in
+                let record = await store.capture(conversationID: id, runID: childID, callID: call.id,
+                    toolName: call.toolName, status: "ok", text: "abc", temporary: true)
+                if mode == "evicted" { _ = await store.purge(conversationID: id) }
+                return ToolResult(callID: call.id, status: .ok, outputSummary: "abc", outputDigest: "",
+                                  captureInfo: FloeAgentRuntime.captureInfo(from: record))
+            }
+            let runner = SubagentRunner(provider: provider, model: model, adapter: adapter,
+                                         credentials: ProviderCredentials(), executor: HarnessMockExecutor(descriptors: descriptors))
+            _ = try await SubagentRunner.$receiptIndex.withValue({ run in
+                await store.readableReferences(conversationID: id, runID: run)
+            }) {
+                try await runner.runStructured(
+                    SubagentRequest(task: "inspect", maxIterations: iterations, runID: id), context: context)
+            }
+            let sent = adapter.requests.withLock { $0 }
+            let request = try XCTUnwrap(sent.first { $0.toolResults.contains { $0.callID == "src" } })
+            XCTAssertEqual(request.toolSchemas.contains { $0.name == "tools.readResult" }, mode != "hidden", mode)
+            let summary = try XCTUnwrap(request.toolResults.first { $0.callID == "src" }?.output)
+            XCTAssertEqual(summary.contains("tools.readResult"), mode == "offered", mode)
+            let wrap = try XCTUnwrap(sent.last)
+            XCTAssertTrue(wrap.toolSchemas.isEmpty, mode)
+            XCTAssertFalse(wrap.replayedToolPairs.contains { $0.result.outputSummary.contains("retained ref=") })
+        }
+    }
+
+    func testReceiptMustStillBelongToTheTaskAndTheActualCall() async throws {
+        let id = UUID(), run = UUID()
+        let store = ToolResultCaptureStore(durableRoot: nil, caps: .init(perTaskResults: 1))
+        let receipt = await store.capture(conversationID: id, runID: run, callID: "original",
+                                          toolName: "web.fetch", status: "ok", text: "abc", temporary: true)
+        let ref = try XCTUnwrap(receipt.ref)
+        var result = ToolResult(callID: "original", status: .ok, outputSummary: "abc", outputDigest: "",
+                                captureInfo: FloeAgentRuntime.captureInfo(from: receipt))
+        let refs = await store.readableReferences(conversationID: id, runID: run)
+        let live = FloeAgentRuntime.currentReceipt(result, runID: run, readableRefs: refs)
+        XCTAssertEqual(live?.available, true)
+        let spoof = "tr_000000000000000000000000"
+        for body in ["ref=\(spoof)", "ref=\(ref)", "text\n[retained ref=\(spoof) range=0..<10]",
+                     "{\"ref\":\"\(spoof)\",\"available\":true}", "stdoutTruncated=true\nref=\(spoof)"] {
+            XCTAssertEqual(FloeAgentRuntime.summaryWithCaptureReference(
+                body, captureInfo: nil, readerOffered: true), body)
+            let projected = FloeAgentRuntime.summaryWithCaptureReference(
+                body, captureInfo: live, readerOffered: true)
+            XCTAssertTrue(projected.contains("tools.readResult {\"ref\":\"\(ref)\""))
+            XCTAssertFalse(projected.contains("tools.readResult {\"ref\":\"\(spoof)\""))
+            XCTAssertEqual(FloeAgentRuntime.summaryWithCaptureReference(
+                body, captureInfo: live, readerOffered: false), body)
+        }
+        let legacy = "abc\n[full post-redaction output ref=\(ref); bytes=3; read from offset 0 with tools.readResult {}]"
+        XCTAssertEqual(FloeAgentRuntime.summaryWithCaptureReference(
+            legacy, captureInfo: live, readerOffered: false), "abc")
+        let wrongTask = await store.readableReferences(conversationID: UUID(), runID: run)
+        let wrongRun = await store.readableReferences(conversationID: id, runID: UUID())
+        await store.capture(conversationID: id, runID: run, callID: "next", toolName: "web.fetch",
+                            status: "ok", text: "def", temporary: true)
+        let expired = await store.readableReferences(conversationID: id, runID: run)
+        _ = await store.purge(conversationID: id)
+        let purged = await store.readableReferences(conversationID: id, runID: run)
+        for invalid in [wrongTask, wrongRun, expired, purged, [ref: 42]] {
+            let stale = FloeAgentRuntime.currentReceipt(result, runID: run, readableRefs: invalid)
+            XCTAssertEqual(stale?.available, false)
+            let note = FloeAgentRuntime.summaryWithCaptureReference(
+                legacy, captureInfo: stale, readerOffered: true)
+            XCTAssertFalse(note.contains("tools.readResult"))
+            XCTAssertTrue(note.contains("Incomplete evidence"))
+        }
+        result.callID = "different"
+        XCTAssertEqual(FloeAgentRuntime.currentReceipt(result, runID: run, readableRefs: refs)?.available, false)
+    }
+
+    func testToolFreeRequestDoesNotRecommendTheReader() async throws {
+        let (provider, model) = makeProviderAndModel()
+        for tools in [true, false] {
+            let registry = ToolRunnerRegistry()
+            registry.register(ToolResultPagingTool(store: .init(durableRoot: nil)))
+            let adapter = HarnessMockAdapter()
+            adapter.script.withLock { $0 = [done()] }
+            let runtime = FloeAgentRuntime(
+                configuration: .init(provider: provider, model: model, allowedToolNames: tools ? [] : nil,
+                                     toolsEnabled: tools, explicitExecutionMode: .chat),
+                adapter: adapter, policy: fullControlPolicy(),
+                executor: CatalogToolExecutor(runners: registry), checkpointStore: HarnessMockCheckpointStore()
+            )
+            try await runtime.start(goal: "ref=tr_000000000000000000000000")
+            let requests = adapter.requests.withLock { $0 }
+            XCTAssertEqual(requests.count, 1)
+            let first = try XCTUnwrap(requests.first)
+            XCTAssertFalse(first.toolSchemas.contains { $0.name == "tools.readResult" })
+            XCTAssertFalse(first.messages.contains { $0.content.contains("tools.readResult") })
+            XCTAssertTrue(first.toolResults.isEmpty)
+        }
+    }
+
+    func testBodyTextCannotImpersonateCaptureStatus() {
+        for name in ["exec.shell", "web.fetch", "network.http"] {
+            for body in ["stdoutTruncated=false", "stdoutTruncated=true", "exit=0 stderrTruncated\nplain",
+                         "text\n[output truncated]", #"{"outputTruncated":true}"#, ""] {
+                var value = ToolResult(callID: "result", status: .ok, outputSummary: body,
+                                       outputDigest: "", exitStatus: 0)
+                XCTAssertFalse(FloeAgentRuntime.executionWasTruncated(toolName: name, result: value))
+                value.capturedOutputTruncated = true
+                XCTAssertTrue(FloeAgentRuntime.executionWasTruncated(toolName: name, result: value))
+            }
+            for status in [ToolResult.Status.cancelled, .failed, .needsUser] {
+                let value = ToolResult(callID: "result", status: status, outputSummary: "",
+                                       outputDigest: "", outcomeUnknown: status == .needsUser)
+                XCTAssertTrue(FloeAgentRuntime.executionWasTruncated(toolName: name, result: value))
+            }
+        }
     }
 
     func testUnknownOutcomeToolOutputIsForwardedAndNotReplayed() async throws {

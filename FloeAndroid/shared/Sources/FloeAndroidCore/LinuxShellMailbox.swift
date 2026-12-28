@@ -1092,6 +1092,12 @@ public struct MailboxLinuxShellTransport: LinuxShellTransport {
             waitErrno: Self.int32Value(object["waitErrno"]),
             workspaceStatus: leaseReleased ? object["workspaceStatus"] as? String : nil,
             workspaceRecoveryRef: leaseReleased ? object["workspaceRecoveryRef"] as? String : nil)
+        if let flag = object["capturedOutputTruncated"] {
+            guard let truncated = Self.strictBool(flag) else {
+                throw LinuxShellTransportError.replyMalformed
+            }
+            poll.capturedOutputTruncated = truncated
+        }
         if leaseReleased { poll.environmentTransaction = LinuxEnvironmentTransactionReceipt(wire: object["environmentTransaction"]) }
         if let state = poll.workspaceStatus,
            !["synced", "conflict", "aborted", "error", "unknown", "deferred"].contains(state) {

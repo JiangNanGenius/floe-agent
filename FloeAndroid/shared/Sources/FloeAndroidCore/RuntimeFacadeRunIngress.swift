@@ -1035,6 +1035,7 @@ public struct RunToolAssembly {
         if temporary {
             let frozenCeiling = TemporaryChatToolPolicy.nativeToolNames
                 .union(TemporaryChatToolPolicy.providerBackedWebSearchToolNames)
+                .union([TemporaryChatToolPolicy.resultReader])
             ceiling = ceiling.map { $0.intersection(frozenCeiling) } ?? frozenCeiling
         } else {
             // The compiled default includes the generic result reader.

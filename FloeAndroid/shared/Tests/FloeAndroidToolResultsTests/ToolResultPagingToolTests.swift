@@ -168,9 +168,38 @@ final class ToolResultPagingToolTests: XCTestCase {
         XCTAssertThrowsError(try tool.validate(.init(length: 0)))
         XCTAssertThrowsError(try tool.validate(.init(length: 32_001)))
         XCTAssertThrowsError(try tool.validate(.init(maxBytes: 255)))
-        XCTAssertThrowsError(try tool.validate(.init(query: "x", callID: "y")))
+        XCTAssertThrowsError(try tool.validate(.init(callID: "y", query: "x")))
         XCTAssertThrowsError(try tool.validate(.init(expectedSHA256: "not-a-digest")))
         XCTAssertNoThrow(try tool.validate(.init(callID: "ok", offset: 0, maxBytes: 4_096)))
+    }
+
+    func testTemporaryBindingReadsOnlyThisRunAndDoesNotTouchDurableRoot() async throws {
+        let root = try temporaryRoot()
+        let tool = ToolResultPagingTool(store: .init(durableRoot: root))
+        let store = ToolResultCaptureStore(durableRoot: nil)
+        let task = UUID()
+        let ctx = context(task: task, temporary: true)
+        let current = await store.capture(conversationID: task, runID: ctx.runID, callID: "same",
+            toolName: "web.fetch", status: "ok", text: "中段唯一", temporary: true,
+            executionReportedTruncation: true)
+        let other = await store.capture(conversationID: task, runID: UUID(), callID: "same",
+            toolName: "web.fetch", status: "ok", text: "other", temporary: true)
+        try await ToolResultPagingTool.$binding.withValue(.init(store: store, onlyRun: ctx.runID)) {
+            let hit = try await tool.execute(.init(query: "中段"), context: ctx)
+            XCTAssertTrue(hit.summary.contains("capture=executionOutputTruncated"))
+            XCTAssertTrue(hit.summary.contains("persistence=memory-only-temporary"))
+            let page = try await tool.execute(.init(ref: current.ref, offset: 1, length: 1), context: ctx)
+            XCTAssertTrue(page.summary.contains("offset=0 returnedBytes=3"))
+            XCTAssertTrue(page.summary.hasSuffix("中"))
+            let last = try await tool.execute(.init(callID: "same", offset: 9), context: ctx)
+            XCTAssertTrue(last.summary.contains("nextOffset=none"))
+            XCTAssertTrue(last.summary.contains("capture=executionOutputTruncated"))
+            let denied = try await tool.execute(.init(ref: other.ref), context: ctx)
+            XCTAssertTrue(denied.summary.contains("status=missing"))
+            let hidden = try await tool.execute(.init(query: "other"), context: ctx)
+            XCTAssertTrue(hidden.summary.contains("hits=0"))
+        }
+        XCTAssertTrue(try FileManager.default.contentsOfDirectory(atPath: root.path).isEmpty)
     }
 
     func testProjectionNoteIsIdempotentAndBounded() {

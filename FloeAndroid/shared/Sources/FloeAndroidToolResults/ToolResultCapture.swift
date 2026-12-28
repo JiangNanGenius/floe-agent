@@ -210,6 +210,9 @@ public enum ToolResultCaptureRead: Sendable, Equatable {
         public var excerpt: String
         /// More occurrences of this query exist in this capture.
         public var hasAdditionalMatches: Bool
+        public var executionReportedTruncation: Bool
+        public var retentionTruncated: Bool
+        public var durability: ToolResultCapture.Durability
         public var sha256: String
     }
 
@@ -287,18 +290,26 @@ public enum ToolResultUTF8 {
         return ""
     }
 
-    /// Longest whole-scalar window starting at a UTF-8 byte offset.
-    public static func window(_ text: String, offset: Int, maxBytes: Int) -> String {
+    /// Round the start back to a scalar boundary. Even length=1 advances
+    /// through a non-ASCII scalar. Use the actual delivered offset on the wire.
+    static func range(_ text: String, offset: Int, maxBytes: Int) -> (start: Int, text: String) {
         let view = text.utf8
-        guard offset >= 0, offset < view.count, maxBytes > 0 else { return "" }
-        let start = view.index(view.startIndex, offsetBy: offset)
-        let end = view.index(start, offsetBy: maxBytes, limitedBy: view.endIndex) ?? view.endIndex
-        var bytes = Array(view[start..<end])
-        while !bytes.isEmpty {
-            if let value = String(bytes: bytes, encoding: .utf8) { return value }
-            bytes.removeLast()
+        guard offset >= 0, offset < view.count, maxBytes > 0 else { return (offset, "") }
+        var start = offset
+        while start > 0 && view[view.index(view.startIndex, offsetBy: start)] & 0xc0 == 0x80 {
+            start -= 1
         }
-        return ""
+        let i = view.index(view.startIndex, offsetBy: start)
+        var end = view.index(i, offsetBy: min(maxBytes, view.count - start))
+        while end != view.endIndex && view[end] & 0xc0 == 0x80 { view.formIndex(before: &end) }
+        if end == i {
+            repeat { view.formIndex(after: &end) } while end != view.endIndex && view[end] & 0xc0 == 0x80
+        }
+        return (start, String(decoding: view[i..<end], as: UTF8.self))
+    }
+
+    public static func window(_ text: String, offset: Int, maxBytes: Int) -> String {
+        range(text, offset: offset, maxBytes: maxBytes).text
     }
 
     /// Longest whole-scalar suffix fitting `maxBytes` UTF-8 bytes.

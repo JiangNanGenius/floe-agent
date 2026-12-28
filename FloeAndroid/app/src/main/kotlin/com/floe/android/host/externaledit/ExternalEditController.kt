@@ -233,7 +233,12 @@ internal class ExternalEditController(private val context: Context, private val 
         context, "${context.packageName}.externaledits", working(row))
 
     private fun intent(row: ExternalEditRecord, edit: Boolean, file: File = working(row)): Intent {
-        val fileURI = FileProvider.getUriForFile(context, "${context.packageName}.externaledits", file)
+        val authority = "${context.packageName}.externaledits"
+        // The retained baseline has an internal digest filename. Advertise
+        // the logical name for review without changing the edit URI.
+        val fileURI = if (!edit && file.name != row.displayName) {
+            FileProvider.getUriForFile(context, authority, file, row.displayName)
+        } else FileProvider.getUriForFile(context, authority, file)
         val mime = MimeTypeMap.getSingleton().getMimeTypeFromExtension(
             row.displayName.substringAfterLast('.', "").lowercase()) ?: "application/octet-stream"
         return Intent(if (edit) Intent.ACTION_EDIT else Intent.ACTION_VIEW).apply {
@@ -465,21 +470,22 @@ internal class ExternalEditController(private val context: Context, private val 
         }
     }
 
-    fun viewCopy(activity: Activity, id: String) {
-        state.value.records.firstOrNull { it.id == id }?.let { row ->
-            runCatching { activity.startActivity(intent(row, false)) }
-                .onFailure { mutableState.value = mutableState.value.copy(failure = "noViewer") }
-        }
+    /** Report launch only. A viewer failure must not change the editor's save state. */
+    fun viewCopy(activity: Activity, id: String): Boolean {
+        val row = state.value.records.firstOrNull { it.id == id } ?: return false
+        return runCatching {
+            check(working(row).isFile)
+            activity.startActivity(intent(row, false))
+        }.isSuccess
     }
 
-    fun viewOriginal(activity: Activity, id: String) {
-        state.value.records.firstOrNull { it.id == id }?.let { row ->
-            runCatching {
-                val file = File(directory("versions", row.id), "${row.initialSHA256}.bin")
-                if (measured(file).first != row.initialSHA256) throw Failure("copyChanged")
-                activity.startActivity(intent(row, false, file))
-            }.onFailure { mutableState.value = mutableState.value.copy(failure = "noViewer") }
-        }
+    fun viewOriginal(activity: Activity, id: String): Boolean {
+        val row = state.value.records.firstOrNull { it.id == id } ?: return false
+        return runCatching {
+            val file = File(directory("versions", row.id), "${row.initialSHA256}.bin")
+            if (measured(file).first != row.initialSHA256) throw Failure("copyChanged")
+            activity.startActivity(intent(row, false, file))
+        }.isSuccess
     }
 
     @Suppress("DEPRECATION")

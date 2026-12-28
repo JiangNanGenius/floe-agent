@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 package com.floe.android
 
+import androidx.activity.compose.LocalActivity
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -48,6 +49,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Popup
 import androidx.compose.ui.window.PopupPositionProvider
 import androidx.compose.ui.window.PopupProperties
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.floe.android.design.*
 import com.floe.android.feature.conversation.RunFileChangeUi
 import com.floe.android.feature.conversation.ThreadUiState
@@ -59,17 +63,25 @@ import com.floe.android.feature.ide.IdeCompactLevel
 import com.floe.android.feature.ide.IdeWorkspacePresentation
 import com.floe.android.host.G04WorkspaceEditorController
 import com.floe.android.host.G04WorkspaceBridgeClient
+import com.floe.android.host.MessageAttachmentPreviewController
 import com.floe.android.host.RuntimeHost
+import com.floe.android.host.WorkspaceOfficeSnapshotStager
+import com.floe.android.host.WorkspaceReadOnlyCopy
 import com.floe.android.host.RuntimeHostReadiness
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.roundToInt
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
+
+private class WorkspaceFilePick(val edit: Boolean)
 
 private class WorkspacePaneOwner {
     val live = AtomicBoolean(true)
@@ -379,21 +391,16 @@ internal fun WorkspaceFilesPane(
         }
     }
     var sourcesVisible by remember(owner) { mutableStateOf(false) }
-    var externalEditorVisible by remember(owner) { mutableStateOf(false) }
-    var pickingExternalFile by rememberSaveable(owner) { mutableStateOf(false) }
+    // Capture the exact gesture, never read a later view/edit mode from a stale click.
+    var pick by remember(owner, bound) { mutableStateOf<WorkspaceFilePick?>(null) }
+    val picking = pick
+    var externalEditorPath by remember(owner, bound) { mutableStateOf<String?>(null) }
+    var viewCopy by remember(owner, bound) { mutableStateOf<WorkspaceReadOnlyCopy?>(null) }
     var linuxDesktopVisible by remember(owner) { mutableStateOf(false) }
     var linuxDesktopPath by remember(owner) { mutableStateOf("") }
-    var externalEditorPath by rememberSaveable(owner) { mutableStateOf(documentPath ?: activeDocumentPath.orEmpty()) }
-    // Typed previews do not change the IDE's old active text tab. Remember
-    // explicit file selections for BOTH external edit routes; update from
-    // native tab selection only while that text editor is actually visible.
-    LaunchedEffect(activeDocumentPath, compactLevel) {
-        if (!activeDocumentPath.isNullOrBlank() &&
-            (documentRequest?.surface == WorkspaceDocumentSurface.CODE_EDITOR ||
-                (documentRequest == null && compactLevel == IdeCompactLevel.EDITOR))) {
-            externalEditorPath = activeDocumentPath.orEmpty()
-        }
-    }
+    fun paneCurrent() = owner.live.get() && bound.isCurrent() &&
+        host.conversations.entryFor(taskID) === entry &&
+        host.conversations.currentVisibleConversationId() == taskID && !host.uiModalSurfaceOwned
     var recoveryVisible by remember(owner) { mutableStateOf(false) }
     var trashVisible by remember(owner) { mutableStateOf(false) }
     var networkVisible by remember(owner) { mutableStateOf(false) }
@@ -492,7 +499,6 @@ internal fun WorkspaceFilesPane(
      */
     fun openDocument(path: String): Boolean {
         (context as? FloeApplication)?.componentDocumentReturns?.clear()
-        externalEditorPath = path
         val surface = WorkspaceDocumentRouter.surfaceFor(path)
         if (surface == WorkspaceDocumentSurface.OFFICE) {
             if (openOffice(path)) return true
@@ -564,11 +570,17 @@ internal fun WorkspaceFilesPane(
         // first; the secondary forms then open normally on the next explicit
         // selection, exactly like the previous pills did.
         WorkspacePaneHeader(
-            title = if (pickingExternalFile) stringResource(R.string.external_edit_select_file) else title,
+            title = when {
+                picking?.edit == false -> stringResource(R.string.workspace_view_select)
+                picking?.edit == true -> stringResource(R.string.external_edit_select_file)
+                else -> title
+            },
             onDismiss = onDismiss,
         ) {
-            if (pickingExternalFile) {
-                FloeCapsuleAction(label = stringResource(R.string.cancel), onClick = { pickingExternalFile = false })
+            if (picking != null) {
+                FloeCapsuleAction(label = stringResource(R.string.cancel), onClick = {
+                    if (pick === picking) pick = null
+                })
             } else {
                 // Explicit full-window entry for the tablet inspector (iOS
                 // FileInspectorView's expand control, L142-146/L256-287): the
@@ -664,19 +676,32 @@ internal fun WorkspaceFilesPane(
             }
             FloeIdeWorkspace(
                 presenter,
-                onBack = { if (pickingExternalFile) pickingExternalFile = false else onDismiss() },
+                onBack = {
+                    if (pick === picking) {
+                        if (picking != null) pick = null else onDismiss()
+                    }
+                },
                 modifier = Modifier.weight(1f),
                 onOpenDocument = { path ->
-                    if (pickingExternalFile) {
-                        // This click, rather than a dormant editor tab, selects
-                        // the target of the explicit external-edit request.
-                        pickingExternalFile = false
-                        externalEditorPath = path
-                        externalEditorVisible = true
-                        true
-                    } else openDocument(path)
+                    when {
+                        pick !== picking || viewCopy != null || externalEditorPath != null -> true
+                        picking == null -> openDocument(path)
+                        else -> {
+                            pick = null
+                            val epoch = host.nativeRootEpoch()
+                            if (epoch != null && epoch > 0 && paneCurrent()) {
+                                if (picking.edit) externalEditorPath = path
+                                else {
+                                    val identity = WorkspaceOfficeSnapshotStager.Owner(
+                                        bound.client.taskID, bound.client.workspaceID, epoch, host.commandClient.generation())
+                                    viewCopy = WorkspaceReadOnlyCopy(identity, path)
+                                }
+                            }
+                            true
+                        }
+                    }
                 },
-                fileSelectionOnly = pickingExternalFile,
+                fileSelectionOnly = picking != null,
                 windowWidthDp = windowWidthDp,
                 smallestWindowWidthDp = minimumWindowWidthDp,
                 bottomAccessory = terminalAccessory,
@@ -747,10 +772,13 @@ internal fun WorkspaceFilesPane(
                     linuxDesktopPath = ""
                     linuxDesktopVisible = true
                 },
+                WorkspaceMenuItem(stringResource(R.string.workspace_view_copy), enabled = !busy && viewCopy == null) {
+                    toolbarMenu = null
+                    pick = WorkspaceFilePick(edit = false)
+                },
                 WorkspaceMenuItem(stringResource(R.string.external_edit_title), enabled = !busy) {
                     toolbarMenu = null
-                    externalEditorPath = ""
-                    pickingExternalFile = true
+                    pick = WorkspaceFilePick(edit = true)
                     presenter.showCompactFileList()
                 },
                 WorkspaceMenuItem(stringResource(R.string.workspace_file_actions), enabled = !busy) {
@@ -786,18 +814,29 @@ internal fun WorkspaceFilesPane(
     }
     if (linuxDesktopVisible) LinuxDesktopSheet(host, bound.client.taskID, bound.client.workspaceID,
         linuxDesktopPath, onDismiss = { linuxDesktopVisible = false })
-    ExternalEditorSheet(host, bound.client.taskID, bound.client.workspaceID,
-        externalEditorPath, externalEditorVisible, onOpenLinux = { path ->
-            externalEditorVisible = false
-            linuxDesktopPath = path
-            linuxDesktopVisible = true
-        }, onDismiss = {
-            externalEditorVisible = false
-            if (bound.isCurrent()) {
-                bound.ide.refreshWorkspace()
-                presenter.refreshTreeKeepingExpansion()
-            }
-        })
+    viewCopy?.let { request ->
+        key(request) {
+            WorkspaceCopySheet(host, request, current = {
+                owner.live.get() && bound.isCurrent() && host.conversations.entryFor(taskID) === entry &&
+                    host.nativeRootEpoch() == request.owner.nativeEpoch &&
+                    host.commandClient.generation() == request.owner.hostGeneration
+            }, onDismiss = { if (viewCopy === request) viewCopy = null })
+        }
+    }
+    externalEditorPath?.let { selected ->
+        ExternalEditorSheet(host, bound.client.taskID, bound.client.workspaceID,
+            selected, true, onOpenLinux = { path ->
+                externalEditorPath = null
+                linuxDesktopPath = path
+                linuxDesktopVisible = true
+            }, onDismiss = {
+                externalEditorPath = null
+                if (bound.isCurrent()) {
+                    bound.ide.refreshWorkspace()
+                    presenter.refreshTreeKeepingExpansion()
+                }
+            }, requestIsCurrent = { externalEditorPath == selected && paneCurrent() })
+    }
     livePreviewSession?.let { sessionID ->
         if (liveController != null) WorkspaceLiveFilesDialog(liveController, bound.client.taskID, sessionID,
             syncClient = bound.client,
@@ -1123,6 +1162,94 @@ private fun WorkspaceAnchoredMenu(
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun WorkspaceCopySheet(
+    host: RuntimeHost,
+    request: WorkspaceReadOnlyCopy,
+    current: () -> Boolean,
+    onDismiss: () -> Unit,
+) {
+    val context = LocalContext.current.applicationContext
+    val activity = LocalActivity.current
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    val live = remember(request) { AtomicBoolean(true) }
+    var ready by remember { mutableStateOf(false) }
+    var issue by remember { mutableIntStateOf(if (request.supported) 0 else R.string.workspace_view_unsupported) }
+    fun close() {
+        live.set(false)
+        onDismiss()
+    }
+    DisposableEffect(lifecycle, request) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_PAUSE) close()
+        }
+        lifecycle.addObserver(observer)
+        onDispose {
+            live.set(false)
+            lifecycle.removeObserver(observer)
+        }
+    }
+    LaunchedEffect(request) {
+        if (!request.supported) return@LaunchedEffect
+        try {
+            withContext(host.ioDispatcher) {
+                val producer = this
+                val cache = MessageAttachmentPreviewController.previewCache(context)
+                request.prepare(WorkspaceOfficeSnapshotStager(cache)) {
+                    producer.isActive && live.get() && current()
+                }
+            }
+            ready = true
+            awaitCancellation()
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            issue = when ((error as? WorkspaceOfficeSnapshotStager.Failure)?.code) {
+                "invalidPDF" -> R.string.workspace_document_preview_invalid
+                "contentTooLarge" -> R.string.workspace_size_error
+                "ownerChanged" -> R.string.workspace_owner_error
+                else -> R.string.workspace_document_preview_source
+            }
+        } finally {
+            withContext(NonCancellable + host.ioDispatcher) { request.release() }
+        }
+    }
+
+    FloeActionSheet(visible = true, onDismiss = ::close) {
+        Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            request.name?.let { FloeText(it, style = Floe.typography.body) }
+            when {
+                issue != 0 -> FloeText(stringResource(issue), style = Floe.typography.body)
+                !ready -> FloeActivityIndicator()
+                else -> {
+                    FloeText(stringResource(R.string.workspace_view_notice), style = Floe.typography.body)
+                    FloeCapsuleButton(stringResource(R.string.message_attachment_open_with), onClick = {
+                        val target = activity
+                        if (target == null) {
+                            issue = R.string.message_attachment_external_unavailable
+                            return@FloeCapsuleButton
+                        }
+                        try {
+                            val shown = request.requestViewer({
+                                live.get() && current() && !target.isFinishing && !target.isDestroyed &&
+                                    lifecycle.currentState == Lifecycle.State.RESUMED && !host.uiModalSurfaceOwned &&
+                                    host.conversations.currentVisibleConversationId() == request.owner.taskID
+                            }) { file, name, mime ->
+                                MessageAttachmentPreviewController.showReadOnlyCopy(target, file, name, mime)
+                            }
+                            if (shown) close() else issue = R.string.workspace_owner_error
+                        } catch (_: Exception) {
+                            issue = R.string.message_attachment_external_unavailable
+                        }
+                    }, maxLines = 3)
+                }
+            }
+            FloeCapsuleButton(stringResource(R.string.cancel), onClick = ::close)
         }
     }
 }

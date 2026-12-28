@@ -86,6 +86,7 @@ public actor ToolResultCaptureStore {
 
     private let caps: Caps
     private let durableRoot: URL?
+    nonisolated var isMemoryOnly: Bool { durableRoot == nil }
     private var retained: [UUID: [Retained]] = [:]
     private var sequence = 0
     /// Evicted/expired counts per task, so a read can say the copy it wanted
@@ -265,6 +266,7 @@ public actor ToolResultCaptureStore {
     public func page(
         conversationID: UUID,
         ref: String,
+        onlyRun: UUID? = nil,
         offset: Int,
         maxBytes: Int,
         expectedSHA256: String? = nil
@@ -274,7 +276,7 @@ public actor ToolResultCaptureStore {
             return .missing(callID: ref, reason: "no capture ref was supplied")
         }
         loadDurableTaskIfNeeded(conversationID)
-        let matches = (retained[conversationID] ?? []).filter { $0.capture.ref == trimmed }
+        let matches = (retained[conversationID] ?? []).filter { $0.capture.ref == trimmed && (onlyRun == nil || $0.capture.runID == onlyRun) }
         if let newest = matches.max(by: { $0.sequence < $1.sequence }) {
             return makePage(
                 capture: newest.capture,
@@ -288,7 +290,8 @@ public actor ToolResultCaptureStore {
         guard !fencedConversations.contains(conversationID) else {
             return .missing(callID: trimmed, reason: "this task was deleted; no captured result can be read")
         }
-        if let restored = readDurablyByReference(conversationID: conversationID, ref: trimmed) {
+        if let restored = readDurablyByReference(conversationID: conversationID, ref: trimmed),
+           onlyRun == nil || restored.runID == onlyRun {
             return makePage(
                 capture: restored,
                 fromDisk: true,
@@ -372,6 +375,7 @@ public actor ToolResultCaptureStore {
     public func search(
         conversationID: UUID,
         query: String,
+        runID: UUID? = nil,
         limit: Int = 10,
         maximumCaptures: Int = 32,
         maximumBytes: Int = 8 * 1024 * 1024
@@ -381,7 +385,9 @@ public actor ToolResultCaptureStore {
             return .search(.init(hits: [], searchedCaptures: 0, searchedBytes: 0, truncated: false))
         }
         loadDurableTaskIfNeeded(conversationID)
-        let ordered = (retained[conversationID] ?? []).sorted { $0.sequence > $1.sequence }
+        let ordered = (retained[conversationID] ?? [])
+            .filter { runID == nil || $0.capture.runID == runID }
+            .sorted { $0.sequence > $1.sequence }
         var hits: [ToolResultCaptureRead.SearchHit] = []
         var scannedBytes = 0
         var scannedCaptures = 0
@@ -403,19 +409,21 @@ public actor ToolResultCaptureStore {
             }
             scannedBytes += size
             scannedCaptures += 1
-            guard let match = Self.firstMatch(of: needle, in: text) else { continue }
+            let bytes = Data(text.utf8)
+            let pattern = Data(needle.utf8)
+            guard let match = bytes.range(of: pattern) else { continue }
             hits.append(.init(
                 ref: entry.capture.ref,
                 runID: entry.capture.runID,
                 callID: entry.capture.callID,
                 toolName: entry.capture.toolName,
                 totalBytes: size,
-                matchOffset: match.offset,
-                excerpt: Self.excerpt(around: match.offset, in: text),
-                hasAdditionalMatches: Self.firstMatch(
-                    of: needle,
-                    in: ToolResultUTF8.window(text, offset: match.offset + max(1, match.length), maxBytes: size)
-                ) != nil,
+                matchOffset: match.lowerBound,
+                excerpt: Self.excerpt(around: match.lowerBound, in: text),
+                hasAdditionalMatches: bytes.range(of: pattern, in: match.upperBound..<bytes.endIndex) != nil,
+                executionReportedTruncation: entry.capture.executionReportedTruncation,
+                retentionTruncated: entry.capture.retentionTruncated,
+                durability: entry.capture.durability,
                 sha256: entry.capture.sha256
             ))
         }
@@ -425,6 +433,18 @@ public actor ToolResultCaptureStore {
             searchedBytes: scannedBytes,
             truncated: truncated
         ))
+    }
+
+    /// A dispatch may replay an old receipt after eviction or a task purge.
+    /// Resolve the bounded current-run index once, without projecting bodies.
+    package func readableReferences(conversationID: UUID, runID: UUID) -> [String: Int] {
+        guard !fencedConversations.contains(conversationID) else { return [:] }
+        loadDurableTaskIfNeeded(conversationID)
+        var lengths: [String: Int] = [:]
+        for entry in retained[conversationID] ?? [] where entry.capture.runID == runID {
+            lengths[entry.capture.ref] = entry.capture.text.utf8.count
+        }
+        return lengths
     }
 
     /// Full retained text for request selection (never a re-execution).
@@ -498,28 +518,6 @@ public actor ToolResultCaptureStore {
         return hex.count == 24 && hex.allSatisfy {
             ($0 >= "0" && $0 <= "9") || ($0 >= "a" && $0 <= "f")
         }
-    }
-
-    static func firstMatch(of needle: String, in text: String) -> (offset: Int, length: Int)? {
-        guard !needle.isEmpty else { return nil }
-        let haystack = text.utf8
-        let needleBytes = Array(needle.utf8)
-        guard needleBytes.count <= haystack.count else { return nil }
-        let bytes = Array(haystack)
-        var index = 0
-        let last = bytes.count - needleBytes.count
-        while index <= last {
-            if bytes[index] == needleBytes[0] {
-                var matched = true
-                for offset in 1..<needleBytes.count where bytes[index + offset] != needleBytes[offset] {
-                    matched = false
-                    break
-                }
-                if matched { return (index, needleBytes.count) }
-            }
-            index += 1
-        }
-        return nil
     }
 
     /// Deterministic, bounded excerpt around one byte offset. Whole-scalar
@@ -713,11 +711,10 @@ public actor ToolResultCaptureStore {
         guard maxBytes > 0 else {
             return .outOfRange(totalBytes: totalBytes, callID: capture.ref)
         }
-        let start = max(0, offset)
-        guard start < totalBytes || (start == 0 && totalBytes == 0) else {
+        guard offset >= 0, offset < totalBytes || (offset == 0 && totalBytes == 0) else {
             return .outOfRange(totalBytes: totalBytes, callID: capture.ref)
         }
-        let page = ToolResultUTF8.window(capture.text, offset: start, maxBytes: maxBytes)
+        let (start, page) = ToolResultUTF8.range(capture.text, offset: offset, maxBytes: maxBytes)
         guard !page.isEmpty || totalBytes == 0 else {
             return .outOfRange(totalBytes: totalBytes, callID: capture.ref)
         }
@@ -738,14 +735,14 @@ public actor ToolResultCaptureStore {
 
     private func missingReason(conversationID: UUID, exactRef: Bool) -> String {
         if let evicted = evicted[conversationID], evicted > 0 {
-            return "no retained copy exists for this task (older captures were evicted under the retention bound); re-run only if repeating side effects is safe"
+            return "no retained copy exists for this task (older captures were evicted under the retention bound)"
         }
         if durableRoot == nil {
-            return "no retained copy exists (this process does not persist tool results, so captures do not survive a restart); re-run only if repeating side effects is safe"
+            return "no retained copy exists (this process does not persist tool results, so captures do not survive a restart)"
         }
         return exactRef
-            ? "no retained capture exists for this ref in this task (it may have been evicted or never captured); re-run only if repeating side effects is safe"
-            : "no retained copy exists for this call id in this task (it may not have been captured); re-run only if repeating side effects is safe"
+            ? "no retained capture exists for this ref in this task (it may have been evicted or never captured)"
+            : "no retained copy exists for this call id in this task (it may not have been captured)"
     }
 
     // MARK: - Durable per-task files

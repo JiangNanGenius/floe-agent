@@ -15,6 +15,7 @@
 import Foundation
 import FloeCore
 import FloeModels
+import FloeAndroidToolResults
 import FloePersistence
 import FloeProviders
 import FloeTools
@@ -117,6 +118,8 @@ public struct SubagentOutcome: Sendable, Equatable {
 /// across calls: concurrent delegations in one parent batch really run in
 /// parallel.
 public struct SubagentRunner: Sendable {
+    @TaskLocal static var receiptIndex: (@Sendable (UUID) async -> [String: Int])?
+
     /// Internal abort used to classify provider-stream failures distinctly
     /// from harness guard failures.
     private struct ProviderStreamAbort: Error, Sendable {
@@ -822,6 +825,9 @@ public struct SubagentRunner: Sendable {
                 // explicit recoverable guard instead of an over-budget
                 // request. toolSchemas carry the child's loaded definitions and
                 // the name ceiling keeps compat-name mapping total.
+                let readerOffered = canonicalChild && schemas.contains { $0.name == ToolResultPagingTool.name }
+                let readable = readerOffered && priorSettled.contains { $0.result.captureInfo != nil }
+                    ? await Self.receiptIndex?(childRunID) ?? [:] : [:]
                 let bounded = try Self.boundedRequest(
                     provider: provider,
                     model: model,
@@ -831,7 +837,8 @@ public struct SubagentRunner: Sendable {
                     pendingReasoning: pendingAssistantReasoning,
                     replayedPairs: replayedPairs,
                     toolSchemas: schemas,
-                    allToolNames: allToolNames
+                    allToolNames: allToolNames,
+                    childRunID: childRunID, readableRefs: readable
                 )
                 let streamRequest = bounded.request
                 // Persist exactly what was sent: the next archive appends to
@@ -1759,7 +1766,8 @@ public struct SubagentRunner: Sendable {
         pendingReasoning: String?,
         replayedPairs: [ReplayedToolPair],
         toolSchemas: [ToolSchemaDescriptor],
-        allToolNames: [String]
+        allToolNames: [String],
+        childRunID: UUID? = nil, readableRefs: [String: Int] = [:]
     ) throws -> BoundedRequest {
         let schemaBytes = schemaLedgerBytes(toolSchemas, allToolNames: allToolNames)
         guard schemaBytes <= maximumFrozenToolSchemaBytes else {
@@ -1776,7 +1784,12 @@ public struct SubagentRunner: Sendable {
         var truncatedOutputs = 0
         for item in pendingSettled {
             var result = item.result
-            if result.outputSummary.utf8.count > maximumResultBytes {
+            if ToolResultProjection.isPagingPage(toolName: item.call.toolName) {
+                // The header's nextOffset must still describe the exact body.
+                guard result.outputSummary.utf8.count <= ToolResultPagingTool.maximumRenderedBytes else {
+                    throw LocalGuardAbort(message: "The requested page exceeds the child evidence limit.")
+                }
+            } else if result.outputSummary.utf8.count > maximumResultBytes {
                 result = ToolResult(
                     callID: result.callID,
                     status: result.status,
@@ -1815,7 +1828,19 @@ public struct SubagentRunner: Sendable {
             )
         }
         var pendingBytes = pendingCalls.reduce(0) { $0 + callLedgerBytes($1, for: provider) }
-        pendingBytes += clippedSettled.reduce(0) { $0 + resultLedgerBytes($1.result) }
+        // Annotate only the fresh wire copy. Never cache a suggestion in
+        // child history, where it could survive eviction or tool-free wrap-up.
+        let pendingWire = clippedSettled.map { item -> ToolResult in
+            var result = item.result
+            if let childRunID, result.callID == item.call.id, result.captureInfo != nil {
+                let receipt = FloeAgentRuntime.currentReceipt(result, runID: childRunID, readableRefs: readableRefs)
+                result.outputSummary = FloeAgentRuntime.summaryWithCaptureReference(
+                    result.outputSummary, captureInfo: receipt,
+                    readerOffered: toolSchemas.contains { $0.name == ToolResultPagingTool.name })
+            }
+            return result
+        }
+        pendingBytes += pendingWire.reduce(0) { $0 + resultLedgerBytes($1) }
         if let pendingReasoning {
             pendingBytes += reasoningLedgerBytes(pendingReasoning)
         }
@@ -1857,8 +1882,8 @@ public struct SubagentRunner: Sendable {
             provider: provider,
             model: model,
             messages: baseMessages + keptAssistants,
-            toolResults: clippedSettled.map {
-                (callID: $0.result.callID, output: $0.result.outputSummary)
+            toolResults: pendingWire.map {
+                (callID: $0.callID, output: $0.outputSummary)
             },
             pendingToolCalls: pendingCalls,
             replayedToolPairs: keptReplay,

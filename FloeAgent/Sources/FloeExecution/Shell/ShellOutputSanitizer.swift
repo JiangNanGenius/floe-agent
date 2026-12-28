@@ -23,70 +23,63 @@ public enum ShellOutputSanitizer {
     /// of presenting the bounded text as the command's whole output. The text
     /// itself is byte-identical to `sanitize`.
     public static func sanitizeReportingTruncation(_ text: String) -> (text: String, truncated: Bool) {
-        guard !text.isEmpty else { return (text, false) }
+        clean(text, lineLimit: maximumLineBytes, totalLimit: maximumTotalBytes)
+    }
+
+    /// A command receipt may be a single long JSON/CSV record. Transcript
+    /// layout limits must not remove its middle or tail from the capture.
+    static func sanitizeCapture(_ text: String) -> (text: String, truncated: Bool) {
+        clean(text, lineLimit: nil, totalLimit: 1_048_576)
+    }
+
+    private static func clean(_ text: String, lineLimit: Int?, totalLimit: Int) -> (text: String, truncated: Bool) {
         var output = String()
         output.reserveCapacity(min(text.utf8.count, 64 * 1024))
-        var lineBytes = 0
-        var newlineRun = 0
+        var lineBytes = 0, newlineRun = 0
         var truncated = false
-        var index = text.startIndex
-        while index < text.endIndex {
-            let character = text[index]
-            index = text.index(after: index)
-            if character == "\u{1B}" {
-                // Skip CSI/OSC/other escape introducers up to the final byte.
+        let scalars = text.unicodeScalars
+        var index = scalars.startIndex
+        while index < scalars.endIndex {
+            let scalar = scalars[index]
+            scalars.formIndex(after: &index)
+            if scalar == "\u{1B}" {
                 skipEscapeSequence(text, &index)
                 continue
             }
-            if character == "\r" { continue }
-            if character == "\n" {
-                if newlineRun < 2 { output.append(character) }
+            if scalar == "\n" {
+                lineBytes = 0
                 newlineRun += 1
-                lineBytes = 0
-                continue
-            }
-            if character == "\t" {
-                output.append(character)
-                lineBytes += 1
+                if newlineRun > 2 && lineLimit != nil { continue }
+            } else {
+                if (scalar.value < 0x20 && scalar != "\t") || scalar.value == 0x7F { continue }
                 newlineRun = 0
-                continue
+                lineBytes += scalar.utf8.count
+                if let lineLimit, lineBytes > lineLimit {
+                    output += "\n[line truncated]"
+                    truncated = true
+                    while index < scalars.endIndex, scalars[index] != "\n" { scalars.formIndex(after: &index) }
+                    continue
+                }
             }
-            guard let scalar = character.unicodeScalars.first, character.unicodeScalars.count == 1 else {
-                output.append(character)
-                lineBytes += 1
-                newlineRun = 0
-                continue
-            }
-            if scalar.value < 0x20 || scalar.value == 0x7F { continue }
-            if lineBytes >= maximumLineBytes {
-                output.append("\n[line truncated]")
-                truncated = true
-                // Fast-forward to the next newline without emitting content.
-                while index < text.endIndex, text[index] != "\n" { index = text.index(after: index) }
-                lineBytes = 0
-                newlineRun = 0
-                continue
-            }
-            output.append(character)
-            lineBytes += 1
-            newlineRun = 0
-            if output.utf8.count >= maximumTotalBytes {
-                output.append("\n[output truncated]")
+            if output.utf8.count + scalar.utf8.count > totalLimit {
+                output += "\n[output truncated]"
                 truncated = true
                 break
             }
+            output.unicodeScalars.append(scalar)
         }
         return (output, truncated)
     }
 
-    private static func skipEscapeSequence(_ text: String, _ index: inout String.Index) {
+    private static func skipEscapeSequence(_ input: String, _ index: inout String.Index) {
+        let text = input.unicodeScalars
         guard index < text.endIndex else { return }
         if text[index] == "[" {
             index = text.index(after: index)
             while index < text.endIndex {
                 let next = text[index]
                 index = text.index(after: index)
-                if let scalar = next.unicodeScalars.first, scalar.value >= 0x40, scalar.value <= 0x7E {
+                if next.value >= 0x40, next.value <= 0x7E {
                     return
                 }
             }

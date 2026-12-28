@@ -30,8 +30,8 @@ public enum ToolResultProjection {
             notes.append("the complete output was not retained for paging")
         } else if let ref, !ref.isEmpty,
                   ToolResultCaptureStore.isGeneratedReference(ref) {
-            if summary.contains("ref=\(ref)") { return summary }
-            notes.append("full post-redaction output ref=\(ref)")
+            if summary.contains("[retained ref=\(ref) ") && summary.hasSuffix("]") { return summary }
+            notes.append("retained ref=\(ref) range=0..<\(totalBytes.map(String.init) ?? "unknown")")
             if let totalBytes, totalBytes >= 0 {
                 notes.append("bytes=\(totalBytes)")
             }
@@ -40,7 +40,7 @@ public enum ToolResultProjection {
         }
         if retentionTruncated {
             if let totalBytes {
-                notes.append("the retained capture itself was truncated at \(totalBytes) bytes")
+                notes.append("retention truncated at \(totalBytes) bytes")
             } else {
                 notes.append("the retained capture itself is truncated")
             }
@@ -49,10 +49,14 @@ public enum ToolResultProjection {
             notes.append("the tool reported truncating its own output")
         }
         guard !notes.isEmpty else { return summary }
-        let command = ref.map { "tools.readResult {\"ref\":\"\($0)\",\"offset\":\(0)}" } ?? ""
+        let command = ref.flatMap { ToolResultCaptureStore.isGeneratedReference($0) ? $0 : nil }.map { "tools.readResult {\"ref\":\"\($0)\",\"offset\":\(0)}" } ?? ""
         var note = "\n[" + notes.joined(separator: "; ")
         if !command.isEmpty, !captureUnavailable {
-            note += "; read from offset 0 with " + command
+            note += "; if needed use query alone or " + command
+            note += " plus length. Follow nextOffset only as needed. Its end is the retention boundary."
+        }
+        if captureUnavailable || retentionTruncated || executionReportedTruncation {
+            note += " Report gaps. Never automatically rerun the source."
         }
         note += "]"
         if note.utf8.count > maximumReferenceNoteBytes {

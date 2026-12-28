@@ -83,7 +83,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.ClickableText
+import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -510,38 +510,24 @@ private fun InlineTextView(
 ) {
     val colors = Floe.colors
     val annotated = inlineAnnotated(
-        text, linkColor = colors.accent, highlightRanges = highlightRanges,
+        text, linkColor = colors.accent, onLinkOpen = onLinkOpen, highlightRanges = highlightRanges,
         highlightColor = colors.pending.copy(alpha = 0.35f))
-    if (text.hasLinks) {
-        ClickableText(
-            text = annotated,
-            style = style.copy(color = colors.label),
-            onClick = { offset ->
-                annotated.getStringAnnotations("URL", offset, offset).firstOrNull()?.let {
-                    onLinkOpen(it.item)
-                }
-            },
-        )
-    } else {
-        // FloeText only accepts plain strings; the annotated variant keeps
-        // the same Floe color/typography roles.
-        androidx.compose.material3.Text(
-            text = annotated,
-            style = style.copy(color = colors.label),
-        )
-    }
+    // Only the link glyphs are actionable. A tap in trailing whitespace
+    // must never be rounded to the nearest URL offset.
+    androidx.compose.material3.Text(text = annotated, style = style.copy(color = colors.label))
 }
 
 private fun inlineAnnotated(
     text: InlineTextUi,
     linkColor: Color,
+    onLinkOpen: (String) -> Unit,
     highlightRanges: List<IntRange> = emptyList(),
     highlightColor: Color = Color.Transparent,
 ): AnnotatedString {
     val builder = AnnotatedString.Builder()
     builder.withStyle(SpanStyle()) {
         text.spans.forEach { span ->
-            if (span.linkUrl != null) pushStringAnnotation("URL", span.linkUrl)
+            val start = length
             withStyle(
                 SpanStyle(
                     fontWeight = if (span.bold) FontWeight.Bold else null,
@@ -557,7 +543,18 @@ private fun inlineAnnotated(
             ) {
                 append(span.text)
             }
-            if (span.linkUrl != null) pop()
+            span.linkUrl?.let { url ->
+                // CommonMark gives soft and hard breaks their own linked span.
+                // Preserve the exact text, but give whitespace no link action.
+                val first = span.text.indexOfFirst { !it.isWhitespace() }
+                if (first >= 0) {
+                    val end = span.text.indexOfLast { !it.isWhitespace() } + 1
+                    addLink(
+                        LinkAnnotation.Clickable(tag = url, linkInteractionListener = { onLinkOpen(url) }),
+                        start + first, start + end,
+                    )
+                }
+            }
         }
     }
     val length = builder.length

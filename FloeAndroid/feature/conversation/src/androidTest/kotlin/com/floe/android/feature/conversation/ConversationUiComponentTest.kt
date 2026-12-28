@@ -20,10 +20,23 @@ import android.graphics.Bitmap
 import android.os.Build
 import android.view.WindowInsets
 import android.view.inputmethod.InputMethodManager
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.platform.ViewRootForTest
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.test.click
+import androidx.compose.ui.test.hasAnyDescendant
+import androidx.compose.ui.test.hasScrollToIndexAction
+import androidx.compose.ui.test.longClick
+import androidx.compose.ui.test.performSemanticsAction
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipe
+import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasSetTextAction
@@ -68,6 +81,50 @@ class ConversationUiComponentTest {
     private fun applyScenario(scenario: ConversationUiScenario) {
         composeRule.runOnUiThread { controller.applyScenario(scenario) }
         composeRule.waitForIdle()
+    }
+
+    private fun awaitKeyboard(expected: Boolean) {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        composeRule.waitUntil(timeoutMillis = 5_000) {
+            var matches = false
+            instrumentation.runOnMainSync {
+                val window = composeRule.activity.window
+                matches = window.decorView.rootWindowInsets?.isVisible(WindowInsets.Type.ime()) == expected
+            }
+            matches
+        }
+        composeRule.waitForIdle()
+    }
+
+    @Test
+    @androidx.test.filters.SdkSuppress(minSdkVersion = 30)
+    fun readingGutterTapHidesOnlyInlineKeyboardAndPreservesSelectionAndFiles() {
+        applyScenario(ConversationUiScenario.EMPTY)
+        val holder = threadHolder()
+        val files = listOf(UiFixtures.staged("ime"))
+        val value = TextFieldValue("A中\nB", selection = TextRange(1, 2))
+        composeRule.runOnUiThread { holder.applySendHandoff(null, files) }
+        inlineDraftField().performTouchInput { click() }
+        awaitKeyboard(true)
+        composeRule.runOnUiThread { holder.onDraftChange(value) }
+        composeRule.waitForIdle()
+        val timeline = composeRule.onNode(hasScrollToIndexAction() and
+            hasAnyDescendant(hasText(localized(R.string.thread_empty_title))))
+        timeline.performTouchInput { swipe(Offset(4f, height * .8f), Offset(4f, height * .2f)) }
+        composeRule.waitForIdle()
+        awaitKeyboard(true)
+        timeline.performTouchInput { longClick(Offset(4f, center.y)) }
+        composeRule.waitForIdle()
+        awaitKeyboard(true)
+        timeline.performTouchInput { click(Offset(4f, center.y)) }
+        awaitKeyboard(false)
+        assertEquals(value, holder.draft.value)
+        assertEquals(files, holder.stagedAttachments.value)
+        assertEquals(0, controller.host.count("startRun"))
+        assertEquals(0, controller.host.count("openMessageLink"))
+        inlineDraftField().performTouchInput { click() }
+        awaitKeyboard(true)
+        assertEquals(value.text, holder.draft.value.text)
     }
 
     private fun dismissImeAndWait() {
@@ -675,6 +732,62 @@ class ConversationUiComponentTest {
     }
 
     @Test
+    fun multilineLinkHasNoBlankActionsAndKeepsMixedDirectionLabels() {
+        applyScenario(ConversationUiScenario.MARKDOWN_BODY)
+        val holder = threadHolder()
+        val target = "https://example.invalid/ime"
+        val rtl = "مرحبا👩🏽‍💻"
+        val label = "中文\n$rtl\u3000"
+        val source = "[$label]($target)，"
+        val visible = "$label，"
+        composeRule.runOnUiThread {
+            val row = TimelineRowUi.AssistantMessage(rowId = "mixed-link", text = source)
+            holder.applyHostSnapshot(requireNotNull(holder.snapshot.value).copy(rows = listOf(row)))
+        }
+        composeRule.waitForIdle()
+        waitUntilParsed(source)
+        val line = composeRule.onNodeWithText(visible, useUnmergedTree = true)
+        val layouts = mutableListOf<TextLayoutResult>()
+        line.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
+        val paragraph = layouts.single()
+        val text = paragraph.layoutInput.text
+        assertEquals(visible, text.text)
+        val links = text.getLinkAnnotations(0, text.length)
+        assertEquals(listOf("中文", rtl), links.map { visible.substring(it.start, it.end) })
+        for (outside in listOf('\n', '\u3000', '，')) {
+            val offset = visible.indexOf(outside)
+            assertTrue(text.getLinkAnnotations(offset, offset + 1).isEmpty())
+        }
+        // Hit the actual full-width space and punctuation, without assuming
+        // the visual order of the RTL run or a fixed width for the emoji.
+        for (outside in listOf('\u3000', '，')) {
+            line.performTouchInput { click(paragraph.getBoundingBox(visible.indexOf(outside)).center) }
+        }
+        composeRule.waitForIdle()
+        assertEquals(0, controller.host.count("openMessageLink"))
+        line.performTouchInput { click(paragraph.getBoundingBox(visible.indexOf(rtl)).center) }
+        composeRule.waitForIdle()
+        assertEquals(1, controller.host.count("openMessageLink"))
+        assertEquals(target, controller.host.lastArgs("openMessageLink")!![1])
+        // Exercise the link semantics action, not another pointer event.
+        // This does not simulate the TalkBack service itself.
+        val actions = composeRule.onAllNodes(
+            hasClickAction() and hasAnyAncestor(hasText(visible)),
+            useUnmergedTree = true,
+        )
+        actions[0].performSemanticsAction(SemanticsActions.OnClick) { it() }
+        composeRule.waitForIdle()
+        assertEquals(2, controller.host.count("openMessageLink"))
+        val opened = controller.host.lastArgs("openMessageLink")!!
+        assertEquals(holder.session, opened[0])
+        assertEquals(target, opened[1])
+        line.performTouchInput { longClick(paragraph.getBoundingBox(0).center) }
+        composeRule.waitForIdle()
+        assertEquals(2, controller.host.count("openMessageLink"))
+        assertEquals(0, controller.host.count("startRun"))
+    }
+
+    @Test
     fun realCommonMarkRendersBodyAndDrivesCopyLinkEffects() {
         applyScenario(ConversationUiScenario.MARKDOWN_BODY)
         waitUntilParsed(UiFixtures.richMarkdownBody)
@@ -695,11 +808,19 @@ class ConversationUiComponentTest {
         assertEquals(0, controller.host.count("copyMessageText"))
         capture("21b-markdown-body-table-code")
 
-        // Link tap = approved host effect with the projected URL, never a
-        // fetch inside the UI. ClickableText routes by text POSITION: the
-        // link span sits at the paragraph centre, so the node-centre tap is
-        // a genuine pointer path into the annotation region.
-        composeRule.onNodeWithText("See the synthetic doc for details.").performClick()
+        // Real glyph positions remain valid when the text wraps. Only a
+        // tap inside the link may reach the synthetic host callback.
+        val sentence = "See the synthetic doc for details."
+        val line = composeRule.onNodeWithText(sentence, useUnmergedTree = true)
+        val layout = mutableListOf<TextLayoutResult>()
+        line.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layout) }
+        val paragraph = layout.single()
+        line.performTouchInput { click(paragraph.getBoundingBox(sentence.lastIndex).center) }
+        composeRule.waitForIdle()
+        assertEquals(0, controller.host.count("openMessageLink"))
+        assertEquals(0, controller.host.count("startRun"))
+        line.performTouchInput { click(paragraph.getBoundingBox(sentence.indexOf("synthetic")).center) }
+        composeRule.waitForIdle()
         assertEquals(1, controller.host.count("openMessageLink"))
         val url = controller.host.lastArgs("openMessageLink")!![1] as String
         assertTrue("unexpected link target $url", url.startsWith("https://example.invalid"))

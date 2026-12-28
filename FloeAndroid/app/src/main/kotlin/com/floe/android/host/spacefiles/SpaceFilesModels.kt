@@ -123,6 +123,7 @@ internal enum class SpaceFilesOpenResult { LAUNCHED, NO_HANDLER, FAILED }
 /** A resolved ACTION_VIEW request; the composition performs the Android call. */
 internal data class SpaceFilesOpenRequest(
     val id: Long,
+    val browseGeneration: Long,
     val uri: SafUriRef,
     val mimeType: String,
     val name: String,
@@ -316,6 +317,7 @@ internal data class SpaceFilesUiState(
     val editSessions: List<SpaceFilesEditSession> = emptyList(),
     /** Pending ACTION_EDIT launch the composition must perform + report. */
     val editLaunch: SpaceFilesEditLaunch? = null,
+    val editLaunchGeneration: Long = -1L,
 ) {
     val idle: Boolean get() = busy == null
 }

@@ -2,12 +2,14 @@
 // FloeAgent/Sources/FloeExecution/Shell/LocalShellBackend.swift.
 // Every statement is byte-equal to the original except the deltas below.
 // The ORIGINAL file stays linked unmodified wherever its dependencies exist;
-// this mirror exists ONLY because two exclusions/inclusions are required on
+// this mirror exists because platform integrations are required on
 // Android (documented here and delivered to Main in
 // Local source handoff retained by the integration owner.
 // appends the shared PROVENANCE.md entry during assembly — this lane does
 // not edit that file):
 //
+//   D4: internal request budgets for owned Agent terminal reads, plus
+//      typed producer loss on the two results. No change to the wire.
 //   D1 (narrow documented platform delta, per job-1bd4fcce5eca4856): the
 //      iOS guest-shape handoff section — `ShellGuestRunShapeIntent`,
 //      `ShellGuestRunShapeError` and `ShellGuestRunShapeCenter` — is
@@ -195,6 +197,9 @@ public enum ShellRunOutcome: Sendable, Equatable {
 /// Opens a long-lived interactive session (a shell prompt or a program that
 /// reads stdin over time).
 public struct ShellOpenRequest: Sendable {
+    // Set only by the session center after model ownership admission.
+    // Manual terminals and managed services keep their own read policy.
+    var modelOutputLimit: Int? = nil
     /// Empty selects the backend's interactive shell (usually `sh`).
     public var command: String
     public var cwd: String
@@ -285,6 +290,7 @@ public struct ShellOpenRequest: Sendable {
 }
 
 public struct ShellOpenResult: Sendable, Equatable {
+    var capturedOutputTruncated = false
     public var sessionID: String
     public var initialOutput: String
     public var terminalOutput: Data?
@@ -331,6 +337,9 @@ public struct ShellOpenResult: Sendable, Equatable {
 }
 
 public struct ShellExchangeRequest: Sendable {
+    // Set only by the session center after model ownership admission.
+    // Manual terminals and managed services keep their own read policy.
+    var modelOutputLimit: Int? = nil
     public var sessionID: String
     /// UTF-8 input written to the session's stdin as-is (a pipe, not a PTY):
     /// line-oriented programs execute a command only once it ends with "\n".
@@ -350,6 +359,7 @@ public struct ShellExchangeRequest: Sendable {
 }
 
 public struct ShellExchangeResult: Sendable, Equatable {
+    var capturedOutputTruncated = false
     public var output: String
     public var terminalOutput: Data?
     public var alive: Bool

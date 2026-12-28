@@ -42,8 +42,8 @@ public actor LocalShellService {
             maxTimeout: TimeInterval = 120,
             backgroundTimeout: TimeInterval = 600,
             gateWaitTimeout: TimeInterval = 5,
-            defaultMaxOutputBytes: Int = 64 * 1024,
-            maxOutputBytes: Int = 256 * 1024,
+            defaultMaxOutputBytes: Int = 1024 * 1024,
+            maxOutputBytes: Int = 1024 * 1024,
             maximumStdinBytes: Int = 256 * 1024,
             maximumCommandBytes: Int = 16 * 1024
         ) {
@@ -197,7 +197,8 @@ public actor LocalShellService {
                 environment: mergedRemoteEnvironment,
                 stdin: stdin,
                 timeout: normalizedTimeout(timeout, isBackground: isBackground),
-                maxOutputBytes: normalizedOutputCap(maxOutputBytes),
+                // Keep the existing remote transport ceiling.
+                maxOutputBytes: min(normalizedOutputCap(maxOutputBytes ?? 65_536), 262_144),
                 isBackground: isBackground,
                 environmentTransaction: environmentTransaction,
                 context: context

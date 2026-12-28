@@ -1362,3 +1362,12 @@ Twenty focused methods passed in the actual Swift host modules, with unchanged
 source inputs and package locks. The original missing-fixture compiler failure
 was retained before completing the host inputs. ARM64 production, Kotlin and
 Samsung evidence are recorded separately with the final candidate delivery.
+
+## Shared Skill Hub publication loader
+
+Only `Sources/FloeSkills/CuratedSkillHub+Publication.swift` links to the
+corresponding Apple source in `FloeAgent/Sources/FloeSkills`. Both targets
+use the same publication pin, catalog and signature loading, validation
+order and retry logic. The Android overlay retains its verified bytes for
+sidecar re-verification, package staging, transport and runtime policy.
+Keep the relative link and its target together in source snapshots.
