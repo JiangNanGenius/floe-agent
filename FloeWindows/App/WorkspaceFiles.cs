@@ -191,11 +191,16 @@ internal sealed partial class WorkspaceFolder
         return document;
     }
 
-    internal byte[] Read(string relative, long limit, CancellationToken token)
+    internal byte[] Read(string relative, long limit, CancellationToken token) =>
+        Read(relative, limit, token, null);
+
+    internal byte[] Read(string relative, long limit, CancellationToken token, FileStream? approved)
     {
         string full = Resolve(relative, false);
         var before = File.GetLastWriteTimeUtc(full);
-        using var file = new FileStream(full, FileMode.Open, FileAccess.Read, FileShare.Read);
+        using var opened = approved == null ? new FileStream(full, FileMode.Open, FileAccess.Read, FileShare.Read) : null;
+        var file = approved ?? opened!;
+        if (approved != null && !Paths.Equals(approved.Name, full)) throw new IOException();
         if (!file.CanSeek || !Runtime.WorkspaceHandleMatches(file, full)) throw new IOException();
         long size = file.Length;
         if (size > Math.Min(MaxBytes, limit)) throw new InvalidDataException();

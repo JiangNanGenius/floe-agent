@@ -212,8 +212,19 @@ internal sealed partial class Workbench
         Click(oldAllow);
         Require(app.Pending?.Answer.Task.IsCompleted == false, "Stale approval from A");
         await Capture("background-en");
+        var pendingApproval = app.Pending;
+        var runningApproval = app.Active;
         ShowNotifiedTask();
-        Require(ViewingRun && taskContext.Text!.Contains("Needs approval"), "Open approval from notification");
+        Require(inCenter && centerPage == CenterPage.All && selected?.Id == local.Id && !ViewingRun &&
+            input.Text == "Draft in A" && pendingApproval?.Answer.Task.IsCompleted == false &&
+            ReferenceEquals(pendingApproval, app.Pending), "Notification leaves the choice to the user");
+        Button? ApprovalRow() => centerRows.GetLogicalDescendants().OfType<Button>()
+            .SingleOrDefault(b => AutomationProperties.GetAutomationId(b) == "history." + id);
+        await WaitFor(() => ApprovalRow()?.IsEffectivelyVisible == true);
+        await PressDesktopButton(ApprovalRow()!);
+        Require(ViewingRun && selected?.Id == id && selected.Run == runningApproval?.Run &&
+            ReferenceEquals(pendingApproval, app.Pending) && app.Pending?.Answer.Task.IsCompleted == false &&
+            taskContext.Text!.Contains("Needs approval"), "Open approval from the selected notification row");
         await Capture("approval-en");
         var labels = review.GetLogicalDescendants().OfType<TextBlock>().Select(x => x.Text).ToArray();
         Require(labels.Contains("Create file") && labels.Contains("Target path  review.txt") &&
@@ -237,7 +248,6 @@ internal sealed partial class Workbench
         db.StartRun(interrupted, new("user", interrupted.Title), grant);
         db.Reserve(grant, Store.Uuid(), "legacy");
         db.Reserve(grant, Store.Uuid(), "approval", interrupted);
-        lastFinishedRemote = null;
         ShowRemoteTasks();
         Require(selected?.Id == interrupted.Id && taskContext.Text!.Contains("Interrupted") &&
             taskContext.Text.Contains("Check the conversation") && !retry.IsVisible && origins[interrupted.Id].Uncertain,

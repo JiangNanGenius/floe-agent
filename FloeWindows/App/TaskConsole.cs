@@ -11,7 +11,6 @@ internal sealed partial class Workbench
     private readonly Dictionary<string, (string Text, string[] Files, string Mode)> drafts = [];
     private Prompt? lastPrompt;
     private bool stopping;
-    private string? lastFinishedRemote;
     // The launchpad shares one text slot. File versions stay scoped to their original project.
     private string DraftTextKey => selected?.Id ?? "new/";
     private string DraftKey => selected?.Id ?? "new/" + project;
@@ -248,7 +247,7 @@ internal sealed partial class Workbench
         if (origin != null)
         {
             text += "   ·   " + T("来自设备 ", "From device ") + DeviceName(origin) +
-                "   ·   " + Path.GetFileName(selected.Root);
+                "   ·   " + (localLabels.GetValueOrDefault(selected.Root) ?? Path.GetFileName(selected.Root));
             if (origin.Run != selected.Run) text += "   ·   " + T("本机已接手", "Continued locally");
             else if (origin.Revoked) text += "   ·   " + T("项目授权已撤销", "Project access revoked");
             else text += "   ·   " + (origin.Files ? T("已授权文件访问", "File access granted") : T("未授权文件访问", "No file access"));
@@ -286,29 +285,47 @@ internal sealed partial class Workbench
         }
     }
 
-    // Tray and workbench share navigation. Always resolve the conversation
-    // again rather than acting on the row a notification originally displayed.
     internal void ShowRemoteTasks()
     {
         Reveal();
-        if (BlockPageChange(ShowRemoteTasks)) return;
-        BeginPage();
-        centerRoot = null;
-        centerPage = CenterPage.Remote;
-        SetSidebar(false);
-        LoadThreads();
-        var rows = db.Threads().Where(t => origins.ContainsKey(t.Id)).ToList();
-        var target = rows.Find(t => t.Id == app.Active?.Id) ??
-            rows.Find(t => t.Id == lastFinishedRemote) ??
-            rows.Find(t => t.Outcome == "interrupted" || origins[t.Id].Uncertain) ?? rows.FirstOrDefault();
-        if (target != null) Select(target, target.Root);
+        if (DraftBusy) return;
+        if (app.Active is { } active && db.DeviceOrigins(out _).GetValueOrDefault(active.Id)
+            is { Revoked: false } origin && origin.Run == active.Run && app.CanRevealRun(active))
+        {
+            OpenActive(active, null);
+            return;
+        }
+        if (!ShowTrayList(CenterPage.Remote) || app.Active != null) return;
+
+        var flags = db.HistoryFlags();
+        var candidates = db.Threads().Where(t =>
+            flags.GetValueOrDefault(t.Id) != "archived" &&
+            origins.TryGetValue(t.Id, out var source) && !source.Revoked && source.Run == t.Run &&
+            (t.Outcome == "interrupted" || source.Uncertain)).Take(2).ToArray();
+        if (candidates.Length == 1) Select(candidates[0], candidates[0].Root);
     }
 
     internal void ShowNotifiedTask()
     {
         Reveal();
-        if (app.Active != null) OpenActive();
-        else if (lastFinishedRemote != null) ShowRemoteTasks();
+        // The shared NotifyIcon click identifies neither a conversation nor a run.
+        // Even a sole remaining row may have replaced the original notification.
+        if (!ShowTrayList(CenterPage.All)) return;
+        try { trayVisit = TrayVisit.Capture(db, selected, project, homeScope); }
+        catch (Microsoft.Data.Sqlite.SqliteException) { Notice(T("无法读取任务位置，请检查本地存储。", "Could not read the task location. Check local storage."), true); }
+    }
+
+    private bool ShowTrayList(CenterPage page)
+    {
+        // After a discard prompt only show the list, never infer a new target.
+        if (DraftBusy || BlockPageChange(() => ShowTrayList(page))) return false;
+        BeginPage();
+        centerQuery.Text = "";
+        centerPage = page;
+        centerScroll.Offset = default;
+        SetSidebar(false);
+        LoadThreads();
+        return true;
     }
 
     private void RefreshDevicesInHistory()

@@ -1,7 +1,7 @@
 # Floe Windows Host
 
 Standalone native tool host for Floe on Windows — namespace `Floe.Windows.Host`,
-target `net10.0`, Windows 11 x64 `1.0.1`.
+target `net10.0`, Windows 11 x64 `1.0.2`.
 
 The host exposes Floe's canonical tool surface (workspace file tools, bounded
 shell execution, public web tools) behind one small API that a coordinator

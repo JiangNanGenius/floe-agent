@@ -25,6 +25,33 @@ internal sealed partial class Runtime
         catch (Exception e) when (e is not OutOfMemoryException) { throw new DeviceFailure("notShared"); }
     }
 
+    internal static IDisposable BindFollowFolder(ProjectGrant grant, string relative, out string key)
+    {
+        CheckFollowFolder(grant, relative);
+        try
+        {
+            var folder = new WorkspaceFolder(grant.Root);
+            if (folder.Version != grant.Stamp) throw new IOException();
+            var pins = WorkspaceTransfer.BindFollowDirectory(folder, relative, out key);
+            try { CheckFollowFolder(grant, relative); return pins; }
+            catch { pins.Dispose(); throw; }
+        }
+        catch (Exception e) when (e is not OutOfMemoryException) { throw new DeviceFailure("notShared"); }
+    }
+
+    internal static IDisposable? PinFollowFolder(ProjectGrant grant, FollowUp plan)
+    {
+        if (plan.GrantId != grant.Id || string.IsNullOrEmpty(plan.Binding)) return null;
+        try
+        {
+            var pins = BindFollowFolder(grant, plan.Folder, out var key);
+            if (key == plan.Binding) return pins;
+            pins.Dispose();
+            return null;
+        }
+        catch (DeviceFailure) { return null; }
+    }
+
     private static string? QuoteLine(string row, bool chinese)
     {
         // No spreadsheet formulas, execution, currency assumptions or inferred prices.
@@ -44,8 +71,8 @@ internal sealed partial class Runtime
 
     internal static FollowUpResult ReadFollowUp(ProjectGrant grant, FollowUp plan, bool chinese, CancellationToken token)
     {
-        if (plan.GrantId != grant.Id) throw new DeviceFailure("notShared");
-        CheckFollowFolder(grant, plan.Folder);
+        token.ThrowIfCancellationRequested();
+        using var pins = PinFollowFolder(grant, plan) ?? throw new DeviceFailure("notShared");
         var folder = new WorkspaceFolder(grant.Root);
         if (folder.Version != grant.Stamp) throw new DeviceFailure("notShared");
         var (items, limited) = folder.List(plan.Folder, token);
@@ -64,10 +91,15 @@ internal sealed partial class Runtime
             token.ThrowIfCancellationRequested();
             if (item.Directory || Path.GetExtension(item.Relative).ToLowerInvariant() is not
                 (".txt" or ".md" or ".csv")) continue;
-            try { GuardExport(grant.Root, item.Relative); }
+            FileStream source;
+            try { source = OpenExportFile(grant.Root, item.Relative); }
             catch (DeviceFailure) { continue; } // Protected names, links, or private files.
-            var data = folder.Read(item.Relative, budget, token);
-            GuardExport(grant.Root, item.Relative);
+            byte[] data;
+            using (source)
+            {
+                data = folder.Read(item.Relative, budget, token, source);
+                CheckExportPath(grant.Root, item.Relative, false, false);
+            }
             budget -= data.Length;
             string content;
             try { content = utf8.GetString(data).TrimStart('\uFEFF'); }
@@ -98,7 +130,7 @@ internal sealed partial class Runtime
             }
         }
         token.ThrowIfCancellationRequested();
-        CheckFollowFolder(grant, plan.Folder);
+        using var checkedAgain = PinFollowFolder(grant, plan) ?? throw new DeviceFailure("notShared");
         var baseline = JsonSerializer.Serialize(sources);
         if (sources.Count == 0) return new("empty", baseline);
         if (!changed) return new("unchanged", baseline);
@@ -114,5 +146,43 @@ internal sealed partial class Runtime
             remaining -= length;
         }
         return new("draft", baseline, result.ToString());
+    }
+}
+
+// Keep Windows directory handles open across the operation. Never use a creation
+// timestamp alone as the identity of a Windows follow-up.
+internal static partial class WorkspaceTransfer
+{
+    internal static IDisposable BindFollowDirectory(WorkspaceFolder folder, string relative, out string key)
+    {
+        string path = relative == "." ? folder.Root : Path.GetFullPath(relative, folder.Root);
+        var pins = new DirectoryPins();
+        try
+        {
+            pins.Hold(path);
+            long stamp = ProjectGrant.RootStamp(path);
+            if (ProjectGrant.RootStamp(folder.Root) != folder.Version) throw new IOException();
+            if (OperatingSystem.IsWindows())
+            {
+                static string Id(string name)
+                {
+                    using var handle = CreateFileW(name, 0x80, 3, 0, 3, 0x02200000, 0);
+                    var (volume, index) = Runtime.TerminalDirectoryId(handle, name);
+                    if (volume == 0) throw new IOException();
+                    return FormattableString.Invariant($"{volume:X8}:{index:X16}");
+                }
+                string root = Id(folder.Root);
+                string child = relative == "." ? root : Id(path);
+                key = FormattableString.Invariant($"win:{root}:{child}:{folder.Version:X16}:{stamp:X16}");
+            }
+            else
+            {
+                // Existing macOS compatibility host has no Windows file IDs.
+                if (!OperatingSystem.IsMacOS()) throw new IOException();
+                key = FormattableString.Invariant($"compat:{folder.Version:X16}:{stamp:X16}");
+            }
+            return pins;
+        }
+        catch { pins.Dispose(); throw; }
     }
 }

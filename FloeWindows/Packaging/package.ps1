@@ -2,8 +2,8 @@
 # Release-bound Windows runner. Build first, test the installed package, then expose the exact bytes as CI artifacts.
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path "$PSScriptRoot\..").Path
-$version = '1.0.1'
-$build = 10
+$version = '1.0.2'
+$build = 11
 $payload = "$root\out\app"
 $release = New-Item -ItemType Directory "$root\out\release"
 $evidence = New-Item -ItemType Directory -Force "$root\out\evidence"
@@ -28,6 +28,41 @@ if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hoste
 }
 $installation = "$env:LOCALAPPDATA\Floe Agent"
 if (Test-Path $installation) { throw 'Expected a clean user profile' }
+# Run the friend console against the release payload before any installation.
+$qa = (New-Item -ItemType Directory -Path (Join-Path $env:RUNNER_TEMP ([guid]::NewGuid().ToString('N')))).FullName
+$empty = (New-Item -ItemType Directory -Path "$qa\offline").FullName
+$tests = "$qa\tests"
+$lockHash = (Get-FileHash "$root\App\packages.lock.json").Hash
+dotnet build "$root\Qualification\DeviceTasks\DeviceTasks.csproj" -c Release -r win-x64 --self-contained true --source "$empty" -p:NuGetAudit=false -p:UseSharedCompilation=false -p:BuildInParallel=false -p:DebugType=None -p:DebugSymbols=false -m:1 -o "$tests"
+if ($LASTEXITCODE -or (Get-FileHash "$root\App\packages.lock.json").Hash -ne $lockHash) { throw 'Device test build or dependency lock mismatch' }
+$assemblies = @('FloeAgent', 'Floe.Windows.Host', 'Floe.Windows.Link', 'Floe.Windows.Extensions', 'Floe.Windows.Updates')
+foreach ($name in $assemblies) {
+    if (!(Test-Path -LiteralPath "$tests\$name.dll" -PathType Leaf)) { throw "Missing test dependency $name" }
+    Copy-Item -LiteralPath "$payload\$name.dll" -Destination "$tests\$name.dll" -Force
+}
+function Assert-ApprovalInputs {
+    foreach ($name in $assemblies) {
+        if ((Get-FileHash -LiteralPath "$tests\$name.dll").Hash -ne (Get-FileHash -LiteralPath "$payload\$name.dll").Hash) {
+            throw "Different approval test input $name"
+        }
+    }
+    if (Get-ChildItem -LiteralPath $payload -Recurse -Filter 'Floe.Windows.DeviceTests*') { throw 'Test host in payload' }
+}
+Assert-ApprovalInputs
+$lines = @(& "$tests\Floe.Windows.DeviceTests.exe" --approval-preview --smoke-test after)
+if ($LASTEXITCODE) { throw 'Approval or update qualification failed' }
+$wanted = foreach ($language in @('zh','en')) {
+    foreach ($case in @('full','patch','both-exact','body','patch-cut','title','both','literal')) {
+        $notice = if ($case -in @('body','patch-cut','title','both')) { 'notice' } else { 'unchanged' }
+        "PASS approval $language $case $notice"
+    }
+}
+$actual = @($lines | Where-Object { $_ -clike 'PASS approval *' })
+if ($actual.Count -ne 16 -or ($wanted -join [Environment]::NewLine) -cne ($actual -join [Environment]::NewLine)) { throw 'Approval case sequence mismatch' }
+if ($lines -cnotcontains 'PASS 1.0.0 to 1.0.1 to 1.0.2 and monotonic patch/build checks') { throw 'Missing upgrade checks' }
+Assert-ApprovalInputs
+$actual
+Write-Output 'PASS 16 approval previews against five release assemblies and update routing before install'
 function Invoke-FloeSetup([string]$path) {
     $process = Start-Process -FilePath $path -ArgumentList '/S' -PassThru
     if (!$process.WaitForExit(180000) -or $process.ExitCode -ne 0) { throw "Installation step failed: $path" }
@@ -55,7 +90,7 @@ if ((Test-Path $app) -or !(Test-Path $sentinel) -or (Get-Content $sentinel) -ne 
 # Exercise the published installer, independently of the staged release files.
 $oldDir = New-Item -ItemType Directory -Path (Join-Path $env:RUNNER_TEMP ([guid]::NewGuid().ToString('N')))
 $setupHash = (Get-FileHash -LiteralPath $installer -Algorithm SHA256).Hash
-foreach ($baseline in @('1.0.0', '1.0.0-preview.8')) {
+foreach ($baseline in @('1.0.1', '1.0.0', '1.0.0-preview.8')) {
     $oldName = "Floe-Agent-Setup-$baseline-x64.exe"
     $oldExe = Join-Path $oldDir.FullName $oldName
     Invoke-WebRequest -Uri "https://github.com/JiangNanGenius/floe-agent/releases/download/floe-windows-v$baseline/$oldName" -OutFile $oldExe -MaximumRetryCount 0 -TimeoutSec 180

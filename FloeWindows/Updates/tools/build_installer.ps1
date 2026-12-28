@@ -15,13 +15,13 @@
   Nothing here touches the private key.
 
 .EXAMPLE
-  pwsh tools/build_installer.ps1 -PublishDir out/publish -Version 1.0.1 -Build 10
+  pwsh tools/build_installer.ps1 -PublishDir out/publish -Version 1.0.2 -Build 11
 #>
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)][string]$PublishDir,
-    [string]$Version = "1.0.1",
-    [int]$Build = 10,
+    [string]$Version = "1.0.2",
+    [int]$Build = 11,
     [string]$OutDir = "out",
     [string]$UpdatesDir = (Join-Path $PSScriptRoot '..'),
     [string]$Python = "python"

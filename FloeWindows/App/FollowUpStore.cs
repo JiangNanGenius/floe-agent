@@ -5,7 +5,7 @@ using System.Text.Json.Nodes;
 namespace Floe.Windows;
 
 internal sealed record FollowUp(string Id, string GrantId, string Folder, string Kind, bool Once,
-    int Revision, string State, long? Next, string? Baseline);
+    int Revision, string State, long? Next, string? Baseline, string? Binding);
 internal sealed record FollowUpCheck(long At, string Outcome, string? Draft);
 internal sealed record FollowUpClaim(FollowUp Plan, long Check);
 
@@ -20,6 +20,8 @@ internal sealed partial class Store
                 id TEXT PRIMARY KEY,grant_id TEXT NOT NULL REFERENCES device_grants(grant_id) ON DELETE CASCADE,
                 folder TEXT NOT NULL,kind TEXT NOT NULL,once_only INTEGER NOT NULL,
                 revision INTEGER NOT NULL,state TEXT NOT NULL,due INTEGER,baseline TEXT);
+            CREATE TABLE IF NOT EXISTS follow_directories(
+                plan TEXT PRIMARY KEY REFERENCES follow_ups(id) ON DELETE CASCADE, binding TEXT NOT NULL);
             CREATE INDEX IF NOT EXISTS follow_ups_due ON follow_ups(state,due);
             CREATE TABLE IF NOT EXISTS follow_checks(
                 seq INTEGER PRIMARY KEY,plan TEXT NOT NULL REFERENCES follow_ups(id) ON DELETE CASCADE,
@@ -33,6 +35,14 @@ internal sealed partial class Store
             """);
         ScheduleTransaction(() =>
         {
+            // Never enroll today's directory on behalf of an older plan. Keep all prior drafts.
+            Exec("""
+                INSERT INTO follow_directories(plan,binding)
+                SELECT id,'' FROM follow_ups WHERE state IN ('active','paused')
+                  AND NOT EXISTS (SELECT 1 FROM follow_directories WHERE plan=follow_ups.id);
+                UPDATE follow_ups SET state='stopped',due=NULL,revision=revision+1
+                  WHERE state IN ('active','paused') AND id IN (SELECT plan FROM follow_directories WHERE binding='');
+                """);
             Exec("""
                 UPDATE follow_ups SET state='stopped',due=NULL WHERE once_only=1
                     AND id IN (SELECT plan FROM follow_checks WHERE outcome='checking')
@@ -44,7 +54,8 @@ internal sealed partial class Store
     internal List<FollowUp> FollowUps(string? id = null, long? through = null)
     {
         using var cmd = Cmd("""
-            SELECT id,grant_id,folder,kind,once_only,revision,state,due,baseline FROM follow_ups
+            SELECT id,grant_id,folder,kind,once_only,revision,state,due,baseline,
+                (SELECT binding FROM follow_directories WHERE plan=follow_ups.id) FROM follow_ups
             WHERE (@p0 IS NULL OR id=@p0) AND (@p1 IS NULL OR (state='active' AND due<=@p1))
             ORDER BY due IS NULL,due,rowid DESC
             """, id, through);
@@ -52,7 +63,8 @@ internal sealed partial class Store
         List<FollowUp> plans = [];
         while (r.Read())
             plans.Add(new(r.GetString(0), r.GetString(1), r.GetString(2), r.GetString(3), r.GetBoolean(4),
-                r.GetInt32(5), r.GetString(6), r.IsDBNull(7) ? null : r.GetInt64(7), r.IsDBNull(8) ? null : r.GetString(8)));
+                r.GetInt32(5), r.GetString(6), r.IsDBNull(7) ? null : r.GetInt64(7), r.IsDBNull(8) ? null : r.GetString(8),
+                r.IsDBNull(9) ? null : r.GetString(9)));
         return plans;
     }
 
@@ -86,6 +98,11 @@ internal sealed partial class Store
     {
         string op = (string)request["operationID"]!;
         string plan = (string?)request["planID"] ?? op;
+        string key = "";
+        using var resume = (string?)request["operation"] == "followControl" && (string?)request["action"] == "resume"
+            ? PinResume(grant, SharedFollowUp(grant, plan), (int)request["revision"]!) : null;
+        using var binding = (string?)request["operation"] == "followStart"
+            ? Runtime.BindFollowFolder(grant, (string)request["folder"]!, out key) : null;
         var receipt = new JsonObject { ["operationID"] = op, ["state"] = "accepted", ["planID"] = plan };
         ScheduleTransaction(() =>
         {
@@ -103,6 +120,7 @@ internal sealed partial class Store
                     throw new DeviceFailure("tooLarge");
                 Exec("INSERT INTO follow_ups VALUES(@p0,@p1,@p2,@p3,@p4,1,'active',@p5,NULL)",
                     plan, grant.Id, folder, kind, once, now);
+                Exec("INSERT INTO follow_directories(plan,binding) VALUES(@p0,@p1)", plan, key);
             }
             else
             {
@@ -116,7 +134,31 @@ internal sealed partial class Store
         return receipt;
     }
 
-    internal void SetLocalFollowUpPaused(FollowUp plan, ProjectGrant grant, bool pause) =>
+    // Only a remote resume denied for the bound child reaches this transaction.
+    // Commit the tombstone and the minimal receipt together before reporting conflict.
+    internal void RejectFolderResume(ProjectGrant grant, FollowUp plan, string operation, string fingerprint)
+    {
+        ScheduleTransaction(() =>
+        {
+            var current = SharedFollowUp(grant, plan.Id);
+            if (current != plan || current.State != "paused" || current.Once ||
+                !Admit(grant.Peer, operation.ToLowerInvariant())) throw new DeviceFailure("conflict");
+            var receipt = new JsonObject { ["operationID"] = operation, ["state"] = "rejected" };
+            if (Exec("INSERT INTO device_receipts VALUES(@p0,@p1,@p2,@p3,@p4,@p5)",
+                grant.Peer, operation, grant.Project, grant.Id, fingerprint, receipt.ToJsonString()) != 1)
+                throw new InvalidOperationException("Follow-up receipt was not recorded.");
+        });
+    }
+
+    private static IDisposable PinResume(ProjectGrant grant, FollowUp plan, int revision)
+    {
+        if (plan.State != "paused" || plan.Revision != revision) throw new DeviceFailure("conflict");
+        return Runtime.PinFollowFolder(grant, plan) ?? throw new DeviceFailure("notShared");
+    }
+
+    internal void SetLocalFollowUpPaused(FollowUp plan, ProjectGrant grant, bool pause)
+    {
+        using var resume = pause ? null : PinResume(grant, SharedFollowUp(grant, plan.Id), plan.Revision);
         ScheduleTransaction(() =>
         {
             var current = SharedFollowUp(grant, plan.Id);
@@ -125,9 +167,16 @@ internal sealed partial class Store
                 throw new DeviceFailure("conflict");
             ChangeFollowUp(current, pause ? "pause" : "resume", Now / 1000);
         });
+    }
 
     internal void StopLocalFollowUp(FollowUp plan) =>
         ScheduleTransaction(() => ChangeFollowUp(plan, "stop", 0));
+
+    internal void RetireFollowFolder(FollowUp plan) => ScheduleTransaction(() =>
+    {
+        ChangeFollowUp(plan, "stop", 0);
+        Exec("INSERT OR REPLACE INTO follow_directories(plan,binding) VALUES(@p0,'')", plan.Id);
+    });
 
     private void ChangeFollowUp(FollowUp plan, string action, long now)
     {
@@ -168,6 +217,15 @@ internal sealed partial class Store
     internal void FinishFollowUp(FollowUpClaim claim, FollowUpResult result)
     {
         var plan = claim.Plan;
+        // A read can finish before the dispatcher receives it. Pin the original directory
+        // again through COMMIT. Never retire a replacement plan on a stale completion.
+        var current = FollowUps(plan.Id).SingleOrDefault();
+        if (current == null || current != (plan with { Next = current.Next })) return;
+        using (var pending = Cmd("SELECT 1 FROM follow_checks WHERE seq=@p0 AND plan=@p1 AND outcome='checking'", claim.Check, plan.Id))
+            if (pending.ExecuteScalar() == null) return;
+        if (FollowUpGrant(plan) is not { } grant) return;
+        using var delivery = Runtime.PinFollowFolder(grant, plan);
+        if (delivery == null) { RetireFollowFolder(plan); return; }
         ScheduleTransaction(() =>
         {
             if (Exec("""

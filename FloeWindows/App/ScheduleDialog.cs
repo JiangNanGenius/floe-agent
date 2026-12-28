@@ -23,7 +23,7 @@ internal sealed partial class Workbench
         "failed" => T("失败，请查看会话", "Failed. Check the conversation."),
         "skipped" => T("已跳过", "Skipped"),
         "missed" => T("已错过，合并记录且未补发", "Missed. Grouped, not replayed."),
-        "upstream" => T("上游未成功，未运行", "Previous run did not succeed"),
+        "upstream" => T("前序任务未成功，后续任务未运行", "Previous task did not succeed. Follow-up did not run."),
         _ => T("待核对", "Needs review")
     };
 
@@ -136,9 +136,17 @@ internal sealed partial class Workbench
                 window.Close();
             },primary);
         }
+        // Receipts keep the trigger, not a copy of the editable schedule.
+        string RecordedKind(ScheduleReceipt receipt) => receipt.Kind switch
+        {
+            "manual" => T("手动", "Manual"),
+            "follow" => T("后续任务", "Follow-up"),
+            _ => T("定时", "Scheduled")
+        };
+        string CurrentTitle(SchedulePlan plan) => T("当前计划 · ", "Current schedule · ") + plan.Title;
         void RunRow(ScheduleEntry row, ScheduleReceipt receipt, bool recent)
         {
-            string kind = receipt.Kind switch { "manual" => T("手动", "Manual"), "follow" => kinds[4], _ => T("定时", "Scheduled") };
+            string kind = RecordedKind(receipt);
             var zone = row.Plan.Pattern.Zone;
             var times = ScheduleTime(receipt.Due ?? receipt.Started, zone, true);
             if (!recent && receipt.Ended != null && receipt.State is not ("skipped" or "missed"))
@@ -150,14 +158,15 @@ internal sealed partial class Workbench
             var info = Place(line,new StackPanel { Spacing = 4, Margin = new(0,0,8,0) });
             if (recent)
             {
-                var title = row.Plan.Title + (row.Plan.Root.Length > 0 ? "  ·  " + HistoryProject(row.Plan.Root) : "");
+                var title = CurrentTitle(row.Plan) + (row.Plan.Root.Length > 0 ? "  ·  " + HistoryProject(row.Plan.Root) : "");
                 info.Children.Add(Single(title,14,true));
             }
             info.Children.Add(Text(kind + "  ·  " + ScheduleLabel(receipt.State),14,!recent));
             info.Children.Add(Text(times,13));
             if (db.ScheduleDestination(row,receipt) != null)
             {
-                var open = Place(line,OpenButton(T("打开任务","Open Task"),row,receipt),1);
+                string label = receipt.State == "upstream" ? T("查看前序任务", "View previous task") : T("打开任务","Open Task");
+                var open = Place(line,OpenButton(label,row,receipt),1);
                 open.Foreground = Accent;
                 AutomationProperties.SetAutomationId(open,"schedule.openRun");
             }
@@ -168,9 +177,11 @@ internal sealed partial class Workbench
             Page(T("运行记录", "Run history"));
             actions.Children.Add(ActionButton(T("返回", "Back"), ListPlans));
             var plan = row.Plan;
-            body.Children.Add(Text(plan.Title, 16, true));
-            body.Children.Add(Text(plan.Prompt));
+            body.Children.Add(Text(CurrentTitle(plan), 16, true));
+            body.Children.Add(Text(T("当前指令 · ", "Current instructions · ") + plan.Prompt));
             var receipts = db.ScheduleHistory(row.Id);
+            if (receipts.Count > 0)
+                body.Children.Add(Text(T("过去的运行可能使用了不同的设置。", "Earlier runs may have used different settings."), 13));
             if (receipts.Count == 0) body.Children.Add(Text(T("暂无运行记录", "No runs yet")));
             foreach (var receipt in receipts) RunRow(row,receipt,false);
             bottom.Children.Add(OpenButton(T("打开会话", "Open chat"), row, primary:true));
@@ -229,7 +240,8 @@ internal sealed partial class Workbench
                     card.Children.Add(Text(ScheduleTime(due, pattern.Zone) + "  ·  " + pattern.Zone, 13));
                 card.Children.Add(Text((owner?.Title ?? ScheduleLabel("scope")) + "  ·  " + plan.ModelName, 13));
                 if (latest != null && !active)
-                    card.Children.Add(Text(T("最近一次  ", "Last  ") + ScheduleLabel(latest.State), 13));
+                    card.Children.Add(Text(T("最近记录 · ", "Last record · ") + RecordedKind(latest) +
+                        "  ·  " + ScheduleLabel(latest.State), 13));
                 var controls = new WrapPanel();
                 controls.Children.Add(OpenButton(T("会话", "Chat"),row));
                 controls.Children.Add(ActionButton(T("记录", "History"), () => History(row)));
@@ -281,6 +293,9 @@ internal sealed partial class Workbench
                 var card = new StackPanel { Spacing = 6 };
                 card.Children.Add(Text(name + "  ·  " + state, 15, true));
                 card.Children.Add(Text(source + "  ·  " + grant.Name + (plan.Folder == "." ? "" : "/" + plan.Folder), 13));
+                if (plan.State == "stopped" && plan.Binding == "")
+                    card.Children.Add(Text(T("无法确认原文件夹。请在发起设备上重新选择文件夹并新建跟进。",
+                        "The original folder could not be verified. Select it again on the requesting device and start a new follow-up."), 13));
                 if (plan.Next is long due)
                     card.Children.Add(Text(T("下次检查  ", "Next check  ") +
                         ScheduleTime(checked(due * 1000), TimeZoneInfo.Local.Id), 13));

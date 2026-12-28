@@ -5,7 +5,7 @@
 ; the signed updater can switch versions atomically.
 ;
 ; Build (see tools/build_installer.ps1):
-;   makensis /DAPP_VERSION=1.0.1 /DAPP_BUILD=10 ^
+;   makensis /DAPP_VERSION=1.0.2 /DAPP_BUILD=11 ^
 ;            /DPUBLISH_DIR=<dotnet publish output> /DOUT_DIR=<output dir> ^
 ;            FloeAgent.nsi
 ;
@@ -20,10 +20,10 @@
 ;     recurses through the current junction.
 
 !ifndef APP_VERSION
-  !define APP_VERSION "1.0.1"
+  !define APP_VERSION "1.0.2"
 !endif
 !ifndef APP_BUILD
-  !define APP_BUILD "10"
+  !define APP_BUILD "11"
 !endif
 !ifndef PUBLISH_DIR
   !define PUBLISH_DIR "publish"

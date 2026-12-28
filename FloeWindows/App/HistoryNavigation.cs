@@ -41,8 +41,43 @@ internal sealed partial class Store
     }
 }
 
+// One return destination for an explicit choice from an anonymous notification.
+// The existing composer owns the text, selection and attachments.
+internal sealed record TrayVisit(Conversation? Source, DraftScope Scope, Conversation? Target = null)
+{
+    internal static TrayVisit? Capture(Store db, Conversation? source, string project, DraftScope? home)
+    {
+        var scope = source == null ? home : db.InspectorScope(source);
+        if (scope == null || scope.Root != project || source == null && db.DraftScopeFor(project) != scope)
+            return null;
+        return new(source, scope);
+    }
+
+    private static bool SameTurn(Conversation? a, Conversation? b) =>
+        a == null ? b == null : b != null && a.Id == b.Id && a.Run == b.Run && a.Root == b.Root;
+
+    internal TrayVisit? Choose(Conversation? current, string project, Conversation next) =>
+        Target == null && Scope.Root == project && SameTurn(Source, current) && Source?.Id != next.Id
+            ? this with { Target = next } : null;
+
+    internal bool TryRestore(Store db, Conversation? current, string project, out Conversation? original)
+    {
+        original = null;
+        if (Target is not { } target || target.Root != project || !SameTurn(target, current)) return false;
+        var live = db.Threads();
+        if (!SameTurn(target, live.Find(t => t.Id == target.Id)) ||
+            db.HistoryFlags().GetValueOrDefault(target.Id) == "archived") return false;
+        if (Source is not { } source) return db.DraftScopeFor(Scope.Root) == Scope;
+        var item = live.Find(t => t.Id == source.Id);
+        if (item == null || !SameTurn(source, item) || db.InspectorScope(item) != Scope) return false;
+        original = item;
+        return true;
+    }
+}
+
 internal sealed partial class Workbench
 {
+    private TrayVisit? trayVisit;
     private enum CenterPage { None, All, Remote, Resume, Archived }
     private CenterPage centerPage;
     private bool inCenter => centerPage != CenterPage.None;
@@ -358,6 +393,8 @@ internal sealed partial class Workbench
         var field = center ? centerQuery : search;
         string terms = center || lookup ? field.Text?.Trim() ?? "" : "";
         var origin = origins.GetValueOrDefault(t.Id);
+        // Flat lists lack the sidebar's enclosing project label. Keep this local to the desktop.
+        var deviceProject = origin != null && (center || lookup) ? localLabels.GetValueOrDefault(t.Root) : null;
         var result = center ? centerSearch : lookup ? sidebarSearch : null;
         var hit = result?.Hits?.GetValueOrDefault(t.Id);
         var scope = center ? CurrentScope : null;
@@ -394,6 +431,8 @@ internal sealed partial class Workbench
             if (BlockPageChange(() => { if (Latest() is { } live) Open(live); })) return;
             CloseTaskSearch();
 
+            var visit = center && centerPage == CenterPage.All && centerRoot == null && terms.Length == 0
+                ? trayVisit?.Choose(selected, project, current) : null;
             var back = scope;
             var position = scope == null ? null : RememberPosition(scope, current, row);
             // A second message jump in the same local run keeps the original list destination.
@@ -422,6 +461,7 @@ internal sealed partial class Workbench
             if (OnPage || selected != current) return;
             if (back != null)
             {
+                trayVisit = visit;
                 returnToResults = back;
                 centerPosition = position;
             }
@@ -449,6 +489,7 @@ internal sealed partial class Workbench
         {
             var source = origin == null ? (t.Root == "" ? "" : HistoryProject(t.Root)) :
                 origin.Run == t.Run ? DeviceName(origin) : T("本机接手", "Local follow-up");
+            if (deviceProject is { Length: > 0 }) source = deviceProject + "  ·  " + source;
             var match = StateOf(t);
             if (runningHere && app.Pending != null && pending == null && !app.Stopping) match = T("正在运行", "Running");
             var detail = Single(match + (source.Length == 0 ? "" : "  ·  " + source), 11);
@@ -475,7 +516,7 @@ internal sealed partial class Workbench
             row.Content = entry;
             row.MinHeight = 40;
         }
-        Hint(row, displayTitle);
+        Hint(row, deviceProject is { Length: > 0 } ? displayTitle + "  ·  " + deviceProject : displayTitle);
         if (pending != null) AutomationProperties.SetHelpText(row, StateOf(t));
         if (lookup)
         {

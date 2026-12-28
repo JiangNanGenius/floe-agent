@@ -760,7 +760,7 @@
     {
      "src": "FloeAgent/Sources/FloePersistence/DatabaseManager.swift",
      "dest": "Sources/FloePersistence/DatabaseManager.swift",
-     "sha256": "eab4d9a4eee12131612723d39b189c4bfbab59088a3b2c38d124684542dd9989",
+     "sha256": "69c3a356d1868ff801e33bb28bd3760550a690b6d96ac379f8cb49a5b1d90b7f",
      "patches": []
     },
     {
@@ -1193,6 +1193,12 @@
      "src": "FloeAgent/Sources/FloePersistence/PersistenceCodec.swift",
      "dest": "Sources/FloePersistence/PersistenceCodec.swift",
      "sha256": "59f3f3fca432a2cc7032a332d20d86a1a2702d0fd1aef736c29cbe57daa1c843",
+     "patches": []
+    },
+    {
+     "src": "FloeAgent/Sources/FloePersistence/RemoteHostStore.swift",
+     "dest": "Sources/FloePersistence/RemoteHostStore.swift",
+     "sha256": "cc7890b3468e9b05ef698255a92997cb5a6f0d4888fbdf3589541545530a28ec",
      "patches": []
     },
     {

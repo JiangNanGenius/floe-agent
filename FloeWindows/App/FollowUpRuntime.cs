@@ -12,7 +12,31 @@ internal sealed partial class Runtime
     private Task? currentScan;
     private bool endingFollowUps;
 
-    private void HandleFollowUp(ProjectGrant grant, JsonObject request, JsonObject reply)
+    // Only a previously bound child can lose visibility independently of its grant.
+    // Check the root component of the existing directory key, including its Windows file ID.
+    private static IDisposable PinControlRoot(ProjectGrant grant, FollowUp plan)
+    {
+        if (plan.Folder == "." || string.IsNullOrEmpty(plan.Binding)) throw new DeviceFailure("notShared");
+        var root = BindFollowFolder(grant, ".", out var key);
+        try
+        {
+            var prior = plan.Binding.Split(':');
+            var live = key.Split(':');
+            bool same = prior.Length == live.Length && prior[0] == live[0] &&
+                prior.Skip(1).Select((part, i) => part.Length == live[i + 1].Length &&
+                    part.All(char.IsAsciiHexDigitUpper)).All(valid => valid) && (live[0] switch
+            {
+                "win" when live.Length == 7 => prior[1] == live[1] && prior[2] == live[2] && prior[5] == live[5],
+                "compat" when live.Length == 3 => prior[1] == live[1],
+                _ => false
+            });
+            if (!same) throw new DeviceFailure("notShared");
+            return root;
+        }
+        catch { root.Dispose(); throw; }
+    }
+
+    private void HandleFollowUp(ProjectGrant grant, JsonObject request, JsonObject reply, Func<ProjectGrant> current)
     {
         if (!Settings.Executor || !grant.Files || !Db.Authorized(grant)) throw new DeviceFailure("notShared");
         string op = (string)request["operation"]!;
@@ -20,12 +44,25 @@ internal sealed partial class Runtime
         {
             var plan = Db.SharedFollowUp(grant, (string)request["planID"]!);
             var checks = new JsonArray();
-            foreach (var check in Db.FollowUpHistory(plan.Id))
+            bool readable;
+            using (var first = PinFollowFolder(grant, plan))
             {
-                var row = new JsonObject { ["at"] = check.At, ["outcome"] = check.Outcome };
-                if (check.Outcome == "draft") row["draft"] = check.Draft;
-                checks.Add(row);
+                readable = first != null;
+                if (readable)
+                {
+                    foreach (var check in Db.FollowUpHistory(plan.Id))
+                    {
+                        var row = new JsonObject { ["at"] = check.At, ["outcome"] = check.Outcome };
+                        if (check.Outcome == "draft") row["draft"] = check.Draft;
+                        checks.Add(row);
+                    }
+                }
             }
+            if (current() != grant || !Settings.Executor) throw new DeviceFailure("notShared");
+            if (Db.SharedFollowUp(grant, plan.Id) != plan) throw new DeviceFailure("conflict");
+            using var directory = readable ? PinFollowFolder(grant, plan) : null;
+            using var root = directory == null ? PinControlRoot(grant, plan) : null;
+            if (directory == null) checks.Clear();
             var detail = new JsonObject
             {
                 ["planID"] = plan.Id, ["folder"] = plan.Folder, ["kind"] = plan.Kind,
@@ -33,7 +70,9 @@ internal sealed partial class Runtime
             };
             if (plan.Once) detail["once"] = true;
             if (plan.Next != null) detail["nextAt"] = plan.Next.Value;
-            var cursor = Digest(DeviceProtocol.Encode(detail));
+            // Domain-separate control-only snapshots even when the readable history was empty.
+            var payload = DeviceProtocol.Encode(detail);
+            var cursor = directory == null ? Digest([0, .. payload]) : Digest(payload);
             reply["nextCursor"] = cursor;
             bool changed = (string?)request["after"] != cursor;
             reply["changed"] = changed;
@@ -44,16 +83,33 @@ internal sealed partial class Runtime
         var canonical = request.DeepClone().AsObject();
         if (op == "followStart" && (bool?)canonical["once"] == false) canonical.Remove("once");
         string fingerprint = Fingerprint(canonical);
-        var prior = Db.Receipt(grant, oid, fingerprint);
-        if (prior != null)
+        bool ReplayReceipt()
         {
+            var prior = Db.Receipt(grant, oid, fingerprint);
+            if (prior == null) return false;
             if (prior["planID"] is JsonValue id) Db.SharedFollowUp(grant, id.GetValue<string>());
             reply["receipt"] = prior;
-            return;
+            return true;
         }
+        if (ReplayReceipt()) return;
         if (Installing || endingFollowUps) throw new DeviceFailure("busy");
-        if (op == "followStart") CheckFollowFolder(grant, (string)request["folder"]!);
-        reply["receipt"] = Db.MutateFollowUp(grant, request, fingerprint, Store.Now / 1000);
+        try { reply["receipt"] = Db.MutateFollowUp(grant, request, fingerprint, Store.Now / 1000); }
+        catch (DeviceFailure e) when (e.Code == "notShared" && op == "followControl" &&
+                                       (string?)request["action"] == "resume")
+        {
+            if (current() != grant || !Settings.Executor) throw;
+            if (Fingerprint(request) != fingerprint) throw new DeviceFailure("conflict");
+            if (ReplayReceipt()) return;
+            var plan = Db.SharedFollowUp(grant, (string)request["planID"]!);
+            using var root = PinControlRoot(grant, plan);
+            if (plan.State != "paused" || plan.Revision != (int)request["revision"]!)
+                throw new DeviceFailure("conflict");
+            // Confirm loss of child access while the original project root is pinned.
+            using var restored = PinFollowFolder(grant, plan);
+            if (restored == null && !plan.Once)
+                Db.RejectFolderResume(grant, plan, oid, fingerprint);
+            throw new DeviceFailure("conflict");
+        }
         RecheckFollowUp();
         FollowUpsChanged?.Invoke();
     }
@@ -101,9 +157,17 @@ internal sealed partial class Runtime
             if (Db.FollowUps(plan.Id).SingleOrDefault() != plan) continue;
             var grant = Db.FollowUpGrant(plan);
             if (grant == null || !paired(grant.Peer)) continue;
-            if (!grant.Current())
+            // Reject replaced directories before a recurring claim can evict old history.
+            // A one-shot with a missing child still records its single failed check.
+            bool valid = grant.Current();
+            if (valid && !plan.Once)
             {
-                Db.StopLocalFollowUp(plan);
+                using var directory = PinFollowFolder(grant, plan);
+                valid = directory != null;
+            }
+            if (!valid)
+            {
+                Db.RetireFollowFolder(plan);
                 FollowUpsChanged?.Invoke();
                 continue;
             }

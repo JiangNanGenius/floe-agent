@@ -5,6 +5,11 @@ using System.Security.Cryptography;
 using Floe.Windows;
 using Floe.Windows.Link;
 
+if (args is ["--approval-preview", "--smoke-test", "after"])
+{
+    await ApprovalPreview.Verify(args);
+    return;
+}
 if (args.Length == 1 && args[0] == "--toolbox")
 {
     await ToolboxTests.Verify(); return;

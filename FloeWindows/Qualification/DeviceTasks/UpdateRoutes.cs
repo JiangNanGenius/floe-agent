@@ -114,7 +114,12 @@ static class UpdateRoutes
             throw new InvalidDataException("Stable patch upgrade ordering");
         var successor = patch with { Version = "1.0.2", Build = 11 };
         var future = upgraded with { Manifest = upgraded.Manifest with { Version = "1.0.2", Build = 11 } };
-        if (!VersionComparer.IsUpgrade(successor, upgraded) ||
+        if (InstallLayout.VersionDirectoryName(successor) != "1.0.2+11" ||
+            !InstallLayout.IsVersionDirectoryName(InstallLayout.VersionDirectoryName(successor)) ||
+            !VersionComparer.IsUpgrade(successor, current) ||
+            !VersionComparer.IsUpgrade(successor, upgraded) ||
+            VersionComparer.IsUpgrade(successor, future) ||
+            !VersionComparer.IsUpgrade(successor with { Version = "1.0.3", Build = 12 }, future) ||
             VersionComparer.IsUpgrade(patch, future) ||
             VersionComparer.IsUpgrade(patch with { Build = 12 }, future) ||
             VersionComparer.IsUpgrade(successor with { Build = 10 }, upgraded))
@@ -122,7 +127,7 @@ static class UpdateRoutes
         Console.WriteLine("PASS 1.0.0 to 1.0.1 to 1.0.2 and monotonic patch/build checks");
 
         var originalPayload = payload;
-        foreach (var version in new[] { old, stable, patchVersion })
+        foreach (var version in new[] { old, stable, patchVersion, successor.Version })
         {
             tag = "floe-windows-v" + version;
             string name = $"Floe-Agent-{version}-win-x64.zip";

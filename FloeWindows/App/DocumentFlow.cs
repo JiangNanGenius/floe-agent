@@ -8,7 +8,10 @@ internal sealed partial class DocumentFlow
 {
     internal sealed record Preview(IReadOnlyList<Field> Fields, bool ReadOnly);
     internal sealed record Copy(string Relative, string Sha256, Preview Reopened);
-    internal sealed class Changed : IOException;
+    internal sealed class Changed : IOException
+    {
+        internal string? Observed { get; init; }
+    }
     internal sealed class PublishedUnverified(string path) : IOException
     {
         internal string Relative => path;
@@ -18,7 +21,8 @@ internal sealed partial class DocumentFlow
     {
         if (!Supports(relative)) throw new NotSupportedException();
         var data = folder.Read(relative, WorkspaceFolder.MaxBytes, ct);
-        if (Utf8Text.Sha256Hex(data) != version) throw new Changed();
+        string observed = Utf8Text.Sha256Hex(data);
+        if (observed != version) throw new Changed { Observed = observed };
         return data;
     }
 
@@ -54,9 +58,89 @@ internal sealed partial class DocumentFlow
         return bytes;
     }
 
+    // A conflict binds the opening package and the newly observed original separately.
+    // Never apply field indexes from one document to the other.
+    internal sealed class Conflict
+    {
+        readonly WorkspaceFolder folder;
+        readonly string relative;
+        readonly WorkspaceFolder.Document opening;
+        readonly WorkspaceTransfer.Target parent;
+        readonly WorkspaceTransfer.OpenVersion file;
+        readonly string observed;
+
+        private Conflict(WorkspaceFolder folder, string relative, WorkspaceFolder.Document opening,
+            WorkspaceTransfer.Target parent, WorkspaceTransfer.OpenVersion file, string observed)
+        {
+            this.folder = folder;
+            this.relative = relative;
+            this.opening = opening;
+            this.parent = parent;
+            this.file = file;
+            this.observed = observed;
+        }
+
+        internal static Conflict Observe(WorkspaceFolder folder, string relative, WorkspaceFolder.Document opening,
+            WorkspaceTransfer.Target parent, string observed, CancellationToken ct, Func<bool> current)
+        {
+            ct.ThrowIfCancellationRequested();
+            if (!current() || observed == opening.Hash || !Supports(relative) || !opening.External ||
+                opening.Bytes.Length > WorkspaceFolder.MaxBytes || Utf8Text.Sha256Hex(opening.Bytes) != opening.Hash)
+                throw new Changed();
+            using var pin = new WorkspaceTransfer.OpenPin(folder,relative,parent,ct);
+            if (pin.Version.Path != opening.Path ||
+                !WorkspaceFolder.Paths.Equals(Path.GetDirectoryName(opening.Path),
+                    parent.Relative == "." ? folder.Root : Path.Combine(folder.Root,parent.Relative)))
+                throw new Changed();
+            if (Open(folder,relative,observed,ct).ReadOnly) throw new InvalidDataException();
+            pin.Verify(folder,relative,parent);
+            if (!current()) throw new Changed();
+            return new(folder,relative,opening,parent,pin.Version,observed);
+        }
+
+        T WithOriginal<T>(CancellationToken ct, Func<bool> current, Func<T> action)
+        {
+            ct.ThrowIfCancellationRequested();
+            if (!current()) throw new OperationCanceledException();
+            using var pin = new WorkspaceTransfer.OpenPin(folder,relative,parent,ct);
+            if (pin.Version != file) throw new Changed();
+            pin.Verify(folder,relative,parent);
+            // Keep the directory chain and original pinned through publication or UI handoff.
+            using var read = new WorkspaceTransfer.OpenPin(folder,relative,parent,ct);
+            if (read.Version != file || !current()) throw new Changed();
+            Source(folder,relative,observed,ct);
+            return action();
+        }
+
+        internal Copy SaveCopy(IReadOnlyDictionary<int,string> edits, bool chinese, CancellationToken ct,
+            Func<bool> current) => WithOriginal(ct,current,() =>
+        {
+            var bytes = opening.Bytes.ToArray();
+            if (Utf8Text.Sha256Hex(bytes) != opening.Hash) throw new Changed();
+            return SaveCore(folder,relative,observed,edits,chinese,ct,current,bytes);
+        });
+
+        internal void Reload(CancellationToken ct, Func<bool> current,
+            Action<WorkspaceFolder.Document,Preview,WorkspaceTransfer.OpenVersion> install) =>
+            WithOriginal(ct,current,() =>
+            {
+                var latest = folder.Preview(relative,ct);
+                if (latest.Path != file.Path || latest.Hash != observed) throw new Changed();
+                var parsed = Open(folder,relative,observed,ct);
+                if (parsed.Fields.Count == 0 || !current()) throw new Changed();
+                ct.ThrowIfCancellationRequested();
+                install(latest,parsed,file);
+                return true;
+            });
+    }
+
     // User-initiated local Save a Copy. No agent tool, shell, global grant or caller-supplied output path.
     internal static Copy Save(WorkspaceFolder folder, string relative, string version,
-        IReadOnlyDictionary<int,string> edits, bool chinese, CancellationToken ct, Func<bool> current)
+        IReadOnlyDictionary<int,string> edits, bool chinese, CancellationToken ct, Func<bool> current) =>
+        SaveCore(folder,relative,version,edits,chinese,ct,current,null);
+
+    static Copy SaveCore(WorkspaceFolder folder, string relative, string version,
+        IReadOnlyDictionary<int,string> edits, bool chinese, CancellationToken ct, Func<bool> current, byte[]? opening)
     {
         void Check()
         {
@@ -64,7 +148,7 @@ internal sealed partial class DocumentFlow
             if (!current()) throw new OperationCanceledException();
         }
         Check();
-        var data = Source(folder, relative, version, ct);
+        var data = opening ?? Source(folder, relative, version, ct);
         var guard = new WorkspaceGuard(folder.Root);
         string full = guard.Resolve(relative, false);
         string dir = Path.GetDirectoryName(full)!;
@@ -116,7 +200,9 @@ internal sealed partial class DocumentFlow
                 string result = Path.GetRelativePath(folder.Root, target);
                 try
                 {
+                    if (opening != null) Validate();
                     var reopened = Open(folder, result, hash, CancellationToken.None);
+                    if (opening != null) Validate();
                     return new(result, hash, reopened);
                 }
                 catch (Exception e) when (e is not OutOfMemoryException)

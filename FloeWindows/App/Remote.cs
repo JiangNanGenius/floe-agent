@@ -31,6 +31,48 @@ internal sealed partial class Runtime
             updatedAt = Date(t.Updated)
         };
     }
+    private const int ApprovalTitleLimit = 500, ApprovalTextLimit = 8100;
+    private static (bool Title, bool Text) RemoteApprovalCuts(Prompt p) =>
+        (p.Title.Length > ApprovalTitleLimit, p.Text.Length > ApprovalTextLimit);
+
+    private object RemoteApprovalCard(Conversation t, Prompt p)
+    {
+        var cuts = RemoteApprovalCuts(p);
+        var card = new
+        {
+            conversationID = t.Id,
+            runID = t.Run,
+            workspaceID = t.Id,
+            workspaceName = Path.GetFileName(t.Root),
+            callID = p.Id,
+            toolName = "windows.action",
+            scope = new { local = new { } },
+            reason = Clip(p.Title, ApprovalTitleLimit),
+            text = Clip(p.Text, ApprovalTextLimit),
+            changesState = true,
+            canAllow = !cuts.Title && !cuts.Text,
+            riskLabels = new[] { "host" },
+            rememberToolScopes = Array.Empty<string>(),
+            rememberFileScopes = Array.Empty<string>(),
+            requestedAt = Date(p.Created)
+        };
+        if (!cuts.Title && !cuts.Text) return card;
+
+        // Keep the original reason and arguments intact up to the same UTF-16 limits.
+        // Only the host can supply this heading. Do not infer clipping from the payload.
+        var preview = JsonSerializer.SerializeToNode(card)!.AsObject();
+        preview["actionTitle"] = cuts switch
+        {
+            (true, true) => T("标题和操作内容显示不全，请在电脑上核对后再批准。",
+                "Title and request text truncated. Review on the computer before approving."),
+            (true, false) => T("标题显示不全，请在电脑上核对后再批准。",
+                "Title truncated. Review on the computer before approving."),
+            _ => T("操作内容显示不全，请在电脑上核对后再批准。",
+                "Request text truncated. Review on the computer before approving.")
+        };
+        return preview;
+    }
+
     private object Detail(Conversation t, ProjectGrant? grant = null)
     {
         var live = t.Id == Active?.Id && t.Run == Active.Run;
@@ -79,24 +121,7 @@ internal sealed partial class Runtime
                 toolActivities = activities,
                 queuedInputs = guidance
             },
-            pendingApproval = p?.Question != false ? null : new
-            {
-                conversationID = t.Id,
-                runID = t.Run,
-                workspaceID = t.Id,
-                workspaceName = Path.GetFileName(t.Root),
-                callID = p.Id,
-                toolName = "windows.action",
-                scope = new { local = new { } },
-                reason = Clip(p.Title, 500),
-                text = Clip(p.Text, 8100),
-                changesState = true,
-                canAllow = p.Text.Length <= 8100 && p.Title.Length <= 500,
-                riskLabels = new[] { "host" },
-                rememberToolScopes = Array.Empty<string>(),
-                rememberFileScopes = Array.Empty<string>(),
-                requestedAt = Date(p.Created)
-            },
+            pendingApproval = p is { Question: false } ? RemoteApprovalCard(t, p) : null,
             pendingQuestion = p?.Question != true ? null : new
             {
                 requestID = p.Id,
@@ -170,7 +195,7 @@ internal sealed partial class Runtime
                 var allow = (bool)decision["allow"]!;
                 accepted = valid && pending is { Question: false, LocalOnly: false } && Identifier(pending.Id, (string?)req["callID"])
                     && decision["rememberFileScope"] == null && decision["rememberToolScope"] == null
-                    && (!allow || (pending.Text.Length <= 8100 && pending.Title.Length <= 500))
+                    && (!allow || RemoteApprovalCuts(pending) == (false, false))
                     && pending.Answer.TrySetResult(allow ? "allow" : null);
                 return Reply("approval", new { operationID, resolution = accepted ? "accepted" : "notPending" });
             case "answerQuestion":

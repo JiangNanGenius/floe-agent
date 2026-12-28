@@ -343,6 +343,7 @@ internal sealed partial class Workbench
             return new StackPanel { Spacing=4, Margin=new(0,4), Children={name,detail} };
         });
         WorkspaceTransfer.Target? listedFolder = null;
+        WorkspaceTransfer.TerminalPath? listedLocation = null;
         Button up = null!, newFolder = null!, filesButton = null!, changesButton = null!, refresh = null!;
         FolderPosition? beforePreview = null;
         bool showing=false, choosing=false;
@@ -849,6 +850,7 @@ internal sealed partial class Workbench
             folderActions.Flyout?.Hide();
             folderActions.Flyout = null;
             listedFolder = null;
+            listedLocation = null;
             folder = relative;
             changes = journal;
             showing=false;
@@ -879,6 +881,7 @@ internal sealed partial class Workbench
                 if (position != null && (!WorkspaceRoots().Contains(normalized,WorkspaceFolder.Paths) ||
                     result.Identity != position.Directory)) { Failure(token); return; }
                 listedFolder = result.Identity;
+                listedLocation = result.Terminal;
                 if (OperatingSystem.IsWindows() && listedFolder is { } directory && FolderOwner())
                     folderActions.Flyout = DirectoryMenu(current,directory,result.Terminal);
                 (snapshot, limited) = (result.Items, result.Limited);
@@ -973,6 +976,7 @@ internal sealed partial class Workbench
                     }
                     catch (Microsoft.Data.Sqlite.SqliteException) { return false; }
                 }
+                WorkspaceTransfer.OpenVersion? reloadedOffice = null;
                 async Task OfferOpen(Func<Task> reload)
                 {
                     if (listedFolder is not { } parent || !LocalSelection(parent)) { info.Text = denied; return; }
@@ -1013,7 +1017,7 @@ internal sealed partial class Workbench
                             if (!Visible()) return;
                             if (!LocalSelection(parent) || !Editable()) { info.Text = denied; return; }
                             using var pin = await Task.Run(() =>
-                                new WorkspaceTransfer.OpenPin(current,item.Relative,parent,token,expected,doc),token);
+                                new WorkspaceTransfer.OpenPin(current,item.Relative,parent,token,reloadedOffice ?? expected,doc),token);
                             if (!Visible()) return;
                             if (!LocalSelection(parent) || !Editable()) { info.Text = denied; return; }
                             if (blockDocumentExit?.Invoke() == true) return;
@@ -1082,16 +1086,71 @@ internal sealed partial class Workbench
                     : T("已改动，正在显示当前文件。","Changed since this entry. Showing the current file.");
                 SelectableTextBlock? previewText=null;
                 DocumentFlow.Preview? office = null;
+                Func<Task>? reloadEdits = null;
                 if (DocumentFlow.Supports(item.Relative))
                 {
-                    Control contents;
-                    if (recorded) contents = await ReadOnlyOffice(current,item.Relative,doc.Hash,token);
-                    else (contents,office) = await DocumentPreview(current,item.Relative,doc.Hash,token,
-                        () => Fresh(token), copy => Fresh(token) && Editable() && !changes && review == null
-                            ? Load(folder,false,saved:new(copy.Relative,copy.Sha256)) : Task.CompletedTask);
-                    if (!Fresh(token)) return;
+                    var originalParent = listedFolder;
+                    var originalSelection = selected?.Id;
+                    var location = listedLocation;
+                    bool SameOwner()
+                    {
+                        try
+                        {
+                            return originalParent != null && location != null && listedLocation == location &&
+                                LocalSelection(originalParent) && CurrentFile() && !DraftBusy &&
+                                selected?.Id == originalSelection && selected?.Run == originalRun &&
+                                db.WebStamp(normalized) == current.Version && !TemporaryChatActive &&
+                                WorkspaceTransfer.TerminalIdentity(current,originalParent) == location;
+                        }
+                        catch (Exception e) when (e is not OutOfMemoryException) { return false; }
+                    }
+                    void ShowEditor(WorkspaceFolder.Document opened, DocumentFlow.Preview parsed,
+                        WorkspaceTransfer.OpenVersion? revision)
+                    {
+                        bool building = true;
+                        bool Live() => Fresh(token) && (building || ReferenceEquals(doc,opened));
+                        var next = DocumentEditor(current,item.Relative,opened,parsed,
+                            location != null ? originalParent : null,token,Live,SameOwner,
+                            (latest,fields,id) =>
+                            {
+                                if (!Live() || !SameOwner() || fields.ReadOnly) throw new DocumentFlow.Changed();
+                                ShowEditor(latest,fields,id);
+                            },
+                            copy => Live() && Editable() && !changes && review == null
+                                ? Load(folder,false,saved:new(copy.Relative,copy.Sha256)) : Task.CompletedTask);
+                        building = false;
+                        if (revision != null && !SameOwner()) throw new DocumentFlow.Changed();
+                        view.Content = next.View;
+                        doc = opened;
+                        office = parsed;
+                        reloadEdits = next.Reload;
+                        reloadedOffice = revision;
+                        if (revision != null)
+                        {
+                            probeExternal = null;
+                            info.Text = T("已重新读取原件。","Original reloaded.");
+                        }
+                    }
+                    if (recorded)
+                    {
+                        var readOnly = await ReadOnlyOffice(current,item.Relative,doc.Hash,token);
+                        if (!Fresh(token)) return;
+                        view.Content = readOnly;
+                    }
+                    else
+                    {
+                        var initialDoc = doc;
+                        DocumentFlow.Preview? parsed = null;
+                        try { parsed = await Task.Run(() => DocumentFlow.Open(current,item.Relative,initialDoc.Hash,token),token); }
+                        catch (Exception e) when (e is not OutOfMemoryException) { }
+                        if (!Fresh(token)) return;
+                        if (parsed == null) view.Content = Text(T("无法读取，文件可能已更改、损坏或不受支持。",
+                            "Cannot open this file. It may have changed, be damaged or unsupported."));
+                        else if (parsed.Fields.Count == 0)
+                            view.Content = Text(T("没有可预览的正文。", "No visible text to preview."));
+                        else ShowEditor(initialDoc,parsed,null);
+                    }
                     if (saved != null && office == null) throw new DocumentFlow.Changed();
-                    view.Content = contents;
                 }
                 else if (doc.Image)
                 {
@@ -1365,7 +1424,9 @@ internal sealed partial class Workbench
                     else await OfferOpen(Reload);
                     if (!Fresh(token)) return;
                 }
-                ActionButton("reload",T("重新读取","Reload"),Reload);
+                // Automatic return from an external viewer still uses the non-destructive Reload.
+                ActionButton("reload",T("重新读取","Reload"),() =>
+                    Fresh(token) && HasEdits() && reloadEdits != null ? reloadEdits() : Reload());
                 if (Editable() && CanUsePreview() && previewText != null && !string.IsNullOrEmpty(doc.Text))
                 {
                     Task Append(bool quote)

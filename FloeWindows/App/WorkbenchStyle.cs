@@ -245,6 +245,26 @@ internal sealed partial class Workbench
             else ReturnToTask();
             e.Handled=true; return;
         }
+        if (e.Key == Key.Escape && e.KeyModifiers == KeyModifiers.None && !search.IsFocused &&
+            !OnPage && taskBrowser == null && !TemporaryChatActive && !DraftBusy &&
+            trayVisit is { Target: not null } visit)
+        {
+            e.Handled = true;
+            if (blockDocumentExit?.Invoke() == true) return;
+            Conversation? original;
+            try
+            {
+                if (!visit.TryRestore(db, selected, project, out original))
+                {
+                    trayVisit = null;
+                    Notice(T("任务或项目已变化，请从列表重新选择。", "The task or project changed. Choose it again from the list."), true);
+                    return;
+                }
+            }
+            catch (Microsoft.Data.Sqlite.SqliteException) { Notice(T("无法读取任务位置，请检查本地存储。", "Could not read the task location. Check local storage."), true); return; }
+            Select(original, visit.Scope.Root);
+            return;
+        }
         if (inSpace && e.Key == Key.Tab && e.KeyModifiers == KeyModifiers.Control)
         {
             e.Handled=true; SwitchSpace(!spaceTools); return;

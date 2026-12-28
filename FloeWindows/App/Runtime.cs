@@ -230,9 +230,16 @@ internal sealed partial class Runtime(Store store, Preferences settings) : IAsyn
             "workspace.writeFile" or "workspace.applyPatch";
         bool verifying = goal?.Verify == true;
         var executionMode = goal == null ? thread.Mode : verifying ? "chat" : "agent";
+        bool DeviceCurrent() => source == null || Settings.Executor && Db.Authorized(source) && Db.Owns(current, source);
+        void CheckStart()
+        {
+            CheckWebRun();
+            if (!DeviceCurrent()) throw new UnauthorizedAccessException(T("项目授权已失效，任务未启动。",
+                "Project access is no longer valid. The task did not start."));
+        }
         // Navigation is local and read-only. Check the original grant and
         // receipt, without acquiring a new grant or changing a web session.
-        revealRun = () => (source == null || Settings.Executor && Db.Authorized(source) && Db.Owns(current, source)) &&
+        revealRun = () => DeviceCurrent() &&
             (webProject == null || !webProject.Revoked && Db.WebStamp(webProject.Root) == webProject.Stamp) &&
             ReceiptMatches();
         bool limited = false;
@@ -240,15 +247,27 @@ internal sealed partial class Runtime(Store store, Preferences settings) : IAsyn
         Active = current; Answer = "";
         cancel = new(); var token = cancel.Token;
         bool editorSubmission = goalReceipt != null || onSubmitted != null;
-        if (!editorSubmission) Changed?.Invoke();
+        // A device receipt already owns this run. Even a failed first refresh
+        // must close it, keeping the original operation and run identifiers.
+        bool deviceRefresh = source != null;
+        if (!editorSubmission && !deviceRefresh) Changed?.Invoke();
         string outcome = "failed";
         try
         {
             // StartRun has committed. Consume the submitted input before a refresh can
             // re-enter the editor. A failed refresh must still finalize this run.
             onSubmitted?.Invoke();
-            if (editorSubmission) Changed?.Invoke();
+            if (editorSubmission || deviceRefresh) Changed?.Invoke();
+            // A successful callback can also finish or replace this run. The
+            // accepted receipt remains valid even when it no longer owns work.
+            if (deviceRefresh && !Db.DeviceStartPending(current)) return;
+            deviceRefresh = false;
             onSubmitted = null;
+            if (source != null)
+            {
+                token.ThrowIfCancellationRequested();
+                CheckStart();
+            }
             bool askFiles = webFiles || source == null && webOperation == null && executionMode == "agent" &&
                 Db.FileReviewChoice(current.Id, current.Root) == true;
             long projectStamp = askFiles ? ProjectGrant.RootStamp(current.Root) : 0;
@@ -349,7 +368,7 @@ internal sealed partial class Runtime(Store store, Preferences settings) : IAsyn
                     ["db"] = Path.Combine(state, "engine.sqlite"), ["conversationId"] = thread.Id
                 };
                 if (effort != null) start["reasoningEffort"] = effort.Level;
-                await Send(start, token, CheckWebRun);
+                await Send(start, token, CheckStart);
                 var calls = new HashSet<string>();
                 for (; ; )
                 {
@@ -496,8 +515,11 @@ internal sealed partial class Runtime(Store store, Preferences settings) : IAsyn
         catch (OperationCanceledException) when (token.IsCancellationRequested) { outcome = "cancelled"; }
         catch (Exception ex)
         {
-            var reason = secret.Length > 0 ? ex.Message.Replace(secret, "••••") : ex.Message;
-            Db.Append(thread.Id, new("error", reason));
+            if (!deviceRefresh)
+            {
+                var reason = secret.Length > 0 ? ex.Message.Replace(secret, "••••") : ex.Message;
+                Db.Append(thread.Id, new("error", reason));
+            }
             if (onSubmitted != null)
                 throw new InvalidOperationException(T("消息已保存，任务未启动。请查看会话记录。",
                     "Message saved. The task could not start. Check the conversation."), ex);
@@ -505,11 +527,21 @@ internal sealed partial class Runtime(Store store, Preferences settings) : IAsyn
         finally
         {
             await EndDelegations(current);
+            bool failedRefresh = deviceRefresh && outcome == "failed";
+            bool notifyFinished = !failedRefresh;
             try
             {
                 if (goal != null && token.IsCancellationRequested) outcome = "cancelled";
                 var finished = current with { Updated = Store.Now, Outcome = outcome };
-                if (!ReceiptMatches()) outcome = "failed";
+                if (failedRefresh)
+                {
+                    // A refresh can re-enter the workbench. Never relabel a completed
+                    // result or a new local run, or expose an exception on the wire.
+                    notifyFinished = Db.FailDeviceRefresh(finished, T(
+                        "无法刷新任务。请求已保存，任务未启动。",
+                        "Could not refresh the task. The request was saved but the task did not start."));
+                }
+                else if (!ReceiptMatches()) outcome = "failed";
                 else if (goal != null) Db.FinishGoal(finished, Answer);
                 else if (recovery != null || consumedDraft != null && source == null && webOperation == null)
                     Db.FinishAnswer(finished,Answer,profile,limited,recovery);
@@ -532,7 +564,8 @@ internal sealed partial class Runtime(Store store, Preferences settings) : IAsyn
                     host = null;
                     extensions = null;
                     cancel.Dispose(); cancel = null; revealRun = null; Recovering = false; Active = null; Answer = "";
-                    Changed?.Invoke(); Finished?.Invoke(outcome);
+                    Changed?.Invoke();
+                    if (notifyFinished) Finished?.Invoke(outcome);
                 }
             }
         }

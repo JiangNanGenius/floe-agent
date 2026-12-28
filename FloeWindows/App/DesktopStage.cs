@@ -181,6 +181,7 @@ internal sealed partial class Workbench
     {
         CloseTaskSearch();
         draftMenuVersion++;
+        trayVisit = null;
         returnToResults = null;
         centerPosition = null;
         DiscardTemporaryChat();
@@ -197,6 +198,7 @@ internal sealed partial class Workbench
     private void LeavePage()
     {
         CloseTaskSearch();
+        trayVisit = null;
         returnToResults = null;
         centerPosition = null;
         CloseTaskBrowser();

@@ -70,7 +70,10 @@ internal sealed partial class Runtime
                 ?? throw new DeviceFailure("notShared");
         }
         if (op is "followStart" or "followControl" or "followStatus")
-            HandleFollowUp(grant, request, reply);
+        {
+            HandleFollowUp(grant, request, reply, Grant);
+            if (op == "followStatus") return reply; // Rechecked before resolving the delivery snapshot.
+        }
         else if (op is "create" or "control" or "receipt")
         {
             var oid = (string)request["operationID"]!;
@@ -214,7 +217,27 @@ internal sealed partial class Runtime
 
     static void GuardExport(string root, string relative, bool allowDirectory = false, bool create = false)
     {
-        if (allowDirectory && relative == ".") return;
+        if (CheckExportPath(root, relative, allowDirectory, create) is not { } path) return;
+        using var file = OpenCheckedExport(path);
+    }
+
+    static FileStream OpenExportFile(string root, string relative) =>
+        OpenCheckedExport(CheckExportPath(root, relative, false, false) ?? throw new DeviceFailure("notShared"));
+
+    static FileStream OpenCheckedExport(string path)
+    {
+        var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+        try
+        {
+            if (!file.CanSeek || !SameFile(file, path)) throw new DeviceFailure("notShared");
+            return file;
+        }
+        catch { file.Dispose(); throw; }
+    }
+
+    static string? CheckExportPath(string root, string relative, bool allowDirectory, bool create)
+    {
+        if (allowDirectory && relative == ".") return null;
         var guard = new WorkspaceGuard(root);
         var path = guard.Resolve(relative, create);
         string current = root;
@@ -227,13 +250,12 @@ internal sealed partial class Runtime
                 Path.GetExtension(lower) is ".pem" or ".key" or ".pfx" or ".p12" or ".kdbx" or ".db" or ".sqlite" or ".env" or ".jks")
                 throw new DeviceFailure("notShared");
             current = Path.Combine(current, part);
-            if (create && current == path && !File.Exists(path) && !Directory.Exists(path) && new FileInfo(path).LinkTarget == null) return;
+            if (create && current == path && !File.Exists(path) && !Directory.Exists(path) && new FileInfo(path).LinkTarget == null) return null;
             if ((File.GetAttributes(current) & (FileAttributes.ReparsePoint | FileAttributes.Hidden | FileAttributes.System | FileAttributes.Device)) != 0)
                 throw new DeviceFailure("notShared");
         }
-        if (allowDirectory && Directory.Exists(path)) return;
-        using var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
-        if (!file.CanSeek || !SameFile(file, path)) throw new DeviceFailure("notShared");
+        if (allowDirectory && Directory.Exists(path)) return null;
+        return path;
     }
 
     static void ReadFileResult(string root, string relative, long offset, JsonObject reply)

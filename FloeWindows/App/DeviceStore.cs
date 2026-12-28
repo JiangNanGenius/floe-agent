@@ -124,6 +124,30 @@ internal sealed partial class Store
         goalReceipt?.Invoke(true);
     }
 
+    internal bool DeviceStartPending(Conversation task)
+    {
+        using var command = Cmd("SELECT 1 FROM threads WHERE id=@p0 AND run=@p1 AND outcome='running'",
+            task.Id, task.Run);
+        return command.ExecuteScalar() != null;
+    }
+
+    // StartRun has already committed the receipt. Only close that exact, not-yet-started
+    // device run. Retain local history even if the grant was withdrawn during refresh.
+    internal bool FailDeviceRefresh(Conversation task, string reason)
+    {
+        bool closed = false;
+        ScheduleTransaction(() =>
+        {
+            closed = Exec("""
+                UPDATE threads SET outcome='failed',updated=@p2
+                WHERE id=@p0 AND run=@p1 AND outcome='running'
+                  AND EXISTS(SELECT 1 FROM device_origins WHERE owner=@p0 AND run=@p1)
+                """, task.Id, task.Run, task.Updated) == 1;
+            if (closed) Append(task.Id, new("error", reason));
+        });
+        return closed;
+    }
+
     private bool CommittedGoal(Conversation task, GoalTurn turn)
     {
         using var read = new SqliteConnection(new SqliteConnectionStringBuilder

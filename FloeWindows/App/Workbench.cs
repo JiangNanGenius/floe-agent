@@ -832,6 +832,12 @@ internal sealed partial class Workbench : Window
     void Refresh()
     {
         bool busy = app.Active != null;
+        if (!running && app.Active is { } starting)
+        {
+            // Loading history may fail before the new device origin is resolved.
+            // A completion notice must never refer to the previous task.
+            lastRunTitle = starting.Title;
+        }
         if (filePolicy != null) filePolicy.IsEnabled = !busy;
         bool promptChanged = lastPrompt != app.Pending;
         if (running != busy)
@@ -850,11 +856,7 @@ internal sealed partial class Workbench : Window
         else if (promptChanged || stopping != app.Stopping)
             LoadThreads(keepSearchFocus: promptChanged && app.Pending != null);
         stopping = app.Stopping;
-        if (app.Active is { } active)
-        {
-            lastRunTitle = active.Title;
-            lastFinishedRemote = origins.GetValueOrDefault(active.Id)?.Run == active.Run ? active.Id : null;
-        }
+        if (app.Active is { } active) lastRunTitle = active.Title;
         lastPrompt = app.Pending;
         UpdateTaskContext();
         var caption = selected?.Title ?? T("新建任务", "New task");
