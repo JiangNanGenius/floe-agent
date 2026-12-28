@@ -2,7 +2,7 @@
 
 **在 iPad 上做一张可勾选的工作坊清单。** 让 Floe 把时间和材料写进一个离线网页。勾选纸张和画笔，看看计数有没有变成 2。再让它给原来的网页加一个重置按钮。
 
-[跟着做一遍](#看看-floe-如何工作) · [选择安装版本](#开始使用) · [在 Mac 上用](docs/MAC_GUIDE.zh-CN.md) · [试用 Windows 版](docs/WINDOWS_GUIDE.zh-CN.md)
+[跟着做一遍](#看看-floe-如何工作) · [选择安装版本](#开始使用) · [在 Mac 上用](docs/MAC_GUIDE.zh-CN.md) · [安装 Windows 版](docs/WINDOWS_GUIDE.zh-CN.md) · [安装 Linux 版](docs/LINUX_GUIDE.zh-CN.md)
 
 <p align="center">
   <a href="https://www.floe-agent.com/features?utm_source=github&amp;utm_medium=referral&amp;utm_campaign=readme_demo_zh#film"><img src="docs/images/showcase/floe-zh.jpg" width="100%" alt="Floe Agent · 你的模型，你的文件，你的设备。iPad 手记中打开的周末创作工作坊简报"></a>
@@ -25,9 +25,9 @@ Floe 是开源 AI 工作台。先[连接能调用工具的模型](docs/SHARED_GU
 2. **检查结果。** 从任务文件打开 `index.html`，切到预览，勾选两项。计数应为 2。如果只收到代码，检查当前模式是否允许写文件，再请 Floe 保存到项目。
 3. **改同一份文件。** 发送「给原网页加一个重置按钮，保留三项材料」。重新打开预览，勾选两项再点重置。三个复选框都应取消勾选，计数回到 0。
 
-**下次继续。** 在 iOS / iPadOS 的 [GitHub 1.9.11 自签版](https://github.com/JiangNanGenius/floe-agent/releases/tag/v1.9.11) 中，从「任务中心 → 文件任务」按类型找回对话。想先规划发布，可以在设置中开启「主动助理（Beta）」，让它跟进项目里的 `Notes.md`。添加 `- [ ] 为工作坊网站制定上线计划`，在「活动」中查看步骤和验收方法。点「按计划新建任务」，核对项目和请求后再发送。
+**下次继续。** 在 iOS / iPadOS 的 [GitHub 1.9.23 自签版](https://github.com/JiangNanGenius/floe-agent/releases/tag/v1.9.23) 中，从「任务中心 → 文件任务」按类型找回对话。想先规划发布，可以在设置中开启「主动助理（Beta）」，让它跟进项目里的 `Notes.md`。添加 `- [ ] 为工作坊网站制定上线计划`，在「活动」中查看步骤和验收方法。点「按计划新建任务」，核对项目和请求后再发送。
 
-**在 Android 上保存成果。** 1.0.36 版可从成果卡选择「加入当前项目」，指定目录和文件名。原文件会保留。
+**在 Android 上保存成果。** 1.0.38 版可从成果卡选择「加入当前项目」，指定目录和文件名。原文件会保留。
 
 [**观看观星网站演示 · 0:45**](https://www.floe-agent.com/features?utm_source=github&utm_medium=referral&utm_campaign=readme_demo_zh#film) · [在 Bilibili 观看](https://www.bilibili.com/video/BV1mA4x6nETP/) · [YouTube 英文解说 · 中文界面](https://www.youtube.com/watch?v=nwesxhIiXuw) · [官网交互功能演示](https://www.floe-agent.com/features?utm_source=github&utm_medium=referral&utm_campaign=readme_zh)
 
@@ -35,17 +35,17 @@ Floe 是开源 AI 工作台。先[连接能调用工具的模型](docs/SHARED_GU
 
 ## 开始使用
 
-**在电脑上，直接用 Floe Agent。** 安装 Mac 统一版或 Windows 11 x64 公开预览版。连接模型，打开项目，就能对话、处理文件和运行命令。
+**在电脑上，直接用 Floe Agent。** 选择 Mac 统一版、Windows 11 x64 版或 Linux x86_64 桌面版。连接模型，打开项目，就能对话、处理文件和运行命令。
 
 在[版本中心](https://www.floe-agent.com/releases?utm_source=github&utm_medium=referral&utm_campaign=readme_zh)查看移动端与伴随程序的历史版本。
 
 | 产品 | 安装与介绍 | 使用前了解 |
 | --- | --- | --- |
-| **Floe Agent · iOS / iPadOS** | [App Store](https://apps.apple.com/app/id6801209053) · [GitHub IPA 1.9.11](https://github.com/JiangNanGenius/floe-agent/releases/tag/v1.9.11) | iOS / iPadOS 26+。商店版依地区更新。GitHub IPA 需自行签名，功能可能先于商店版提供。 |
-| **Floe Agent · Android** | [1.0.36 Full APK](https://github.com/JiangNanGenius/floe-agent/releases/tag/android/v1.0.36) · [安装指南](docs/ANDROID_GUIDE.zh-CN.md) | Android 9+ ARM64。首次安装选 full-arm64-v8a.apk。 |
-| **Floe Agent · Mac** | [1.11.40 DMG](https://github.com/JiangNanGenius/floe-agent/releases/tag/floe-mac-v1.11.40) · [使用指南](docs/MAC_GUIDE.zh-CN.md) | Apple 芯片，macOS 15+。打开项目后可直接使用本机终端。 |
-| **Windows 11 x64** | [1.0.0-preview.1 公开预览版](https://github.com/JiangNanGenius/floe-agent/releases/tag/floe-windows-v1.0.0-preview.1) · [安装指南](docs/WINDOWS_GUIDE.zh-CN.md) | 选 Setup EXE。暂无 Authenticode 签名，请先核对来源和 SHA-256。 |
-| **Linux 环境** | [移动端终端与 Windows WSL](docs/LINUX_GUIDE.zh-CN.md) | 这里介绍运行环境。Linux 桌面版尚无公开安装包。 |
+| **Floe Agent · iOS / iPadOS** | [App Store](https://apps.apple.com/app/id6801209053) · [GitHub IPA 1.9.23 (451)](https://github.com/JiangNanGenius/floe-agent/releases/tag/v1.9.23) | iOS / iPadOS 26+。商店版依地区更新。GitHub IPA 需自行签名，功能可能先于商店版提供。 |
+| **Floe Agent · Android** | [1.0.38 (147) Full APK](https://github.com/JiangNanGenius/floe-agent/releases/tag/android/v1.0.38) · [安装指南](docs/ANDROID_GUIDE.zh-CN.md) | Android 9+ ARM64。首次安装或从构建 145 升级，选文件名以 `full-arm64-v8a.apk` 结尾的完整包。 |
+| **Floe Agent · Mac** | [1.11.40 (70) DMG](https://github.com/JiangNanGenius/floe-agent/releases/tag/floe-mac-v1.11.40) · [使用指南](docs/MAC_GUIDE.zh-CN.md) | Apple 芯片，macOS 15+。打开项目后可直接使用本机终端。 |
+| **Windows 11 x64** | [1.0.2 正式版](https://github.com/JiangNanGenius/floe-agent/releases/tag/floe-windows-v1.0.2) · [安装指南](docs/WINDOWS_GUIDE.zh-CN.md) | 应用内更新需确认安装。手动安装选 Setup EXE，无 Authenticode 签名，请先核对来源和 SHA-256。 |
+| **Linux x86_64** | [1.1.4 桌面版与 CLI](https://github.com/JiangNanGenius/floe-agent/releases/tag/floe-linux-v1.1.4) · [下载与校验](docs/LINUX_GUIDE.zh-CN.md) | 设备协作选桌面版。手动升级，提供 SHA-256 校验，无独立签名。 |
 
 **从手机跟进电脑任务（Beta）。** 在 [Mac](docs/MAC_GUIDE.zh-CN.md#device-sync) 或 [Windows](docs/WINDOWS_GUIDE.zh-CN.md#device-link) 上发起任务，按指南配对并授权手机，就能查看进度、回答问题。命令仍在电脑上运行。此功能与 iCloud 同步分开设置。
 
@@ -129,8 +129,8 @@ https://raw.githubusercontent.com/JiangNanGenius/floe-agent/main/feather.json
 
 - **第一个成果** — [快速开始](docs/QUICKSTART.zh-CN.md) · [English quickstart](docs/QUICKSTART.md)
 - **iOS / iPadOS** — [官网指南目录](https://www.floe-agent.com/docs/ios/zh.html?utm_source=github&utm_medium=referral&utm_campaign=ios_docs_readme_zh) · [完整手册](docs/USER_GUIDE.zh-CN.md) · [工作台教程](docs/WORKSPACES_GUIDE.zh-CN.md)
-- **Windows 11 x64** — [公开预览版安装与文件任务](docs/WINDOWS_GUIDE.zh-CN.md)
-- **Linux** — [选择移动端运行环境或 Windows WSL](docs/LINUX_GUIDE.zh-CN.md)
+- **Windows 11 x64** — [安装、升级与文件任务](docs/WINDOWS_GUIDE.zh-CN.md)
+- **Linux** — [桌面版、CLI、移动端运行环境与 Windows WSL](docs/LINUX_GUIDE.zh-CN.md)
 - **Android** — [官网指南目录](https://www.floe-agent.com/docs/android/zh.html?utm_source=github&utm_medium=referral&utm_campaign=android_guide_readme_zh) · [Android 手册](docs/ANDROID_GUIDE.zh-CN.md) · [Android 9/10 USB 激活](docs/ANDROID_GUIDE.zh-CN.md#32-android-910电脑-usb-初始化)
 - **共通操作** — [模型、任务与文件](docs/SHARED_GUIDE.zh-CN.md)
 - **Mac** — [安装、打开项目与恢复任务](docs/MAC_GUIDE.zh-CN.md)

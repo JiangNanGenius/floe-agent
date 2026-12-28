@@ -1,7 +1,7 @@
-<!-- docs-updated: 2026-12-24 -->
+<!-- docs-updated: 2026-12-29 -->
 # Using Floe Agent on Mac
 
-[简体中文](MAC_GUIDE.zh-CN.md) · [Models and files](SHARED_GUIDE.md) · [Mac 1.11.40 download and release notes](https://github.com/JiangNanGenius/floe-agent/releases/tag/floe-mac-v1.11.40)
+[简体中文](MAC_GUIDE.zh-CN.md) · [Models and files](SHARED_GUIDE.md) · [Mac 1.11.40 (70) download and release notes](https://github.com/JiangNanGenius/floe-agent/releases/tag/floe-mac-v1.11.40)
 
 You need an Apple silicon Mac running macOS 15 or later. Start with an empty folder and a short sample that contains no private data.
 
@@ -63,7 +63,7 @@ To reproduce the totals, unzip the [exercise files](https://www.floe-agent.com/d
 
 ## Save and compare a project version
 
-1. On Mac 1.11.40, save a project version manually. Ask the agent to edit one document, then open project file changes and compare the differences.
+1. On Mac 1.11.40 or later, save a project version manually. Ask the agent to edit one document, then open project file changes and compare the differences.
 2. Undo just that file if the original can be verified. Before undoing the whole turn, review every changed file. Keep a separate copy if another editor introduced a conflict.
 3. Restore an older version into a separate folder. Open both files and compare them before deciding which to keep.
 

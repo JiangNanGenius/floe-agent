@@ -1,6 +1,6 @@
-<!-- docs-updated: 2026-12-14 -->
+<!-- docs-updated: 2026-12-29 -->
 
-> For ARM64 devices running Android 9 or later, install the standalone Full APK. Configure a cloud model for conversations and file tasks. For device control, see sections 3–5. Update and environment checks use 1.0.32 as the example.
+> For ARM64 devices running Android 9 or later, install the standalone Full APK. Configure a cloud model for conversations and file tasks. For device control, see sections 3–5. The update example covers 1.0.36 to 1.0.38.
 
 <!-- doc-anchor: section-1 -->
 # Floe for Android User Guide
@@ -34,23 +34,24 @@ Floe for Android turns your phone into a lightweight agent workbench: cloud-mode
 ### 1.1 Install
 
 1. Download the latest Android Full APK (application ID `com.floe.agent.full`) from the [release centre](https://www.floe-agent.com/en/releases?platform=android) or [GitHub Releases](https://github.com/JiangNanGenius/floe-agent/releases).
-2. Open the APK to install. Installing over an existing copy keeps your tasks, projects and files; no uninstall is needed.
+2. Open the APK and follow the system prompts. If you’re upgrading, save your work and install over the existing app without uninstalling it.
 3. Open Floe and confirm installation of the bundled **Linux runtime component** when prompted. No separate APK download is needed. The `.delta` asset is for in-app upgrades from a specific version. The `.component` files are optional Office and CAD preview components.
 
 ### 1.2 In-app updates
 
-If GitHub checks are rate-limited, Floe can use the official fallback manifest. After a manual upgrade, reopen Floe and follow any prompt to update older Linux components before testing the original task. The APK and runtime update separately.
+Floe checks GitHub first. If the connection fails or GitHub limits requests, Floe tries the official fallback list. Changing the download source only affects file transfers.
 
 Open **Settings → Diagnostics & About → App update**:
 
 - The **Check for updates automatically** switch controls automatic discovery; you can also tap **Check for updates** at any time.
-- The **download source** can be official GitHub or third-party mirrors (GHFast, GH-Proxy). Package verification stays enabled with mirrors; a failed verification discards the download.
-- When your installed build exactly matches the delta patch's base version, the smaller **delta patch** is preferred. If the delta is unavailable or fails verification, Floe falls back to the full package, and you can always **Download full update**.
+- Choose GitHub, GH-Proxy or GHFast as the **download source**. If a download fails, switch sources and try again. Verification applies to all three.
+- **Upgrading from 1.0.36 (145) to 1.0.38 (147)?** Start the download to get the full APK. You don’t need to install 1.0.37 or download a patch separately.
+- For other upgrades, Floe prefers a matching delta patch when available. If downloading, verifying or applying the patch fails, tap **Download full update** when prompted. If the full APK fails verification, stop the installation.
 - Installing requires your confirmation in the system dialog. When the Linux runtime component is updated too, Android may ask for a second confirmation — confirm each prompt in turn. Installing closes the app; save your work first.
 
 ### 1.3 Upgrading old clients
 
-If the in-app update fails on a very old client, download the latest full APK from the release page and install it over the existing copy once. No uninstall is needed and your data is kept.
+If 1.0.36 still says you’re up to date or an older version can’t update in the app, open the [Android 1.0.38 release](https://github.com/JiangNanGenius/floe-agent/releases/tag/android/v1.0.38). Download the full APK ending in **full-arm64-v8a.apk** and install it over the existing app. Reopen Floe, update the Linux runtime if prompted, then return to your task and check your files.
 
 ### 1.4 Reconnect after changing networks
 

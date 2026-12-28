@@ -1,7 +1,7 @@
-<!-- docs-updated: 2026-12-24 -->
+<!-- docs-updated: 2026-12-29 -->
 # 在 Mac 上使用 Floe Agent
 
-[English](MAC_GUIDE.md) · [模型与文件](SHARED_GUIDE.zh-CN.md) · [Mac 1.11.40 下载与更新说明](https://github.com/JiangNanGenius/floe-agent/releases/tag/floe-mac-v1.11.40)
+[English](MAC_GUIDE.md) · [模型与文件](SHARED_GUIDE.zh-CN.md) · [Mac 1.11.40 (70) 下载与更新说明](https://github.com/JiangNanGenius/floe-agent/releases/tag/floe-mac-v1.11.40)
 
 这份指南适用于 Apple 芯片、macOS 15 及以上的 Mac。第一次使用，准备一个空文件夹和一份不含敏感信息的材料，就能完成下面的练习。
 
@@ -63,7 +63,7 @@
 
 ## 保存一个可比较的项目版本
 
-1. 在 Mac 1.11.40 中，修改前先手动保存项目版本。让 Agent 只改一份文档，然后查看项目文件变更，逐项比较差异。
+1. 在 Mac 1.11.40 及以上版本中，修改前先手动保存项目版本。让 Agent 只改一份文档，然后查看项目文件变更，逐项比较差异。
 2. 若只想撤回该文件，在能核对原件时选择单项撤销。要撤销整轮，先看清本轮还改了哪些文件。遇到外部编辑冲突时先保留当前副本。
 3. 需要旧版本时恢复到独立目录。分别打开两处同名文件核对，再决定保留哪一份。
 

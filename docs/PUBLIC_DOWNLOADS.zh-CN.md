@@ -1,16 +1,16 @@
-<!-- docs-updated: 2026-12-24 -->
+<!-- docs-updated: 2026-12-29 -->
 # 公开下载与版本选择
 
-[English](PUBLIC_DOWNLOADS.md) · 2026-12-24 核对。按设备和安装方式选择，商店版本以所在地区为准。
+[English](PUBLIC_DOWNLOADS.md) · 2026-12-29 核对。按设备和安装方式选择，商店版本以所在地区为准。
 
 | 平台 | 获取方式 | 第一次使用 |
 | --- | --- | --- |
 | iPhone / iPad | [App Store](https://apps.apple.com/app/id6801209053) iOS / iPadOS 26+ | [安装和首个任务](QUICKSTART.zh-CN.md) |
-| iPhone / iPad 自签 | [GitHub 1.9.11（439）](https://github.com/JiangNanGenius/floe-agent/releases/tag/v1.9.11)，unsigned.ipa 需自行签名 | [工作台](WORKSPACES_GUIDE.zh-CN.md) |
-| Android 9+ ARM64 | [1.0.36 Full APK](https://github.com/JiangNanGenius/floe-agent/releases/tag/android/v1.0.36)，选 full-arm64-v8a.apk | [安装与更新](ANDROID_GUIDE.zh-CN.md) |
-| Apple 芯片 Mac，macOS 15+ | [1.11.40 DMG](https://github.com/JiangNanGenius/floe-agent/releases/tag/floe-mac-v1.11.40)，已有 Agent 或 Bridge 可检查更新 | [项目与恢复](MAC_GUIDE.zh-CN.md) |
-| Windows 11 x64 | [1.0.0-preview.1 公开预览版](https://github.com/JiangNanGenius/floe-agent/releases/tag/floe-windows-v1.0.0-preview.1)，选 Setup EXE，暂无 Authenticode 签名 | [先核对 SHA-256](WINDOWS_GUIDE.zh-CN.md) |
-| Linux | 目前仅列已核实的客户端运行环境 | [终端与 WSL 检查](LINUX_GUIDE.zh-CN.md) |
+| iPhone / iPad 自签 | [GitHub 1.9.23（451）](https://github.com/JiangNanGenius/floe-agent/releases/tag/v1.9.23)，unsigned.ipa 需自行签名 | [工作台](WORKSPACES_GUIDE.zh-CN.md) |
+| Android 9+ ARM64 | [1.0.38 (147) Full APK](https://github.com/JiangNanGenius/floe-agent/releases/tag/android/v1.0.38)，选文件名以 `full-arm64-v8a.apk` 结尾的完整包 | [安装与更新](ANDROID_GUIDE.zh-CN.md) |
+| Apple 芯片 Mac，macOS 15+ | [1.11.40 (70) DMG](https://github.com/JiangNanGenius/floe-agent/releases/tag/floe-mac-v1.11.40)，已有 Agent 或 Bridge 可检查更新 | [项目与恢复](MAC_GUIDE.zh-CN.md) |
+| Windows 11 x64 | [1.0.2 正式版](https://github.com/JiangNanGenius/floe-agent/releases/tag/floe-windows-v1.0.2)，应用内更新需确认安装。手动安装选 Setup EXE，无 Authenticode 签名 | [先核对 SHA-256](WINDOWS_GUIDE.zh-CN.md) |
+| Linux x86_64 | [1.1.4 桌面版与 CLI](https://github.com/JiangNanGenius/floe-agent/releases/tag/floe-linux-v1.1.4)，设备协作选桌面版。手动升级，无独立签名 | [下载与 SHA-256 校验](LINUX_GUIDE.zh-CN.md) |
 
 跨设备跟进电脑任务（Beta） · [Mac](MAC_GUIDE.zh-CN.md#device-sync) · [Windows](WINDOWS_GUIDE.zh-CN.md#device-link)
 
@@ -18,4 +18,4 @@
 
 商店安装请以所在地区的版本记录为准。标有 GitHub 版本的教程可能使用较新的功能。
 
-安装后在应用中核对版本。更新前先保存工作，阅读目标版本的发布说明。Floe Agent 与 [Mac Bridge](https://www.floe-agent.com/bridge)、[iOS Bridge](https://www.floe-agent.com/ios-bridge) 分别发布。
+安装后在应用中核对版本。更新前先保存工作，阅读目标版本的发布说明。Mac 统一版无需另装 Bridge。旧用户可查阅 [Mac Bridge 迁移说明](https://www.floe-agent.com/bridge)。[iOS Bridge](https://www.floe-agent.com/ios-bridge) 单独发布。
