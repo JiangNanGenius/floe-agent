@@ -16,7 +16,7 @@ jobs:
       github.repository == 'JiangNanGenius/floe-agent' &&
       github.ref == 'refs/heads/codex/qa-linux114-hosted99-pm01' &&
       github.event.created == false && github.event.deleted == false && github.event.forced == false &&
-      github.event.before == '075071750ba94b9ee9b5c2333e577ae221db60d5' && github.event.after == github.sha &&
+      github.event.before == 'b46c547b447f53c01a4843b5763bc9cc0f3fe471' && github.event.after == github.sha &&
       github.run_attempt == 1
     runs-on: ubuntu-24.04
     timeout-minutes: 55
@@ -43,7 +43,7 @@ jobs:
           readonly mode=all99
           [[ ! -e /.dockerenv && ! -e /run/.containerenv && ! -e /run/credentials/ssh-agent.socket ]]
           # A single pushed commit can itself be a merge. Require its only parent independently.
-          parent=075071750ba94b9ee9b5c2333e577ae221db60d5
+          parent=b46c547b447f53c01a4843b5763bc9cc0f3fe471
           [[ $GITHUB_RUN_ATTEMPT == 1 ]]
           /usr/bin/python3 -IB - "$GITHUB_EVENT_PATH" "$repo" "$GITHUB_SHA" "$parent" <<'PY'
           import json,sys
@@ -55,9 +55,15 @@ jobs:
           assert item['before']==parent and item['after']==tip and tip!=parent
           assert all(item[k] is False for k in ('forced','created','deleted'))
           PY
-          curl -q --retry 4 --retry-max-time 90 -fsS --proto '=https' --max-filesize 1048576 --connect-timeout 15 --max-time 60 \
-            "https://api.github.com/repos/$repo/git/commits/$GITHUB_SHA" | \
-            /usr/bin/python3 -IB -c 'import json,sys; c=json.load(sys.stdin); assert c["sha"]==sys.argv[1] and [v["sha"] for v in c["parents"]]==[sys.argv[2]]' "$GITHUB_SHA" "$parent"
+          (
+            export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_TERMINAL_PROMPT=0
+            proof=$(mktemp -d "$RUNNER_TEMP/floe-parent-XXXXXXXX")
+            cd "$proof"
+            git init -q --bare
+            timeout 90 git -c protocol.version=2 fetch -q --no-tags --depth=1 --filter=tree:0 "https://github.com/$repo.git" "$GITHUB_SHA"
+            [[ $(git rev-parse --verify FETCH_HEAD) == "$GITHUB_SHA" ]]
+            git --no-replace-objects cat-file commit "$GITHUB_SHA" | /usr/bin/python3 -IB -c 'import sys; header=sys.stdin.buffer.read().partition(b"\n\n")[0].splitlines(); assert [s for s in header if s.startswith(b"parent ")]==[b"parent "+sys.argv[1].encode()]' "$parent"
+          )
           echo PARENT_VERIFIED
           sudo -n true
           [[ $(awk '/MemAvailable:/{print $2}' /proc/meminfo) -ge 2097152 ]]
