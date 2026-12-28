@@ -2,6 +2,17 @@
 <rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle" version="2.0">
   <channel>
     <item>
+      <title>Floe Agent 1.11.42</title>
+      <pubDate>Mon, 28 Dec 2026 23:29:53 +0000</pubDate>
+      <link>https://github.com/JiangNanGenius/floe-agent/releases/tag/floe-mac-v1.11.42</link>
+      <sparkle:version>72</sparkle:version>
+      <sparkle:shortVersionString>1.11.42</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>
+      <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
+      <description>区分历史运行和当前计划设置，保护文件编辑草稿，并在远程审批路径过长时要求在 Mac 上核对。Distinguishes past runs from current schedule settings, protects file drafts and requires review on the Mac when a remote approval path is too long.</description>
+      <enclosure url="https://github.com/JiangNanGenius/floe-agent/releases/download/floe-mac-v1.11.42/Floe-Agent-1.11.42.dmg" length="78065951" type="application/octet-stream" sparkle:edSignature="7Q3Ha1RWZB5+hZofwfhlEvcdIL8KgQrCNOe7El1IWGUbqN+DHJ5079Z5Eom75mcXHIyPbTvwgJpszCXYJJ44BA==" />
+    </item>
+    <item>
       <title>Floe Agent 1.11.40</title>
       <pubDate>Sun, 20 Dec 2026 14:47:03 +0000</pubDate>
       <link>https://github.com/JiangNanGenius/floe-agent/releases/tag/floe-mac-v1.11.40</link>

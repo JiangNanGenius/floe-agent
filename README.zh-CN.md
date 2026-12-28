@@ -43,7 +43,7 @@ Floe 是开源 AI 工作台。先[连接能调用工具的模型](docs/SHARED_GU
 | --- | --- | --- |
 | **Floe Agent · iOS / iPadOS** | [App Store](https://apps.apple.com/app/id6801209053) · [GitHub IPA 1.9.23 (451)](https://github.com/JiangNanGenius/floe-agent/releases/tag/v1.9.23) | iOS / iPadOS 26+。商店版依地区更新。GitHub IPA 需自行签名，功能可能先于商店版提供。 |
 | **Floe Agent · Android** | [1.0.38 (147) Full APK](https://github.com/JiangNanGenius/floe-agent/releases/tag/android/v1.0.38) · [安装指南](docs/ANDROID_GUIDE.zh-CN.md) | Android 9+ ARM64。首次安装或从构建 145 升级，选文件名以 `full-arm64-v8a.apk` 结尾的完整包。 |
-| **Floe Agent · Mac** | [1.11.40 (70) DMG](https://github.com/JiangNanGenius/floe-agent/releases/tag/floe-mac-v1.11.40) · [使用指南](docs/MAC_GUIDE.zh-CN.md) | Apple 芯片，macOS 15+。打开项目后可直接使用本机终端。 |
+| **Floe Agent · Mac** | [1.11.42 (72) DMG](https://github.com/JiangNanGenius/floe-agent/releases/tag/floe-mac-v1.11.42) · [使用指南](docs/MAC_GUIDE.zh-CN.md) | Apple 芯片，macOS 15+。打开项目后可直接使用本机终端。 |
 | **Windows 11 x64** | [1.0.2 正式版](https://github.com/JiangNanGenius/floe-agent/releases/tag/floe-windows-v1.0.2) · [安装指南](docs/WINDOWS_GUIDE.zh-CN.md) | 应用内更新需确认安装。手动安装选 Setup EXE，无 Authenticode 签名，请先核对来源和 SHA-256。 |
 | **Linux x86_64** | [1.1.4 桌面版与 CLI](https://github.com/JiangNanGenius/floe-agent/releases/tag/floe-linux-v1.1.4) · [下载与校验](docs/LINUX_GUIDE.zh-CN.md) | 设备协作选桌面版。手动升级，提供 SHA-256 校验，无独立签名。 |
 
