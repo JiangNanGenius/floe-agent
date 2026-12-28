@@ -211,6 +211,30 @@ class Result(unittest.TestResult):
         completed.append(tag)
         print("UNIT",stage,tag,"OK",flush=True)
 
+def run_preview(case, result, expected):
+    # These previews do not exercise Move or Rename. Real, writable samples
+    # can trigger the optional libc probe. Model a missing renameat2 only at
+    # its capability check. Never load a library or substitute a file action.
+    import errno
+    import transfer_panel
+    import workspace_transfer
+    for module in (transfer_panel, workspace_transfer):
+        assert Path(module.__file__).resolve(strict=True) == app/"Desktop"/(module.__name__+".py")
+    assert transfer_panel.workspace_transfer is workspace_transfer
+    original = workspace_transfer._exclusive
+    probes = 0
+
+    def unavailable():
+        nonlocal probes
+        assert sys._getframe(1).f_code is transfer_panel.supported.__code__
+        probes += 1
+        raise OSError(errno.ENOSYS, "renameat2")
+
+    with unittest.mock.patch.object(workspace_transfer, "_exclusive", unavailable):
+        case.run(result)
+    assert workspace_transfer._exclusive is original
+    assert probes == expected
+
 required=["Desktop/workspace_reveal.py","Desktop/library_panel.py","Desktop/local_reading.py","Desktop/document_preview.py","Desktop/attachment_selection.py","Desktop/unsent_drafts.py","Device/store.py","Device/files.py","Device/desktop_ops.py","Device/host.py","Device/agent.py","Device/workbench.py"]
 expected=["list_cancel","list_aba","list_close","list_current","preview_cancel","preview_aba","preview_close","preview_current"]
 completed=[]
@@ -233,7 +257,7 @@ try:
     loaded=runpy.run_path(str(script),run_name="offline_sample")
     assert loaded["__file__"]==str(script) and seen==order[:5]
     result=Result()
-    loaded["Handoff"]("test_picker_expires_before_gio_handoff").run(result)
+    run_preview(loaded["Handoff"]("test_picker_expires_before_gio_handoff"), result, 4)
     assert result.testsRun==1 and result.wasSuccessful() and not blocked
     assert not result.skipped and not result.expectedFailures and not result.unexpectedSuccesses
     assert seen==order and completed==expected

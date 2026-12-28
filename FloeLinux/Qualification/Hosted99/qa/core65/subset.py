@@ -310,6 +310,31 @@ class Result(unittest.TestResult):
         if err:
             self.addError(test,err)
 
+
+def run_preview(case, result, expected):
+    # These previews do not exercise Move or Rename. Real, writable samples
+    # can trigger the optional libc probe. Model a missing renameat2 only at
+    # its capability check. Never load a library or substitute a file action.
+    import errno
+    import transfer_panel
+    import workspace_transfer
+    for module in (transfer_panel, workspace_transfer):
+        assert Path(module.__file__).resolve(strict=True) == app/"Desktop"/(module.__name__+".py")
+    assert transfer_panel.workspace_transfer is workspace_transfer
+    original = workspace_transfer._exclusive
+    probes = 0
+
+    def unavailable():
+        nonlocal probes
+        assert sys._getframe(1).f_code is transfer_panel.supported.__code__
+        probes += 1
+        raise OSError(errno.ENOSYS, "renameat2")
+
+    with unittest.mock.patch.object(workspace_transfer, "_exclusive", unavailable):
+        case.run(result)
+    assert workspace_transfer._exclusive is original
+    assert probes == expected
+
 if stage in ("labels","pdf"):
     script_name,test_class,names={"labels":["test-folder-navigation.py","Navigation",["test_open_with_distinguishes_list_preview_and_saved_copy","test_replaced_copy_requires_manual_reload_before_showing_content"]],"pdf":["test-workspace-reveal.py","Controls",["test_small_pdf_uses_file_row_guidance","test_pdf_guide_requires_matching_bytes_and_name","test_unavailable_pdf_returns_to_optional_file_action","test_failed_pdf_does_not_guide_a_stale_page"]]}[stage]
     required={"labels":["Desktop/library_panel.py","Desktop/history_panel.py","Desktop/workspace_reveal.py","Desktop/local_reading.py","Desktop/reading_panel.py","Desktop/document_preview.py"],"pdf":["Desktop/library_panel.py","Desktop/workspace_reveal.py","Desktop/local_reading.py","Desktop/reading_panel.py","Device/desktop_ops.py","Device/files.py"]}[stage]
@@ -326,7 +351,16 @@ if stage in ("labels","pdf"):
         tests=loaded[test_class]
         for method in names:
             result=Result()
-            tests(method).run(result)
+            if stage == "pdf":
+                count = {
+                    "test_small_pdf_uses_file_row_guidance": 2,
+                    "test_pdf_guide_requires_matching_bytes_and_name": 1,
+                    "test_unavailable_pdf_returns_to_optional_file_action": 0,
+                    "test_failed_pdf_does_not_guide_a_stale_page": 0,
+                }
+                run_preview(tests(method), result, count[method])
+            else:
+                tests(method).run(result)
             assert result.testsRun==1 and result.wasSuccessful() and not blocked
             assert not result.skipped and not result.expectedFailures and not result.unexpectedSuccesses
             assert not any(os.path.islink("/proc/self/fd/"+n) and os.readlink("/proc/self/fd/"+n).startswith("socket:")

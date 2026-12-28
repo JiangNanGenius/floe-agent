@@ -14,13 +14,13 @@ def checked(f,h):
 
 def prepare(repo):
     assert __debug__ and (sys.platform=="linux" and os.uname().machine=="x86_64" and os.geteuid()==0 and os.environ.get("FLOE_DISPOSABLE_QA")=="1" and os.statvfs(HERE).f_flag & os.ST_RDONLY) and sys.flags.isolated and sys.dont_write_bytecode
-    script=checked(HERE/"guardian.py","571522ac9b449b5a225b9bf8281ee8668205b4f6ed90b81ca223849024ebc119")
-    origin=checked(HERE/"origin.tsv","db0b96625be14b3a8a5a1b3ea554f17ea562a8d3c93e551f07ee80d1918bd7fd")
+    script=checked(HERE/"guardian.py","d440b217c20628da20feb2684fcc5e2cd024e51ab1c397af3e09abd336d02321")
+    origin=checked(HERE/"origin.tsv","40a4176de1843c474e56d7ac2cb9584c2b94729f520bfed3dab533c1ff9b4046")
     rows=[x.split("\t") for x in origin.decode("ascii").splitlines()]
-    lock=checked(HERE/"boot.lock","1c3a4203a58be8b9e90de6effb3b695a2cbad58c99deca79982f2ae51b514df1")
+    lock=checked(HERE/"boot.lock","4d92dbe5185bc77cf955051cc4f9830dc04f1f2b0aa0e70dca484de30f31b086")
     assert lock==b"".join(("\t".join(x[:3])+"\n").encode() for x in rows) and lock in script
     data=[checked(HERE/f,h) for h,n,name,f in rows]
-    assert len(rows)==13 and sum(map(len,data))==55984 and all(int(r[1])==len(f) for r,f in zip(rows,data))
+    assert len(rows)==13 and sum(map(len,data))==57449 and all(int(r[1])==len(f) for r,f in zip(rows,data))
     checked(STATIC/"select_source.py","19712c71103c13f39f37ca41a0a8611224fbbf19baf9bd4da03eff2b95cce46f")
     checked(WIRE/"wire.py","b63b198414d0751d46af8c48ea95fa009ed2ef6fba3b8a12e2794359a241f3b8")
     assert not {"select_source","wire"}.intersection(sys.modules)

@@ -20,14 +20,14 @@ c646e343ffdb5e1b248dd8f46316d1f2ef3e45e80b8785072773182a088714a8	1122	isolateD
 4e0bdfec62254437a1515410d426ad4b57f8d25ced4178e14f61030e94d290bb	4666	sysroot.py
 1ff82f4ac27584542e039b004f017c261467713a8a47af79656e9dfa4f53f214	1730	receive.py
 6bb3f540ad646697f7ba2fa900950d93698d018d4c8ed9d9c963561f55ec5ceb	1097	lane.sh
-32042e02ec179190df1c062ac2fcca120d2648f4c6df3ae69a499fa04c9e5bf8	13094	subset.py
+09561de5c9f163bf603299d34c71452224e2e4b3b7158be062cc931a495dd747	14120	subset.py
 74b139926b32d993157750269d95b0d6fa0de56df28347f623e751e80682204a	10602	picker.lock
 3d5727db27d49e674d0eb96c44af88ae5047c995ee83b306a34bb6f874ea178e	2199	unit.sh
 969a08957068faded59bc5fdc6bc118161b50b0aa54060bf640a2e0ad62bfd6c	3340	ctrl/precheck.sh
 a05d841da0722c693bd6878ae332f9307016c43646c04b3624e9bb85f9f9b0e6	440	ctrl/compare.guard
-266f68bc5d23ce81d5df61e7b168e359d656d4f4c8ec0919442dcc9c1e617383	752	wrap.sha256
+8c41b421a9a73a060a569c33995ba7526e112bd5ac6d9cd00bf57fa67dd1c1b8	752	wrap.sha256
 """
-PIN = "dbc50696e16c67e6dd7ca164a96fff6246635948e9fe359e9387df9a0e13bad0"
+PIN = "b0d241b48d398b60115357cf07e899c77952b5e343d3a172f64c9b3838b0d670"
 TOP = Path("/var/tmp")
 PROC = Path("/proc")
 UID = 61921
@@ -96,7 +96,7 @@ def quiet():
 def intake():
     need(hashlib.sha256(BOOT).hexdigest()==PIN)
     rows=[line.split("\t") for line in BOOT.decode("ascii").splitlines()]
-    need(len(rows)==13 and sum(int(r[1]) for r in rows)==44012)
+    need(len(rows)==13 and sum(int(r[1]) for r in rows)==45038)
     last=CLOCK()
     os.set_blocking(0,False)
     for h,n,path in rows:
