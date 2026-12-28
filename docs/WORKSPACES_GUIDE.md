@@ -1,4 +1,4 @@
-<!-- docs-updated: 2026-12-23 -->
+<!-- docs-updated: 2026-12-29 -->
 # Space and specialist workbenches
 
 [简体中文](WORKSPACES_GUIDE.zh-CN.md) · [User manual](USER_GUIDE.md) · [Quickstart](QUICKSTART.md)
@@ -194,6 +194,17 @@ Choose a project type in Space.
 | Sequence material for teaching | **Overview → Biology Project**. Open a project and inspect a record or annotations. | Record name, annotation range, and which file is the original or an exported copy. |
 
 Available formats and workbench options depend on the installed build.
+
+### Building projects: position a cabinet and check what you share
+
+> For [version 1.9.23 (451)](https://github.com/JiangNanGenius/floe-agent/releases/tag/v1.9.23) on iPhone and iPad. These steps still need on-device verification. If you’ll need the original in an older version, use **More → Save As… → Building project** to keep a copy before positioning the cabinet.
+
+1. **What if a furniture download fails?** Go online, open **Plan & model → 2D Plan → Furniture** and try the download again. Floe checks for updated model and preview links as needed for the 399 existing Scopia and Blend Swap items. These corrections don’t add items or replace models in your project. These link updates don’t apply to Poly Haven.
+2. **Position the cabinet.** Set the bays, shelves and doors in **Custom cabinets & sheets**, then tap **Save design for placement**. Return to the plan. If you’re drawing walls, tap **Finish walls**. Tap the sliders icon, choose **Plan options → Floor** and select a floor with a room. Reopen the menu and choose **Position cabinet**. Select a room. Use the bottom centre of the cabinet, excluding doors, for X, Y and lift in millimetres. Set rotation in degrees and tap **Apply**. Check the position and tap **Save project**. **Place at origin** creates a standalone cabinet.
+3. **Resize or move it.** After changing dimensions or panel thickness, tap **Update model**. Check the cabinet at its existing position and tap **Save project**. To move it, return to **Position cabinet**. Leave **Apply saved design dimensions too** off if it appears and you only want to move the cabinet. When changing rooms, **Apply** checks a straight path. To change floors or get past a narrow doorway, choose **Reinstall in selected room… → Reinstall**. This removes the original cabinet from its room and checks only the destination.
+4. **Check your changes.** Use **Undo** or **Redo** in the plan. Check the cabinet’s position and dimensions, save, then choose **More → Reopen**. If the saved version fails to load, the current layout and undo and redo history stay available. A successful reopen clears that history. If Floe reports different furniture positions in the plan and 3D, the project wasn’t saved. Undo or redo recent changes in Advanced tools, check both views and save again.
+
+**Only sending a drawing?** When sharing a complete building or CAD project from **Save As…** or **Space**, pause at **Share the entire project?** and check for private models, textures and CAD recovery data. Previously saved attachments may still be included after undoing or removing an item. Restoring an older working copy and then saving or using Save As can bring attachments back. If unsure, tap **Cancel**. In **Sheets & delivery → Floor plans → Floor scope**, select one floor, tap **Export PDF**, preview it and share only that PDF.
 
 ### 2D Design: draw a rectangle and deliver a DXF
 

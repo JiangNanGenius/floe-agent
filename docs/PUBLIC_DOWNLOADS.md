@@ -1,16 +1,16 @@
-<!-- docs-updated: 2026-12-24 -->
+<!-- docs-updated: 2026-12-29 -->
 # Public downloads and versions
 
-[简体中文](PUBLIC_DOWNLOADS.zh-CN.md) · Checked 24 December 2026. Choose your device and installation method. Store availability varies by region.
+[简体中文](PUBLIC_DOWNLOADS.zh-CN.md) · Checked 29 December 2026. Choose your device and installation method. Store availability varies by region.
 
 | Platform | Download | First steps |
 | --- | --- | --- |
 | iPhone / iPad | [App Store](https://apps.apple.com/app/id6801209053) iOS / iPadOS 26+ | [First task](QUICKSTART.md) |
-| Self-signed iPhone / iPad | [GitHub 1.9.11 (439)](https://github.com/JiangNanGenius/floe-agent/releases/tag/v1.9.11), sign the unsigned IPA yourself | [Workbenches](WORKSPACES_GUIDE.md) |
-| Android 9+ ARM64 | [1.0.36 Full APK](https://github.com/JiangNanGenius/floe-agent/releases/tag/android/v1.0.36), choose full-arm64-v8a.apk | [Install and update](ANDROID_GUIDE.md) |
-| Apple silicon Mac, macOS 15+ | [1.11.40 DMG](https://github.com/JiangNanGenius/floe-agent/releases/tag/floe-mac-v1.11.40), or check for updates in Agent or Bridge | [Projects and recovery](MAC_GUIDE.md) |
-| Windows 11 x64 | [1.0.0-preview.1 public preview](https://github.com/JiangNanGenius/floe-agent/releases/tag/floe-windows-v1.0.0-preview.1), Setup EXE without Authenticode | [Check SHA-256 first](WINDOWS_GUIDE.md) |
-| Linux | Only verified client runtimes are listed | [Terminal and WSL checks](LINUX_GUIDE.md) |
+| iPhone / iPad self-signing | [GitHub 1.9.23 (451)](https://github.com/JiangNanGenius/floe-agent/releases/tag/v1.9.23), sign the unsigned IPA yourself | [Workbenches](WORKSPACES_GUIDE.md) |
+| Android 9+ ARM64 | [1.0.38 (147) Full APK](https://github.com/JiangNanGenius/floe-agent/releases/tag/android/v1.0.38), choose the file ending in `full-arm64-v8a.apk` | [Install and update](ANDROID_GUIDE.md) |
+| Apple silicon Mac, macOS 15+ | [1.11.40 (70) DMG](https://github.com/JiangNanGenius/floe-agent/releases/tag/floe-mac-v1.11.40), or check for updates in Agent or Bridge | [Projects and recovery](MAC_GUIDE.md) |
+| Windows 11 x64 | [1.0.2 release](https://github.com/JiangNanGenius/floe-agent/releases/tag/floe-windows-v1.0.2). In-app updates require your confirmation. For manual installation, use the Setup EXE, which has no Authenticode signature. | [Check SHA-256 first](WINDOWS_GUIDE.md) |
+| Linux x86_64 | [1.1.4 Desktop and CLI](https://github.com/JiangNanGenius/floe-agent/releases/tag/floe-linux-v1.1.4). Choose Desktop for device workflows. Upgrade manually. Neither package has a separate signature. | [Downloads and SHA-256 checksums](LINUX_GUIDE.md) |
 
 Follow computer tasks across devices (Beta) · [Mac](MAC_GUIDE.md#device-sync) · [Windows](WINDOWS_GUIDE.md#device-link)
 
@@ -18,4 +18,4 @@ Regional App Store listings · [China mainland](https://apps.apple.com/cn/app/fl
 
 Check Version History in your local store. Tutorials marked with a GitHub version may cover newer features.
 
-Check your version in the app. Save your work and read the target release notes before updating. Floe Agent, [Mac Bridge](https://www.floe-agent.com/en/bridge) and [iOS Bridge](https://www.floe-agent.com/en/ios-bridge) ship separately.
+Check your version in the app. Save your work and read the target release notes before updating. The Mac app includes Bridge. For older installations, see [Mac Bridge migration](https://www.floe-agent.com/en/bridge). [iOS Bridge](https://www.floe-agent.com/en/ios-bridge) ships separately.

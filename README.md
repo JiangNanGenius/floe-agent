@@ -2,7 +2,7 @@
 
 **Build an interactive checklist on iPad.** Turn a workshop schedule and supply list into an offline web page. Check off paper and brushes, watch the count reach 2, then ask Floe to add a reset button to the same page.
 
-[Try it step by step](#see-floe-at-work) · [Choose a download](#get-started) · [Get started on Mac](docs/MAC_GUIDE.md) · [Try the Windows preview](docs/WINDOWS_GUIDE.md)
+[Try it step by step](#see-floe-at-work) · [Choose a download](#get-started) · [Get started on Mac](docs/MAC_GUIDE.md) · [Install on Windows](docs/WINDOWS_GUIDE.md) · [Install on Linux](docs/LINUX_GUIDE.md)
 
 <p align="center">
   <a href="https://www.floe-agent.com/en/features?utm_source=github&amp;utm_medium=referral&amp;utm_campaign=readme_demo_en#film"><img src="docs/images/showcase/floe-en.jpg" width="100%" alt="Floe Agent · Your models. Your files. Your machines. The Workshop Brief PDF open in Notes on iPad"></a>
@@ -25,9 +25,9 @@ Floe is an open-source AI workspace. [Connect a model that supports tools](docs/
 2. **Check the result.** Open `index.html` from the task files and switch to preview. Check two items. The count should be 2. If you only get a code block, check that the current mode allows file edits and ask Floe to save the page in the project.
 3. **Edit the same file.** Ask “Add a reset button to the existing page and keep all three items.” Reopen the preview, check two items and press Reset. All three boxes should be clear and the count should return to 0.
 
-**Pick up where you left off.** In the [self-signed iOS / iPadOS 1.9.11 build on GitHub](https://github.com/JiangNanGenius/floe-agent/releases/tag/v1.9.11), find the conversation by file type in Task Center → File Tasks. To plan the launch, enable Proactive Assistant (Beta) in Settings and follow the project’s `Notes.md`. Add `- [ ] Plan the workshop website launch`. Review the steps and acceptance checks in Activity. Choose **New task from plan**, check the project and request, then send.
+**Pick up where you left off.** In the [iOS / iPadOS 1.9.23 build for self-signing on GitHub](https://github.com/JiangNanGenius/floe-agent/releases/tag/v1.9.23), find the conversation by file type in Task Center → File Tasks. To plan the launch, enable Proactive Assistant (Beta) in Settings and follow the project’s `Notes.md`. Add `- [ ] Plan the workshop website launch`. Review the steps and acceptance checks in Activity. Choose **New task from plan**, check the project and request, then send.
 
-**Save a result on Android.** In 1.0.36, choose **Add to current project** on a result card and pick a folder and filename. The original stays in place.
+**Save a result on Android.** In 1.0.38, choose **Add to current project** on a result card and pick a folder and filename. The original stays in place.
 
 [**Explore the workshop demo**](https://www.floe-agent.com/en/features?utm_source=github&utm_medium=referral&utm_campaign=readme_demo_en#film) · [Earlier film on YouTube · Chinese interface](https://www.youtube.com/watch?v=nwesxhIiXuw) · [Bilibili (in Chinese)](https://www.bilibili.com/video/BV1mA4x6nETP/) · [Explore the interactive feature tour](https://www.floe-agent.com/en/features?utm_source=github&utm_medium=referral&utm_campaign=readme_en)
 
@@ -35,17 +35,17 @@ Recorded on iOS/iPadOS. Android's workflows and limits are described in its [own
 
 ## Get started
 
-**Work directly on your computer.** Install Floe Agent for Mac or the Windows 11 x64 public preview. Connect a model and open a project to chat, edit files and run commands.
+**Work directly on your computer.** Install Floe Agent for Mac, Windows 11 x64 or Linux desktop (x86_64). Connect a model and open a project to chat, edit files and run commands.
 
 Choose a build for your device in the [release centre](https://www.floe-agent.com/en/releases?utm_source=github&utm_medium=referral&utm_campaign=readme_en).
 
 | Product | Install or explore | What to know |
 | --- | --- | --- |
-| **Floe Agent · iOS / iPadOS** | [App Store](https://apps.apple.com/app/id6801209053) · [GitHub IPA 1.9.11](https://github.com/JiangNanGenius/floe-agent/releases/tag/v1.9.11) | iOS / iPadOS 26+. Store versions vary by region. The GitHub build requires self-signing and may include newer features. |
-| **Floe Agent · Android** | [1.0.36 Full APK](https://github.com/JiangNanGenius/floe-agent/releases/tag/android/v1.0.36) · [Setup](docs/ANDROID_GUIDE.md) | Android 9+ ARM64. Choose full-arm64-v8a.apk for the first install. |
-| **Floe Agent · Mac** | [1.11.40 DMG](https://github.com/JiangNanGenius/floe-agent/releases/tag/floe-mac-v1.11.40) · [Guide](docs/MAC_GUIDE.md) | Apple silicon, macOS 15+. Run commands locally in your project. |
-| **Windows 11 x64** | [1.0.0-preview.1 public preview](https://github.com/JiangNanGenius/floe-agent/releases/tag/floe-windows-v1.0.0-preview.1) · [Installation](docs/WINDOWS_GUIDE.md) | Setup EXE has no Authenticode signature. Check the source and SHA-256 first. |
-| **Linux environments** | [Mobile terminals and Windows WSL](docs/LINUX_GUIDE.md) | The Linux desktop app has no public installer yet. |
+| **Floe Agent · iOS / iPadOS** | [App Store](https://apps.apple.com/app/id6801209053) · [GitHub IPA 1.9.23 (451)](https://github.com/JiangNanGenius/floe-agent/releases/tag/v1.9.23) | iOS / iPadOS 26+. Store versions vary by region. The GitHub build requires self-signing and may include newer features. |
+| **Floe Agent · Android** | [1.0.38 (147) Full APK](https://github.com/JiangNanGenius/floe-agent/releases/tag/android/v1.0.38) · [Setup](docs/ANDROID_GUIDE.md) | Android 9+ ARM64. For a first install or an upgrade from build 145, choose the file ending in `full-arm64-v8a.apk`. |
+| **Floe Agent · Mac** | [1.11.40 (70) DMG](https://github.com/JiangNanGenius/floe-agent/releases/tag/floe-mac-v1.11.40) · [Guide](docs/MAC_GUIDE.md) | Apple silicon, macOS 15+. Run commands locally in your project. |
+| **Windows 11 x64** | [1.0.2 release](https://github.com/JiangNanGenius/floe-agent/releases/tag/floe-windows-v1.0.2) · [Installation](docs/WINDOWS_GUIDE.md) | In-app updates require your confirmation. For manual installation, verify the source and SHA-256 of the Setup EXE. It has no Authenticode signature. |
+| **Linux x86_64** | [1.1.4 Desktop and CLI](https://github.com/JiangNanGenius/floe-agent/releases/tag/floe-linux-v1.1.4) · [Downloads and checksums](docs/LINUX_GUIDE.md) | Choose Desktop for device workflows. Upgrade manually. SHA-256 checksums are available without a separate signature. |
 
 **Follow desktop tasks from your phone (Beta).** Start a task on [Mac](docs/MAC_GUIDE.md#device-sync) or [Windows](docs/WINDOWS_GUIDE.md#device-link), then pair and authorize your phone to check progress and answer questions. Commands still run on the computer. This connection is separate from iCloud sync.
 
@@ -129,8 +129,8 @@ Start with your platform; use the shared guide for models, tasks and files.
 
 - **First result** — [Quickstart](docs/QUICKSTART.md) · [Quickstart in Chinese](docs/QUICKSTART.zh-CN.md)
 - **iOS / iPadOS** — [Website guide index](https://www.floe-agent.com/docs/ios/en.html?utm_source=github&utm_medium=referral&utm_campaign=ios_docs_readme_en) · [Full manual](docs/USER_GUIDE.md) · [Workspace tutorials](docs/WORKSPACES_GUIDE.md)
-- **Windows 11 x64** — [Public preview setup and file tasks](docs/WINDOWS_GUIDE.md)
-- **Linux** — [Mobile runtimes and Windows WSL](docs/LINUX_GUIDE.md)
+- **Windows 11 x64** — [Installation, upgrades and file tasks](docs/WINDOWS_GUIDE.md)
+- **Linux** — [Desktop, CLI, mobile runtimes and Windows WSL](docs/LINUX_GUIDE.md)
 - **Android** — [Website guide index](https://www.floe-agent.com/docs/android/en.html?utm_source=github&utm_medium=referral&utm_campaign=android_guide_readme_en) · [Android manual](docs/ANDROID_GUIDE.md) · [Android 9/10 USB activation](docs/ANDROID_GUIDE.md#32-android-910-one-time-usb-setup-from-a-computer)
 - **Shared workflows** — [Models, tasks & files](docs/SHARED_GUIDE.md)
 - **Mac** — [Install Floe, open a project and resume a task](docs/MAC_GUIDE.md)
