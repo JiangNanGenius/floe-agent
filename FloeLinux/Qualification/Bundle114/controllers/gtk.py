@@ -16,7 +16,7 @@ assert app==Path.cwd() and os.environ["FLOE_XVFB_QA"]=="1"
 sys.path[:0]=[str(app/x) for x in ("Desktop","Device","Tools")]
 import toolbox_panel as panels
 import socket,time,tasks,host,schedule_runs
-from store import now,uid
+from store import now,uid,Reject
 import gi
 gi.require_version("Gtk","4.0")
 gi.require_version("Gdk","4.0")
@@ -133,6 +133,42 @@ def dialog(w,title):
     assert len(found)<=1
     return found[0] if found else None
 
+# Observe the real detail reader. No extra reads, intercepted decisions or forced refreshes.
+stats=None
+original_detail=schedule_runs.device_detail
+def counted_detail(*args,**kwargs):
+    trace=stats if kwargs.get("refresh") else None
+    if trace is not None:
+        trace[0]+=1
+    try:
+        return original_detail(*args,**kwargs)
+    except BaseException as exc:
+        if trace is not None:
+            trace[1]+=1
+            trace[2]+=int(isinstance(exc,Reject))
+        raise
+schedule_runs.device_detail=counted_detail
+
+def timeout_state(d,start,step,tags):
+    def mask(nodes):
+        return sum(1<<i for i,tag in enumerate(tags) if any(tag in x.get_text() for x in nodes))
+    panel=d.get_child()
+    labels_all=[x for x in children(d) if isinstance(x,Gtk.Label)]
+    inside=[x for x in children(panel) if isinstance(x,Gtk.Label)] if panel else []
+    def under(widget,role):
+        while widget is not None:
+            if widget.get_css_name()==role:
+                return True
+            widget=widget.get_parent()
+        return False
+    popup=mask([x for x in labels_all if under(x,"tooltip") or under(x,"popover")])
+    stack=int(isinstance(panel,Gtk.Stack) and panel.get_visible_child_name()=="detail")
+    slot=("late_page","detail_revoke","regrant","visible_list_regrant","late_regrant").index(step)
+    calls,errors,denied=stats or (0,0,0)
+    print("DIAG pane=%d stale=%d visible=%d inside=%d popup=%d mapped=%d detail=%d calls=%d errors=%d denied=%d ms=%d" %
+          (slot,mask(labels_all),mask([x for x in labels_all if x.get_mapped()]),mask(inside),popup,
+           int(d.get_mapped()),stack,calls,errors,denied,round(1000*(time.monotonic()-start))),flush=True)
+
 def clear_time(d,start,step,forbidden_texts):
     # Observation latency includes GLib scheduling and the first settled GTK frame.
     for _ in range(210):
@@ -145,6 +181,7 @@ def clear_time(d,start,step,forbidden_texts):
             print("FRAME",step,"clear_ms",round((time.monotonic()-start)*1000),flush=True)
             return
         yield 15
+    timeout_state(d,start,step,forbidden_texts)
     raise TimeoutError(step)
 
 def offline_call(self,**args):
@@ -223,6 +260,7 @@ def svg():
     print("SVG decode=3 nonempty=3",flush=True)
 
 def work():
+    global stats
     global saved_before_close
     yield from wait(lambda:hasattr(ui,"ui") and ui.ui.state and not ui.ui.loading)
     w=ui.ui
@@ -434,6 +472,8 @@ def work():
 
     with store.tx() as db:
         store.revoke(db,peer,rid)
+        assert not db.execute("SELECT 1 FROM grants WHERE peer=? AND project=?",(peer,rid)).fetchone()
+    stats=[0,0,0]
     start=time.monotonic()
     stale=["Linked","First line","Inspect the same document",target["conversationID"][-8:]]
     yield from clear_time(d,start,"detail_revoke",stale)

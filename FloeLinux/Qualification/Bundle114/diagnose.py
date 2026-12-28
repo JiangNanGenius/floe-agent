@@ -13,6 +13,10 @@ for path in files:
         f.seek(max(0,path.stat().st_size-131072))
         data=f.read(131072).decode("utf-8","replace")
     print("STOP",phase,path.name)
+    if phase=="gui" and path.suffix==".raw":
+        for line in data.splitlines():
+            if re.fullmatch(r"DIAG pane=[0-4] stale=\d{1,2} visible=\d{1,2} inside=\d{1,2} popup=\d{1,2} mapped=[01] detail=[01] calls=\d{1,5} errors=\d{1,5} denied=\d{1,5} ms=\d{1,6}",line,re.ASCII):
+                print(line)
     for m in re.findall(r"(?m)^(?:FIRST |failed )?([a-zA-Z]{1,40}(?:Error|Exception)|error:|fatal:|STOP (?:zh|en))",data)[-3:]:
         print("KIND",m)
     for kind in ("No space left on device","No such file or directory","Permission denied","not found",

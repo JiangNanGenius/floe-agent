@@ -40,7 +40,7 @@ git("config","remote.origin.partialclonefilter","blob:none")
 git("fetch","--no-tags","--depth=1","--filter=blob:none","origin",ref,tip)
 assert git("rev-parse",ref+"^{tree}").decode().strip()==tree
 assert [x for x in git("cat-file","commit",tip).split(b"\n\n",1)[0].splitlines()
-        if x.startswith(b"parent ")] == [b"parent 0ca8310e701f6cf242476b4a8f8935b1eaae8db9"]
+        if x.startswith(b"parent ")] == [b"parent 4716984dcbed36158a5fd374385813a97a4ef629"]
 old, now = index(ref), index(tip)
 need = {}
 taken = set()

@@ -16,7 +16,7 @@ for rel in private-run private-isolate drop.py; do
   [[ ! -L $W/$rel && $(stat -c %u "$W/$rel") == 0 ]]
   cmp "offline/$rel" "$W/$rel"
 done
-for phase in prep engine stage audit audit2 apply gui;do
+for phase in prep gui;do
   test ! -e "$W/$phase.out"
   cmp "controllers/$phase" "$W/controllers/$phase"
 done
@@ -34,32 +34,21 @@ sz=$(stat -c %s "$W/transfer.tgz")
 sed -e "s/@NEW_ARCHIVE_SHA256@/${d%% *}/" -e "s/@NEW_ARCHIVE_SIZE@/$sz/" offline/verify-input.in | cmp - "$W/verify-input"
 # Never execute a script from the extracted input as root.
 setpriv --reuid=61921 --regid=61921 --clear-groups --no-new-privs --bounding-set=-all --inh-caps=-all --ambient-caps=-all env -i PATH="$PATH" LC_ALL=C W="$W" /bin/bash "$W/verify-input"
-for phase in prep engine stage audit audit2 apply gui;do
+for phase in prep gui;do
   echo "BEGIN $phase"
   if ! /bin/bash "$W/private-run" "$W" "$phase"; then
     python3 -IB /suite/diagnose.py "$W" "$phase"
     exit 74
   fi
   case "$phase" in
-    prep) marker=CHECK_PASS ;;
-    engine) marker=HOST_PASS ;;
-    stage) marker=ASSEMBLY_OK ;;
-    audit) marker=AUDIT_OK ;;
-    audit2) marker=APP94_MATCH ;;
-    apply) marker=UPGRADES_OK ;;
+    prep) marker=OVERLAY_OK ;;
     gui) marker=GUI_COMPLETE ;;
   esac
   grep -Fx "$marker" "$W/$phase.out"
   grep -E '^GATE (prep|engine|stage|audit2?|apply|gui) uid=61921 caps=0 nnp=1 readonly=1 netns=lo-only routes=0 seccomp families ' "$W/$phase.out"
-  if [[ $phase == audit2 ]]; then
-    (cd "$W/work"; sha256sum gui/floe-linux-desktop-1.1.4-x86_64.tar.gz{,.sha256} cli/floe-linux-cli-1.1.4-x86_64.tar.gz{,.sha256}) >"$W/audited"
-  fi
   if [[ $phase == gui ]]; then
     for lang in zh en; do grep -Fx "PASS $lang unexpected=0" "$W/$phase.out"; done
   fi
 done
-for marker in cli_up_down_pass gui_up_down_pass menu_conflict_install_rollback_pass;do
-  grep -Fx "$marker" "$W/apply.out"
-done
 ! pgrep -u 61921 >/dev/null || exit 71
-echo DUAL_BUNDLE_QA_OK
+echo GTK_DIAGNOSTIC_OK
