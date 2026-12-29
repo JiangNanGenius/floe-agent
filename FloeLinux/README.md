@@ -1,4 +1,4 @@
-# Floe Linux 1.1.4
+# Floe Linux 1.1.5
 
 在 Linux 终端执行本地任务、连续对话和查询历史。此版本以操作系统账户为信任边界。普通 CLI 不启动监听，也不依赖桌面环境。
 
@@ -13,7 +13,7 @@ The standalone CLI needs no GUI or listener. The device bundle adds an optional 
 Choose one archive for your system and architecture and its matching .sha256 file. Desktop includes the CLI. Start in an empty directory and keep all bundled libraries together. The example uses the x86_64 CLI archive. For Desktop, replace cli with desktop.
 
 ```bash
-bundle=floe-linux-cli-1.1.4-x86_64
+bundle=floe-linux-cli-1.1.5-x86_64
 sha256sum -c "$bundle.tar.gz.sha256" &&
 tar -xzf "$bundle.tar.gz" &&
 export PATH="$PWD/$bundle:$PATH" &&
@@ -25,6 +25,10 @@ export PATH="$PWD/$bundle:$PATH" &&
 在有文件权限的本机项目中，使用「打开方式…」选择已安装的应用。完成编辑并保存后回到原任务，手动刷新文件。若提示文件有变化，请先保留未保存的编辑，再决定是否重读。选择外部应用会将文件路径交给它，后续访问由该应用和系统管理。只读或远程原件不能直接交接，请先按权限另存本地副本。
 
 In an authorized local project, use **Open With…** to choose an installed app. Save your changes there, return to the task and refresh the file manually. If the file changed, keep a copy of any unsaved edits before reloading. The selected app receives the file path and uses its own system access. For remote or read-only originals, save an authorized local copy first.
+
+在预览中另存编辑副本后，可用「定位原件和副本」回到所在文件夹，分别核对两份文件。用桌面包的 `device result --output` 保存结果时，如果提示目标已创建但清理或核对出错，请先检查目标文件，不要覆盖或重复获取。
+
+After saving an edited copy from the preview, choose **Locate original and copy** to check both files in their folder. If the desktop bundle’s `device result --output` reports that the destination was created but cleanup or verification failed, check the destination first. Do not overwrite or fetch it again.
 
 在任务中心的全部任务下，可只读查看已授权的项目跟进。已受理的请求若暂时无法刷新，请先查看原任务的进度，避免重复提交。
 

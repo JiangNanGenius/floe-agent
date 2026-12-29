@@ -66,7 +66,7 @@ extension HostRunService {
             }
             let (profile, model) = profiles(endpoint: turn.provider, baseURL: baseURL, name: turn.model,
                                             hasTools: !tools.isEmpty)
-            let credentials = ProviderCredentials(apiKey: turn.key.isEmpty ? nil : turn.key)
+            let credentials = Self.credentials(turn.key)
             var request = ProviderStreamRequest(provider: profile, model: model,
                 messages: turn.messages.map { ($0.role, $0.content) },
                 contentMessages: turn.messages.map { ProviderMessage(role: $0.role, text: $0.content) },

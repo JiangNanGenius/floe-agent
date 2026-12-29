@@ -432,7 +432,8 @@ def preview_supported(path, kind):
     return supported(path) and Path(path).suffix.lower() in _OFFICE and kind == Path(path).suffix[1:].lower()
 
 
-def open_with(w, ui, project, saved, status, current, *, path=None, listing=None, preview_stamp=None):
+def open_with(w, ui, project, saved, status, current, *, path=None, listing=None, preview_stamp=None,
+              on_copy=None):
     """Use the original file-row checks for an Office preview, including read-only copy handling."""
     gio, tr = ui.gio, ui.tr
     pid, folder = project["id"], project["folder"]
@@ -560,7 +561,13 @@ def open_with(w, ui, project, saved, status, current, *, path=None, listing=None
                 if watch():
                     dlg.close()
                     if target:
-                        if preview_stamp is not None:
+                        if on_copy is not None:
+                            message = tr("Saved “{}”. Locate the copy, then choose Open With on its row.",
+                                         "已保存“{}”。请定位副本，再在副本行选择“打开方式”。")
+                            if preview_stamp is not None:
+                                message += tr(" This preview still shows the read-only file.",
+                                              "当前仍预览只读文件。")
+                        elif preview_stamp is not None:
                             message = tr("Saved “{}”. This preview still shows the read-only file. "
                                          "Go back and choose Open With on the copy.",
                                          "已保存“{}”。当前仍预览只读文件。请返回列表，在副本行选择“打开方式”。")
@@ -568,6 +575,8 @@ def open_with(w, ui, project, saved, status, current, *, path=None, listing=None
                             message = tr("Saved “{}”. Reload the folder and choose Open With on the copy.",
                                          "已保存“{}”。请重新加载文件夹，在副本行选择“打开方式”。")
                         status.set_text(message.format(Path(target).name))
+                        if on_copy is not None:
+                            on_copy(stamp[0], path, target)
                     else:
                         status.set_text(tr("Copy not confirmed. Reload the folder.", "未确认复制结果，请刷新目录。"))
             w.async_call(work, copied)

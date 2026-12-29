@@ -19,15 +19,52 @@ from host import query
 from store import Reject, Store, decode, encode, uid
 
 
+# "first" alone also occurs in the file-edit tool description.
+FIRST_PROMPT = "first pause " + uid()
+
+
 class Provider(res.Model):
+    def do_GET(self):
+        # A manually entered model must work without a discovery endpoint.
+        self.server.calls.append(None)
+        self.send_error(404)
+
     def do_POST(self):
         stream = self.rfile
         raw = stream.read(int(self.headers["Content-Length"]))
-        auth = self.headers.get("Authorization", "").strip()
+        body = decode(raw)
         expected = self.server.expected
-        self.server.calls.append(
-            (auth == "Bearer " + expected if expected else auth in ("", "Bearer"), b"first" in raw)
+        # Even a blank header or a bare Bearer can make a gateway reject the request.
+        valid = (
+            self.headers.get_all("Authorization", []) == (["Bearer " + expected] if expected else [])
+            and "x-api-key" not in self.headers
+            and body.get("model") == "demo" and body.get("stream") is True
         )
+        if self.server.messages:
+            valid = (
+                valid and self.path == "/team/v1/messages"
+                and self.headers.get("anthropic-version") == "2023-06-01"
+                and body.get("max_tokens") == 8192 and "stream_options" not in body
+            )
+            self.server.calls.append((valid, FIRST_PROMPT.encode() in raw))
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.end_headers()
+            for event in (
+                dict(type="message_start"),
+                dict(type="content_block_start", index=0, content_block=dict(type="text", text="")),
+                dict(type="content_block_delta", index=0, delta=dict(type="text_delta", text="Done")),
+                dict(type="content_block_stop", index=0),
+                dict(type="message_delta", delta=dict(stop_reason="end_turn")),
+                dict(type="message_stop"),
+            ):
+                self.wfile.write(b"event: " + event["type"].encode() + b"\ndata: " + encode(event) + b"\n\n")
+            return
+        valid = (
+            valid and self.path == "/chat/completions"
+            and "max_tokens" not in body and "max_completion_tokens" not in body
+        )
+        self.server.calls.append((valid, FIRST_PROMPT.encode() in raw))
         self.rfile = io.BytesIO(raw)
         try:
             super().do_POST()
@@ -56,6 +93,7 @@ def run():
             s = stack.enter_context(ThreadingHTTPServer(("127.0.0.1", 0), Provider))
             s.gate = threading.Event()
             s.expected = ""
+            s.messages = False
             s.calls = []
             s.url = "http://127.0.0.1:" + str(s.server_port)
             threading.Thread(target=s.serve_forever, daemon=True).start()
@@ -132,7 +170,7 @@ def run():
             mode="start",
             projectID=project,
             operationID=uid(),
-            text="first pause",
+            text=FIRST_PROMPT,
             modelBinding=call(action="desktop")["modelBinding"],
             files=[],
         )
@@ -178,6 +216,13 @@ def run():
         )
         wait(start("second"))
         assert b.calls == [(True, False)]
+        b.messages = True
+        gateway = b.url + "/team/v1/"
+        change(gateway, provider="anthropic")
+        assert read()["baseUrl"] == gateway and not read()["authenticated"]
+        wait(start("third"))
+        assert a.calls == [(True, True)] and b.calls == [(True, False), (True, False)]
+        print("PASS manual model, no discovery, keyless Chat and Anthropic gateway, one POST per turn", flush=True)
         call(action="provider", mode="reset", revision=read()["revision"])
         assert not read()["custom"] and not read()["enabled"]
         print(

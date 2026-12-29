@@ -49,6 +49,64 @@ def fixture_content(messages, role, expected=None):
 
 
 class ResultWireTests(unittest.TestCase):
+    def test_result_cli_publication_boundary(self):
+        """Pure in-memory source check. The isolated filesystem cases cover actual hard links."""
+        import base64
+        import hashlib
+        import io
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+
+        import client
+        import device
+
+        data = b"one\x00result\r\n"
+        receipt = dict(size=len(data), digest=hashlib.sha256(data).hexdigest())
+        packet = dict(receipt, offset=0, hasMore=False, bytes=base64.b64encode(data).decode())
+        info = SimpleNamespace(st_dev=2, st_ino=3, st_size=len(data))
+        for stage in ("exists", "cleanup", "read", "stat", "success"):
+            with self.subTest(stage=stage):
+                output, temp, filesystem = Mock(), Mock(), Mock()
+                filesystem.path.lexists.return_value = False
+                filesystem.path.samestat = os.path.samestat
+                temp.lstat.return_value = output.lstat.return_value = filesystem.fstat.return_value = info
+                stream = io.BytesIO()
+                stream.name, stream.fileno = "synthetic", lambda: 42
+                if stage == "exists":
+                    filesystem.link.side_effect = FileExistsError("synthetic")
+                elif stage == "cleanup":
+                    temp.unlink.side_effect = OSError("synthetic")
+                elif stage == "read":
+                    stream.read = Mock(side_effect=OSError("synthetic"))
+                elif stage == "stat":
+                    output.lstat.side_effect = OSError("synthetic")
+                request = Mock(return_value=packet)
+                stdout, stderr = io.StringIO(), io.StringIO()
+                with patch.object(client, "os", filesystem), patch.object(client, "Path", return_value=temp), \
+                        patch.object(client.tempfile, "NamedTemporaryFile", return_value=stream), \
+                        patch.object(device, "main", lambda: client.fetch(request, {}, output)), \
+                        patch.object(sys, "stdout", stdout), patch.object(sys, "stderr", stderr):
+                    if stage == "success":
+                        device.entrypoint()
+                        self.assertEqual(json.loads(stdout.getvalue()), receipt)
+                        self.assertEqual(stderr.getvalue(), "")
+                    else:
+                        with self.assertRaises(SystemExit) as stopped:
+                            device.entrypoint()
+                        self.assertEqual(stopped.exception.code, 2)
+                        self.assertEqual(stdout.getvalue(), "")
+                        error = json.loads(stderr.getvalue())
+                        if stage != "exists":
+                            message = error.pop("message")
+                            self.assertIn("Check the destination file first", message)
+                            self.assertIn("请先检查目标文件", message)
+                            self.assertNotIn("synthetic", message)
+                        self.assertEqual(error, {"failure": "unavailable"})
+                request.assert_called_once_with("result", offset=0)
+                filesystem.link.assert_called_once_with(temp, output, follow_symlinks=False)
+                output.unlink.assert_not_called()
+                temp.unlink.assert_called_once_with()
+
     def test_dispatch_envelope(self):
         clock = ("Runtime clock at dispatch: 2026-01-01T00:00:00Z; timeZone=UTC; "
                  "utcOffsetSeconds=0; locale=en_US. "
@@ -598,6 +656,82 @@ event("done")
         with self.assertRaisesRegex(Reject, "conflict"):
             fetch(call, {}, path)
         self.assertFalse(list(self.work.iterdir()))
+
+    def test_result_current_path_across_packets(self):
+        """Use the real v2 handler and client. Only the transport is in memory."""
+        from hashlib import sha256
+        from types import SimpleNamespace
+        import client
+
+        grant = self.editable()["grantID"]
+        source = self.work / "report.bin"
+        source.write_bytes(b"at completion")
+        create = dict(vectors("tasks")[1]["request"], grantID=grant)
+        receipt = self.net.tasks.handle(A, create)["receipt"]
+        with self.s.tx() as db:
+            task = load(db, receipt["conversationID"], A, grant)
+            finish(db, task, "completed")
+        self.frame(A, dict(version=1, operation="offers"))
+        dest = self.work.parent / "received"
+        dest.mkdir()
+        args = SimpleNamespace(action="result", peer=A, project=self.project, grant=grant,
+                               task=task["id"], run=task["run"], path=source.name, output=dest / source.name)
+        first = b"a" * 393216 + b"\x00one"
+        second = b"b" * 393216 + b"\xfftwo"
+
+        def replace(data):
+            tmp = self.work / "new"
+            tmp.write_bytes(data)
+            tmp.replace(source)
+
+        def download(change=None, expected_offsets=(0, 393216)):
+            offsets = []
+
+            def exchange(store, *, action, peer, operation, request):
+                self.assertIs(store, self.s)
+                self.assertEqual((action, peer, operation), ("request", A, "deviceTask"))
+                self.assertEqual(request, dict(version=2, operation="result", projectID=self.project,
+                                              grantID=grant, conversationID=task["id"], runID=task["run"],
+                                              path=source.name, offset=len(offsets) * 393216))
+                offsets.append(request["offset"])
+                reply = self.frame(peer, envelope(request, operation))
+                if "failure" in reply:
+                    self.assertNotIn("remotePayload", reply)
+                    raise Reject(reply["failure"])
+                if change and len(offsets) == 1:
+                    change()
+                return decode(payload(reply["remotePayload"]))
+
+            with patch.object(client, "query", exchange):
+                try:
+                    return client.run(self.s, args)
+                finally:
+                    self.assertEqual(tuple(offsets), expected_offsets)
+
+        # Results describe the current authorised path, not a historical file snapshot.
+        source.unlink()
+        with self.assertRaisesRegex(Reject, "^notShared$"):
+            download(expected_offsets=(0,))
+        self.assertEqual(list(dest.iterdir()), [])
+        # The file denial alone does not mean that the project was revoked.
+        with self.s.tx() as db:
+            self.assertTrue(self.s.access(db, A, self.project, grant)["files"])
+        replace(first)
+        with self.assertRaisesRegex(Reject, "^conflict$"):
+            download(lambda: replace(second))
+        self.assertEqual(list(dest.iterdir()), [])
+        self.assertEqual(download(), dict(size=len(second), digest=sha256(second).hexdigest()))
+        self.assertEqual(args.output.read_bytes(), second)
+        args.output = dest / "another.bin"
+
+        def revoke():
+            with self.s.tx() as db:
+                self.s.revoke(db, A, self.project)
+
+        with self.assertRaisesRegex(Reject, "^notShared$"):
+            download(revoke)
+        self.assertEqual(list(dest.iterdir()), [dest / source.name])
+        self.assertEqual((dest / source.name).read_bytes(), second)
 
     def test_expired_edit_approval(self):
         create = vectors("tasks")[1]["request"]

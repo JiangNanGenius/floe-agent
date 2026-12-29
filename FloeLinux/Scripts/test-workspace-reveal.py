@@ -217,6 +217,55 @@ class Controls(unittest.TestCase):
         self.requests[n][3](self.manager, object())
         self.idle.pop(0)()
 
+    def test_locate_copy_while_original_is_away(self):
+        """A missing original must not promote its sibling. Reload should find it again."""
+        import desktop_ops
+        import local_reading
+        import reading_panel
+
+        self.harness("en")
+        pane, w, ui = self.browser, self.w, self.ui
+        w.copy_guard, w.composing = None, False
+        w.inspector.allowed.return_value = True
+        w.call.side_effect = lambda **kw: desktop_ops.request(self.store, kw)
+        ui.scroll.return_value.get_vadjustment.return_value.get_value.return_value = 0
+        ui.gtk.SearchEntry.return_value.get_text.return_value = ""
+        ui.gtk.SearchEntry.return_value.get_visible.return_value = False
+        pane.insert_actions = Mock()
+        folder = self.path.rpartition("/")[0]
+        pane.open(self.pid, folder, self.path)
+        self.run_job()
+        preview = read_document(self.root, self.pid, self.path, lambda: True)
+        copy = local_reading.copy_document(self.root, self.pid, self.path, preview, "copy.txt",
+                                           {"text": "my draft"}, lambda: True, receipt=True)
+        reading_panel.open_copy(pane, self.pid, copy)
+        self.run_job()
+        moved = self.file.with_name("a.txt")
+        self.file.rename(moved)
+        locate = self.buttons["Locate original and copy"]
+        self.buttons.clear()
+        locate.click()
+        self.run_job()
+        self.assertNotIn("Original location · a.txt", self.buttons)
+        self.assertNotIn("Original location · 样本.txt", self.buttons)
+        self.assertIn("Copy location · copy.txt", self.buttons)
+        self.assertTrue(any(label.set_text.called and "Could not locate both files" in
+                            label.set_text.call_args.args[0] for label in self.labels))
+        self.file.write_bytes(b"replacement")
+        reload_button = self.buttons["Reload"]
+        self.buttons.clear()
+        self.assertTrue(reload_button.click())
+        self.run_job()
+        self.assertTrue(self.buttons["Original location · 样本.txt"].click())
+        ui.label.reset_mock()
+        self.run_job()
+        self.assertEqual(pane.file, self.path)
+        self.assertTrue(any(c.args[0] == "replacement" for c in ui.label.call_args_list))
+        self.assertEqual(moved.read_bytes(), b"QA")
+        self.assertEqual((self.folder / copy.path).read_bytes(), b"my draft")
+        self.assertEqual((self.requests, self.queue), ([], []))
+        w.modal.assert_not_called()
+
     def test_project_menu_anchor_and_late_click(self):
         self.harness()
         self.library.menu(self.anchor, project=self.row)
