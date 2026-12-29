@@ -412,6 +412,31 @@ struct ProviderFormSpecAppTests {
         #expect(ProviderEditorViewModel.fillingMissingRoleDefaults(
             separate, canonical: [generateOnly, both], role: .image, provider: provider
         ).imageGenerationModelID == both.id)
+
+        var editOnly = both
+        editOnly.id = UUID()
+        editOnly.capabilities = [.imageEditing]
+        var foreign = editOnly
+        foreign.providerID = UUID()
+        var disabled = editOnly
+        disabled.isEnabled = false
+        #expect(!ProviderEditorViewModel.supportsImageRoute(.edit, model: foreign, provider: provider))
+        #expect(!ProviderEditorViewModel.supportsImageRoute(.edit, model: disabled, provider: provider))
+        let editFirst = [editOnly, generateOnly]
+        let split = ProviderEditorViewModel.fillingMissingRoleDefaults(
+            .init(auxiliaryImageMode: .separate), canonical: editFirst, role: .image, provider: provider)
+        #expect(split.imageGenerationModelID == generateOnly.id)
+        #expect(split.imageEditingModelID == editOnly.id)
+        let sharedOnly = ProviderEditorViewModel.fillingMissingRoleDefaults(
+            .init(auxiliaryImageMode: .shared), canonical: editFirst, role: .image, provider: provider)
+        #expect(sharedOnly.sharedImageModelID == nil)
+        let editAlone = ProviderEditorViewModel.fillingMissingRoleDefaults(
+            .init(auxiliaryImageMode: .separate), canonical: [editOnly], role: .image, provider: provider)
+        #expect(editAlone.imageGenerationModelID == nil)
+        #expect(editAlone.imageEditingModelID == editOnly.id)
+        #expect(ProviderEditorViewModel.fillingMissingRoleDefaults(
+            split, canonical: [both], role: .image, provider: provider
+        ).imageEditingModelID == editOnly.id)
     }
 
     @Test("The conversation role path is untouched by the media fill")

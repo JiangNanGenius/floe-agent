@@ -11,6 +11,7 @@
 #if canImport(SwiftUI) && canImport(UIKit)
 import Foundation
 import UIKit
+import ImageIO
 import UniformTypeIdentifiers
 import QuickLookThumbnailing
 import CryptoKit
@@ -20,6 +21,73 @@ import FloeImages
 import FloeModels
 import FloeProviders
 import FloeLocalModels
+
+/// Temporary, immutable copies. The bytes the user previews are the ones sent;
+/// no bookmark is reopened, and no source is registered in Recents on import.
+struct FileImageReference: Identifiable, Sendable {
+    let id = UUID()
+    let data: Data
+    let preview: CGImage
+
+    enum Failure: Error { case unreadable, count, size }
+
+    @concurrent
+    static func read(_ url: URL) async throws -> Self {
+        try Task.checkCancellation()
+        let scoped = url.startAccessingSecurityScopedResource()
+        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+        let properties = try url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey])
+        guard url.isFileURL, properties.isRegularFile == true, let size = properties.fileSize,
+              size > 0, size <= 48 * 1_024 * 1_024,
+              let source = CGImageSourceCreateWithURL(url as CFURL, nil) else { throw Failure.unreadable }
+        return try prepare(source)
+    }
+
+    static func prepare(_ source: CGImageSource) throws -> Self {
+        func thumbnail(_ source: CGImageSource, _ limit: Int) throws -> CGImage {
+            let options: [CFString: Any] = [
+                kCGImageSourceCreateThumbnailFromImageAlways: true,
+                kCGImageSourceCreateThumbnailWithTransform: true,
+                kCGImageSourceThumbnailMaxPixelSize: limit
+            ]
+            guard let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
+            else { throw Failure.unreadable }
+            return image
+        }
+        guard CGImageSourceGetCount(source) == 1, CGImageSourceGetStatus(source) == .statusComplete,
+              let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+              let width = props[kCGImagePropertyPixelWidth] as? Int,
+              let height = props[kCGImagePropertyPixelHeight] as? Int,
+              (1...32_768).contains(width), (1...32_768).contains(height), width * height <= 80_000_000,
+              let type = CGImageSourceGetType(source), UTType(type as String)?.conforms(to: .image) == true
+        else { throw Failure.unreadable }
+        let image = try thumbnail(source, 3072)
+        let opaque = [.none, .noneSkipFirst, .noneSkipLast].contains(image.alphaInfo)
+        let data = try ImageFileEncoder.encode(image, as: opaque ? .jpeg : .png)
+        guard data.count <= 12 * 1_024 * 1_024,
+              let encoded = CGImageSourceCreateWithData(data as CFData, nil) else { throw Failure.unreadable }
+        return Self(data: data, preview: try thumbnail(encoded, 240))
+    }
+}
+
+struct FileImageReferences {
+    private(set) var images: [FileImageReference] = []
+    static let maximumBytes = 48 * 1_024 * 1_024
+
+    mutating func append(_ image: FileImageReference, maximum: Int) throws {
+        guard !image.data.isEmpty, image.data.count <= 12 * 1_024 * 1_024 else { throw FileImageReference.Failure.size }
+        guard images.count < maximum else { throw FileImageReference.Failure.count }
+        guard images.reduce(image.data.count, { $0 + $1.data.count }) <= Self.maximumBytes
+        else { throw FileImageReference.Failure.size }
+        images.append(image)
+    }
+
+    mutating func remove(_ id: UUID) { images.removeAll { $0.id == id } }
+
+    func canSend(usingReferences: Bool, maximum: Int) -> Bool {
+        usingReferences ? !images.isEmpty && images.count <= maximum : images.isEmpty
+    }
+}
 
 /// Coordinates document and image workflows for the UI layer.
 @MainActor
@@ -355,6 +423,23 @@ final class FilesCenter: ObservableObject {
         }
     }
 
+    struct ConfirmedImageEdit {
+        struct NeedsReview: LocalizedError {
+            var errorDescription: String? { FloeL10n.l("files.image.review") }
+        }
+        let option: RemoteImageModelOption
+        let references: FileImageReferences
+
+        // Resolve the exact account and model again after confirmation. Even
+        // the same model UUID may now refer to a different endpoint.
+        func payload(for current: RemoteImageModelOption?) throws -> [Data] {
+            guard let current, current.provider == option.provider, current.model == option.model,
+                  references.canSend(usingReferences: true, maximum: current.contract.maximumReferenceImages)
+            else { throw NeedsReview() }
+            return references.images.map(\.data)
+        }
+    }
+
     /// Eligible manual candidates in the same preferred-first order used by
     /// `image.models`. Plan-ineligible saved ids (for example lite on Agent
     /// Plan) never become a manual choice.
@@ -402,12 +487,20 @@ final class FilesCenter: ObservableObject {
         modelID: UUID? = nil,
         selection: ImageGenerationSelection? = nil,
         agentInitiated: Bool = false,
-        routing: ImageGenerationRouting = .agent
+        routing: ImageGenerationRouting = .agent,
+        confirmedEdit: ConfirmedImageEdit? = nil
     ) async throws -> ([AttachmentRef], ImageGenerationBatchReport) {
         let center = environment.conversationCenter
         let effectiveSelection = selection ?? .init(nativeSizeOverride: size)
         let sourceImages: [Data]
-        if let source {
+        if let confirmedEdit {
+            guard operation == .edit, source == nil, routing == .selected,
+                  modelID == confirmedEdit.option.id else {
+                throw ConfirmedImageEdit.NeedsReview()
+            }
+            let current = remoteImageModelOptions(operation: .edit).first { $0.id == modelID }
+            sourceImages = try confirmedEdit.payload(for: current)
+        } else if let source {
             let url = try resolveURL(for: source)
             let accessing = url.startAccessingSecurityScopedResource()
             defer { if accessing { url.stopAccessingSecurityScopedResource() } }

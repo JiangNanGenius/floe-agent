@@ -15,7 +15,7 @@ import FloeWorkspace
 struct FilesView: View {
     @StateObject private var viewModel: FilesViewModel
     @StateObject private var center: FilesCenter
-    @State private var showingImageCreation = false
+    @State private var imageCreation: RemoteImageCreationView.Start?
     @State private var videoEditingAttachment: AttachmentRef?
     @State private var engineeringAttachment: AttachmentRef?
     @ObservedObject private var layoutPreferences = LayoutPreferences.shared
@@ -35,7 +35,7 @@ struct FilesView: View {
                 } actions: {
                     HStack {
                         Button("files.open") { viewModel.showingPicker = true }
-                        Button("files.files_view.generate_image") { showingImageCreation = true }
+                        Button("files.files_view.generate_image") { imageCreation = .init() }
                     }
                     .buttonStyle(.borderedProminent)
                 }
@@ -52,7 +52,10 @@ struct FilesView: View {
                         viewModel.showingPicker = true
                     }
                     Button("files.files_view.generate_image", systemImage: "wand.and.stars") {
-                        showingImageCreation = true
+                        imageCreation = .init()
+                    }
+                    Button("files.image.reference_action", systemImage: "photo.badge.plus") {
+                        imageCreation = .init(useReferences: true)
                     }
                 } label: {
                     Image(systemName: "plus.circle")
@@ -68,8 +71,8 @@ struct FilesView: View {
             }
             .ignoresSafeArea()
         }
-        .sheet(isPresented: $showingImageCreation) {
-            RemoteImageCreationView(center: center)
+        .sheet(item: $imageCreation) { start in
+            RemoteImageCreationView(center: center, start: start)
         }
         .sheet(item: $viewModel.quickLookAttachment) { attachment in
             quickLookSheet(for: attachment)
@@ -153,6 +156,10 @@ struct FilesView: View {
                         }
                         .accessibilityIdentifier("files.row.preview")
                         if attachment.kind == .image {
+                            Button("files.image.reference_action", systemImage: "photo.badge.plus") {
+                                imageCreation = .init(useReferences: true, source: attachment)
+                            }
+                            .accessibilityIdentifier("files.row.referenceImage")
                             Button {
                                 viewModel.openImageEditor(attachment)
                             } label: {

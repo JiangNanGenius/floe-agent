@@ -1641,6 +1641,22 @@ final class ProviderEditorViewModel: ObservableObject {
         )
     }
 
+    /// Defaults and the picker must agree, including edit-only models.
+    static func supportsImageRoute(
+        _ operation: RemoteImageOperation, model: ModelProfile, provider: ProviderProfile
+    ) -> Bool {
+        guard operation == .generate || operation == .edit,
+              provider.isEnabled, model.providerID == provider.id, model.isEnabled,
+              model.supportsImageGenerationSurface,
+              model.capabilities.contains(operation == .generate ? .imageGeneration : .imageEditing),
+              let adapter = ImageProviderAdapterFactory().adapter(for: provider),
+              adapter.supports(operation, for: provider) else { return false }
+        let contract = ImageGenerationPresetResolver.parameterContract(
+            provider: provider, model: model, operation: operation)
+        return contract.countStrategy != .unsupported
+            && (operation == .generate || contract.maximumReferenceImages > 0)
+    }
+
     /// Pure default-routing fill for a media-role save. An existing global
     /// default is NEVER overwritten; a missing one is filled only with a
     /// canonical model that passes the same adapter usability check the
@@ -1658,29 +1674,25 @@ final class ProviderEditorViewModel: ObservableObject {
         case .conversation:
             return updated
         case .image:
-            guard ImageProviderAdapterFactory().adapter(for: provider) != nil else {
-                return updated
-            }
-            let usable = canonical.filter {
-                $0.isEnabled && $0.supportsImageGenerationSurface
-            }
             switch updated.auxiliaryImageMode {
             case .shared:
                 // The shared route needs both operations, matching the
                 // picker's own sharedCandidates contract.
                 if updated.sharedImageModelID == nil {
-                    updated.sharedImageModelID = usable.first(where: {
-                        $0.capabilities.contains(.imageEditing)
+                    updated.sharedImageModelID = canonical.first(where: {
+                        supportsImageRoute(.generate, model: $0, provider: provider)
+                            && supportsImageRoute(.edit, model: $0, provider: provider)
                     })?.id
                 }
             case .separate:
                 if updated.imageGenerationModelID == nil {
-                    updated.imageGenerationModelID = usable.first?.id
+                    updated.imageGenerationModelID = canonical.first(where: {
+                        supportsImageRoute(.generate, model: $0, provider: provider)
+                    })?.id
                 }
                 if updated.imageEditingModelID == nil {
                     updated.imageEditingModelID = canonical.first(where: {
-                        $0.isEnabled && $0.capabilities.contains(.imageGeneration)
-                            && $0.capabilities.contains(.imageEditing)
+                        supportsImageRoute(.edit, model: $0, provider: provider)
                     })?.id
                 }
             }

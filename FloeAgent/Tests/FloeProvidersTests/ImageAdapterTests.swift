@@ -298,6 +298,41 @@ struct ImageAdapterTests {
         #expect(json["quality"] as? String == quality)
     }
 
+    @Test("A reference uses the configured proxy's edits endpoint, never text generation")
+    func singleReferenceEditEndpoint() async throws {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [ImageAdapterURLProtocol.self]
+        let session = URLSession(configuration: configuration)
+        defer { session.invalidateAndCancel() }
+        let source = Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x11])
+        let output = Data([0x89, 0x50, 0x4E, 0x47, 0x22])
+        ImageAdapterURLProtocol.prepare([
+            .init(statusCode: 200, body: try JSONSerialization.data(withJSONObject: [
+                "data": [["b64_json": output.base64EncodedString()]]
+            ]))
+        ])
+        let profile = ProviderProfile(
+            kind: .openAI, wireProtocol: .openAIChatCompletions,
+            baseURL: try #require(URL(string: "https://images.example.invalid/team/v1")))
+        let result = try await OpenAIImageAdapter(session: session).perform(
+            .init(operation: .edit, prompt: "保留构图", sourceImages: [source], modelRemoteID: "my-image"),
+            provider: profile, credentials: .init())
+        #expect(result.images == [output])
+        let calls = ImageAdapterURLProtocol.snapshotRequests()
+        #expect(calls.count == 1)
+        let request = try #require(calls.first)
+        #expect(request.url?.absoluteString == "https://images.example.invalid/team/v1/images/edits")
+        #expect(request.httpMethod == "POST")
+        #expect(request.value(forHTTPHeaderField: "Authorization") == nil)
+        #expect(request.value(forHTTPHeaderField: "Content-Type")?.hasPrefix("multipart/form-data; boundary=") == true)
+        let data = try #require(request.httpBody)
+        #expect(data.range(of: source) != nil)
+        let body = String(decoding: data, as: UTF8.self)
+        #expect(body.components(separatedBy: "name=\"image\"").count == 2)
+        #expect(body.contains("name=\"prompt\"\r\n\r\n保留构图\r\n"))
+        #expect(body.contains("name=\"model\"\r\n\r\nmy-image\r\n"))
+    }
+
     @Test("OpenAI GPT Image edits transmit every reference without truncation")
     func openAIMultipleReferenceWireContract() async throws {
         let configuration = URLSessionConfiguration.ephemeral

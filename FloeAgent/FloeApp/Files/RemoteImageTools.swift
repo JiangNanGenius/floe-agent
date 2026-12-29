@@ -3,6 +3,7 @@
 #if canImport(UIKit)
 import Foundation
 import CryptoKit
+import Darwin
 import ImageIO
 import PDFKit
 import UIKit
@@ -573,13 +574,18 @@ extension ConversationCenter {
         }
     }
 
-    /// Resolves one public image-model selection name (remote model ID or
-    /// display name, as printed by `image.models`) to its internal route ID.
-    /// Returns nil when no candidate matches so callers can fail with the
-    /// public candidate list instead of a guessed route.
+    /// Use the same candidates for discovery and explicit selection. Keep
+    /// both accounts when public names collide, regardless of preference.
+    fileprivate func imageToolRoutes(operation: RemoteImageOperation) -> [(ProviderProfile, ModelProfile)] {
+        agentImageRoutes(operation: operation).filter { provider, model in
+            operation != .edit || ImageReferenceCapabilityResolver.maximumReferenceImages(
+                provider: provider, model: model) > 0
+        }
+    }
+
     func agentImageRouteID(forPublicModel selection: String, operation: RemoteImageOperation) throws -> UUID {
-        let models = agentImageRoutes(operation: operation).map(\.1)
-        return try ImageModelRouteResolver.resolve(selection: selection, models: models).id
+        try RemoteImageGenerateTool.publicRouteID(
+            selection, operation: operation, models: imageToolRoutes(operation: operation).map(\.1))
     }
 
     /// The exact route for one request plus at most one autonomous fallback.
@@ -806,7 +812,7 @@ private func imageRouteFallbackReason(_ error: Error) -> String {
 struct RemoteImageModelsTool: AgentTool {
     struct Arguments: Decodable, Sendable { var operation: String?; var offset: Int?; var limit: Int? }
     static let name = "image.models"
-    static let toolDescription = "List configured image suppliers, the public selection name (`model`, its remote model ID), exact model IDs, priority/fallback order and the parameters accepted by image.generate and canvas.generate. Inspect before selecting a route. `model` and `modelID` are a mutually exclusive one-of; the public `model` is preferred and the internal modelID must never be requested from the user. Check autonomyEnabled: when false use only the preferred route. With autonomy enabled, choose a suitable route and supported parameters; presets are preferences and fallbacks. Never guess enum values. Do not resubmit a timed-out or still-running generation because its outcome is unknown."
+    static let toolDescription = "Use operation=edit to find image-to-image routes and maximumReferenceImages for image.generate. List configured image suppliers, the public selection name (`model`, its remote model ID), exact model IDs, priority/fallback order and the parameters accepted by image.generate and canvas.generate. Inspect before selecting a route. `model` and `modelID` are a mutually exclusive one-of; the public `model` is preferred and the internal modelID must never be requested from the user. Check autonomyEnabled: when false use only the preferred route. With autonomy enabled, choose a suitable route and supported parameters; presets are preferences and fallbacks. Never guess enum values. Do not resubmit a timed-out or still-running generation because its outcome is unknown."
     static let parametersJSON = #"{"type":"object","properties":{"operation":{"type":"string","enum":["generate","edit"]},"offset":{"type":"integer","minimum":0},"limit":{"type":"integer","minimum":1,"maximum":50}},"additionalProperties":false}"#
     static let riskLabels: Set<RiskLabel> = []
     static let isSideEffecting = false
@@ -817,7 +823,7 @@ struct RemoteImageModelsTool: AgentTool {
             let conversation = center.environment.conversationCenter
             let operation: RemoteImageOperation = args.operation == "edit" ? .edit : .generate
             let preferred = conversation.auxiliaryProviderAndModel(for: operation)?.1.id
-            let routes = conversation.agentImageRoutes(operation: operation)
+            let routes = conversation.imageToolRoutes(operation: operation)
             var entries = try routes.enumerated().map { index, route -> [String: Any] in
                 let contract = ImageGenerationPresetResolver.parameterContract(provider: route.0, model: route.1, operation: operation)
                 let parameters = try JSONSerialization.jsonObject(with: JSONEncoder().encode(contract))
@@ -848,8 +854,9 @@ struct RemoteImageModelsTool: AgentTool {
                 "autonomyEnabled": conversation.modelPreferences.autonomousImageRouting == true,
                 "operation": operation.rawValue, "total": entries.count, "models": Array(entries[offset..<end]),
                 "nextOffset": end < entries.count ? end as Any : NSNull(),
+                "referencePolicy": RemoteImageGenerateTool.referencePolicy,
                 "nativePolicy": "Prefer a configured cloud image model for automatic requests. Image Playground is a system-sheet route requiring the owning foreground task and the user's selection. The automatic toggle controls its model participation; an explicit request can still use image.playground when that toggle is off. No automatic native fallback after a cloud request has started or failed.",
-                "fallbackPolicy": "These are the only usable image routes. Pass a public candidate (`model`, its remote model ID, or `modelName`) to image.generate; the internal modelID is the legacy alternative and must never be requested from the user. `model` and `modelID` are a mutually exclusive one-of: pass at most one. An explicit `model`, `modelName` or legacy modelID is exact: a 401/404/429 is returned and never silently remapped. Only when modelID is omitted in autonomous mode is the first compatible route selected before networking, and only then may a definite HTTP 401/404/429 try one fallback on the same billing channel. No fallback after cancellation, timeout, policy refusal, server error or unknown result. Count is the number of requested candidates (1-4): models with a native batch use it in one request, while single-image models receive separate bounded requests and report partial failures. Never automatically submit a second generation to work around this policy."]
+                "fallbackPolicy": "These are the only usable image routes. Set the model field of image.generate to the returned model (remote ID) or modelName value. Do not pass a modelName field. For edits, copy an exact, unambiguous value from the edit list. The internal modelID is a legacy alternative; never ask the user for it or pass both fields. An explicit selection never falls back after a 401/404/429. Only when both model and modelID are omitted in autonomous mode is the first compatible route selected before networking, and only then may a definite HTTP 401/404/429 try one fallback on the same billing channel. No fallback after cancellation, timeout, policy refusal, server error or unknown result. Count is the number of requested candidates (1-4): models with a native batch use it in one request, while single-image models receive separate bounded requests and report partial failures. Never automatically submit a second generation to work around this policy."]
             return String(decoding: try JSONSerialization.data(withJSONObject: output, options: [.sortedKeys]), as: UTF8.self)
         }
     }
@@ -891,19 +898,81 @@ struct RemoteImageGenerateTool: AgentTool {
         var aspectRatio: String?
         var resolution: String?
         var quality: String?
+        let referencePaths: [String]
+        var operation: RemoteImageOperation { referencePaths.isEmpty ? .generate : .edit }
+
+        // The tool can be called without provider-side JSON Schema validation.
+        // Reject unknown keys (e.g. a misspelled reference) before any paid call.
+        private struct Key: CodingKey {
+            let stringValue: String
+            var intValue: Int? { nil }
+            init(stringValue: String) { self.stringValue = stringValue }
+            init?(intValue: Int) { nil }
+        }
+
+        private enum Field: String, CodingKey {
+            case prompt, count, size, model, modelID, aspectRatio, resolution, quality
+            case operation, referenceImagePath, referenceImagePaths
+        }
+
+        init(from decoder: Decoder) throws {
+            let keys = try decoder.container(keyedBy: Key.self)
+            let values = try decoder.container(keyedBy: Field.self)
+            guard keys.allKeys.allSatisfy({ Field(rawValue: $0.stringValue) != nil }),
+                  !values.contains(.referenceImagePath) || !values.contains(.referenceImagePaths) else {
+                throw Self.inputError
+            }
+            prompt = try values.decode(String.self, forKey: .prompt)
+            count = try values.decodeIfPresent(Int.self, forKey: .count)
+            size = try values.decodeIfPresent(String.self, forKey: .size)
+            model = try values.decodeIfPresent(String.self, forKey: .model)
+            modelID = try values.decodeIfPresent(UUID.self, forKey: .modelID)
+            aspectRatio = try values.decodeIfPresent(String.self, forKey: .aspectRatio)
+            resolution = try values.decodeIfPresent(String.self, forKey: .resolution)
+            quality = try values.decodeIfPresent(String.self, forKey: .quality)
+            if values.contains(.referenceImagePath) {
+                referencePaths = [try values.decode(String.self, forKey: .referenceImagePath)]
+            } else if values.contains(.referenceImagePaths) {
+                referencePaths = try values.decode([String].self, forKey: .referenceImagePaths)
+                guard (1...16).contains(referencePaths.count) else { throw Self.inputError }
+            } else {
+                referencePaths = []
+            }
+            if values.contains(.operation), try values.decode(String.self, forKey: .operation) != operation.rawValue {
+                throw Self.inputError
+            }
+            for path in referencePaths {
+                guard !path.isEmpty, !path.hasPrefix("~"), !path.contains("\\"),
+                      !path.contains("://"), !path.lowercased().hasPrefix("data:"),
+                      !path.utf8.contains(0), path == path.trimmingCharacters(in: .whitespacesAndNewlines),
+                      path.split(separator: "/", omittingEmptySubsequences: false)
+                        .allSatisfy({ !$0.isEmpty && $0 != "." && $0 != ".." })
+                else { throw Self.inputError }
+            }
+        }
+
+        private static var inputError: FloeError {
+            .validationFailed(FloeL10n.isChinese
+                ? "请检查图片参数。编辑时请提供任务内的参考图相对路径，单图与多图参数只能选一种。"
+                : "Check the image arguments. For edits, use either referenceImagePath or referenceImagePaths with task-relative paths.")
+        }
     }
 
     static let name = "image.generate"
+    static let referencePolicy = "For image-to-image, call image.models with operation=edit. Pass operation=edit and referenceImagePath or ordered referenceImagePaths from the task workspace (including uploaded Attachments/ paths) to image.generate. Respect parameters.maximumReferenceImages. If a requested reference is missing or unsupported, ask for it or explain why. Never substitute text-only generation."
     static let toolDescription =
-        "Generate standalone images. Inspect image.models for configured suppliers, the public selection name (`model`, its remote model ID), modelID, preference/fallback order and supported parameters. When autonomy is enabled choose the best suitable model and parameters; otherwise use the preferred model. Pass the public `model` value from image.models; only the legacy `modelID` UUID is the alternative, never both. Use this for user requests to draw, create, or render an image. Returns durable image artifacts; do not substitute SVG/HTML/Python when this tool is available. Canvas graph operations are available only inside a Canvas task, not ordinary chat; do not search repeatedly for Canvas tools outside that surface."
+        "Create images from text or edit reference images. \(referencePolicy) Inspect image.models first. Choose a selectable route and supported parameters when autonomy is enabled, otherwise use the preferred model. Set 'model' to the returned model ID or modelName value. Edits require an exact, unique match. Never pass a modelName field or combine model with legacy modelID. Do not ask the user for an internal UUID. Returns durable image artifacts. Do not substitute SVG/HTML/Python. Canvas operations are only available inside Canvas tasks."
     static let parametersJSON = #"""
     {
       "type": "object",
       "properties": {
-        "prompt": {"type": "string", "description": "Detailed description of the image to create"},
+        "prompt": {"type": "string", "description": "Describe the image to create or the changes to make to the references"},
+        "operation": {"type": "string", "enum": ["generate", "edit"], "description": "Defaults to edit with references, generate otherwise. Edit requires references."},
+        "referenceImagePath": {"type": "string", "minLength": 1, "description": "One task workspace image path, e.g. the exact uploaded Attachments/ path. No URLs. Max 12 MiB per source. Sent to the edit provider."},
+        "referenceImagePaths": {"type": "array", "minItems": 1, "maxItems": 16, "items": {"type": "string", "minLength": 1}, "description": "Ordered workspace paths instead of referenceImagePath. Up to the chosen edit model's maximumReferenceImages, 12 MiB each and 48 MiB total after conversion."},
         "count": {"type": "integer", "minimum": 1, "maximum": 4, "description": "Number of images; default 1"},
         "size": {"type": "string", "description": "Advanced native size override; use only when supported by image.models"},
-        "model": {"type": "string", "description": "Public candidate from image.models: its `model` remote ID or its modelName. One-of with the legacy `modelID`; never ask the user for an internal UUID."},
+        "model": {"type": "string", "description": "Copy the remote ID (model) or display name (modelName) from image.models into this field. For edits use an exact, unique value from the edit list. One-of with the legacy `modelID`; never ask the user for an internal UUID."},
         "modelID": {"type":"string","format":"uuid","description":"Optional legacy internal id from image.models; one-of with the public `model` value, which is always preferred"},
         "aspectRatio": {"type": "string", "description": "Allowed aspect ratio from image.models"},
         "resolution": {"type": "string", "description": "Allowed resolution from image.models"},
@@ -912,45 +981,95 @@ struct RemoteImageGenerateTool: AgentTool {
       "required": ["prompt"],
       "additionalProperties": false,
       "allOf": [
+        {"not": {"required": ["referenceImagePath", "referenceImagePaths"]}},
         {"not": {"required": ["model", "modelID"]}, "description": "`model` and `modelID` are a mutually exclusive one-of: pass at most one."}
       ]
     }
     """#
-    static let riskLabels: Set<RiskLabel> = [.sendsDataToProvider, .writesFiles]
+    static let riskLabels: Set<RiskLabel> = [.readsFiles, .sendsDataToProvider, .writesFiles]
     static let isSideEffecting = true
     static let toolEffect: ToolEffect = .mutating
 
-    private let generate: @MainActor @Sendable (
-        Arguments, UUID?, Int
+    let generate: @MainActor @Sendable (
+        Arguments, [Data], ToolContext
     ) async throws -> ([AttachmentRef], ImageGenerationBatchReport)
-    private let resolveURL: @MainActor @Sendable (AttachmentRef) throws -> URL
-    private let resolvePublicModel: @MainActor @Sendable (String) throws -> UUID
-    private let nativeGeneration: @MainActor @Sendable (Arguments, ToolContext) async throws -> ToolExecutionOutput?
+    let resolveURL: @MainActor @Sendable (AttachmentRef) throws -> URL
+    let resolvePublicModel: @MainActor @Sendable (String, RemoteImageOperation) throws -> UUID
+    let nativeGeneration: @MainActor @Sendable (Arguments, ToolContext) async throws -> ToolExecutionOutput?
 
-    init(center: FilesCenter) {
-        self.nativeGeneration = { args, context in
-            try await AppleImagePlaygroundModelRoute.generateIfSelected(args, context: context, center: center)
+    static func publicRouteID(
+        _ selection: String, operation: RemoteImageOperation, models: [ModelProfile]
+    ) throws -> UUID {
+        guard operation == .edit else {
+            return try ImageModelRouteResolver.resolve(selection: selection, models: models).id
         }
-        self.generate = { args, modelID, count in
-            try await center.performRemoteImageResult(
-                operation: .generate,
-                prompt: args.prompt.trimmingCharacters(in: .whitespacesAndNewlines),
-                count: count,
-                modelID: modelID,
-                selection: ImageGenerationSelection(
-                    aspectRatio: args.aspectRatio,
-                    resolution: args.resolution,
-                    quality: args.quality,
-                    nativeSizeOverride: args.size),
-                agentInitiated: true,
-                routing: .agent)
+        // A fuzzy match could send the user's images to an unintended account.
+        let matches = models.filter { $0.remoteModelID == selection || $0.displayName == selection }
+        guard !selection.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              let match = matches.first else {
+            throw FloeError.validationFailed(FloeL10n.isChinese
+                ? "找不到完全匹配的图片编辑模型。请从 image.models 的编辑列表复制模型 ID 或显示名，填入 model。"
+                : "No exact image editing model match. Set model to a remote ID or display name from image.models with operation=edit.")
         }
-        self.resolveURL = { attachment in
-            try center.resolveURL(for: attachment)
+        guard matches.count == 1 else {
+            throw FloeError.validationFailed(FloeL10n.isChinese
+                ? "有多个图片编辑模型同名。请用能唯一识别模型的远程 ID 或显示名。"
+                : "Several image editing models match. Use a unique remote ID or display name.")
         }
-        self.resolvePublicModel = { selection in
-            try center.environment.conversationCenter.agentImageRouteID(forPublicModel: selection, operation: .generate)
+        return match.id
+    }
+
+    private static var referenceError: FloeError {
+        .validationFailed(FloeL10n.isChinese
+            ? "参考图无法读取或超出限制。请使用任务内的静态图片，每张最多 12 MiB，转换后合计最多 48 MiB。"
+            : "Cannot read the references or a limit was exceeded. Use still images in this task, up to 12 MiB each and 48 MiB total after conversion.")
+    }
+
+    private static func authorize(_ paths: [String], context: ToolContext) throws {
+        try Task.checkCancellation()
+        try context.cancellation.throwIfCancelled()
+        guard !context.temporaryReadOnly, context.workspaceRootURL != nil else { throw referenceError }
+        if case .partiallyBound = RunOutputPublication.state(context) { throw RunOutputPublication.partialBindingFailure }
+        try context.authorizeWorkspacePath("GeneratedImages")
+        for path in paths { try context.authorizeWorkspacePath(path) }
+    }
+
+    @concurrent
+    static func prepareReferences(_ args: Arguments, context: ToolContext) async throws -> [Data] {
+        guard args.operation == .edit else { return [] }
+        try authorize(args.referencePaths, context: context)
+        guard let root = context.workspaceRootURL else { throw referenceError }
+        let guarder = WorkspacePathGuard(rootURL: root)
+        var references = FileImageReferences()
+        for path in args.referencePaths {
+            try Task.checkCancellation()
+            try context.cancellation.throwIfCancelled()
+            try autoreleasepool {
+                let limit = 12 * 1_024 * 1_024
+                let url = try guarder.resolve(path, for: .read(maxBytes: limit))
+                // A link into a different subdirectory must not escape a child's
+                // narrower allowedWorkspacePaths, including during open.
+                guard url.path == guarder.rootURL.appendingPathComponent(path).path else { throw referenceError }
+                let fd = open(url.path, O_RDONLY | O_NOFOLLOW_ANY | O_CLOEXEC | O_NONBLOCK)
+                guard fd >= 0 else { throw referenceError }
+                let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+                defer { try? handle.close() }
+                var info = stat()
+                guard fstat(fd, &info) == 0, info.st_mode & S_IFMT == S_IFREG,
+                      info.st_size > 0, info.st_size <= limit,
+                      let data = try handle.read(upToCount: limit + 1), data.count == info.st_size,
+                      let source = CGImageSourceCreateWithData(data as CFData, nil)
+                else { throw referenceError }
+                do {
+                    try references.append(FileImageReference.prepare(source), maximum: 16)
+                } catch is CancellationError {
+                    throw CancellationError()
+                } catch {
+                    throw referenceError
+                }
+            }
         }
+        return references.images.map(\.data)
     }
 
     func validate(_ args: Arguments) throws {
@@ -970,18 +1089,18 @@ struct RemoteImageGenerateTool: AgentTool {
         try context.cancellation.throwIfCancelled()
         var args = args
         args.prompt = args.prompt.trimmingCharacters(in: .whitespacesAndNewlines)
-        if let native = try await nativeGeneration(args, context) { return native }
+        if args.operation == .generate, let native = try await nativeGeneration(args, context) { return native }
         // Resolve a public selection name before any provider contact so a
         // one-of violation or unknown candidate fails closed at validation.
         if let model = args.model {
-            args.modelID = try await resolvePublicModel(model)
+            args.modelID = try await resolvePublicModel(model, args.operation)
             args.model = nil
         }
-        let requestedCount = args.count ?? 1
+        let sources = try await Self.prepareReferences(args, context: context)
         // One product request resolves and executes its bounded batch exactly
         // once. `performAgentImage` owns native/sequential chunking and route
         // fallback; this tool must not loop over request counts a second time.
-        let generated = try await generate(args, args.modelID, requestedCount)
+        let generated = try await generate(args, sources, context)
         let attachments = generated.0
         let report = generated.1
         FloeLogger(category: .tools).info(
@@ -1099,6 +1218,41 @@ struct RemoteImageGenerateTool: AgentTool {
             paths.append(relativePath)
         }
         return paths
+    }
+}
+
+extension RemoteImageGenerateTool {
+    init(center: FilesCenter) {
+        self.nativeGeneration = { args, context in
+            try await AppleImagePlaygroundModelRoute.generateIfSelected(args, context: context, center: center)
+        }
+        self.generate = { args, sources, context in
+            let selection = ImageGenerationSelection(
+                aspectRatio: args.aspectRatio, resolution: args.resolution,
+                quality: args.quality, nativeSizeOverride: args.size)
+            if args.operation == .generate {
+                return try await center.performRemoteImageResult(
+                    operation: .generate, prompt: args.prompt, count: args.count ?? 1,
+                    modelID: args.modelID, selection: selection, agentInitiated: true, routing: .agent)
+            }
+            // Send the complete prepared set through the existing edit batch.
+            // Never reopen bookmarks or select a text-only/native fallback.
+            guard !sources.isEmpty, sources.count == args.referencePaths.count else {
+                throw Self.referenceError
+            }
+            let routed = try await center.environment.conversationCenter.performAgentImage(
+                operation: .edit, prompt: args.prompt, sourceImages: sources, modelID: args.modelID,
+                selection: selection, count: args.count ?? 1, routing: .agent,
+                authorizeBeforeRequest: { try Self.authorize(args.referencePaths, context: context) })
+            let images = try center.persistGeneratedImages(routed.0.images, operation: .edit)
+            return (images, ImageGenerationBatchReport(metadata: routed.0.metadata))
+        }
+        self.resolveURL = { attachment in
+            try center.resolveURL(for: attachment)
+        }
+        self.resolvePublicModel = { selection, operation in
+            try center.environment.conversationCenter.agentImageRouteID(forPublicModel: selection, operation: operation)
+        }
     }
 }
 

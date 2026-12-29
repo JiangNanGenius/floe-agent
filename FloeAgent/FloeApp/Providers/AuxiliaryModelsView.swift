@@ -70,7 +70,10 @@ struct AuxiliaryModelsView: View {
                     set: { viewModel.setSharedMode($0) }
                 ))
             } footer: {
-                Text("auxiliary.keychain.hint")
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("auxiliary.reference.setup")
+                    Text("auxiliary.keychain.hint")
+                }
             }
 
             if viewModel.mode == .shared {
@@ -182,7 +185,6 @@ final class AuxiliaryModelsViewModel: ObservableObject {
     @Published var errorMessage: String?
 
     let center: ConversationCenter
-    private let adapterFactory = ImageProviderAdapterFactory()
     private let cloudPreferences = NSUbiquitousKeyValueStore.default
     private var hasLoaded = false
     private var saveTask: Task<Void, Never>?
@@ -363,9 +365,8 @@ final class AuxiliaryModelsViewModel: ObservableObject {
             return operation == .generate && AppleImagePlaygroundService.systemIsAvailable
                 && AppleImagePlaygroundModelIdentity.automaticRoutingEnabled()
         }
-        guard let provider = center.providers.first(where: { $0.id == model.providerID }),
-              let adapter = adapterFactory.adapter(for: provider) else { return false }
-        return adapter.supports(operation, for: provider)
+        guard let provider = center.providers.first(where: { $0.id == model.providerID }) else { return false }
+        return ProviderEditorViewModel.supportsImageRoute(operation, model: model, provider: provider)
     }
 
     private func providerName(_ provider: ProviderProfile) -> String {
