@@ -32,6 +32,7 @@ class Files:
         self.folder = ""
         self.owner = None
         self.suspended = self.file = None
+        self.last_copy_locations = None
         self.projects = {}
         self.directory_key = self.preview_filter = None
         self.attached = self.batch = self.filter = None
@@ -69,7 +70,8 @@ class Files:
             # With no query, remember only the viewport. Keep the filter hidden.
             return self.directory_key, ("", 0, 0), file, position
 
-    def navigate(self, generation, folder, file=None, *, keep_filter=False, position=0, refresh_row=None):
+    def navigate(self, generation, folder, file=None, *, keep_filter=False, position=0, refresh_row=None,
+                 locations=None):
         if not self.can_navigate(generation):
             return False
         # Reload and preview/back keep the query. A project-root click never does.
@@ -86,12 +88,14 @@ class Files:
                     saved = self.directory_key, ("", 0, 0), None, position
             elif keep_filter:
                 saved = self.preview_filter
-        if saved and refresh_row is not None:
-            self.open(self.project, folder, file, preview_filter=saved, refresh_row=refresh_row)
-        elif saved:
-            self.open(self.project, folder, file, preview_filter=saved)
-        else:
-            self.open(self.project, folder, file)
+        options = {}
+        if saved:
+            options["preview_filter"] = saved
+            if refresh_row is not None:
+                options["refresh_row"] = refresh_row
+        if locations:
+            options["locations"] = locations
+        self.open(self.project, folder, file, **options)
         # Keep consecutive parent shortcuts in this pane after the focused row is removed.
         if self.reload:
             self.reload.grab_focus()
@@ -215,6 +219,7 @@ class Files:
 
     def choose(self):
         self.suspended = self.file = None
+        self.last_copy_locations = None
         ui, tr = self.ui, self.ui.tr
         self.reset()
         self.project = None
@@ -482,18 +487,25 @@ class Files:
         return reply
 
     def open(self, pid, folder="", file=None, *, saved_copy=None, preview_filter=None,
-             prepared_root=None, previous_view=None, refresh_row=None, checked_reload=None):
+             prepared_root=None, previous_view=None, refresh_row=None, checked_reload=None, locations=None):
         ui, w, tr = self.ui, self.window, self.ui.tr
         if pid not in self.permitted() or (self.fixed and pid != w.project):
             self.projects = self.permitted()
             self.choose()
             return
+        # The editor opens its verified copy directly from the original preview.
+        # Keep only the two relative locations, never reuse a receipt on reload.
+        if (isinstance(saved_copy, local_reading.SavedCopy) and self.file
+                and (pid, folder) == (self.project, self.folder)):
+            locations = saved_copy.stamp[0], self.file, saved_copy.path
         self.reset()
         self.preview_filter = preview_filter
         opening = w.page, w.project, w.task, w.generation
         self.suspended, self.file = None, file
         self.project, self.folder = pid, folder
         source = self.filter_source()
+        if self.last_copy_locations and self.last_copy_locations[0][:-1] != source[:-1]:
+            self.last_copy_locations = None
         generation = self.generation
         row = ui.box(spacing=4)
         self.page.append(row)
@@ -538,7 +550,7 @@ class Files:
             position = listing.get_vadjustment().get_value()
             if file and displayed_stamp is not None:
                 self.open(pid, folder, file, preview_filter=self.preview_filter,
-                          previous_view=(displayed_stamp, position))
+                          previous_view=(displayed_stamp, position), locations=locations)
                 if self.reload:
                     self.reload.grab_focus()
                 return True
@@ -555,7 +567,7 @@ class Files:
                         anchor = key, position - point[1]
                         break
             return self.navigate(generation, folder, file, keep_filter=True, position=position,
-                                 refresh_row=anchor)
+                                 refresh_row=anchor, locations=locations)
 
         self.reload = ui.button(tr("Reload", "重新加载"), refresh_view, "view-refresh", only=True)
         row.append(self.reload)
@@ -614,11 +626,44 @@ class Files:
             return
 
         scoped = self.owner == (pid, w.task) and attachments.allowed(w, pid)
+        locate_button = None
+        destination = None
+
+        def offer_folder(saved):
+            nonlocal locate_button, destination
+            destination = saved
+            if locate_button is not None:
+                return
+
+            def locate():
+                if (not self.can_navigate(generation) or not same_file() or source != self.filter_source()
+                        or w.busy or w.composing or w.copy_guard or (self.batch and self.batch.selecting)):
+                    return
+                # Back keeps the original filter. This explicit action starts a fresh, unfiltered list.
+                origin, pair = destination
+                self.open(pid, origin[-1], locations=pair)
+                if self.reload:
+                    self.reload.grab_focus()
+
+            locate_button = ui.button(tr("Locate original and copy", "定位原件和副本"), locate, "folder")
+            self.page.append(locate_button)
+
+        def offer_locations(directory, original, target):
+            nonlocal locations
+            if (not same_file() or source != self.filter_source() or original == target
+                    or any(p.rpartition("/")[0] != folder for p in (original, target))):
+                return
+            locations = directory, original, target
+            if self.fixed and w.task and source[3]:
+                # A closed inspector can be reopened in the same run. Store no
+                # content or authority, and resolve the directory again on click.
+                self.last_copy_locations = source, locations
+            offer_folder((source, locations))
 
         def show(reply):
             nonlocal displayed_stamp
             pdf = bool(file and PurePosixPath(file).suffix.lower() == ".pdf")
-            if not current() or ((previous_view is not None or pdf or saved_copy is not None) and
+            if not current() or ((previous_view is not None or pdf or saved_copy is not None or locations) and
                                  (not same_file() or source != self.filter_source())):
                 return
             if not reply:
@@ -649,6 +694,10 @@ class Files:
                     status.set_text(tr("The saved copy changed. Reload to review the current file.",
                                        "另存的副本已变更。请重新加载以查看当前文件。"))
                     return
+            if file and locations and (locations[0] != reply["stamp"][0] or file not in locations[1:]):
+                status.set_text(tr("Cannot verify the original folder. Check access and reload.",
+                                   "无法核实原文件夹，请检查权限后重新加载。"))
+                return
             status.set_text("")
             if file:
                 value = reply["content"]
@@ -676,6 +725,8 @@ class Files:
 
                     content.append(ui.button(tr("Edit a copy", "编辑副本"), edit_copy, "document-save-as"))
                 owner = w.project, w.task, w.generation
+                if locations:
+                    offer_locations(*locations)
 
                 def same_preview():
                     return same_file() and owner == (w.project, w.task, w.generation)
@@ -692,7 +743,7 @@ class Files:
 
                     content.prepend(workspace_reveal.open_with(
                         w, ui, self.projects[pid], None, status, current_document,
-                        path=file, preview_stamp=reply["stamp"]))
+                        path=file, preview_stamp=reply["stamp"], on_copy=offer_locations))
 
                 def duplicate():
                     if not same_file() or not copy.get_sensitive() or not w.inspector.allowed():
@@ -704,7 +755,8 @@ class Files:
                         if not same_file():
                             return
                         if target:
-                            reading_panel.open_copy(self, pid, target)
+                            self.open(pid, folder, target, preview_filter=self.preview_filter,
+                                      locations=(reply["stamp"][0], file, target))
                         else:
                             status.set_text(tr("Copy not confirmed. Reload the folder.",
                                                "未确认复制结果，请刷新目录。"))
@@ -755,7 +807,27 @@ class Files:
                 if scoped and reply.get("attachment") and opening == (w.page, *owner):
                     draft_attachment.file_action(self, row, status, pid, file, reply, same_preview)
                 return
-            if reply["limited"]:
+            roles = {}
+            if (not folder and not locations and self.last_copy_locations and same_file()
+                    and source == self.filter_source() and self.last_copy_locations[0][:-1] == source[:-1]):
+                offer_folder(self.last_copy_locations)
+            if locations:
+                directory, original, target = locations
+                index = reply.get("selection")
+                before = reply.get("newFolder")
+                if (not self.can_navigate(generation) or not index or index[:3] != (pid, folder, directory)
+                        or (before and (before[:2] != (pid, folder) or before[2][:2] != directory))):
+                    status.set_text(tr("Cannot verify the original folder. Check access and reload.",
+                                       "无法核实原文件夹，请检查权限后重新加载。"))
+                    return
+                for path, title in ((original, tr("Original location", "原件位置")),
+                                    (target, tr("Copy location", "副本位置"))):
+                    if path in index[3]:
+                        roles[PurePosixPath(path).name] = title
+            if locations and len(roles) != 2:
+                status.set_text(tr("Could not locate both files in this list. Check the folder and access.",
+                                   "当前列表未找到两份文件，请核对文件夹和权限。"))
+            elif reply["limited"]:
                 status.set_text(tr("Showing a limited list", "仅显示部分文件"))
             elif not reply["entries"]:
                 status.set_text(tr("No accessible files", "暂无可访问文件"))
@@ -819,23 +891,42 @@ class Files:
                         and (w.page == "task" and w.inspector_open and w.project == pid
                              and self.owner == (pid, w.task) if self.fixed else w.page == "files"))
 
-            for item in reply["entries"]:
+            rows = reply["entries"]
+            if locations:
+                order = {name: i for i, name in enumerate(roles)}
+                # Do not turn an unavailable exact path into a normal clickable row.
+                names = {PurePosixPath(p).name for p in locations[1:]}
+                rows = sorted((item for item in rows if item["name"] not in names
+                               or (not item["folder"] and item["name"] in roles)),
+                              key=lambda item: order.get(item["name"], len(order)))
+
+            def open_row(path):
+                pair = locations if locations and path in locations[1:] else None
+                if pair and (not live_listing() or w.copy_guard or w.busy):
+                    return False
+                return self.navigate(generation, folder, path, position=adjustment.get_value(), locations=pair)
+
+            for item in rows:
                 path = str(PurePosixPath(folder) / item["name"])
                 go = (
                     (lambda p=path: self.navigate(generation, p))
                     if item["folder"]
-                    else (lambda p=path: self.navigate(generation, folder, p, position=adjustment.get_value()))
+                    else (lambda p=path: open_row(p))
                 )
+                name = item["name"]
+                if not item["folder"] and name in roles:
+                    name = roles[name] + " · " + name
                 if batch and not item["folder"]:
-                    entry = batch.row(path, item["name"], go)
+                    entry = batch.row(path, name, go)
                 else:
-                    entry = ui.button(item["name"], go, "folder" if item["folder"] else "text-x-generic")
+                    entry = ui.button(name, go, "folder" if item["folder"] else "text-x-generic")
                 entries.append((item["name"].casefold(), entry))
                 if not item["folder"] and index and index[:2] == (pid, folder) and path in index[3]:
                     visible_files[(path, *index[3][path][:2])] = entry
                 if not item["folder"] and index and path in index[3] and workspace_reveal.supported(path):
                     action = workspace_reveal.open_with(
-                        w, ui, self.projects[pid], None, status, live_listing, path=path, listing=index)
+                        w, ui, self.projects[pid], None, status, live_listing, path=path, listing=index,
+                        on_copy=offer_locations)
                     actions.append(action)
                     # Keep the original filter target and attachment gesture subtree intact.
                     line = ui.box(spacing=4)
@@ -847,8 +938,10 @@ class Files:
                 else:
                     content.append(entry)
 
-            if batch and (self.new_folder or actions):
+            if batch and (self.new_folder or actions or locate_button):
                 def toggle(selecting, new_folder=self.new_folder):
+                    if locate_button:
+                        locate_button.set_visible(not selecting)
                     if new_folder:
                         new_folder.set_sensitive(not selecting)
                     for action in actions:
@@ -886,6 +979,8 @@ class Files:
                 if mark[0]:
                     self.filter.set_text(mark[0])
                     self.filter.set_visible(True)
+                    if locations:
+                        offer_locations(*locations)
                 if w.win.get_focus() == self.reload:
                     if mark[0]:
                         Library.focus_filter(self.filter, mark)
@@ -926,7 +1021,9 @@ class Files:
         if prepared_root is not None:
             show(prepared_root)
         else:
-            w.async_call(lambda: self.read_folder(pid, folder, scoped=scoped), show)
+            # Locating plain text also needs the checked row identities. Attachment
+            # actions above remain conditional on the actual composer permissions.
+            w.async_call(lambda: self.read_folder(pid, folder, scoped=scoped or bool(locations)), show)
 
 
 class Library:

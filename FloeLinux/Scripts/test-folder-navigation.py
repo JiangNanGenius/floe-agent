@@ -490,6 +490,185 @@ class Navigation(unittest.TestCase):
                     else:
                         self.assertIn(ui.tr("copy", "副本") if saved else ui.tr("this file", "当前文件"), msg)
 
+    def copy_locations(self, *, readonly=False):
+        import local_reading as local
+        import reading_panel
+
+        w, ui = self.w, self.ui
+        pane, show = self.office_preview("draft.docx", fixed=True)
+        stamp = ((4, 8), [4, 12, 13, 14], "old")
+        choose, = show(stamp)
+        original, target = "docs/draft.docx", "docs/notes.docx"
+        pane.preview_filter = ((pane.filter_source(), stamp[0]), ("draft.docx", 0, 10), original, 17)
+        if readonly:
+            app = Mock()
+            choose()
+            w.async_call.call_args.args[1]((stamp, True, [(app, False)]))
+            self.action("Save a Copy")()
+            w.async_call.call_args.args[1](target)
+            app.launch_uris_async.assert_not_called()
+            self.assertEqual(pane.file, original)
+        else:
+            saved = local.OfficeCopy("a", target, (stamp[0], [4, 15, 16, 17], "saved"))
+            reading_panel.open_copy(pane, "a", saved)
+            self.reload_office = self.action("Reload")
+            show(saved.stamp)
+            self.assertEqual(pane.file, target)
+        self.assertEqual(pane.preview_filter[1][0], "draft.docx")
+        w.modal.reset_mock()
+        w.async_call.reset_mock()
+        return pane, show, self.action("Locate original and copy")
+
+    def action(self, title):
+        return next(c.args[1] for c in reversed(self.ui.button.call_args_list) if c.args[0] == title)
+
+    def locations_listing(self, directory=(4, 8)):
+        # A similarly named file sorts earlier. The current files may both have new inodes.
+        names = ["A draft.docx", "notes.docx", "draft.docx"]
+        return dict(entries=[dict(name=name, folder=False) for name in names], limited=False,
+                    selection=("a", "docs", directory, {
+                        "docs/" + name: [4, n, 21, 22] for n, name in enumerate(names, 30)}))
+
+    def test_locate_after_external_save(self):
+        w, ui = self.w, self.ui
+        for readonly in (False, True):
+            with self.subTest(readonly=readonly):
+                pane, show, old = self.copy_locations(readonly=readonly)
+                ui.scroll.return_value.get_vadjustment.return_value.get_value.return_value = 0
+                self.assertTrue(self.reload_office())
+                show(((4, 8), [4, 23, 24, 25], "external"))
+                old()
+                w.async_call.assert_not_called()
+                self.action("Locate original and copy")()
+                w.async_call.assert_called_once()
+                self.assertIsNone(pane.preview_filter)
+                pane.filter.get_text.return_value = ""
+                ui.button.reset_mock()
+                w.async_call.call_args.args[1](self.locations_listing())
+                rows = [c.args[0] for c in ui.button.call_args_list if c.args[0].endswith(".docx")]
+                self.assertEqual(rows, ["Original location · draft.docx", "Copy location · notes.docx",
+                                        "A draft.docx"])
+                w.modal.assert_not_called()
+                w.async_call.assert_called_once()
+                self.action(rows[int(readonly)])()
+                self.assertEqual(pane.file, "docs/notes.docx" if readonly else "docs/draft.docx")
+                w.modal.assert_not_called()
+                ui.label.reset_mock()
+                self.assertEqual(show(((4, 99), [4, 23, 24, 25], "external")), [])
+                self.assertIn("Cannot verify the original folder", ui.label.return_value.set_text.call_args.args[0])
+                self.assertFalse(any(c.args[0] == "synthetic preview" for c in ui.label.call_args_list))
+
+    def test_locate_rejects_stale_scope_and_protects_editor(self):
+        w, ui = self.w, self.ui
+        for change in ("editor", "run", "revoke", "directory", "late", "hidden"):
+            with self.subTest(change=change):
+                pane, _, locate = self.copy_locations()
+                w.edit = dict(content="draft", files=["kept"])
+                if change == "editor":
+                    w.copy_guard = Mock()
+                elif change == "run":
+                    w.snapshot["run"] = "next"
+                elif change == "revoke":
+                    w.state["projects"][0]["files"] = False
+                ui.button.reset_mock()
+                locate()
+                if change in ("editor", "run", "revoke"):
+                    w.async_call.assert_not_called()
+                    self.assertEqual(pane.file, "docs/notes.docx")
+                    w.state["projects"][0]["files"] = True
+                else:
+                    deliver = w.async_call.call_args.args[1]
+                    reply = self.locations_listing((4, 99) if change == "directory" else (4, 8))
+                    if change == "late":
+                        w.task = "other"
+                    if change == "hidden":
+                        del reply["selection"][3]["docs/notes.docx"]
+                    pane.filter.get_text.return_value = ""
+                    deliver(reply)
+                    titles = [c.args[0] for c in ui.button.call_args_list]
+                    self.assertFalse(any(title.startswith("Copy location") for title in titles))
+                    self.assertNotIn("notes.docx", titles)
+                    if change != "hidden":
+                        self.assertNotIn("Open With…", titles)
+                    else:
+                        self.assertIn("Original location · draft.docx", titles)
+                        self.assertIn("Could not locate both", ui.label.return_value.set_text.call_args.args[0])
+                self.assertEqual(w.edit, dict(content="draft", files=["kept"]))
+                w.modal.assert_not_called()
+
+    def test_locate_reopened_inspector_only_in_original_run(self):
+        w, ui = self.w, self.ui
+        for change in ("same", "run", "task", "return", "root", "revoked"):
+            with self.subTest(change=change):
+                pane, _, stale = self.copy_locations()
+                w.inspector_open = False
+                pane.reset()
+                if change == "run":
+                    w.snapshot["run"] = "other"
+                elif change == "task":
+                    w.task = "other"
+                elif change == "return":
+                    w.generation += 2
+                elif change == "root":
+                    w.state["projects"][0]["folder"] = "/other"
+                elif change == "revoked":
+                    w.state["projects"][0]["files"] = False
+                    pane.invalidate()
+                    w.state["projects"][0]["files"] = True
+                w.inspector_open = True
+                ui.tr = lambda en, zh: zh
+                ui.button.reset_mock()
+                pane.activate("a")
+                pane.filter.get_text.return_value = ""
+                w.async_call.call_args.args[1](dict(entries=[], limited=False))
+                w.async_call.reset_mock()
+                stale()
+                w.async_call.assert_not_called()
+                actions = [c.args[1] for c in ui.button.call_args_list if c.args[0] == "定位原件和副本"]
+                if change != "same":
+                    self.assertEqual(actions, [])
+                    self.assertIsNone(pane.last_copy_locations)
+                    continue
+                locate, = actions
+                locate()
+                self.assertEqual(pane.folder, "docs")
+                pane.filter.get_text.return_value = ""
+                w.async_call.call_args.args[1](self.locations_listing())
+                self.assertTrue(callable(self.action("原件位置 · draft.docx")))
+                self.assertTrue(callable(self.action("副本位置 · notes.docx")))
+                w.modal.assert_not_called()
+
+    def test_locate_from_filtered_readonly_list(self):
+        w, ui = self.w, self.ui
+        pane, _ = self.office_preview(fixed=True)
+        pane.open("a", "docs")
+        old_filter = pane.filter
+        ui.gtk.SearchEntry.side_effect = lambda **kw: Mock()
+        old_filter.get_text.return_value = "A.pdf"
+        stamp = ((4, 8), [4, 12, 13, 14], "pdf")
+        files = {"docs/A.pdf": stamp[1]}
+        deliver = w.async_call.call_args.args[1]
+        deliver(dict(entries=[dict(name="A.pdf", folder=False)], limited=False,
+                     selection=("a", "docs", stamp[0], files)))
+        self.action("Open With…")()
+        app = Mock()
+        w.async_call.call_args.args[1]((stamp, True, [(app, False)]))
+        self.action("Save a Copy")()
+        w.async_call.call_args.args[1]("docs/A copy.pdf")
+        app.launch_uris_async.assert_not_called()
+        old_filter.set_text.assert_not_called()
+        self.action("Locate original and copy")()
+        self.assertIsNot(pane.filter, old_filter)
+        pane.filter.get_text.return_value = ""
+        ui.button.reset_mock()
+        w.async_call.call_args.args[1](dict(
+            entries=[dict(name="A copy.pdf", folder=False), dict(name="A.pdf", folder=False)],
+            limited=False, selection=("a", "docs", stamp[0], {**files, "docs/A copy.pdf": [4, 19, 20, 21]})))
+        self.assertTrue(callable(self.action("Copy location · A copy.pdf")))
+        self.assertEqual(sum(c.args[0] == "Open With…" for c in ui.button.call_args_list), 2)
+        pane.filter.set_text.assert_not_called()
+        app.launch_uris_async.assert_not_called()
+
     def test_preview_never_promotes_a_stale_copy_or_plain_text(self):
         import workspace_reveal as actions
 

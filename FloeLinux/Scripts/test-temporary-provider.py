@@ -162,6 +162,18 @@ class Turns(unittest.TestCase):
                 if kind != "anthropic":
                     self.assertIs(body.get("store"), False)
 
+    def test_keyless_anthropic_gateway(self):
+        chunks = next(parts for kind, _, parts in examples() if kind == "anthropic")
+        cfg = self.setup_turn(chunks, "anthropic")
+        cfg["baseUrl"] = self.server.url + "/team/v1/"
+        output = []
+        self.assertIsNone(stream(cfg, "", DIALOG, output.append))
+        self.assertTrue("".join(output) == "你好")
+        self.assertEqual(len(self.server.calls), 1)
+        path, _, keyless, body = self.server.calls[0]
+        self.assertTrue(keyless and path == "/team/v1/messages")
+        self.assertTrue(body.get("max_tokens") == 4096 and "stream_options" not in body)
+
     def test_before_completion_and_cancellation(self):
         gate = threading.Event()
         cfg = self.setup_turn([chat("你"), chat("好"), DONE], gate=gate)

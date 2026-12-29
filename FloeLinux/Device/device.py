@@ -291,13 +291,22 @@ def main():
         return dict(ok=True, config=store.config(db))
 
 
-if __name__ == "__main__":
+def entrypoint():
     try:
         response = main()
         if response is not None:
             print(encode(response).decode())
     except ERRORS as exc:
-        print(
-            encode(dict(failure=str(exc) if isinstance(exc, Reject) else "unavailable")).decode(), file=sys.stderr
-        )
+        error = dict(failure=str(exc) if isinstance(exc, Reject) else "unavailable")
+        if isinstance(exc, client.ResultPublished):
+            error["message"] = (
+                "The file was created, but cleanup or verification failed. "
+                "Check the destination file first. Do not overwrite or fetch it again. / "
+                "目标文件已创建，但清理或核对时出错。请先检查目标文件，不要覆盖或重复获取。"
+            )
+        print(encode(error).decode(), file=sys.stderr)
         sys.exit(2)
+
+
+if __name__ == "__main__":
+    entrypoint()

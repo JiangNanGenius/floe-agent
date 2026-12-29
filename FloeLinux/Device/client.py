@@ -75,38 +75,74 @@ def arguments(sub):
             p.add_argument("--output", type=Path, required=True)
 
 
-def fetch(request, ref, output):
-    # Client-selected local destination, never a path suggested by the peer.
-    check(not os.path.lexists(output), "conflict")
+class ResultPublished(OSError):
+    """The destination link was created. Never retry or remove it here."""
+
+
+def _receive(request, ref, stream):
     offset = 0
     checksum = hashlib.sha256()
     expected = None
-    with tempfile.NamedTemporaryFile(dir=output.parent, delete=False) as stream:
-        temp = Path(stream.name)
-        try:
-            while True:
-                reply = request("result", **ref, offset=offset)
-                size = reply["size"]
-                check(type(size) is int and offset <= size <= 32 * 1024 * 1024, "tooLarge")
-                check(type(reply["offset"]) is int and reply["offset"] == offset)
-                pair = (size, reply["digest"])
-                check(expected is None or expected == pair, "conflict")
-                expected = pair
-                data = base64.b64decode(reply["bytes"], validate=True)
-                check(len(data) <= 393216 and offset + len(data) <= size and (data or size == offset))
-                offset += len(data)
-                check(reply["hasMore"] is (offset < size))
-                stream.write(data)
-                checksum.update(data)
-                if offset == size:
-                    break
-            check(checksum.hexdigest() == expected[1], "conflict")
-            stream.flush()
-            os.fsync(stream.fileno())
-            os.link(temp, output, follow_symlinks=False)
-        finally:
-            temp.unlink()
+    while True:
+        reply = request("result", **ref, offset=offset)
+        size = reply["size"]
+        check(type(size) is int and offset <= size <= 32 * 1024 * 1024, "tooLarge")
+        check(type(reply["offset"]) is int and reply["offset"] == offset)
+        pair = (size, reply["digest"])
+        check(expected is None or expected == pair, "conflict")
+        expected = pair
+        data = base64.b64decode(reply["bytes"], validate=True)
+        check(len(data) <= 393216 and offset + len(data) <= size and (data or size == offset))
+        offset += len(data)
+        check(reply["hasMore"] is (offset < size))
+        if stream.write(data) != len(data):
+            raise OSError("short write")
+        checksum.update(data)
+        if offset == size:
+            break
+    check(checksum.hexdigest() == expected[1], "conflict")
     return dict(size=offset, digest=checksum.hexdigest())
+
+
+def fetch(request, ref, output):
+    # Client-selected local destination, never a path suggested by the peer.
+    check(not os.path.lexists(output), "conflict")
+    published = False
+    try:
+        with tempfile.NamedTemporaryFile(dir=output.parent, delete=False) as stream:
+            temp = Path(stream.name)
+            try:
+                receipt = _receive(request, ref, stream)
+                stream.flush()
+                os.fsync(stream.fileno())
+                original = os.fstat(stream.fileno())
+                check(original.st_size == receipt["size"] and os.path.samestat(original, temp.lstat()), "conflict")
+                os.link(temp, output, follow_symlinks=False)
+                published = True
+            finally:
+                temp.unlink()
+            # Verify the exact published descriptor, never reopen a possibly
+            # replaced destination or ask the peer to send any bytes again.
+            stream.seek(0)
+            remaining = receipt["size"]
+            actual = hashlib.sha256()
+            while remaining:
+                block = stream.read(min(393216, remaining))
+                if not block:
+                    raise OSError("incomplete output")
+                remaining -= len(block)
+                actual.update(block)
+            if stream.read(1) or actual.hexdigest() != receipt["digest"]:
+                raise OSError("output changed")
+        # A different file at the same name must never be opened or removed.
+        current = output.lstat()
+        if not os.path.samestat(original, current) or current.st_size != original.st_size:
+            raise OSError("destination changed")
+    except OSError as exc:
+        if not published:
+            raise
+        raise ResultPublished(exc.errno, "output needs verification") from exc
+    return receipt
 
 
 def run(store, args):

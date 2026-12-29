@@ -50,6 +50,12 @@ public actor HostRunService {
         }
     }
 
+    static func credentials(_ key: String) -> ProviderCredentials {
+        // The desktop store sends an empty string for a keyless profile. The shared
+        // adapters omit authentication only for nil (as on the Mac host).
+        ProviderCredentials(apiKey: key.isEmpty ? nil : key)
+    }
+
     static func profiles(
         endpoint: WireProvider, baseURL: URL, name: String,
         hasImages: Bool = false, hasTools: Bool = false
@@ -65,10 +71,22 @@ public actor HostRunService {
         let isLoopback = Set(["127.0.0.1", "localhost", "::1"]).contains(baseURL.host ?? "")
         let allowsPlainHTTP = baseURL.scheme?.lowercased() == "http" && isLoopback
 
+        // AnthropicMessagesAdapter appends the entire "v1/messages" route.
+        // Accept an explicit final /v1 too, without decoding a gateway prefix,
+        // changing the stored address or retrying a request at another URL.
+        var adapterBase = baseURL
+        if endpoint == .anthropic, var parts = URLComponents(url: baseURL, resolvingAgainstBaseURL: false) {
+            var path = parts.percentEncodedPath
+            while path.hasSuffix("/") { path.removeLast() }
+            if path.hasSuffix("/v1") {
+                parts.percentEncodedPath = String(path.dropLast(3))
+                adapterBase = parts.url ?? baseURL
+            }
+        }
         let provider = ProviderProfile(
             kind: .custom,
             wireProtocol: wireProtocol,
-            baseURL: baseURL,
+            baseURL: adapterBase,
             displayName: "Windows Core (\(endpoint.rawValue))",
             allowsPlainHTTP: allowsPlainHTTP
         )
@@ -79,7 +97,9 @@ public actor HostRunService {
             providerID: provider.id,
             remoteModelID: name,
             displayName: name,
-            limits: ModelLimits(contextTokens: 1_000_000, maxOutputTokens: 16_384),
+            // No output cap was supplied in the profile. Let the shared encoders
+            // omit optional limits and choose the required Anthropic default.
+            limits: ModelLimits(contextTokens: 1_000_000, maxOutputTokens: 0),
             capabilities: capabilities
         )
         return (provider, model)
@@ -157,7 +177,7 @@ public actor HostRunService {
         // The key stays in this in-memory value for the run's lifetime and is
         // never persisted, logged or re-transmitted beyond the provider
         // Authorization header built per request.
-        let credentials = ProviderCredentials(apiKey: start.key)
+        let credentials = Self.credentials(start.key)
 
         let baseMessages = start.messages.map { message -> ProviderMessage in
             var parts: [ProviderContentPart] = [.text(message.content)]
