@@ -8,8 +8,47 @@ namespace Floe.Windows;
 internal readonly record struct TranscriptRange(long First, long Last, long Checklist);
 internal readonly record struct TranscriptRow(long Seq, Message Message);
 
+// Presentation only. Never put these labels into the answer, its copy or a future prompt.
+internal readonly record struct ReplyMarker(long Seq, string? Digest)
+{
+    internal bool Limited => Digest != null;
+
+    internal bool AppliesTo(TranscriptRow row) => row.Seq == Seq && row.Message.Role == "assistant" &&
+        row.Message.Content.Length != 0 && (Digest == null || Digest == Convert.ToHexString(
+            System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(row.Message.Content))));
+}
+
 internal sealed partial class Store
 {
+    // Only the matching, still-current recovery record proves a model limit. A failed
+    // continuation can reference an earlier answer but its own tail is a separate part.
+    internal ReplyMarker? CurrentReplyMarker(Conversation task)
+    {
+        if (task.Run == null || task.Outcome is not ("completed" or "failed" or "cancelled")) return null;
+        try { return ReadMarker(task); }
+        catch (Exception ex) when (ex is System.Data.Common.DbException or InvalidCastException) { return null; }
+    }
+
+    private ReplyMarker? ReadMarker(Conversation task)
+    {
+        using var c = Cmd("""
+            SELECT a.tail,a.answer_digest
+            FROM answer_recovery a
+            JOIN threads t ON t.id=a.owner AND t.run=a.run AND t.outcome=a.outcome
+            JOIN local_prompt_sources p ON p.owner=a.owner AND p.run=a.run
+            JOIN messages m ON m.owner=a.owner AND m.seq=a.tail AND m.role='assistant'
+            WHERE a.owner=@p0 AND a.run=@p1 AND a.outcome=@p2
+              AND a.tail=(SELECT MAX(seq) FROM messages WHERE owner=a.owner)
+              AND a.boundary>=p.first_seq
+              AND ((a.outcome='completed' AND a.tail=a.boundary AND a.boundary>p.first_seq
+                    AND typeof(a.answer_digest)='text' AND length(a.answer_digest)=64)
+                OR (a.outcome IN ('failed','cancelled') AND a.tail>a.boundary))
+            """,task.Id,task.Run,task.Outcome);
+        using var row = c.ExecuteReader();
+        if (!row.Read()) return null;
+        return new ReplyMarker(row.GetInt64(0),task.Outcome == "completed" ? row.GetString(1) : null);
+    }
+
     internal TranscriptRange TranscriptBounds(string owner)
     {
         using var command = Cmd("""
@@ -145,9 +184,18 @@ internal sealed partial class Workbench
             if (textFlow != null) textFlow.ReadingWindow = (rows[0].Seq, rows[^1].Seq);
             if (rows[0].Seq > bounds.First) Pager(true);
         }
+        var marker = db.CurrentReplyMarker(owner);
         foreach (var row in rows)
         {
             var view = RenderMessage(row.Message, local, row.Seq);
+            if (marker is { } note && note.AppliesTo(row) && view is StackPanel stack)
+            {
+                var label = Text(note.Limited
+                    ? T("本段回复已达长度上限。", "This part reached the reply length limit.")
+                    : T("仅显示中断前收到的内容。", "Only the text received before interruption is shown."), 13);
+                AutomationProperties.SetAutomationId(label, note.Limited ? "reply.length" : "reply.partial");
+                stack.Children.Insert(0,label);
+            }
             mounted.Add(row.Seq, view);
             transcript.Children.Add(view);
         }

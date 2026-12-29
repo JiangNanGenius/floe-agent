@@ -148,7 +148,7 @@ internal sealed partial class Workbench
         return true;
     }
 
-    private void LaunchSchedule(ScheduleEntry row, Conversation owner, long now, bool manual)
+    private string LaunchSchedule(ScheduleEntry row, Conversation owner, long now, bool manual)
     {
         if (ScheduleBusy || owner.Outcome == "running" || ScheduleBlock(row, owner) != null)
             throw new InvalidOperationException();
@@ -157,6 +157,7 @@ internal sealed partial class Workbench
         var run = db.RecordSchedule(row, now, "running", manual);
         scheduleStarting = true;
         _ = FinishSchedule(row, owner, run);
+        return run;
     }
 
     private async Task FinishSchedule(ScheduleEntry row, Conversation owner, string run)

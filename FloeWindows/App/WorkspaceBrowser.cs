@@ -919,7 +919,8 @@ internal sealed partial class Workbench
                 : T("已另存，未能重新核对 · ", "Saved, but could not reopen and verify · ")) + Path.GetFileName(copy.Relative);
 
         async Task Preview(WorkspaceFolder.Item item, FileReference? review = null,
-            WorkspaceTransfer.VerifiedFile? saved = null, WorkspaceTextEdit.Selection? resumeEdit = null)
+            WorkspaceTransfer.VerifiedFile? saved = null, WorkspaceTextEdit.Selection? resumeEdit = null,
+            WorkspaceTransfer.OpenVersion? original = null)
         {
             if (!Current() || source is not { } current || !rows.Contains(item) ||
                 changes != (item.RecordedHash != null)) return;
@@ -944,10 +945,20 @@ internal sealed partial class Workbench
                 if (recorded) label.Text += $"\n{ActionName(item)}  ·  {When(item)}";
                 bool drawing = !recorded && review == null && WorkspaceTransfer.Drawing(item.Relative);
                 WorkspaceFolder.Document? doc;
+                WorkspaceTransfer.OpenVersion? previewVersion = null;
+                var previewFolder = listedFolder;
+                bool trackOriginal = OperatingSystem.IsWindows() && !recorded && review == null &&
+                    (drawing || Path.GetExtension(item.Relative).Equals(".pdf",StringComparison.OrdinalIgnoreCase));
                 try
                 {
-                    doc = await Task.Run(() => recorded ? current.PreviewChange(store,owner!,item,token)
-                        : current.Preview(item.Relative,token),token);
+                    if (original != null && (!trackOriginal || previewFolder == null)) throw new DocumentFlow.Changed();
+                    doc = await Task.Run(() =>
+                    {
+                        if (trackOriginal && previewFolder != null)
+                            return WorkspaceTransfer.PreviewOriginal(current,item.Relative,previewFolder,token,original,out previewVersion);
+                        return recorded ? current.PreviewChange(store,owner!,item,token)
+                            : current.Preview(item.Relative,token);
+                    },token);
                 }
                 catch (Exception e) when (drawing && saved == null &&
                     e is InvalidDataException or System.Text.DecoderFallbackException)
@@ -976,6 +987,19 @@ internal sealed partial class Workbench
                     }
                     catch (Microsoft.Data.Sqlite.SqliteException) { return false; }
                 }
+                if (original != null && (previewFolder == null || !LocalSelection(previewFolder))) { Failure(token); return; }
+
+                Task ReloadOriginal()
+                {
+                    if (!Fresh(token)) return Task.CompletedTask;
+                    if (previewVersion != null && (previewFolder == null || !LocalSelection(previewFolder)))
+                    {
+                        info.Text = denied;
+                        return Task.CompletedTask;
+                    }
+                    return Preview(item,original:previewVersion);
+                }
+
                 WorkspaceTransfer.OpenVersion? reloadedOffice = null;
                 async Task OfferOpen(Func<Task> reload)
                 {
@@ -996,12 +1020,24 @@ internal sealed partial class Workbench
                     }
                     if (!Fresh(token)) return;
                     if (!LocalSelection(parent)) { info.Text = denied; return; }
-                    if (drawing && item.ListedAt != expected.Modified)
+                    if (trackOriginal && (parent != previewFolder || previewVersion == null || !previewVersion.MatchesPreview(expected)))
+                    {
+                        info.Text = T("原文件已变更，请刷新列表并重新选择。","The original changed. Refresh the list and select it again.");
+                        return;
+                    }
+                    if (drawing && original == null && item.ListedAt != expected.Modified)
                     {
                         info.Text = T("图纸已变更，请刷新文件列表。","Drawing changed. Refresh the file list.");
                         return;
                     }
-                    ActionButton("open",T("用默认应用打开","Open in Default App"),async () =>
+                    if (original != null)
+                        info.Text = T("已重新读取原文件。另存的文件请从列表中选择。",
+                            "Reloaded the original. Select any separately saved file from the list.");
+                    ActionButton("open",T("用默认应用打开","Open in Default App"),()=>OpenFile(false));
+                    if ((drawing || WorkspaceTransfer.PdfPreview(doc)) && WorkspaceTransferShell.OpenChoice.Available(this))
+                        ActionButton("openWith",T("打开方式…","Open With…"),()=>OpenFile(true));
+
+                    async Task OpenFile(bool choose)
                     {
                         bool Visible() => !token.IsCancellationRequested && !closed && workspaceBrowser == grid &&
                             grid.IsEffectivelyVisible && actions.IsEffectivelyVisible && displayedItem == item;
@@ -1013,24 +1049,59 @@ internal sealed partial class Workbench
                             if (!LocalSelection(parent) || !Editable()) { info.Text = denied; return; }
                             if (blockDocumentExit?.Invoke() == true) return;
                             if (drawing && !await Confirm(T("打开图纸原件？","Open the original drawing?"),
-                                T("默认应用可更改此文件。","The default app can change this file.") + "\n" + expected.Path)) return;
+                                (choose ? T("所选应用可更改此文件。","The selected app can change this file.") :
+                                    T("默认应用可更改此文件。","The default app can change this file.")) + "\n" + expected.Path)) return;
                             if (!Visible()) return;
                             if (!LocalSelection(parent) || !Editable()) { info.Text = denied; return; }
+                            using var choice = choose ? WorkspaceTransferShell.OpenChoice.Pick(this,expected.Path,
+                                T("打开方式","Open With"),
+                                T("请选择本次使用的应用。仅列出部分本机应用，不更改默认设置。",
+                                  "Choose an app for this file only. Only some local apps are listed. Your default stays the same."),
+                                () => Visible() && LocalSelection(parent) && Editable() && blockDocumentExit?.Invoke()!=true) : null;
+                            if (choose)
+                            {
+                                if (choice==null || !Visible()) return;
+                                if (!LocalSelection(parent) || !Editable()) { info.Text = denied; return; }
+                                if (blockDocumentExit?.Invoke()==true) return;
+                            }
                             using var pin = await Task.Run(() =>
                                 new WorkspaceTransfer.OpenPin(current,item.Relative,parent,token,reloadedOffice ?? expected,doc),token);
                             if (!Visible()) return;
                             if (!LocalSelection(parent) || !Editable()) { info.Text = denied; return; }
                             if (blockDocumentExit?.Invoke() == true) return;
-                            pin.Verify(current,item.Relative,parent);
-                            if (!Program.Smoke)
+                            if (choose)
                             {
-                                using var opened = Process.Start(new ProcessStartInfo(expected.Path)
-                                    { UseShellExecute = true, Verb = "open", ErrorDialog = false });
+                                if (choice==null || !choice.Send(() =>
+                                {
+                                    // The Shell can pump messages while it creates the data object.
+                                    if (!Visible() || !WorkspaceTransferShell.OpenChoice.Available(this) ||
+                                        !LocalSelection(parent) || !Editable() || blockDocumentExit?.Invoke()==true)
+                                        throw new UnauthorizedAccessException();
+                                    pin.Verify(current,item.Relative,parent);
+                                }))
+                                {
+                                    if (Visible()) info.Text=T("未能确认打开请求，请检查所选应用。",
+                                        "Could not confirm the open request. Check the selected app.");
+                                    return;
+                                }
                             }
-                            if (Visible()) probeExternal = () =>
+                            else
                             {
-                                probeExternal = null;
+                                pin.Verify(current,item.Relative,parent);
+                                if (!Program.Smoke)
+                                {
+                                    using var opened = Process.Start(new ProcessStartInfo(expected.Path)
+                                        { UseShellExecute = true, Verb = "open", ErrorDialog = false });
+                                }
+                            }
+                            if (!Visible() || !LocalSelection(parent)) return;
+                            if (drawing || WorkspaceTransfer.PdfPreview(doc))
+                                info.Text = T("已提交打开请求。返回时将刷新原文件。",
+                                    "Open request sent. The original will refresh when you return.");
+                            probeExternal = () =>
+                            {
                                 if (!Visible()) return;
+                                probeExternal = null;
                                 if (!LocalSelection(parent)) { info.Text = denied; return; }
                                 _ = reload();
                             };
@@ -1039,6 +1110,12 @@ internal sealed partial class Workbench
                         catch (System.ComponentModel.Win32Exception e) when (e.NativeErrorCode == 5)
                         {
                             if (Visible()) info.Text = denied;
+                        }
+                        catch (Exception e) when (choose && e is NotSupportedException or InvalidOperationException
+                            or System.Runtime.InteropServices.COMException or System.ComponentModel.Win32Exception)
+                        {
+                            if (Visible()) info.Text=T("无法使用所选应用或没有可用的本机应用。请检查安装和文件关联。",
+                                "No usable local app was found or the app is unavailable. Check the installation and file association.");
                         }
                         catch (System.ComponentModel.Win32Exception)
                         {
@@ -1050,16 +1127,15 @@ internal sealed partial class Workbench
                             if (Visible()) info.Text = e is UnauthorizedAccessException ? denied : unverifiable;
                         }
                         finally { if (!token.IsCancellationRequested && workspaceBrowser == grid) actions.IsEnabled = true; }
-                    });
+                    }
                 }
 
                 if (doc == null)
                 {
                     view.Content = Text(T("使用本机应用查看图纸。","View the drawing in a local app."));
                     actions.IsEnabled = true;
-                    Task ReloadDrawing() => Fresh(token) ? Preview(item) : Task.CompletedTask;
-                    ActionButton("reload",T("重新读取","Reload"),ReloadDrawing);
-                    await OfferOpen(ReloadDrawing);
+                    ActionButton("reload",T("重新读取","Reload"),ReloadOriginal);
+                    await OfferOpen(ReloadOriginal);
                     return;
                 }
                 if (saved != null && (saved.Relative != item.Relative || doc.Hash != saved.Sha256))
@@ -1210,7 +1286,7 @@ internal sealed partial class Workbench
                         info.Text=T("请先另存编辑副本。","Save a copy of your edits first.");
                         return;
                     }
-                    await Preview(item);
+                    await ReloadOriginal();
                 }
                 async Task UseAttachment(Func<bool> attachmentCurrent, FileReference? remove = null)
                 {
@@ -1562,6 +1638,13 @@ internal sealed partial class Workbench
                 {
                     ClearPreview();
                     info.Text = CopyUnavailable(saved);
+                    return;
+                }
+                if (original != null)
+                {
+                    ClearPreview();
+                    info.Text = T("无法确认原文件。请刷新列表并重新选择。",
+                        "Cannot verify the original file. Refresh the list and select it again.");
                     return;
                 }
                 if (item.RecordedHash == null) { Failure(token); return; }

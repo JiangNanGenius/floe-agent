@@ -213,10 +213,10 @@ internal sealed partial class WorkspaceFolder
         return bytes;
     }
 
-    internal Document Preview(string relative, CancellationToken token)
+    internal Document Preview(string relative, CancellationToken token, FileStream? approved = null)
     {
         string path = Resolve(relative, false);
-        byte[] data = Read(relative, MaxBytes, token);
+        byte[] data = Read(relative, MaxBytes, token, approved);
         return DecodePreview(path,data,Utf8Text.Sha256Hex(data));
     }
 

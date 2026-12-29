@@ -299,6 +299,26 @@ internal sealed partial class Workbench
         await Task.Delay(250);
         Check(!Choices().IsEffectivelyVisible && string.IsNullOrEmpty(Field("modelID").Text), "late list ignored");
         Field("modelID").Text = "manual-embed-id";
+        int discoveryCount = stub.Requests;
+        stub.Status = HttpStatusCode.MethodNotAllowed;
+        await Click("probe");
+        Check(stub.Requests == discoveryCount + 1 && stub.Target?.AbsolutePath == "/custom/models" &&
+            Field("modelID").Text == "manual-embed-id", "list failure never invokes the model");
+        stub.Status = HttpStatusCode.OK;
+        stub.Payload = "data: {\"choices\":[{\"delta\":{\"content\":\"OK\"},\"finish_reason\":\"stop\"}]}\n\n";
+        await Click("testModel");
+        await Wait("model response", () => Id<TextBlock>("providerStatus").Text ==
+            T("模型已返回文字。", "The model returned text."));
+        Check(stub.Requests == discoveryCount + 2 && stub.Target?.AbsolutePath == "/custom/chat/completions" &&
+            !stub.Bearer && !stub.ApiKey && prefs.Models.Count == 0, "explicit text probe without saving");
+        stub.Hold = new();
+        await Click("testModel");
+        Field("modelID").Text = "manual-embed-id-2";
+        stub.Hold.SetResult();
+        stub.Hold = null;
+        await Task.Delay(250);
+        Check(!Id<TextBlock>("providerStatus").IsVisible, "late model response ignored after edit");
+        Field("modelID").Text = "manual-embed-id";
         foreach (var status in new[] { HttpStatusCode.Unauthorized, HttpStatusCode.Redirect, HttpStatusCode.NotFound })
         {
             stub.Status = status;

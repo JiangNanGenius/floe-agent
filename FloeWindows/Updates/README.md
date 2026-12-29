@@ -1,7 +1,7 @@
 # Floe.Windows.Updates
 
 Signed self-update system and NSIS setup for the **Floe Agent Windows**
-(1.0.2, build 11, Windows 11 x64, user-level, no elevation, no
+(1.0.3, build 12, Windows 11 x64, user-level, no elevation, no
 Authenticode).
 
 Trust model: one fixed public feed serves a **single signed envelope**
@@ -11,7 +11,7 @@ Trust model: one fixed public feed serves a **single signed envelope**
 verify, repeat the pinned product identity (`Floe.Agent` / `preview` /
 `x64`), and pass monotonic build ordering is refused, never ignored.
 
-## Automatic source selection (pending release)
+## Automatic source selection
 
 The default feed tries raw GitHub first. On a transport failure or HTTP
 404, 408, 429 or 5xx, the updater requests the same file and branch via

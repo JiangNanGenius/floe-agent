@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: MPL-2.0
-using System.Net.Http.Headers;
 using System.Text.Json;
 
 namespace Floe.Windows;
@@ -64,21 +63,16 @@ internal sealed partial class Workbench
         Action<string[],HashSet<string>> receive)
     {
         var endpoint = Endpoint(model.BaseUrl);
-        var route = model.Provider == "anthropic" && endpoint.AbsolutePath == "/" ? "v1/models" : "models";
-        using var request = new HttpRequestMessage(HttpMethod.Get, new Uri(endpoint, route));
-        if (model.Provider == "anthropic")
-        {
-            request.Headers.Add("anthropic-version", "2023-06-01");
-            if (key.Length != 0) request.Headers.Add("x-api-key", key);
-        }
-        else if (key.Length != 0) request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", key);
+        using var request = ProviderRequests.Create(endpoint, model.Provider, key, discovery: true);
 
         using var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, token);
         if (!response.IsSuccessStatusCode)
             return (int)response.StatusCode switch
             {
-                401 or 403 => T("访问被拒绝，请核对密钥和权限。", "Access denied. Check your key and permissions."),
-                404 or 405 => T("请检查服务地址。若不支持模型列表，可直接保存。", "Check the endpoint. You can save without model listing."),
+                401 or 403 => T("无权获取模型列表。请核对密钥，或手填 ID 测试模型调用。",
+                    "Model list access denied. Check the key or enter an ID to test the model."),
+                404 or 405 => T("模型列表不可用。可手填 ID 测试模型调用或直接保存。",
+                    "Model list unavailable. Enter an ID to test the model or save directly."),
                 429 => T("请求过多，请稍后重试。", "Too many requests. Try again later."),
                 >= 300 and < 400 => T("服务要求跳转，请直接填写目标地址。", "Redirect blocked. Enter the final endpoint."),
                 var code => T($"服务返回 HTTP {code}，请检查地址或稍后重试。", $"HTTP {code}. Check the endpoint or retry later.")

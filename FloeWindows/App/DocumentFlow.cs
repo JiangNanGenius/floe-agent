@@ -7,7 +7,11 @@ namespace Floe.Windows;
 internal sealed partial class DocumentFlow
 {
     internal sealed record Preview(IReadOnlyList<Field> Fields, bool ReadOnly);
-    internal sealed record Copy(string Relative, string Sha256, Preview Reopened);
+    internal sealed record Copy(string Relative, string Sha256, Preview Reopened,
+        WorkspaceTransfer.OpenPin? Delivery = null) : IDisposable
+    {
+        public void Dispose() => Delivery?.Dispose();
+    }
     internal sealed class Changed : IOException
     {
         internal string? Observed { get; init; }
@@ -117,7 +121,7 @@ internal sealed partial class DocumentFlow
         {
             var bytes = opening.Bytes.ToArray();
             if (Utf8Text.Sha256Hex(bytes) != opening.Hash) throw new Changed();
-            return SaveCore(folder,relative,observed,edits,chinese,ct,current,bytes);
+            return SaveCore(folder,relative,observed,edits,chinese,ct,current,bytes,parent);
         });
 
         internal void Reload(CancellationToken ct, Func<bool> current,
@@ -140,7 +144,8 @@ internal sealed partial class DocumentFlow
         SaveCore(folder,relative,version,edits,chinese,ct,current,null);
 
     static Copy SaveCore(WorkspaceFolder folder, string relative, string version,
-        IReadOnlyDictionary<int,string> edits, bool chinese, CancellationToken ct, Func<bool> current, byte[]? opening)
+        IReadOnlyDictionary<int,string> edits, bool chinese, CancellationToken ct, Func<bool> current, byte[]? opening,
+        WorkspaceTransfer.Target? conflictParent = null)
     {
         void Check()
         {
@@ -171,6 +176,7 @@ internal sealed partial class DocumentFlow
         string temporary = Path.Combine(dir, ".floe-" + Guid.NewGuid().ToString("N") + ".tmp");
         string stage = Path.GetRelativePath(folder.Root, temporary);
         bool created = false;
+        (uint Volume, ulong Index)? issued = null;
         try
         {
             guard.EnsureChainCheckForCommit(temporary);
@@ -180,6 +186,7 @@ internal sealed partial class DocumentFlow
                 if (!Runtime.WorkspaceHandleMatches(output, temporary)) throw new Changed();
                 output.Write(updated);
                 output.Flush(true);
+                if (conflictParent != null && OperatingSystem.IsWindows()) issued = Runtime.WorkspaceFileId(output);
             }
             var check = folder.Read(stage, WorkspaceFolder.MaxBytes, ct);
             Require(updated.AsSpan().SequenceEqual(check));
@@ -191,25 +198,40 @@ internal sealed partial class DocumentFlow
                 Validate();
                 guard.EnsureChainCheckForCommit(target);
                 guard.EnsureChainCheckForCommit(temporary);
-                if (!folder.Read(stage, WorkspaceFolder.MaxBytes, ct).AsSpan().SequenceEqual(updated)) throw new Changed();
+                // Retain the issued file across rename so its file ID cannot be recycled
+                // before the read-only destination pin takes over.
+                using var staging = issued == null ? null :
+                    new FileStream(temporary,FileMode.Open,FileAccess.Read,FileShare.Read | FileShare.Delete);
+                if (staging != null && Runtime.WorkspaceFileId(staging) != issued) throw new Changed();
+                if (!folder.Read(stage, WorkspaceFolder.MaxBytes, ct, staging).AsSpan().SequenceEqual(updated)) throw new Changed();
                 Validate();
+                if (opening != null) Check();
                 ct.ThrowIfCancellationRequested();
                 // The original and all previous copies survive a conflicting rename.
                 File.Move(temporary, target, overwrite: false);
                 created = false;
                 string result = Path.GetRelativePath(folder.Root, target);
+                WorkspaceTransfer.OpenPin? delivery = null;
                 try
                 {
                     if (opening != null) Validate();
+                    if (issued is { } identity)
+                    {
+                        delivery = new WorkspaceTransfer.OpenPin(folder,result,conflictParent!,ct);
+                        if (!OfficeCopyDelivery.Matches(identity,target,delivery.Version)) throw new Changed();
+                    }
                     var reopened = Open(folder, result, hash, CancellationToken.None);
                     if (opening != null) Validate();
-                    return new(result, hash, reopened);
+                    var copy = new Copy(result,hash,reopened,delivery);
+                    delivery = null; // The editor keeps the target pinned through list refresh and preview.
+                    return copy;
                 }
                 catch (Exception e) when (e is not OutOfMemoryException)
                 {
                     // It may already belong to another writer. Do not delete or claim success.
                     throw new PublishedUnverified(result);
                 }
+                finally { delivery?.Dispose(); }
             }
             throw new IOException();
         }
@@ -219,9 +241,23 @@ internal sealed partial class DocumentFlow
             {
                 // Never follow a substituted root or link during cleanup.
                 guard.EnsureChainCheckForCommit(temporary);
-                var staged = folder.Read(stage, WorkspaceFolder.MaxBytes, CancellationToken.None);
+                using var remaining = issued == null ? null :
+                    new FileStream(temporary,FileMode.Open,FileAccess.Read,FileShare.Read | FileShare.Delete);
+                if (remaining != null && Runtime.WorkspaceFileId(remaining) != issued) throw new Changed();
+                var staged = folder.Read(stage, WorkspaceFolder.MaxBytes, CancellationToken.None,remaining);
                 if (updated.AsSpan().StartsWith(staged)) File.Delete(temporary);
             }
         }
     }
+}
+
+internal static class OfficeCopyDelivery
+{
+    internal static bool Matches((uint Volume,ulong Index) issued, string target, WorkspaceTransfer.OpenVersion opened)
+        => issued.Index != 0 && issued == opened.Id && target == opened.Path;
+
+    internal static bool SameEdits(int attempt, int submission, string? text, string? visible,
+        IReadOnlyDictionary<int,string> submitted, IReadOnlyDictionary<int,string> pending)
+        => attempt == submission && text == visible && submitted.Count == pending.Count &&
+            submitted.All(e => pending.TryGetValue(e.Key,out var value) && value == e.Value);
 }

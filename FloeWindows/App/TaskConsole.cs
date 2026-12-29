@@ -18,7 +18,9 @@ internal sealed partial class Workbench
     private bool ViewingRun => app.Active is { } active && selected?.Id == active.Id && selected.Run == active.Run;
 
     private Border compose = new();
-    private string answerDraft = "", lastRunTitle = "";
+    private string answerDraft = "";
+    private Conversation? lastRun;
+    private string ReplyLimitLabel => T("回复已达长度上限", "Reply length limit reached");
     private TextBox? answerBox;
     private double reviewOffsetY;
     private (bool Note, int Start, int End) answerSelection;
@@ -218,6 +220,7 @@ internal sealed partial class Workbench
         if (t.Mode == "goal" && db.GoalFor(t) is { } goal) return GoalState(goal);
         return t.Outcome switch
         {
+            "completed" when db.CurrentReplyMarker(t) is { Limited: true } => ReplyLimitLabel,
             "completed" => T("已完成", "Completed"),
             "cancelled" => T("已停止", "Stopped"),
             "interrupted" => T("已中断", "Interrupted"),

@@ -77,7 +77,35 @@ internal static partial class WorkspaceTransfer
     }
 
     internal sealed record OpenVersion(string Path, (uint Volume, ulong Index) Id, long Created, long Modified,
-        long Length, string? Header);
+        long Length, string? Header)
+    {
+        // An editor may change the contents in place. A replacement or a Save As
+        // target requires an explicit new selection, even at the same timestamp.
+        internal bool SameOriginal(OpenVersion other) => Id.Index != 0 && Id == other.Id &&
+            Created == other.Created && Path == other.Path;
+
+        internal bool MatchesPreview(OpenVersion other) => SameOriginal(other) &&
+            Modified == other.Modified && Length == other.Length;
+    }
+
+    internal static WorkspaceFolder.Document PreviewOriginal(WorkspaceFolder folder, string relative, Target parent,
+        CancellationToken token, OpenVersion? original, out OpenVersion? version)
+    {
+        version = null;
+        token.ThrowIfCancellationRequested();
+        string path = Resolve(folder,relative,false);
+        using var directories = new DirectoryPins();
+        directories.Hold(Path.GetDirectoryName(path)!);
+        using var file = new FileStream(path,FileMode.Open,FileAccess.Read,FileShare.Read);
+        if (FolderIdentity(folder,parent.Relative) != parent || !Runtime.WorkspaceHandleMatches(file,path))
+            throw new DocumentFlow.Changed();
+        var current = new OpenVersion(path,Runtime.WorkspaceFileId(file),File.GetCreationTimeUtc(path).Ticks,
+            File.GetLastWriteTimeUtc(path).Ticks,file.Length,null);
+        if (original != null && !original.SameOriginal(current)) throw new DocumentFlow.Changed();
+        // Binary/oversize drawings can still be offered to a viewer after header validation.
+        version = current;
+        return folder.Preview(relative,token,file);
+    }
 
     // Preserve identity through dispatch. Share read/write with the associated app, never delete.
     internal sealed class OpenPin : IDisposable

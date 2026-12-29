@@ -16,6 +16,15 @@ internal sealed class TemporaryChatProvider(HttpClient client, ModelProfile mode
     private readonly bool anthropic = model.Provider == "anthropic";
     private readonly bool responses = model.Provider == "responses";
 
+    // Explicit Settings action only. No history, attachments, tools, or automatic
+    // follow-up. The caller shows the outcome, never the returned text.
+    internal static async Task TestModel(HttpClient client, ModelProfile model, string key, CancellationToken token)
+    {
+        var provider = new TemporaryChatProvider(client, model with { Tools = false, Vision = false },
+            ProviderRequests.Endpoint(model.BaseUrl), "");
+        await provider.Reply(key, [], "Reply with OK.", _ => { }, token);
+    }
+
     private IEnumerable<object> Definitions()
     {
         if (!model.Tools) yield break;
@@ -53,13 +62,6 @@ internal sealed class TemporaryChatProvider(HttpClient client, ModelProfile mode
 
     private HttpRequestMessage Request(List<object> messages, string key)
     {
-        string path = model.Provider switch
-        {
-            "chat" => "chat/completions",
-            "responses" => "responses",
-            "anthropic" => endpoint.AbsolutePath.EndsWith("/v1/", StringComparison.OrdinalIgnoreCase) ? "messages" : "v1/messages",
-            _ => throw new InvalidDataException()
-        };
         var body = new Dictionary<string,object> { ["model"] = model.Model, ["stream"] = true,
             [responses ? "input" : "messages"] = messages };
         if (anthropic) body["max_tokens"] = 4096;
@@ -67,16 +69,10 @@ internal sealed class TemporaryChatProvider(HttpClient client, ModelProfile mode
         if (model.Tools) body["tools"] = Definitions().ToArray();
         var payload = JsonSerializer.SerializeToUtf8Bytes(body);
         if (payload.Length > MaxBytes) throw new InvalidDataException();
-        var request = new HttpRequestMessage(HttpMethod.Post, new Uri(endpoint, path))
-        { Content = new ByteArrayContent(payload) };
+        var request = ProviderRequests.Create(endpoint, model.Provider, key, discovery: false);
+        request.Content = new ByteArrayContent(payload);
         request.Content.Headers.ContentType = new MediaTypeHeaderValue("application/json");
         request.Headers.CacheControl = new CacheControlHeaderValue { NoStore = true };
-        if (anthropic)
-        {
-            request.Headers.Add("anthropic-version", "2023-06-01");
-            if (key.Length > 0) request.Headers.Add("x-api-key", key);
-        }
-        else if (key.Length > 0) request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", key);
         return request;
     }
 
@@ -130,7 +126,9 @@ internal sealed class TemporaryChatProvider(HttpClient client, ModelProfile mode
         await foreach (var data in Frames(stream, token))
         {
             token.ThrowIfCancellationRequested();
-            if (data == "[DONE]") { done = !responses && !anthropic; break; }
+            // A transport sentinel alone cannot settle a partial answer.
+            // Each protocol must supply its own completion event first.
+            if (data == "[DONE]") break;
             var e = JsonNode.Parse(data)!.AsObject();
             string? type = (string?)e["type"];
             if (e["error"] != null || type is "error" or "response.failed" or "response.incomplete")

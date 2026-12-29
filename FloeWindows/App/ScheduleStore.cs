@@ -158,10 +158,15 @@ internal sealed partial class Store
     }
 
     internal List<ScheduleReceipt> ScheduleHistory(string? id, int count = 50, string? origin = null)
+        => ScheduleHistory(id,count,origin,null);
+
+    private List<ScheduleReceipt> ScheduleHistory(string? id, int count, string? origin, string? run)
     {
         const string fields = "SELECT run,due,started,ended,state,kind,plan,slot FROM schedule_runs ";
         const string order = " ORDER BY started DESC,rowid DESC LIMIT @p1";
-        using var c = id != null
+        using var c = run != null
+            ? Cmd(fields + "WHERE plan=@p0 AND run=@p1", id, run)
+            : id != null
             ? Cmd(fields + "WHERE plan=@p0" + order, id, count)
             : Cmd(fields + "WHERE @p0 IS NULL OR plan IN (SELECT id FROM schedule_plans WHERE owner=@p0)" + order,
                 origin, count);
@@ -171,6 +176,18 @@ internal sealed partial class Store
             rows.Add(new(r.GetString(0), r.IsDBNull(1) ? null : r.GetInt64(1), r.GetInt64(2),
                 r.IsDBNull(3) ? null : r.GetInt64(3), r.GetString(4), r.GetString(5), r.GetString(6), r.GetString(7)));
         return rows;
+    }
+
+    // Run now closes the dialog before the caller resumes. A reservation can
+    // fail before StartRun, and the owner can already have a different turn.
+    internal Conversation? ScheduleLaunchOwner(ScheduleEntry clicked, string run)
+    {
+        var receipt = ScheduleHistory(clicked.Id,1,null,run).SingleOrDefault();
+        if (receipt == null || receipt.Kind is not ("manual" or "timer") || clicked.Revision == int.MaxValue) return null;
+        // RecordSchedule advances the plan exactly once in the claim transaction.
+        var claimed = clicked with { Revision = checked(clicked.Revision + 1) };
+        return ScheduleDestination(claimed,receipt) is { } target && target.Chat.Run == run
+            ? target.Chat : null;
     }
 
     // A schedule slot may be reserved but never admitted. Only the actual

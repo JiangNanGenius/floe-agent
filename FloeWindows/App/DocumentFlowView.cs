@@ -136,13 +136,14 @@ internal sealed partial class Workbench
             int start = editor.SelectionStart, end = editor.SelectionEnd;
             string? text = editor.Text;
             var updates = new Dictionary<int,string>(pending);
+            bool SameEdits() => !TextFlowView.Composing(editor) && OfficeCopyDelivery.SameEdits(
+                attempt,submission,text,editor.Text,updates,pending);
             bool Ready()
             {
                 try
                 {
-                    return Current() && authorized() && attempt == submission && revision != null &&
-                        revision == db.InspectorRevision() && editor.Text == text && !TextFlowView.Composing(editor) &&
-                        pending.Count == updates.Count && updates.All(e => pending.GetValueOrDefault(e.Key) == e.Value);
+                    return Current() && authorized() && revision != null &&
+                        revision == db.InspectorRevision() && SameEdits();
                 }
                 catch (Exception e) when (e is not OutOfMemoryException) { return false; }
             }
@@ -150,7 +151,7 @@ internal sealed partial class Workbench
             saving = true;
             list.IsEnabled = editor.IsEnabled = actions.IsEnabled = false;
             string status = T("已保留编辑。", "Your edits are still here.");
-            DocumentFlow.Copy? saved = null;
+            DocumentFlow.Copy? received = null, saved = null;
             try
             {
                 if (expected == null)
@@ -158,7 +159,8 @@ internal sealed partial class Workbench
                     if (conflict != null && !authorized()) throw new OperationCanceledException();
                     if (unverified != null)
                     {
-                        status = T("请先检查目标文件 · ", "Check the destination file first · ") + unverified;
+                        status = T("请先检查目标文件", "Check the destination file first") +
+                            (unverified.Length > 0 ? " · " + unverified : "");
                         if (!await Confirm(T("已检查目标文件？","Checked the destination file?"),
                             status + T("。再次保存可能产生另一份副本。"," A new save may create another copy."))) return;
                         if (!Current() || (parent != null && !authorized()) || editor.Text != text) throw new OperationCanceledException();
@@ -199,19 +201,22 @@ internal sealed partial class Workbench
                         })), token);
                     return;
                 }
-                var copy = await Task.Run(() => expected == null
+                received = await Task.Run(() => expected == null
                     ? DocumentFlow.Save(folder,relative,hash,updates,zh,token,() => Dispatcher.UIThread.Invoke(Current))
                     : expected.SaveCopy(updates,zh,token,OnOwner), token);
-                if (expected != null && !Ready()) throw new DocumentFlow.PublishedUnverified(copy.Relative);
-                status = T("已另存并核对 · ", "Saved and verified · ") + Path.GetFileName(copy.Relative);
-                saved = copy;
+                if (expected != null ? expected != conflict || !Ready() : !Current() || !SameEdits())
+                    throw new DocumentFlow.PublishedUnverified(received.Relative);
+                status = T("已另存并核对 · ", "Saved and verified · ") + Path.GetFileName(received.Relative);
+                saved = received;
             }
             catch (DocumentFlow.PublishedUnverified error)
             {
                 conflict = null;
-                unverified = Path.GetFileName(error.Relative);
-                status = T("副本已写入，内容未确认。再次保存前请先检查目标文件 · ",
-                    "Copy written but unverified. Check the destination file before saving again · ") + unverified;
+                unverified = Current() && attempt == submission && (expected == null || Ready())
+                    ? Path.GetFileName(error.Relative) : "";
+                status = T("副本已写入，内容未确认。再次保存前请先检查目标文件",
+                    "Copy written but unverified. Check the destination file before saving again") +
+                    (unverified.Length > 0 ? " · " + unverified : "");
             }
             catch (DocumentFlow.Changed change)
             {
@@ -243,6 +248,9 @@ internal sealed partial class Workbench
             { status = T("操作未完成，请检查文件和权限。已保留编辑。", "Check the file and permissions. Your edits are still here."); }
             finally
             {
+                // Never release a verified conflict copy between clearing the draft
+                // and the browser's asynchronous reread of that same destination.
+                using var delivery = received;
                 saving = false;
                 if (Current())
                 {
@@ -266,8 +274,8 @@ internal sealed partial class Workbench
                     statusLine.Text = status;
                     ToolTip.SetTip(statusLine, status);
                 }
+                if (saved != null && Current()) await followCopy(saved);
             }
-            if (saved != null && Current()) await followCopy(saved);
         }
         list.SelectedIndex = pending.Keys.FirstOrDefault();
         return (panel,() =>

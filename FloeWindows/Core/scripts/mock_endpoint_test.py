@@ -135,12 +135,18 @@ class MockHandler(BaseHTTPRequestHandler):
     def log_message(self, *args):  # keep stderr clean
         pass
 
+    provider = ""
+    expected_path = ""
+    keyless = False
+
     def _auth_ok(self) -> bool:
-        auth = self.headers.get("Authorization", "")
-        if auth == f"Bearer {API_KEY}":
-            return True
-        # Anthropic speaks x-api-key.
-        return self.headers.get("x-api-key", "") == API_KEY
+        anthropic = self.provider == "anthropic"
+        return (self.headers.get_all("Authorization", []) ==
+                ([] if self.keyless or anthropic else [f"Bearer {API_KEY}"]) and
+                self.headers.get_all("x-api-key", []) ==
+                ([] if self.keyless or not anthropic else [API_KEY]) and
+                self.headers.get_all("anthropic-version", []) ==
+                (["2023-06-01"] if anthropic else []))
 
     def _sse(self, events: list[bytes]):
         self.send_response(200)
@@ -174,11 +180,17 @@ class MockHandler(BaseHTTPRequestHandler):
         stream = bool(payload.get("stream"))
         assert stream, "host must request streaming"
 
-        if self.path.endswith("/chat/completions"):
+        assert self.path == self.expected_path and count <= 2, "unexpected route or retry"
+        assert payload.get("model") == MODEL
+        if self.provider == "chat":
+            assert "max_tokens" not in payload and "max_completion_tokens" not in payload
+            assert payload.get("stream_options", {}).get("include_usage") is True
             self._sse(chat_completion_events() if count % 2 == 1 else chat_completion_final())
-        elif self.path.endswith("/responses"):
+        elif self.provider == "responses":
+            assert "max_output_tokens" not in payload
             self._sse(responses_events() if count % 2 == 1 else responses_final())
-        elif self.path.endswith("/v1/messages") or self.path.endswith("/messages"):
+        elif self.provider == "anthropic":
+            assert payload.get("max_tokens") == 8192
             self._sse(anthropic_events() if count % 2 == 1 else anthropic_final())
         else:
             self.send_response(404)
@@ -199,13 +211,16 @@ def wait_for_line(pipe, timeout: float = 30.0):
     raise TimeoutError(f"timed out waiting for an event; partial={buffer!r}")
 
 
-def run_case(host_bin: str, provider: str, port: int, workdir: str) -> None:
+def run_case(host_bin: str, provider: str, port: int, workdir: str, keyless: bool = False) -> None:
+    prefix = "/proxy/v1" if keyless else ""
+    route = {"chat": "/chat/completions", "responses": "/responses",
+             "anthropic": "/messages" if keyless else "/v1/messages"}[provider]
     db_path = os.path.join(workdir, f"engine-{provider}.db")
     conversation_id = str(uuid.uuid4())
     start_op = {
         "v": 1, "op": "start", "id": f"run-{provider}",
-        "baseUrl": f"http://127.0.0.1:{port}",
-        "key": API_KEY, "model": MODEL, "provider": provider, "mode": "agent",
+        "baseUrl": f"http://127.0.0.1:{port}{prefix}",
+        "key": "" if keyless else API_KEY, "model": MODEL, "provider": provider, "mode": "agent",
         "messages": [{"role": "user", "content": "run the command"}],
         "tools": [{"name": "exec.shell", "description": "Run a shell command",
                    "parameters": {"type": "object",
@@ -213,9 +228,11 @@ def run_case(host_bin: str, provider: str, port: int, workdir: str) -> None:
                                   "required": ["command"]}}],
         "db": db_path, "conversationId": conversation_id,
     }
-    MockHandler.lock.acquire()
-    MockHandler.request_count = 0
-    MockHandler.lock.release()
+    with MockHandler.lock:
+        MockHandler.request_count = 0
+        MockHandler.provider = provider
+        MockHandler.expected_path = prefix + route
+        MockHandler.keyless = keyless
     proc = subprocess.Popen(
         [host_bin], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
         stderr=subprocess.PIPE, cwd=workdir)
@@ -251,6 +268,7 @@ def run_case(host_bin: str, provider: str, port: int, workdir: str) -> None:
             else:
                 raise AssertionError(f"unexpected event: {event}")
         assert tool_seen, f"no tool event in transcript: {transcript}"
+        assert MockHandler.request_count == 2, "expected a tool round and a final round"
         if not os.path.exists(db_path):
             raise AssertionError(f"engine DB was not created: {db_path}")
     finally:
@@ -267,7 +285,8 @@ def run_case(host_bin: str, provider: str, port: int, workdir: str) -> None:
                 print(json.dumps(event))
             print(f"--- host stderr ({provider}) ---\n{stderr}")
         assert API_KEY not in stderr, "stderr must never carry the API key"
-    print(f"PASS {provider}: {len(transcript)} events, terminal={transcript[-1]['event']}")
+    label = f"{provider} keyless gateway" if keyless else provider
+    print(f"PASS {label}: {len(transcript)} events, terminal={transcript[-1]['event']}")
 
 
 def check_windows_timer_lease(host_bin: str, workdir: str) -> None:
@@ -339,6 +358,8 @@ def main() -> int:
         try:
             with tempfile.TemporaryDirectory(prefix="floe-mock-") as workdir:
                 run_case(host_bin, provider, port, workdir)
+            with tempfile.TemporaryDirectory(prefix="floe-keyless-") as workdir:
+                run_case(host_bin, provider, port, workdir, keyless=True)
         except Exception as exc:  # report and continue with other protocols
             print(f"FAIL {provider}: {exc}")
             failures += 1

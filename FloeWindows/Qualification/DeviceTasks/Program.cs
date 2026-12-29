@@ -5,6 +5,26 @@ using System.Security.Cryptography;
 using Floe.Windows;
 using Floe.Windows.Link;
 
+if (args is ["--provider-requests", "--smoke-test"])
+{
+    await ProviderRequestTests.Verify();
+    return;
+}
+if (args is ["--office-delivery", "--smoke-test"])
+{
+    OfficeDelivery.Verify();
+    return;
+}
+if (args is ["--transcript-reading", "--smoke-test"])
+{
+    TranscriptReading.Verify();
+    return;
+}
+if (args is ["--workspace-return", "--smoke-test"])
+{
+    await WorkspaceReturn.Verify();
+    return;
+}
 if (args is ["--approval-preview", "--smoke-test", "after"])
 {
     await ApprovalPreview.Verify(args);

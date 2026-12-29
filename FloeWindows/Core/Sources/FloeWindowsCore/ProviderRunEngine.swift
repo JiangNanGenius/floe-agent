@@ -212,7 +212,8 @@ public actor ProviderRunEngine {
                 let size = ProviderRequestSizer.measure(
                     messages: baseMessages, schemas: schemas, replayedToolPairs: replay.pairs,
                     contextWindowTokens: config.model.limits.contextTokens,
-                    reservedOutputTokens: config.model.limits.maxOutputTokens)
+                    // Keep the local context reserve even when the provider decides its output limit.
+                    reservedOutputTokens: config.model.limits.configuredMaxOutputTokens ?? 16_384)
                 guard !size.toolResultsCannotFit else {
                     emit(.error(FloeL10n.isChinese ? "上下文已满，未重试原操作。" : "Context full. The original operation was not repeated."))
                     return

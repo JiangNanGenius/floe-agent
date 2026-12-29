@@ -95,13 +95,7 @@ internal sealed partial class Workbench
         };
         return w.ShowDialog<string?>(this);
     }
-    static Uri Endpoint(string raw)
-    {
-        var uri = new Uri(raw.TrimEnd('/') + "/", UriKind.Absolute);
-        if (uri.UserInfo != "" || uri.Query != "" || uri.Fragment != "" || uri.Scheme != "https" && !(uri.Scheme == "http" && uri.IsLoopback))
-            throw new InvalidDataException("Use HTTPS or localhost.");
-        return uri;
-    }
+    static Uri Endpoint(string raw) => ProviderRequests.Endpoint(raw);
     private readonly ILoginEntry? loginEntry =
         OperatingSystem.IsWindows() && !Program.Smoke ? new WindowsLoginEntry() : null;
     Task ModelSettings() => SettingsPage(true);
@@ -157,9 +151,14 @@ internal sealed partial class Workbench
         var list = new StackPanel { Spacing = 6 };
         ModelProfile? existing = null;
         CancellationTokenSource? checkingModel = null;
-        Button test = null!, remove = null!, cancel = null!, save = null!;
-        string ProbeLabel() => string.IsNullOrWhiteSpace(model.Text)
-            ? T("获取模型", "Fetch models") : T("测试连接", "Test connection");
+        Button test = null!, callModel = null!, remove = null!, cancel = null!, save = null!;
+        void ProbeButtons(Button? running = null)
+        {
+            test.Content = running == test ? T("取消测试", "Cancel test") : T("获取模型", "Fetch models");
+            callModel.Content = running == callModel ? T("取消测试", "Cancel test") : T("测试模型调用", "Test model call");
+            test.IsEnabled = running != callModel;
+            callModel.IsEnabled = running != test;
+        }
         void ResetCheck()
         {
             var old = checkingModel;
@@ -167,7 +166,7 @@ internal sealed partial class Workbench
             old?.Cancel();
             statusLine.Text = "";
             statusLine.IsVisible = false;
-            test.Content = ProbeLabel();
+            ProbeButtons();
         }
         static int ApiIndex(ModelProfile? m) => m?.Provider switch { "responses" => 1, "anthropic" => 2, _ => 0 };
         void RefreshOptions()
@@ -210,44 +209,51 @@ internal sealed partial class Workbench
             try { endpoint = Endpoint(url.Text?.Trim() ?? "").AbsoluteUri.TrimEnd('/'); }
             catch
             {
-                Invalid(1, url, T("请填写 HTTPS 或本机地址，不含密钥和查询参数。",
-                    "Use HTTPS or localhost without credentials or a query."));
+                Invalid(1, url, T("请使用 HTTPS，地址中不要包含密钥或查询参数。仅本机回环地址可用 HTTP。",
+                    "Use HTTPS without credentials or a query. HTTP is limited to loopback addresses."));
                 return null;
             }
             var entered = key.Text?.Trim() ?? "";
             if (!string.IsNullOrEmpty(key.Text) && (entered.Length == 0 || entered.Any(char.IsControl) || clear.IsChecked == true))
             { Invalid(1, key, T("请检查密钥或选择清除。", "Check the key or choose to remove it.")); return null; }
             keyChange = clear.IsChecked == true ? "" : entered.Length == 0 ? null : entered;
-            if (existing != null && keyChange == null && existing.BaseUrl.TrimEnd('/') != endpoint && db.HasKey(existing.Id))
+            if (existing != null && keyChange == null &&
+                (existing.BaseUrl.TrimEnd('/') != endpoint || (existing.Provider == "anthropic") != (protocol.SelectedIndex == 2)) &&
+                db.HasKey(existing.Id))
             {
-                Invalid(1, key, T("服务地址已改变，请重新输入或清除密钥。",
-                    "Enter a new key or remove the saved key for the changed endpoint."));
+                Invalid(1, key, T("地址或认证方式已改变，请重新输入或清除密钥。",
+                    "The endpoint or authentication changed. Re-enter or remove the saved key."));
                 return null;
             }
             return new(existing?.Id ?? Guid.NewGuid().ToString(), string.IsNullOrWhiteSpace(name.Text) ? id : name.Text.Trim(),
                 endpoint, id, protocol.SelectedIndex switch { 1 => "responses", 2 => "anthropic", _ => "chat" },
                 tools.IsChecked == true, vision.IsChecked == true);
         }
-        async Task Probe()
+        async Task Probe(bool invoke)
         {
             if (checkingModel != null) { ResetCheck(); return; }
+            if (!w.IsVisible || currentPage != 1 || !(invoke ? callModel : test).IsEffectivelyVisible) return;
             ModelProfile? next;
             string? change;
-            try { next = ReadModel(out change, discovery: true); }
+            try { next = ReadModel(out change, discovery: !invoke); }
             catch { Invalid(1, key, T("无法读取密钥设置。", "Could not read the key settings.")); return; }
             if (next == null) return;
             using var source = new CancellationTokenSource(TimeSpan.FromSeconds(25));
             string result;
             string[]? received = null;
             HashSet<string> excluded = [];
-            discovered = [];
-            RefreshOptions();
+            if (!invoke)
+            {
+                discovered = [];
+                RefreshOptions();
+            }
+            bool requestStarted = false;
             try
             {
                 checkingModel = source;
                 info.Text = "";
-                test.Content = T("取消测试", "Cancel test");
-                statusLine.Text = T("正在获取模型列表…", "Checking the model list…");
+                ProbeButtons(invoke ? callModel : test);
+                statusLine.Text = invoke ? T("正在测试模型调用…", "Testing the model…") : T("正在获取模型列表…", "Checking the model list…");
                 statusLine.IsVisible = true;
                 using var client = DiscoveryClient();
                 string credential = change ?? "";
@@ -257,15 +263,31 @@ internal sealed partial class Workbench
                         throw new InvalidOperationException();
                     credential = db.Key(next.Id);
                 }
-                result = await CheckModel(client, next, credential, source.Token, (ids,hidden) => (received,excluded) = (ids,hidden));
+                requestStarted = true;
+                if (invoke)
+                {
+                    await TemporaryChatProvider.TestModel(client, next, credential, source.Token);
+                    result = T("模型已返回文字。", "The model returned text.");
+                }
+                else result = await CheckModel(client, next, credential, source.Token, (ids,hidden) => (received,excluded) = (ids,hidden));
+                source.Token.ThrowIfCancellationRequested();
             }
-            catch (OperationCanceledException) { result = T("连接超时，请重试。", "Connection timed out. Try again."); }
+            catch (Exception) when (!requestStarted) { result = T("无法读取密钥设置。", "Could not read the key settings."); }
+            catch (OperationCanceledException) { result = invoke ? T("模型调用超时。", "Model call timed out.") : T("获取模型列表超时。", "Model list request timed out."); }
+            catch (HttpRequestException e) when (invoke && e.StatusCode is { } code)
+            {
+                result = T($"模型调用返回 HTTP {(int)code}。请核对地址、接口类型、模型 ID 和权限。",
+                    $"Model call returned HTTP {(int)code}. Check the endpoint, API type, model ID and access.");
+            }
+            catch (HttpRequestException) when (invoke) { result = T("模型调用失败，请检查网络和地址。", "Model call failed. Check the connection and endpoint."); }
+            catch (Exception) when (invoke) { result = T("未取得完整的流式文字回复，请核对接口类型和模型 ID。",
+                "No complete streamed text reply. Check the API type and model ID."); }
             catch (System.Text.Json.JsonException) { result = T("列表格式不符，请检查地址和接口类型。", "Unexpected model list. Check the endpoint and API type."); }
-            catch (HttpRequestException) { result = T("连接失败，请检查网络和地址后重试。", "Check your connection and endpoint, then retry."); }
-            catch { result = T("无法检查连接，请核对地址和密钥。", "Could not check the connection. Check the endpoint and key."); }
+            catch (HttpRequestException) { result = T("获取模型列表失败，请检查网络和地址。", "Could not fetch models. Check the connection and endpoint."); }
+            catch { result = T("无法获取模型列表，请核对地址和密钥。", "Could not fetch models. Check the endpoint and key."); }
             if (checkingModel != source) return;
             checkingModel = null;
-            test.Content = ProbeLabel();
+            ProbeButtons();
             if (received != null)
             {
                 nonChat = excluded;
@@ -336,7 +358,7 @@ internal sealed partial class Workbench
             loginWarning, WebSettings(),
             Caption(T("更新", "Updates")),
             Group(Field(T("自动检查更新", "Automatically check for updates"), automatic),
-                Field("Floe Agent   1.0.2 (Build 11)", checkUpdate))
+                Field("Floe Agent   1.0.3 (Build 12)", checkUpdate))
         }};
         var web = Group(new StackPanel { Spacing = 10, Children = {
             Text(T("搜索服务", "Search provider"), 15, true), searchService } });
@@ -356,7 +378,10 @@ internal sealed partial class Workbench
             Group(InputRow(T("名称", "Name"), name), InputRow(T("供应商", "Provider"), providerPicker.Body),
                 InputRow(T("接口类型", "API type"), protocol), InputRow(T("服务地址", "Endpoint"), url),
                 InputRow(T("API 密钥", "API key"), key), optionRow, InputRow(T("模型 ID", "Model ID"), model)),
-            removeKey, modelActions, statusLine,
+            removeKey, modelActions,
+            Text(T("测试模型调用只发送一条简短消息，可能产生费用。不会发送聊天记录或调用工具。",
+                "Testing sends one short message and may incur a charge. No chat history or tools are used."), 12),
+            statusLine,
             Group(Field(T("设为默认模型", "Set as default"), useDefault),
                 Field(T("工具调用", "Tools"), tools), Field(T("图片输入", "Images"), vision))
         }};
@@ -584,7 +609,8 @@ internal sealed partial class Workbench
             new(1,"设为默认模型 Set as default model",()=>ModelTarget(useDefault.IsEnabled ? useDefault : name)),
             new(1,"工具调用 Tools",()=>ModelTarget(tools)),
             new(1,"图片输入 视觉 Images Vision",()=>ModelTarget(vision)),
-            new(1,"测试连接 获取模型 模型列表 Test connection Fetch models Model list",()=>ModelTarget(test)),
+            new(1,"获取模型 模型列表 Fetch models Model list",()=>ModelTarget(test)),
+            new(1,"测试连接 测试模型调用 Test connection Test model call",()=>ModelTarget(callModel)),
             new(2,"网页搜索 搜索服务 联网搜索 Web search Search provider",()=>searchService),
             new(3,"技能 技能库 本地技能 添加技能 Skill Hub Skills Add local skill SKILL.md",()=>SettingsTarget(skills,"addSkill")),
             new(4,"MCP 服务器 扩展 连接器 外部工具 MCP Server Extensions Connectors tools",()=>extensions),
@@ -603,7 +629,9 @@ internal sealed partial class Workbench
             info.Text = message;
             Dispatcher.UIThread.Post(() => { field.Focus(); field.BringIntoView(); }, DispatcherPriority.Loaded);
         }
-        test = ButtonOf(T("测试连接", "Test connection"), Probe);
+        test = ButtonOf(T("获取模型", "Fetch models"), () => Probe(false));
+        callModel = ButtonOf(T("测试模型调用", "Test model call"), () => Probe(true));
+        AutomationProperties.SetAutomationId(callModel, "settings.testModel");
         test.Background = GroupColor;
         AutomationProperties.SetAutomationId(test, "settings.probe");
         preset.SelectionChanged += (_, _) =>
@@ -637,7 +665,16 @@ internal sealed partial class Workbench
             }
             if (!binding) RefreshSource(match: true);
         };
-        protocol.SelectionChanged += (_, _) => { if (!binding) RefreshSource(match: true); };
+        protocol.SelectionChanged += (_, e) =>
+        {
+            if (e.RemovedItems.Count != 0 && !string.IsNullOrEmpty(key.Text) &&
+                (Equals(e.RemovedItems[0], "Anthropic Messages") != (protocol.SelectedIndex == 2)))
+            {
+                key.Text = "";
+                info.Text = T("认证方式已改变，请重新输入密钥。", "Authentication changed. Re-enter the key.");
+            }
+            if (!binding) RefreshSource(match: true);
+        };
         key.PropertyChanged += (_, e) =>
         {
             if (!binding && e.Property == TextBox.TextProperty) RefreshSource(match: false);
@@ -663,6 +700,7 @@ internal sealed partial class Workbench
                 ShowModels(T("已移除模型。", "Model removed."));
         });
         modelActions.Children.Add(test);
+        modelActions.Children.Add(callModel);
         modelActions.Children.Add(remove);
         cancel = Do(T("取消", "Cancel"), CancelModelEdit);
         save = Do(T("保存", "Save"), () =>

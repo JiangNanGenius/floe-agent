@@ -20,7 +20,7 @@ internal sealed partial class Workbench
         "running" => T("运行中", "Running"),
         "completed" => T("已完成", "Completed"),
         "cancelled" => T("已停止", "Stopped"),
-        "failed" => T("失败，请查看会话", "Failed. Check the conversation."),
+        "failed" => T("失败", "Failed"),
         "skipped" => T("已跳过", "Skipped"),
         "missed" => T("已错过，合并记录且未补发", "Missed. Grouped, not replayed."),
         "upstream" => T("前序任务未成功，后续任务未运行", "Previous task did not succeed. Follow-up did not run."),
@@ -95,7 +95,7 @@ internal sealed partial class Workbench
         var bottom = Place(footer, new WrapPanel(), 1);
         window.Content = grid;
         bool listing = true;
-        string? openOwner = null;
+        (ScheduleEntry Plan,string Run)? launched = null;
         (ScheduleEntry Plan,ScheduleReceipt? Receipt,Conversation Chat,long Sequence)? destination = null;
         int page = 0;
         string unavailable = T("原任务不可用，请重新核对。","The original task is unavailable. Check it again.");
@@ -170,6 +170,8 @@ internal sealed partial class Workbench
                 open.Foreground = Accent;
                 AutomationProperties.SetAutomationId(open,"schedule.openRun");
             }
+            else if (receipt.State == "failed")
+                info.Children.Add(Text(T("无法定位本次运行的消息。","No message could be located for this run."),13));
             body.Children.Add(Box(line,GroupColor));
         }
         void History(ScheduleEntry row)
@@ -208,8 +210,7 @@ internal sealed partial class Workbench
             if (ScheduleBlock(row, owner) is { } reason) { statusText.Text = ScheduleLabel(reason); return; }
             long now = Store.Now;
             bool consume = row.State == "enabled" && row.Due <= now;
-            LaunchSchedule(row, owner!, now, !consume);
-            openOwner = row.Owner;
+            launched = (row,LaunchSchedule(row, owner!, now, !consume));
             window.Close();
         }
         void ListPlans()
@@ -253,7 +254,7 @@ internal sealed partial class Workbench
                     if (row.State == "enabled")
                         controls.Children.Add(ActionButton(T("跳过一次", "Skip next"), () => { db.RecordSchedule(row, Store.Now, "skipped"); ListPlans(); }));
                     if (pattern.Kind != ScheduleKind.AfterSuccess)
-                        controls.Children.Add(ActionButton(T("立即运行", "Run now"), () => RunNow(row)));
+                        controls.Children.Add(ActionButton(T("立即运行", "Run now"), () => RunNow(row), listPage: page));
                 }
                 if (!active)
                 {
@@ -492,7 +493,21 @@ internal sealed partial class Workbench
             catch (Exception ex) when (ex is Microsoft.Data.Sqlite.SqliteException or InvalidCastException or IOException)
             { Notice(unavailable,true); }
         }
-        else if (openOwner != null && db.ScheduleOwner(openOwner) is { } chat) Select(chat, chat.Root);
+        else if (launched is { } started)
+        {
+            if (closing || Exiting || updating || preparing || TemporaryChatActive ||
+                blockDocumentExit?.Invoke() == true || TextFlowView.Composing(input)) return;
+            Conversation? chat;
+            try { chat = db.ScheduleLaunchOwner(started.Plan,started.Run); }
+            catch (Exception ex) when (ex is Microsoft.Data.Sqlite.SqliteException or InvalidCastException or IOException)
+            { chat = null; }
+            if (chat == null)
+            {
+                Notice(T("未能打开本次运行，请查看运行记录。","Could not open this run. Check its history."),true);
+                return;
+            }
+            Select(chat,chat.Root);
+        }
         FocusComposer();
     }
 }

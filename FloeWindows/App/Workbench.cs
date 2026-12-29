@@ -30,6 +30,19 @@ internal sealed partial class Workbench : Window
     private Button send = new(), retry = new();
     private Expander terminal = new();
     private TextBox console = new();
+    private bool activityClipped;
+    private string ActivityTitle => activityClipped
+        ? T("任务活动 · 仅显示末段", "Activity · Showing the latest part only")
+        : T("任务活动", "Activity");
+
+    private void ClearActivity()
+    {
+        console.Text = "";
+        activityClipped = false;
+        terminal.Header = ActivityTitle;
+        terminal.IsVisible = false;
+    }
+
     private Prompt? displayed;
     private bool running;
     private bool closing, confirmingQuit;
@@ -126,7 +139,10 @@ internal sealed partial class Workbench : Window
         {
             if (!ViewingRun) return;
             terminal.IsVisible = true;
-            var log = console.Text + text + "\n"; console.Text = log.Length > 32768 ? log[^32768..] : log;
+            var tail = ActivityTail.Append(console.Text, text);
+            activityClipped |= tail.Clipped;
+            terminal.Header = ActivityTitle;
+            console.Text = tail.Text;
             console.CaretIndex = console.Text.Length;
         };
         app.Finished += result =>
@@ -134,12 +150,14 @@ internal sealed partial class Workbench : Window
             if (prefs.Notifications && !closing && !runningGoal)
             {
                 var message = result switch
-            {
-                "completed" => T("任务完成", "Task completed"),
-                "cancelled" => T("已停止", "Stopped"),
+                {
+                    "completed" when lastRun is { } task &&
+                        db.CurrentReplyMarker(task with { Outcome = result }) is { Limited: true } => ReplyLimitLabel,
+                    "completed" => T("任务完成", "Task completed"),
+                    "cancelled" => T("已停止", "Stopped"),
                     _ => T("任务未完成", "Task failed")
                 };
-                message += "  ·  " + lastRunTitle;
+                message += "  ·  " + lastRun?.Title;
                 status.IsVisible = true;
                 status.Text = message;
 #if WINDOWS
@@ -336,7 +354,7 @@ internal sealed partial class Workbench : Window
         console = new TextBox { IsReadOnly = true, Text = console.Text, TextWrapping = TextWrapping.Wrap, FontFamily = FontFamily.Parse("Cascadia Mono,Consolas,Menlo"), FontSize = 12, Height = 124 };
         terminal = Place(body, new Expander
         {
-            Header = T("任务活动", "Activity"),
+            Header = ActivityTitle,
             Content = console,
             IsVisible = !string.IsNullOrEmpty(console.Text),
             HorizontalAlignment = HorizontalAlignment.Stretch,
@@ -442,7 +460,7 @@ internal sealed partial class Workbench : Window
             centerPage = back.Page;
             centerQuery.Text = back.Query;
         }
-        console.Text = "";
+        ClearActivity();
         LayoutApp();
         if (back == null) FocusComposer();
     }
@@ -823,7 +841,6 @@ internal sealed partial class Workbench : Window
         if (admission == null) Remember();
         if (goal != null && consumeDraft) ConsumeInput();
         if (admission != null) Remember();
-        console.Text = ""; terminal.IsVisible = false;
         if (before == null) LayoutApp(); else Refresh();
         preparing = false;
         FocusComposer();
@@ -836,7 +853,8 @@ internal sealed partial class Workbench : Window
         {
             // Loading history may fail before the new device origin is resolved.
             // A completion notice must never refer to the previous task.
-            lastRunTitle = starting.Title;
+            lastRun = starting;
+            ClearActivity();
         }
         if (filePolicy != null) filePolicy.IsEnabled = !busy;
         bool promptChanged = lastPrompt != app.Pending;
@@ -856,7 +874,7 @@ internal sealed partial class Workbench : Window
         else if (promptChanged || stopping != app.Stopping)
             LoadThreads(keepSearchFocus: promptChanged && app.Pending != null);
         stopping = app.Stopping;
-        if (app.Active is { } active) lastRunTitle = active.Title;
+        if (app.Active is { } active) lastRun = active;
         lastPrompt = app.Pending;
         UpdateTaskContext();
         var caption = selected?.Title ?? T("新建任务", "New task");
@@ -889,7 +907,7 @@ internal sealed partial class Workbench : Window
         var visiblePrompt = ViewingRun && !app.Stopping ? app.Pending : null;
 #if WINDOWS
         if (promptChanged && app.Pending != null && !closing && !IsActive && prefs.Notifications)
-            Program.Notify(StateOf(app.Active!) + "  ·  " + lastRunTitle);
+            Program.Notify(StateOf(app.Active!) + "  ·  " + lastRun?.Title);
 #endif
         if (promptChanged)
         {
@@ -906,5 +924,19 @@ internal sealed partial class Workbench : Window
             review.Child = visiblePrompt == null ? null : ReviewPanel(visiblePrompt);
             if (visiblePrompt != null) FocusComposer();
         }
+    }
+}
+
+// This is the transient activity panel, not the answer or a stored tool result.
+internal static class ActivityTail
+{
+    internal static (string Text, bool Clipped) Append(string? previous, string line)
+    {
+        const int limit = 32768;
+        string value = previous + line + "\n";
+        int start = value.Length - limit;
+        if (start <= 0) return (value,false);
+        if (char.IsLowSurrogate(value[start]) || (value[start] == '\n' && value[start-1] == '\r')) start++;
+        return (value[start..],true);
     }
 }
