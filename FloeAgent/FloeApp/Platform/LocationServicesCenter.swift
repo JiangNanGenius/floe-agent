@@ -578,17 +578,21 @@ final class LocationServicesCenter: ObservableObject {
         guard allowsSystemLocation else { return }
         let status = driver.authorizationStatus
         if status != authorizationStatus {
-            handleAuthorizationChange(status)
+            // Apply revocation immediately. The three consumers reconcile below.
+            handleAuthorizationChange(status, reconcileImmediately: false)
         }
         if driver.accuracyAuthorization != .fullAccuracy {
             latestBackgroundLocation = nil
             if foregroundPrecise { foregroundLocation = nil }
         }
         foregroundPrecise = driver.accuracyAuthorization == .fullAccuracy
-        if status == .denied || status == .restricted || !driver.locationServicesEnabled {
+        // The driver can synchronously consult Core Location. Share one read
+        // only within this call, never with another refresh or a location event.
+        let enabled = driver.locationServicesEnabled
+        if status == .denied || status == .restricted || !enabled {
             foregroundLocation = nil
         }
-        if !driver.locationServicesEnabled {
+        if !enabled {
             latestBackgroundLocation = nil
             for id in Array(pendingFixes.keys) {
                 resolveFix(id: id, with: .failure(.servicesDisabled))
@@ -597,20 +601,20 @@ final class LocationServicesCenter: ObservableObject {
         // Availability can change without the authorization enum changing
         // (Location Services switched off globally, a prior failure clearing);
         // re-evaluate the honest state on every explicit status read.
-        reconcileBackgroundLifecycle()
-        reconcileForegroundObservation()
-        reconcileNavigationAuthorization()
+        reconcileBackgroundLifecycle(servicesEnabled: enabled)
+        reconcileForegroundObservation(servicesEnabled: enabled)
+        reconcileNavigationAuthorization(servicesEnabled: enabled)
     }
 
-    private var navigationAuthorized: Bool {
-        allowsSystemLocation && driver.locationServicesEnabled && driver.accuracyAuthorization == .fullAccuracy
+    private func navigationAuthorized(servicesEnabled: Bool? = nil) -> Bool {
+        allowsSystemLocation && (servicesEnabled ?? driver.locationServicesEnabled) && driver.accuracyAuthorization == .fullAccuracy
             && (driver.authorizationStatus == .authorizedWhenInUse || driver.authorizationStatus == .authorizedAlways)
     }
 
     func beginNavigationObservation(owner: UUID, driving: Bool,
                                     receive: @escaping @MainActor (NavigationLocationEvent) -> Void) -> Bool {
         refreshAuthorizationStatus()
-        guard navigationAuthorized, navigationLease == nil,
+        guard navigationAuthorized(), navigationLease == nil,
               let navigationDriver = driver as? any NavigationLocationDriving else { return false }
         navigationLease = (owner, receive)
         let started = navigationDriver.startNavigationUpdates(id: owner, driving: driving) { [weak self] event in
@@ -618,7 +622,7 @@ final class LocationServicesCenter: ObservableObject {
             if case .permissionLost = event {
                 self.endNavigationObservation(owner: owner)
                 receive(.permissionLost)
-            } else if self.navigationAuthorized {
+            } else if self.navigationAuthorized() {
                 receive(event)
             } else {
                 self.reconcileNavigationAuthorization()
@@ -634,8 +638,8 @@ final class LocationServicesCenter: ObservableObject {
         (driver as? any NavigationLocationDriving)?.stopNavigationUpdates(id: owner)
     }
 
-    private func reconcileNavigationAuthorization() {
-        guard let lease = navigationLease, !navigationAuthorized else { return }
+    private func reconcileNavigationAuthorization(servicesEnabled: Bool? = nil) {
+        guard let lease = navigationLease, !navigationAuthorized(servicesEnabled: servicesEnabled) else { return }
         endNavigationObservation(owner: lease.id)
         lease.receive(.permissionLost)
     }
@@ -671,7 +675,7 @@ final class LocationServicesCenter: ObservableObject {
         foregroundGeneration = nil
     }
 
-    private func reconcileForegroundObservation() {
+    private func reconcileForegroundObservation(servicesEnabled: Bool? = nil) {
         guard !foregroundOwners.isEmpty else {
             stopForegroundStream()
             if foregroundState != .idle { foregroundState = .paused }
@@ -680,7 +684,7 @@ final class LocationServicesCenter: ObservableObject {
         guard allowsSystemLocation, let observer = driver as? any ForegroundLocationDriving else {
             stopForegroundStream(); foregroundState = .unavailable; return
         }
-        guard driver.locationServicesEnabled else {
+        guard servicesEnabled ?? driver.locationServicesEnabled else {
             stopForegroundStream(); foregroundLocation = nil; foregroundState = .servicesDisabled; return
         }
         guard authorizationStatus == .authorizedAlways || authorizationStatus == .authorizedWhenInUse else {
@@ -925,7 +929,7 @@ final class LocationServicesCenter: ObservableObject {
         reconcileNavigationAuthorization()
     }
 
-    private func reconcileBackgroundLifecycle() {
+    private func reconcileBackgroundLifecycle(servicesEnabled: Bool? = nil) {
         guard allowsSystemLocation else {
             backgroundState = .idle
             return
@@ -943,7 +947,7 @@ final class LocationServicesCenter: ObservableObject {
             let live = driver.authorizationStatus
             if live != .notDetermined { authorizationStatus = live }
         }
-        guard driver.locationServicesEnabled else {
+        guard servicesEnabled ?? driver.locationServicesEnabled else {
             stopBackgroundAssist()
             backgroundState = .unavailable
             return
@@ -1050,7 +1054,7 @@ final class LocationServicesCenter: ObservableObject {
         }
     }
 
-    private func handleAuthorizationChange(_ status: CLAuthorizationStatus) {
+    private func handleAuthorizationChange(_ status: CLAuthorizationStatus, reconcileImmediately: Bool = true) {
         authorizationStatus = status
         if driver.accuracyAuthorization != .fullAccuracy {
             latestBackgroundLocation = nil
@@ -1078,9 +1082,9 @@ final class LocationServicesCenter: ObservableObject {
             latestBackgroundLocation = nil
             break
         default:
-            reconcileBackgroundLifecycle()
+            if reconcileImmediately { reconcileBackgroundLifecycle() }
         }
-        if !foregroundOwners.isEmpty { reconcileForegroundObservation() }
+        if reconcileImmediately && !foregroundOwners.isEmpty { reconcileForegroundObservation() }
     }
 
     private static func usableBackgroundLocation(_ value: SendableLocation, at now: Date) -> Bool {

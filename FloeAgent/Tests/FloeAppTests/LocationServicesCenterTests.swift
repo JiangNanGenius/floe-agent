@@ -21,7 +21,30 @@ import FloeTools
 @testable import FloeApp
 
 @MainActor
-private final class FakeLocationDriver: LocationServiceDriving {
+private final class FakeLocationDriver: ForegroundLocationDriving, NavigationLocationDriving {
+    private(set) var foregroundID: UUID?
+    private(set) var navigationID: UUID?
+    private(set) var navigationCallback: (@MainActor (NavigationLocationEvent) -> Void)?
+
+    func startForegroundUpdates(id: UUID) { foregroundID = id }
+    func stopForegroundUpdates(id: UUID) {
+        if foregroundID == id { foregroundID = nil }
+    }
+
+    func startNavigationUpdates(id: UUID, driving: Bool,
+                                receive: @escaping @MainActor (NavigationLocationEvent) -> Void) -> Bool {
+        guard navigationID == nil else { return false }
+        navigationID = id
+        navigationCallback = receive
+        return true
+    }
+
+    func stopNavigationUpdates(id: UUID) {
+        guard navigationID == id else { return }
+        navigationID = nil
+        navigationCallback = nil
+    }
+
     private var storedAuthorizationStatus: CLAuthorizationStatus
     private var storedLocationServicesEnabled = true
     var accuracyAuthorization: CLAccuracyAuthorization = .fullAccuracy
@@ -170,6 +193,115 @@ struct LocationServicesCenterTests {
             accuracy: accuracy,
             timestamp: timestamp
         )
+    }
+
+    @Test("A status refresh reads service availability once, even during an authorization change")
+    func oneAvailabilityReadPerRefresh() throws {
+        let driver = FakeLocationDriver(status: .authorizedWhenInUse)
+        let service = LocationServicesCenter(driver: driver)
+        enterForeground(service)
+        service.refreshAuthorizationStatus()
+        #expect(driver.locationServicesEnabledReadCount == 1)
+
+        let owner = UUID()
+        service.beginForegroundObservation(owner: owner)
+        let first = try #require(driver.foregroundID)
+        driver.onEvent?(.foregroundLocation(id: first, value: sample(timestamp: Date())))
+        #expect(service.foregroundLocation != nil)
+        service.applyBackgroundLocationInputs(supportEnabled: true, workEligible: true, fullyBackgroundScene: false)
+        let route = UUID()
+        var losses = 0
+        let began = service.beginNavigationObservation(owner: route, driving: false) { event in
+            if case .permissionLost = event { losses += 1 }
+        }
+        #expect(began)
+        #expect(driver.navigationID == route)
+        #expect(service.backgroundState == .ready)
+
+        func refreshOnce() {
+            let before = driver.locationServicesEnabledReadCount
+            service.refreshAuthorizationStatus()
+            #expect(driver.locationServicesEnabledReadCount == before + 1)
+        }
+        driver.authorizationStatus = .authorizedAlways
+        refreshOnce()
+        #expect(service.authorizationStatus == .authorizedAlways)
+        #expect(driver.foregroundID == first && driver.navigationID == route)
+        #expect(losses == 0)
+
+        // Same authorization enum, system switch changed. All three consumers
+        // must stop before refresh returns, with no wait for a delegate event.
+        driver.locationServicesEnabled = false
+        refreshOnce()
+        #expect(driver.foregroundID == nil && service.foregroundLocation == nil)
+        #expect(service.foregroundState == .servicesDisabled)
+        #expect(driver.navigationID == nil && losses == 1)
+        #expect(service.backgroundState == .unavailable && driver.teardownCount == 1)
+        driver.locationServicesEnabled = true
+        refreshOnce()
+        let next = try #require(driver.foregroundID)
+        #expect(next != first && service.foregroundState == .locating)
+        #expect(driver.navigationID == nil && losses == 1)
+        #expect(service.backgroundState == .ready)
+        driver.onEvent?(.foregroundLocation(id: first, value: sample(timestamp: Date())))
+        #expect(service.foregroundLocation == nil)
+        driver.onEvent?(.foregroundLocation(id: next, value: sample(timestamp: Date())))
+        #expect(service.foregroundLocation != nil)
+        driver.authorizationStatus = .denied
+        refreshOnce()
+        #expect(service.foregroundLocation == nil && driver.foregroundID == nil)
+        #expect(service.foregroundState == .denied && service.backgroundState == .unavailable)
+        #expect(driver.authorizationRequestCount == 0)
+    }
+
+    @Test("Foreground and navigation callbacks cannot reuse a previous refresh's positive answer")
+    func locationCallbacksRecheckAvailability() throws {
+        let (service, driver) = makeService(status: .authorizedWhenInUse)
+        enterForeground(service)
+        service.beginForegroundObservation(owner: UUID())
+        let id = try #require(driver.foregroundID)
+        var fixes = 0, losses = 0
+        let began = service.beginNavigationObservation(owner: UUID(), driving: false) { event in
+            switch event {
+            case .permissionLost: losses += 1
+            case .fix: fixes += 1
+            case .waiting: break
+            }
+        }
+        #expect(began)
+        let callback = try #require(driver.navigationCallback)
+        let before = driver.locationServicesEnabledReadCount
+        driver.locationServicesEnabled = false
+        let value = sample(timestamp: Date())
+        driver.onEvent?(.foregroundLocation(id: id, value: value))
+        #expect(service.foregroundLocation == nil)
+        #expect(driver.locationServicesEnabledReadCount > before)
+        callback(.fix(value))
+        #expect(fixes == 0 && losses == 1)
+        #expect(driver.navigationID == nil)
+        driver.locationServicesEnabled = true
+        callback(.fix(value))
+        #expect(fixes == 0 && losses == 1)
+    }
+
+    @Test("Turning off services drains the existing fix during the same refresh")
+    func refreshDrainsFixOnDisable() async throws {
+        let (service, driver) = makeService(status: .authorizedWhenInUse)
+        enterForeground(service)
+        let request = Task { try await service.currentLocation() }
+        try await waitUntil { driver.startedFixIDs.count == 1 }
+        let id = try #require(driver.startedFixIDs.first)
+        let before = driver.locationServicesEnabledReadCount
+        driver.locationServicesEnabled = false
+        service.refreshAuthorizationStatus()
+        #expect(driver.locationServicesEnabledReadCount == before + 1)
+        #expect(driver.cancelledFixIDs.contains(id))
+        driver.deliverFix(id: id, location: sample(timestamp: Date()))
+        guard case .failure(let error) = await request.result else {
+            Issue.record("A late callback must not resurrect a disabled request")
+            return
+        }
+        #expect(error as? FloeError == .validationFailed("Location Services are disabled"))
     }
 
     @Test("Continuous location waits through an unknown fix but stops on denied access")
@@ -620,6 +752,23 @@ struct LocationServicesCenterTests {
         #expect(driver.authorizationRequestCount == 0)
         #expect(driver.startedFixIDs.isEmpty)
         planner.hidePlanner(first)
+    }
+
+    @Test("Transit previews have no live turns, arrival estimate or speech, even on repeat")
+    func transitPreviewCannotBecomeLiveGuidance() {
+        let driver = FakeLocationDriver(status: .authorizedWhenInUse)
+        let session = ToolboxNavigationSession(location: LocationServicesCenter(driver: driver))
+        let destination = ToolboxTripStop(place: .init(id: "station", name: "Station", latitude: 1, longitude: 1,
+                                                      userPin: true), behavior: .visit)
+        session.prepare(.init(origin: nil, stops: [destination], mode: .transit))
+        #expect(session.phase == .preview)
+        #expect(session.activeJourney == nil)
+        #expect(session.liveFix == nil && session.liveProgress == nil && session.readout == nil)
+        session.repeatInstruction()
+        session.toggleMute()
+        session.repeatInstruction()
+        #expect(session.muted && !session.active)
+        #expect(driver.navigationID == nil && driver.authorizationRequestCount == 0)
     }
 
     @Test("Navigation audio notifications can arrive outside the main actor")

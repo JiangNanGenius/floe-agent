@@ -468,6 +468,8 @@ struct BuildingRoomPolicy {
     private let surfaces: [UUID: CADRoomSurface.Placed]
     private let cabinetParts: [G.Part]
     private let occupied: [(UUID, [G.Part], [G.Part])]
+    // Same storey and conservative body footprints used by validateBoards.
+    var cabinetObstacles: [G.Part] { cabinetParts + occupied.flatMap { $0.1 } }
     let envelope: BuildingRoomOutline?
     let overhead: [G.Part]
 

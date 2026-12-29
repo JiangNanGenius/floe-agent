@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 import SwiftUI
 import FloeInteriorCore
+import FloeBuildingWorkspace
 
 // The standalone design workbench has no native document. A project host
 // can supply the current binding without exposing CAD to the UI module.
@@ -23,8 +24,10 @@ struct CabinetWorkbenchPanel:BuildingLocalizedView {
     @Environment(\.locale) var buildingLocale
     @Environment(\.placedCabinetLookup) private var placedCabinet
     let session: BuildingWorkspaceSession
+    var offersRoomPosition = false
     @State private var selectedBay: UUID?
     @State private var requestedLayout: CabinetLayoutPreset?
+    @State private var spacingTarget: ShelfSpacingTarget?
     @State private var editWarning: String?
 
     private var recipe: CabinetRecipe { session.editors.cabinet.value.recipe }
@@ -61,9 +64,18 @@ struct CabinetWorkbenchPanel:BuildingLocalizedView {
                         guard session.numberInputs.commit(prefix:"cabinet"), !incompatible, rebuild() else { return }
                         session.saveDesign(.cabinet)
                     }.disabled(incompatible).accessibilityIdentifier("building.cabinet.saveForPlan")
-                    Text(buildingText("保存方案后，在二维平面选择楼层，打开“柜体定位”。修改尺寸后请更新模型，再保存工程。",
-                                      "Save the design, select a floor in the plan and choose Position cabinet. Apply size changes before saving the project."))
-                        .font(.footnote).foregroundStyle(.secondary)
+                    Group {
+                        if placed != nil {
+                            Text(buildingText("修改尺寸后请更新模型，再保存工程。",
+                                              "Update the model after resizing, then save the project."))
+                        } else if offersRoomPosition {
+                            Text(buildingText("点“定位到房间”预览当前方案，也可以先保存方案，稍后再放置。",
+                                              "Choose Position in room to preview this design, or save it for later."))
+                        } else {
+                            Text(buildingText("保存方案后，在二维平面选择楼层，打开“柜体定位”。",
+                                              "Save the design, select a floor in the plan and choose Position cabinet."))
+                        }
+                    }.font(.footnote).foregroundStyle(.secondary)
                     if placed == nil {
                         Text(buildingText("请先定好列、层板和门板。放入后只能调整尺寸和板厚。",
                                           "Set bays, shelves and doors before placing. After placement you can change size and thickness only."))
@@ -73,7 +85,7 @@ struct CabinetWorkbenchPanel:BuildingLocalizedView {
                         guard session.numberInputs.commit(prefix:"cabinet"), !incompatible, rebuild() else { return }
                         session.applyCabinet()
                     } label: { Label(placed == nil ? buildingText("放在原点","Place at origin") : buildingText("更新模型","Update model"),systemImage:"cube") }
-                    .disabled(incompatible).buttonStyle(.borderedProminent).accessibilityIdentifier("building.cabinet.apply")
+                    .disabled(incompatible).buttonStyle(.bordered).accessibilityIdentifier("building.cabinet.apply")
                 }
                 if let assembly=session.editors.cabinetAssembly,assembly.recipe == recipe,
                    let sheet=session.editors.cabinetSheet {
@@ -82,6 +94,7 @@ struct CabinetWorkbenchPanel:BuildingLocalizedView {
                         LabeledContent(buildingText("板件","Panels"),value:String(assembly.panels.count))
                         LabeledContent(buildingText("视图","Views"),value:String(sheet.views.count))
                     }
+                    CabinetPanelSchedule(assembly: assembly)
                     Text(buildingText("组合页预览 · 示意","Combination sheet preview · Schematic")).font(.headline)
                     LazyVGrid(columns:[GridItem(.adaptive(minimum:200))],spacing:18){
                         ForEach(sheet.views){view in
@@ -116,6 +129,14 @@ struct CabinetWorkbenchPanel:BuildingLocalizedView {
                 }
             }.padding(16)
         }.disabled(session.busy)
+        .sheet(item: $spacingTarget) { target in
+            ShelfSpacingSheet(target: target) { minimum, bayID in
+                guard !session.busy, placed == nil, recipe == target.recipe,
+                      !session.numberInputs.hasPending(prefix: "cabinet") else { return false }
+                change { try $0.spacingShelves(minimumClearHeightMM: minimum, in: bayID) }
+                return recipe != target.recipe
+            }
+        }
         .onAppear{ _ = rebuild() }
         .onChange(of:editor.value){_,new in
             editWarning = nil
@@ -137,12 +158,14 @@ struct CabinetWorkbenchPanel:BuildingLocalizedView {
 
     private var layoutMenu: some View {
         Menu {
-            ForEach(CabinetLayoutPreset.allCases, id: \.self) { layout in
-                let d = layout.dimensionsMM
-                Button("\(title(layout)) · \(Int(d.width)) × \(Int(d.height)) × \(Int(d.depth)) mm") {
-                    requestedLayout = layout
+            Section(buildingText("宽 × 高 × 柜身深（毫米）", "Width × height × carcass depth (mm)")) {
+                ForEach(CabinetLayoutPreset.allCases, id: \.self) { layout in
+                    let d = layout.dimensionsMM
+                    Button("\(title(layout)) · \(Int(d.width)) × \(Int(d.height)) × \(Int(d.depth)) mm") {
+                        requestedLayout = layout
+                    }
+                    .accessibilityIdentifier("building.cabinet.preset." + layout.rawValue)
                 }
-                .accessibilityIdentifier("building.cabinet.preset." + layout.rawValue)
             }
         } label: {
             Label(buildingText("套用柜体布局", "Use a cabinet layout"), systemImage: "rectangle.split.3x1")
@@ -187,6 +210,19 @@ struct CabinetWorkbenchPanel:BuildingLocalizedView {
             }), in: CabinetRecipe.shelfRange) {
                 Text(buildingText("本列层板 · \(bay.shelfIDs.count) 块", "Shelves in bay · \(bay.shelfIDs.count)"))
             }.disabled(placed != nil).accessibilityIdentifier("building.cabinet.shelves")
+            if placed == nil {
+                Button {
+                    guard session.numberInputs.commit(prefix: "cabinet"),
+                          let index = recipe.bays.firstIndex(where: { $0.id == bay.id }) else { return }
+                    do {
+                        try recipe.validate()
+                        spacingTarget = ShelfSpacingTarget(recipe: recipe, index: index)
+                    } catch { editWarning = validationMessage(error) }
+                } label: {
+                    Label(buildingText("按净高分层", "Space shelves by height"), systemImage: "square.split.1x2")
+                        .frame(minHeight: 44)
+                }.accessibilityIdentifier("building.cabinet.spacing")
+            }
         }
         Toggle(buildingText("每列一扇门板", "One door per bay"), isOn: Binding(
             get: { recipe.fronts != nil }, set: { enabled in
@@ -282,6 +318,189 @@ struct CabinetWorkbenchPanel:BuildingLocalizedView {
         case "carcass-depth":buildingText("柜身深度","Carcass depth")
         default:buildingText("含门板总深度","Overall depth with fronts")
     }}
+}
+
+private struct CabinetPanelSchedule: BuildingLocalizedView {
+    @Environment(\.locale) var buildingLocale
+    let assembly: CabinetAssembly
+    @State private var expanded = false
+
+    private func name(_ role: CabinetPanelRole) -> String {
+        switch role {
+        case .leftSide: buildingText("左侧板", "Left side")
+        case .rightSide: buildingText("右侧板", "Right side")
+        case .top: buildingText("顶板", "Top")
+        case .bottom: buildingText("底板", "Bottom")
+        case .back: buildingText("背板", "Back")
+        case .partition: buildingText("竖隔板", "Partition")
+        case .shelf: buildingText("层板", "Shelf")
+        case .front: buildingText("门板", "Door")
+        }
+    }
+
+    private func number(_ value: Double) -> String {
+        value.formatted(.number.grouping(.never).precision(.fractionLength(0...4)).locale(buildingLocale))
+    }
+
+    private func dimensions(_ panel: CabinetPanel) -> String {
+        (panel.faceDimensionsMM + [panel.material.thicknessMM]).map(number).joined(separator: " × ") + " mm"
+    }
+
+    var body: some View {
+        let title = buildingText("板件明细", "Panel schedule")
+        let area = number(assembly.designFaceAreaM2) + " m²"
+        let count = assembly.panels.count
+        let total = buildingText("共 \(count) 块 · 单面合计 \(area)", "\(count) panels · Total face area \(area)")
+        let note = buildingText("板面两边 × 厚度。仅列设计尺寸，未计封边和加工余量，请勿直接开料。",
+                                "Face dimensions × thickness. Design sizes exclude edging and machining allowances. Do not use as a cut list.")
+        DisclosureGroup(isExpanded: $expanded) {
+            if expanded {
+                let groups = assembly.designPanelGroups
+                VStack(alignment: .leading, spacing: 12) {
+                    Text(note).font(.footnote).foregroundStyle(.secondary)
+                    ForEach(groups) { group in
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text("\(name(group.panel.role)) × \(group.quantity)").font(.subheadline.bold())
+                            Text(dimensions(group.panel)).monospacedDigit().font(.callout)
+                        }.accessibilityElement(children: .combine)
+                    }
+                    let lines = groups.map { "\(name($0.panel.role)) × \($0.quantity)  \(dimensions($0.panel))" }
+                    ShareLink(item: ([title, total, note] + lines).joined(separator: "\n")) {
+                        Label(buildingText("分享板件明细", "Share panel schedule"), systemImage: "square.and.arrow.up")
+                            .frame(minHeight: 44)
+                    }.accessibilityIdentifier("building.cabinet.panels.share")
+                }.frame(maxWidth: .infinity, alignment: .leading)
+            }
+        } label: {
+            VStack(alignment: .leading, spacing: 4) {
+                Text(title).font(.headline)
+                Text(total).font(.subheadline).monospacedDigit()
+            }.frame(minHeight: 44)
+        }.accessibilityIdentifier("building.cabinet.panels")
+    }
+}
+
+private struct ShelfSpacingTarget: Identifiable {
+    let recipe: CabinetRecipe
+    let index: Int
+    var id: UUID { recipe.bays[index].id }
+}
+
+private struct ShelfSpacingSheet: BuildingLocalizedView {
+    @Environment(\.locale) var buildingLocale
+    @Environment(\.dismiss) private var dismiss
+    let target: ShelfSpacingTarget
+    let apply: (Double, UUID?) -> Bool
+    @State private var height = "300"
+    @State private var allBays = false
+    @State private var expired = false
+
+    var body: some View {
+        let bayID = allBays ? nil : target.id
+        let minimum = (try? BuildingNumericInput.parse(height, decimalSeparator: buildingLocale.decimalSeparator ?? ".")) ?? 0
+        let plan = try? target.recipe.shelfSpacing(minimumClearHeightMM: minimum, in: bayID)
+        let counts = target.recipe.bays.filter { allBays || $0.id == target.id }.map { $0.shelfIDs.count }
+        let changed = counts.filter { $0 != plan?.shelves }.count
+        NavigationStack {
+            Form {
+                Section {
+                    if target.recipe.bays.count > 1 {
+                        Picker(buildingText("应用范围", "Apply to"), selection: $allBays) {
+                            Text(buildingText("第 \(target.index + 1) 列", "Bay \(target.index + 1)")).tag(false)
+                            Text(buildingText("全柜", "All bays")).tag(true)
+                        }
+                        .accessibilityIdentifier("building.cabinet.spacing.scope")
+                    }
+                    let label = buildingText("每格最小净高（毫米）", "Minimum clear height (mm)")
+                    LabeledContent(label) {
+                        TextField(label, text: $height)
+                            #if os(iOS)
+                            .keyboardType(.decimalPad)
+                            #endif
+                            .multilineTextAlignment(.trailing)
+                            .frame(minWidth: 80)
+                            .accessibilityIdentifier("building.cabinet.spacing.height")
+                    }
+                } footer: {
+                    Text(buildingText("按物品高度留出取放空间。扣除板厚后，尽量多分几格，每格等高。",
+                                      "Allow room to lift items out. The layout fits as many equal openings as possible after accounting for shelf thickness."))
+                }
+                Section(buildingText("分层预览", "Layout preview")) {
+                    if expired {
+                        Text(buildingText("柜体已变化或暂时无法编辑，请关闭后重试。", "Cabinet changed or unavailable. Close and try again."))
+                    } else if let plan {
+                        let gap = plan.clearHeightMM.formatted(.number.precision(.fractionLength(0...2)).locale(buildingLocale))
+                        elevation(shelves: plan.shelves, gap: plan.clearHeightMM)
+                        LabeledContent(buildingText("每列层板", "Shelves per bay"), value: "\(plan.shelves)")
+                        LabeledContent(buildingText("每列格数", "Openings per bay"), value: "\(plan.shelves + 1)")
+                        LabeledContent(buildingText("每格净高", "Clear height"), value: "\(gap) mm")
+                        if changed == 0 {
+                            Text(buildingText("当前布局已符合。", "This layout is already in use."))
+                        } else {
+                            let removed = counts.reduce(0) { $0 + max(0, $1 - plan.shelves) }
+                            if removed > 0 {
+                                Text(buildingText("将移除 \(removed) 块层板，相关尺寸标注可能需要重新关联。",
+                                                  "\(removed) shelf panels will be removed. Some dimensions may need reassociation."))
+                                    .foregroundStyle(.orange)
+                            }
+                        }
+                    } else {
+                        let maximum = target.recipe.heightMM - 2 * target.recipe.carcassMaterial.thicknessMM
+                        Text(minimum > 0
+                             ? buildingText("柜内净高只有 \(maximum.formatted()) mm，请减小数值。",
+                                            "Only \(maximum.formatted()) mm is available. Enter a smaller height.")
+                             : buildingText("请输入大于零的高度。", "Enter a positive height."))
+                            .foregroundStyle(.red)
+                    }
+                }
+            }
+            .formStyle(.grouped)
+            .navigationTitle(buildingText("按净高分层", "Space shelves by height"))
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button(buildingText("取消", "Cancel")) { dismiss() }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button(buildingText("应用", "Apply")) {
+                        if apply(minimum, bayID) { dismiss() } else { expired = true }
+                    }.disabled(plan == nil || changed == 0 || expired)
+                        .accessibilityIdentifier("building.cabinet.spacing.apply")
+                }
+            }
+        }
+    }
+
+    // Draw openings in the original bays. No assembly or new panel identity is
+    // needed until the user applies the plan.
+    private func elevation(shelves: Int, gap: Double) -> some View {
+        let recipe = target.recipe
+        let selected = target.index
+        let uniform = allBays
+        return Canvas { context, size in
+            let scale = min(size.width / recipe.widthMM, size.height / recipe.heightMM)
+            let t = recipe.carcassMaterial.thicknessMM * scale
+            let width = recipe.widthMM * scale, height = recipe.heightMM * scale
+            let count = Double(recipe.bays.count)
+            let bayWidth = (width - (count + 1) * t) / count
+            context.translateBy(x: (size.width - width) / 2, y: (size.height - height) / 2)
+            context.fill(Path(CGRect(x: 0, y: 0, width: width, height: height)), with: .color(.primary.opacity(0.65)))
+            for (index, bay) in recipe.bays.enumerated() {
+                let active = uniform || index == selected
+                let n = active ? shelves : bay.shelfIDs.count
+                let h = active ? gap * scale : (height - Double(n + 2) * t) / Double(n + 1)
+                let x = t + Double(index) * (bayWidth + t)
+                for row in 0...n {
+                    let rect = CGRect(x: x, y: t + Double(row) * (h + t), width: bayWidth, height: h)
+                    context.fill(Path(rect), with: .style(.background))
+                }
+                if active {
+                    let strip = CGRect(x: x, y: t, width: bayWidth, height: height - 2 * t)
+                    context.fill(Path(strip), with: .color(.accentColor.opacity(0.18)))
+                    context.stroke(Path(strip), with: .color(.accentColor), lineWidth: 1.5)
+                }
+            }
+        }.frame(height: 154).accessibilityHidden(true)
+    }
 }
 
 /// Front elevation in the builder's X/Z plane. Selection uses the generated

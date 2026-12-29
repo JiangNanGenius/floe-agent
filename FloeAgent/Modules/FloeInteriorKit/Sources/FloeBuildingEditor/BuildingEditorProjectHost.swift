@@ -155,6 +155,8 @@ public struct BuildingEditorProjectHost:View {
     /// assistant conversation for the same presentation.
     private func mount(_ value:BuildingEditorProjectSession) {
         value.publishIndependentCopy = actions.publishCopy
+        value.decodePlan = actions.decodePlan
+        value.renderPlan = actions.renderPlan
         value.encodeDWG = actions.encodeDWG
         value.encodeIFC = actions.encodeIFC
         session=value

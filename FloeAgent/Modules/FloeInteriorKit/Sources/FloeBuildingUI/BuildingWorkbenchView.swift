@@ -49,12 +49,15 @@ public struct BuildingWorkbenchView<ModelContent:View, FurnitureContent:View, De
     private let deliveryContent:DeliveryContent
     private let integrated:Bool
     private let saveAsForm: AnyView?
+    private var positionCabinet: (@MainActor (BuildingWorkbenchCheckpoint) -> Void)?
     public init(workspace:BuildingWorkspaceService,actions:BuildingWorkbenchProjectActions, saveAsForm: AnyView? = nil,
+                positionCabinet: (@MainActor (BuildingWorkbenchCheckpoint) -> Void)? = nil,
                 @ViewBuilder model:()->ModelContent,@ViewBuilder furniture:()->FurnitureContent,
                 @ViewBuilder delivery:()->DeliveryContent){
         _session=State(initialValue:BuildingWorkspaceSession(service:workspace,projectActions:actions,
             initialSection:.model,integrated:true))
         self.saveAsForm = saveAsForm
+        self.positionCabinet = positionCabinet
         modelContent=model();furnitureContent=furniture();deliveryContent=delivery();integrated=true
         _columns = State(initialValue: .detailOnly)
     }
@@ -244,7 +247,32 @@ public struct BuildingWorkbenchView<ModelContent:View, FurnitureContent:View, De
     }
     @ViewBuilder private var designPanel:some View {
         switch session.section {
-        case .cabinet:CabinetWorkbenchPanel(session:session)
+        case .cabinet:
+            CabinetWorkbenchPanel(session: session, offersRoomPosition: positionCabinet != nil)
+                .safeAreaInset(edge: .bottom) {
+                    if let positionCabinet {
+                        Button {
+                            guard !session.operationBusy, session.editorsReady,
+                                  let project = session.snapshot?.project,
+                                  session.numberInputs.commit(prefix: "cabinet") else { return }
+                            guard session.cabinetNoteDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                                session.error = buildingText("请先添加图纸说明或清空输入。", "Add the sheet note or clear the input first.")
+                                return
+                            }
+                            let design = session.editors.cabinet.value
+                            positionCabinet(.init(projectID: project.id, recordsRevision: project.revision,
+                                selectedRoomID: session.selectedRoomID, cabinetRecipe: design.recipe,
+                                cabinetNotes: design.manualNotes, cabinetDimensionPresentation: design.dimensionPresentation))
+                        } label: {
+                            Label(buildingText("定位到房间", "Position in room"), systemImage: "viewfinder")
+                                .frame(maxWidth: .infinity, minHeight: 34)
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .disabled(session.operationBusy || !session.editorsReady || session.snapshot == nil)
+                        .accessibilityIdentifier("building.cabinet.positionDesign")
+                        .padding(.horizontal).padding(.vertical, 6).background(.bar)
+                    }
+                }
         case .smartHome:SmartHomeWorkbenchPanel(session:session)
         case .radio:RadioWorkbenchPanel(session:session)
         case .lighting:LightingWorkbenchPanel(session:session)

@@ -3,6 +3,7 @@
 import CryptoKit
 import FloeDeviceSync
 import Foundation
+import Observation
 
 /// A grant is valid on one authenticated machine only. Completed bookmarks
 /// store identifiers and dates. Only pending requests retain replay bytes.
@@ -12,7 +13,7 @@ struct RemoteWorkScope: Hashable, Codable, Sendable {
     let grant: UUID
 }
 
-@MainActor
+@Observable @MainActor
 final class RemoteWorkJournal {
     struct Bookmark: Codable, Equatable, Identifiable {
         let scope: RemoteWorkScope
@@ -32,6 +33,51 @@ final class RemoteWorkJournal {
 
     private let url: URL
     private var index: Index?
+    @ObservationIgnored private var directoryReads: [String: UUID] = [:]
+    // In-memory only. A revoked grant cannot make an old link live again.
+    private var access: [RemoteWorkScope: (files: Bool, stamp: UUID)] = [:]
+
+    // If the atomic write failed, keep the exact old journal for cleanup.
+    // Even a later listing of the same grant cannot expose it in the meantime.
+    private var retired: Set<RemoteWorkScope> = []
+
+    func stamp(_ scope: RemoteWorkScope, files: Bool) -> UUID? {
+        guard !retired.contains(scope), let current = access[scope], current.files == files else { return nil }
+        return current.stamp
+    }
+
+    func beginDirectory(_ peer: String) -> UUID {
+        let ticket = UUID()
+        directoryReads[peer] = ticket
+        return ticket
+    }
+
+    func isCurrent(_ ticket: UUID, peer: String) -> Bool { directoryReads[peer] == ticket }
+
+    // A denial can also mean the directory changed during the read. Hide
+    // links now, but only a complete authoritative listing can prune tasks.
+    func denyDirectory(_ ticket: UUID, peer: String) {
+        guard isCurrent(ticket, peer: peer) else { return }
+        directoryReads[peer] = nil
+        access = access.filter { $0.key.peer != peer }
+    }
+
+    func applyDirectory(_ projects: [DeviceTaskProject], ticket: UUID, peer: String) throws {
+        guard isCurrent(ticket, peer: peer) else { throw CancellationError() }
+        guard projects.count <= 512, Set(projects.map(\.projectID)).count == projects.count,
+              projects.allSatisfy({ (1...1024).contains($0.name.utf8.count) }) else {
+            throw DeviceHistorySyncError.invalidResponse
+        }
+        directoryReads[peer] = nil
+        var next = access.filter { $0.key.peer != peer }
+        for project in projects {
+            let key = RemoteWorkScope(peer: peer, project: project.projectID, grant: project.grantID)
+            next[key] = (project.files, stamp(key, files: project.files) ?? UUID())
+        }
+        access = next
+        try prune(reconciling: peer) { $0.peer == peer && next[$0] == nil }
+    }
+
     var tasks: [Bookmark] { index?.tasks ?? [] }
     var pending: [Pending] { index?.pending ?? [] }
 
@@ -64,6 +110,7 @@ final class RemoteWorkJournal {
     }
 
     func begin(_ operation: Pending) throws {
+        guard !retired.contains(operation.scope) else { throw Failure.invalidOperation }
         try update { index in
             guard !index.pending.contains(where: { $0.id == operation.id || $0.scope == operation.scope }),
                   operation.conversation == nil || index.tasks.contains(where: {
@@ -71,9 +118,11 @@ final class RemoteWorkJournal {
                   }) else { throw Failure.invalidOperation }
             index.pending.append(operation)
         }
+        directoryReads[operation.scope.peer] = nil
     }
 
     func finish(_ operation: Pending, accepted: UUID?) throws {
+        guard !retired.contains(operation.scope) else { throw Failure.invalidOperation }
         try update { index in
             guard index.pending.contains(operation) else { throw Failure.invalidOperation }
             if let accepted {
@@ -85,12 +134,29 @@ final class RemoteWorkJournal {
             }
             index.pending.removeAll { $0.id == operation.id }
         }
+        directoryReads[operation.scope.peer] = nil
     }
 
-    func prune(_ removed: (RemoteWorkScope) -> Bool) throws {
-        try update { index in
-            index.pending.removeAll { removed($0.scope) }
-            index.tasks.removeAll { removed($0.scope) }
+    func prune(reconciling peer: String? = nil, _ removed: (RemoteWorkScope) -> Bool) throws {
+        for scope in Array(access.keys) where removed(scope) {
+            access[scope] = nil
+            directoryReads[scope.peer] = nil
+        }
+        // Only an authoritative directory for this peer can retry failed
+        // removals while retaining the grant. No writes to those scopes
+        // are possible until cleanup succeeds.
+        var attempts = Set(retired.filter { $0.peer == peer || removed($0) })
+        do {
+            try update { index in
+                for item in index.pending where removed(item.scope) { attempts.insert(item.scope) }
+                for item in index.tasks where removed(item.scope) { attempts.insert(item.scope) }
+                index.pending.removeAll { attempts.contains($0.scope) }
+                index.tasks.removeAll { attempts.contains($0.scope) }
+            }
+            retired.subtract(attempts)
+        } catch {
+            retired.formUnion(attempts)
+            throw error
         }
     }
 

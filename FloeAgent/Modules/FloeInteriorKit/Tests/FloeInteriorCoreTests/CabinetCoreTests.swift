@@ -3,6 +3,90 @@ import XCTest
 @testable import FloeInteriorCore
 
 final class CabinetCoreTests: XCTestCase {
+    func testBookcaseTakeoffAfterSpacingOneBayKeepsAllPartsAndDimensions() throws {
+        let initial = try InteriorResearchSamples.cabinet().applying(.bookcase)
+        let recipe = try initial.spacingShelves(minimumClearHeightMM: 350, in: initial.bays[1].id)
+        XCTAssertEqual(try recipe.shelfSpacing(minimumClearHeightMM: 350, in: initial.bays[1].id).clearHeightMM, 378.4, accuracy: 1e-8)
+        let assembly = try CabinetBuilder.build(recipe)
+        let groups = assembly.designPanelGroups
+        XCTAssertEqual(groups.map(\.panel.role), [.leftSide, .rightSide, .bottom, .top, .back, .partition, .shelf])
+        XCTAssertEqual(groups.map(\.quantity), [1, 1, 1, 1, 1, 2, 14])
+        XCTAssertEqual(groups.reduce(0) { $0 + $1.quantity }, assembly.panels.count)
+        XCTAssertEqual(groups.reduce(0) { $0 + $1.faceAreaM2 }, assembly.designFaceAreaM2, accuracy: 1e-8)
+        XCTAssertEqual(groups.last?.panel.faceDimensionsMM, [376, 291])
+        XCTAssertEqual(groups[4].panel.material.thicknessMM, 9)
+        XCTAssertEqual(groups.last?.panel.material.thicknessMM, 18)
+        XCTAssertFalse(assembly.manufacturingVerified)
+    }
+
+    func testTakeoffSeparatesDoorsAndDoesNotGroupRoundedSizesOrMaterialRevisions() throws {
+        var assembly = try CabinetBuilder.build(InteriorResearchSamples.cabinet())
+        XCTAssertEqual(assembly.designPanelGroups.first { $0.panel.role == .front }?.quantity, 3)
+        let shelves = assembly.panels.indices.filter { assembly.panels[$0].role == .shelf }
+        assembly.panels[shelves[0]].material.version = "2"
+        assembly.panels[shelves[1]].sizeMM.x += 0.0001
+        let groups = assembly.designPanelGroups.filter { $0.panel.role == .shelf }
+        XCTAssertEqual(groups.map(\.quantity), [1, 1, 7])
+        XCTAssertEqual(Set(groups.map(\.id)).count, 3)
+        XCTAssertThrowsError(try assembly.validateGeneratedSnapshot())
+    }
+
+    func testMinimumHeightMatchesGeneratedOpeningsAndUsesActualThickness() throws {
+        var recipe = InteriorResearchSamples.cabinet()
+        let bay = recipe.bays[1]
+        let preview = try recipe.shelfSpacing(minimumClearHeightMM: 379, in: bay.id)
+        XCTAssertEqual(preview.shelves, 5)
+        XCTAssertEqual(preview.clearHeightMM, 379)
+        XCTAssertEqual(try recipe.shelfSpacing(minimumClearHeightMM: Double(379).nextUp, in: bay.id).shelves, 4)
+        let next = try recipe.spacingShelves(minimumClearHeightMM: 379, in: bay.id)
+        XCTAssertEqual(next.bays[0], recipe.bays[0])
+        XCTAssertEqual(next.bays[2], recipe.bays[2])
+        XCTAssertEqual(Array(next.bays[1].shelfIDs.prefix(3)), bay.shelfIDs)
+        XCTAssertEqual(next.fronts, recipe.fronts)
+        let sheet = try CabinetSheetPlanner.make(CabinetBuilder.build(next))
+        let key = "/opening/" + bay.id.uuidString.lowercased() + "/"
+        let gaps = sheet.dimensions.filter { $0.role == "opening-clear-height" && $0.id.contains(key) }
+        XCTAssertEqual(gaps.count, 6)
+        for gap in gaps { XCTAssertEqual(gap.valueMM, preview.clearHeightMM, accuracy: 1e-8) }
+        recipe.carcassMaterial.thicknessMM = 20
+        XCTAssertEqual(try recipe.shelfSpacing(minimumClearHeightMM: 379, in: bay.id).shelves, 4)
+    }
+
+    func testWholeCabinetSpacingPreservesSurvivingPanelsAndRoundTrips() throws {
+        let recipe = try InteriorResearchSamples.cabinet().applying(.wardrobe)
+        let next = try recipe.spacingShelves(minimumClearHeightMM: 700, in: nil)
+        XCTAssertEqual(next.bays.map(\.id), recipe.bays.map(\.id))
+        XCTAssertEqual(next.bays.map { $0.shelfIDs.count }, [2, 2, 2])
+        XCTAssertEqual(next.bays[1].shelfIDs, Array(recipe.bays[1].shelfIDs.prefix(2)))
+        XCTAssertFalse(next.preservesPanelLayout(of: recipe))
+        XCTAssertEqual(try next.spacingShelves(minimumClearHeightMM: 700, in: nil), next)
+        let decoded = try JSONDecoder().decode(CabinetRecipe.self, from: JSONEncoder().encode(next))
+        XCTAssertEqual(try CabinetBuilder.build(decoded).geometryFingerprint, try CabinetBuilder.build(next).geometryFingerprint)
+    }
+
+    func testSpacingRejectsInvalidHeightOrMissingBayWithoutChangingLayout() throws {
+        let recipe = InteriorResearchSamples.cabinet()
+        for height in [Double.nan, .infinity, -.infinity, 0, -1, 2364.01] {
+            XCTAssertThrowsError(try recipe.spacingShelves(minimumClearHeightMM: height, in: nil))
+        }
+        XCTAssertThrowsError(try recipe.spacingShelves(minimumClearHeightMM: 300, in: UUID()))
+        let empty = try recipe.spacingShelves(minimumClearHeightMM: 2364, in: nil)
+        XCTAssertTrue(empty.bays.allSatisfy { $0.shelfIDs.isEmpty })
+        XCTAssertEqual(recipe, InteriorResearchSamples.cabinet())
+    }
+
+    func testSpacingObservesPerBayAndWholePanelLimits() throws {
+        let recipe = InteriorResearchSamples.cabinet(bayCount: 16)
+        let uniform = try recipe.spacingShelves(minimumClearHeightMM: 1, in: nil)
+        XCTAssertEqual(uniform.bays.map { $0.shelfIDs.count }, Array(repeating: 29, count: 16))
+        let partial = try uniform.spacingShelves(minimumClearHeightMM: 1, in: uniform.bays[0].id)
+        XCTAssertEqual(partial.bays[0].shelfIDs.count, 32)
+        var full = partial
+        for index in 1...3 { full = try full.settingShelfCount(32, in: full.bays[index].id) }
+        XCTAssertEqual(try CabinetBuilder.build(full).panels.count, 512)
+        XCTAssertEqual(try full.spacingShelves(minimumClearHeightMM: 1, in: full.bays[4].id), full)
+    }
+
     func testPlacedPanelGuardMatchesBuilderIDsForAllowedResizesAndReplacements() throws {
         let placed = try InteriorResearchSamples.cabinet().applying(.wardrobe)
         let ids = try CabinetBuilder.build(placed).panels.map(\.id)

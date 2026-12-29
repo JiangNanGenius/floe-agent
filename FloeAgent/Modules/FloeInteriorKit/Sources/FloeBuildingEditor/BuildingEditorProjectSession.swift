@@ -50,6 +50,8 @@ public final class BuildingEditorProjectSession {
     /// The Space record that owns this package, when one exists. The assistant
     /// mount and tool readback use this identity; CAD-entry projects keep nil.
     public let spaceRecordID: UUID?
+    var decodePlan: (@MainActor (Data, String) async throws -> CADSketchTransferEnvelope)?
+    var renderPlan: (@Sendable (Data, Int) async throws -> (image: Data, pages: Int))?
     var encodeDWG: (@MainActor (Data) async throws -> Data)?
     var encodeIFC: (@MainActor (Data) async throws -> Data)?
     var publishIndependentCopy: (@MainActor (BuildingProjectCopyReceipt, URL) async throws -> Void)?
@@ -492,6 +494,37 @@ public final class BuildingEditorProjectSession {
         }
     }
 
+    func setPlanUnderlay(_ page: BuildingPlanUnderlay?, bytes: Data?, for floor: UUID,
+                         mount: UUID, snapshot: BuildingWallSnapshot, previous: BuildingPlanUnderlay?) async throws {
+        try requireOpen()
+        guard !busy, furniture?.busy != true else { throw BuildingEditorProjectError.busy }
+        func validate() throws {
+            try Task.checkCancellation()
+            guard !nativeDocument.isReadOnly, !nativeDocument.isClosed, !applyingCabinet,
+                  mountID == mount, !closed, state.planUnderlays?[floor.uuidString] == previous,
+                  snapshot.storeys.contains(where: { $0.id == floor }), try wallSnapshot() == snapshot else {
+                throw BuildingEditorProjectError.staleBuilding
+            }
+        }
+        try validate()
+        busy = true
+        defer { busy = false }
+        if let page {
+            let resources = workingCopy.assetResourcesDirectoryURL
+            try await Task.detached { _ = try page.load(at: resources, inserting: bytes) }.value
+            try validate()
+        }
+        var updated = state
+        var pages = updated.planUnderlays ?? [:]
+        pages[floor.uuidString] = page
+        updated.planUnderlays = pages.isEmpty ? nil : pages
+        updated.native = cad.manifest
+        updated.schemaVersion = updated.native.cabinets.contains { $0.placement != nil } ? 2 : 1
+        try updated.encoded().write(to: workingCopy.editorStateURL, options: .atomic)
+        state = updated
+        stateChanged = true
+    }
+
     /// Publish a captured CAD/Records/resource generation. Subsequent edits
     /// remain in the same working mount and are not acknowledged by this save.
     public func checkpoint(expectedRecordsRevision:Int?=nil) async throws {
@@ -555,15 +588,29 @@ public final class BuildingEditorProjectSession {
             let selection = furniture?.copyLedger?.selection(mountID: mountID, workingCopy: workingCopy,
                 published: published, pins: capture.assetPins,
                 placements: capture.native.furniture.map(\.placementInput)) ?? .keepAll
-            _ = try await Task.detached {
-                if selection.needsInventory {
-                    return try BuildingProjectRepository.captureResourceSnapshot(
-                        source: sourceResources, to: frozenResources, cancellation: cancel
-                    ) { selection.project($0).included }
+            // Never publish a discarded page. Preserve unrelated attachments and
+            // older generations. Only the exact digest-named files belong to us.
+            let plans = Set((capture.planUnderlays ?? [:]).values.map(\.digest))
+            let resources = try await Task.detached {
+                if !selection.needsInventory && plans.isEmpty {
+                    let names = try FileManager.default.contentsOfDirectory(atPath: sourceResources.path)
+                    if !names.contains(where: { $0.hasPrefix("floe-plan-") }) {
+                        return try BuildingProjectRepository.captureDirectorySnapshot(
+                            source: sourceResources, to: frozenResources, cancellation: cancel)
+                    }
                 }
-                return try BuildingProjectRepository.captureDirectorySnapshot(
-                    source: sourceResources, to: frozenResources, cancellation: cancel)
+                return try BuildingProjectRepository.captureResourceSnapshot(
+                    source: sourceResources, to: frozenResources, cancellation: cancel
+                ) { files in
+                    selection.project(files).included.filter { file in
+                        file.relativePath != BuildingPlanUnderlay.filename(file.sha256) || plans.contains(file.sha256)
+                    }
+                }
             }.value
+            let copiedPlans = Set(resources.files.compactMap { file in
+                file.relativePath == BuildingPlanUnderlay.filename(file.sha256) ? file.sha256 : nil
+            })
+            guard plans.isSubset(of: copiedPlans) else { throw BuildingEditorProjectError.missingResource }
             let finishes = Set(capture.wallFinishes.flatMap { [$0.left, $0.right].compactMap { $0 } })
                 .union((capture.floorFinishes ?? [:]).values)
             if BuildingOpenAsset.allCases.contains(where: { !$0.isModel && finishes.contains($0.assetID) }) {

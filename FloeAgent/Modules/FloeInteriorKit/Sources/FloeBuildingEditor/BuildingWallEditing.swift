@@ -85,6 +85,17 @@ struct BuildingWallHistoryEntry: Equatable {
     var openingAfter: [String:String]? = nil
 }
 
+struct CADFloorPreview {
+    let snapshot: BuildingWallSnapshot
+    let mount: UUID
+    let storeyID: UUID
+    let options: CADFloorImportOptions
+    let walls: [CADBuildingElement]
+    let bands: [CADFloorWallBand]
+    fileprivate let original: CADBuildingDocument?
+    fileprivate let sources: [CADSketchTransferEnvelope]
+}
+
 public extension BuildingEditorProjectSession {
     /// A new project need not have a native building yet (room creation and
     /// imported CAD both rely on that). Offer one stable floor even across
@@ -288,18 +299,110 @@ public extension BuildingEditorProjectSession {
         case preset(BuildingRoomPreset, UUID, Bool)
     }
 
+    // Preview deliberately avoids wallSnapshot(): discovery may reconcile an
+    // unrelated CAD edit and clear history. This read must not mutate the mount.
+    private func requireFloorImportTarget(_ token: BuildingWallSnapshot, mount: UUID, floor: UUID) throws {
+        guard !closed, mount == mountID, !nativeDocument.isClosed, !nativeDocument.isReadOnly,
+              !applyingCabinet, furniture?.busy != true, token.recordsProjectID == projectID,
+              token.generationID == published?.generationID, token.recordsRevision == recordsRevision,
+              token.changeCount == nativeDocument.buildingChangeCount,
+              token.wallRevision == state.wallRevision, token.storeys.contains(where: { $0.id == floor })
+        else { throw CADFloorImportIssue.target }
+    }
+
+    internal func previewCADFloor(_ transfer: CADSketchTransferEnvelope, options: CADFloorImportOptions,
+                                  snapshot: BuildingWallSnapshot, mount: UUID, storeyID: UUID) throws -> CADFloorPreview {
+        guard !busy else { throw BuildingEditorProjectError.busy }
+        try requireFloorImportTarget(snapshot, mount: mount, floor: storeyID)
+        let current = try cad.building()
+        let base = current ?? initialWallBuilding()
+        guard base.exportContext == nil, let level = base.storeys.first(where: { $0.id == storeyID }) else {
+            throw CADFloorImportIssue.target
+        }
+        guard !base.elements.contains(where: { $0.storeyID == storeyID }) else { throw CADFloorImportIssue.occupied }
+        if !base.elements.isEmpty, try nativeDocument.previewBuildingCorners(.join) != nil {
+            throw CADFloorImportIssue.legacy
+        }
+        let prepared = try options.prepare(transfer, storeyHeight: level.heightMM)
+        let candidate = try nativeDocument.buildingCandidate(from: prepared.source, storeyID: storeyID,
+            unitScaleMM: prepared.source.placement?.unitScaleMM, wallThicknessMM: prepared.thickness,
+            wallHeightMM: prepared.height, acceptUnsupported: options.acceptSkipped)
+        let walls = Array(candidate.elements.dropFirst(base.elements.count))
+        guard !walls.isEmpty, walls.allSatisfy({ $0.kind == .wall && $0.storeyID == storeyID }),
+              candidate.sources.contains(prepared.source) else { throw CADFloorImportIssue.evidence }
+        // CAD exports link sources by handle. Another drawing must not lend
+        // the new walls its layers, even if the floor itself is empty.
+        let handles = Set(walls.compactMap(\.sourceHandle))
+        let prior = Set(base.elements.compactMap(\.sourceHandle))
+        for source in base.sources where source != prepared.source {
+            if source.snapshot.curves.contains(where: { handles.contains($0.handle) }) {
+                throw CADFloorImportIssue.evidence
+            }
+        }
+        if !base.sources.contains(prepared.source),
+           prepared.source.snapshot.curves.contains(where: { prior.contains($0.handle) }) {
+            throw CADFloorImportIssue.evidence
+        }
+        let bands = try CADFloorWallBand.checked(walls)
+        let preview = CADFloorPreview(snapshot: snapshot, mount: mount, storeyID: storeyID,
+            options: options, walls: walls, bands: bands, original: current, sources: candidate.sources)
+        try checkFloorImport(preview, in: base)
+        // Include the source evidence in the same storage budget as the saved model.
+        _ = try candidate.encoded()
+        return preview
+    }
+
+    private func checkFloorImport(_ preview: CADFloorPreview, in base: CADBuildingDocument) throws {
+        guard let floor = base.storeys.first(where: { $0.id == preview.storeyID }),
+              let first = preview.walls.first else { throw CADFloorImportIssue.target }
+        let bottom = floor.elevationMM, top = bottom + first.heightMM
+        let levels = Dictionary(uniqueKeysWithValues: base.storeys.map { ($0.id, $0.elevationMM) })
+        for element in base.elements {
+            guard let z = levels[element.storeyID] else { throw CADFloorImportIssue.target }
+            let baseZ = z + element.baseOffsetMM
+            let low = element.kind == .pipe ? baseZ - element.thicknessMM / 2 : baseZ
+            let high: Double
+            switch element.kind {
+            case .slab, .roof: high = baseZ + element.thicknessMM
+            case .pipe: high = baseZ + element.thicknessMM / 2
+            default: high = baseZ + element.heightMM
+            }
+            guard element.storeyID != floor.id, low >= top || high <= bottom
+            else { throw CADFloorImportIssue.occupied }
+        }
+        let solids = preview.bands.map { BuildingRoomClearance.Part($0.corners, bottom, top) }
+        try checkPanels(againstAny: solids, collision: .partitionPanel)
+        for item in cad.manifest.furniture {
+            guard let corners = item.placedBodyCorners else { throw BuildingRoomTopology.Issue.unknownBounds }
+            for part in try BuildingRoomClearance.parts(corners) where solids.contains(where: { part.overlaps($0) }) {
+                throw BuildingRoomTopology.Issue.partitionFurniture
+            }
+        }
+    }
+
+    internal func applyCADFloor(_ preview: CADFloorPreview, storeyID: UUID) async throws {
+        try Task.checkCancellation()
+        guard storeyID == preview.storeyID else { throw CADFloorImportIssue.target }
+        try requireFloorImportTarget(preview.snapshot, mount: preview.mount, floor: storeyID)
+        _ = try await commitWallEdit(.cadFloor(preview), preview.snapshot.changeCount, preview.snapshot.wallRevision)
+    }
+
     private func checkPanels(against obstacle: BuildingRoomClearance.Part, collision: BuildingRoomTopology.Issue) throws {
+        try checkPanels(againstAny: [obstacle], collision: collision)
+    }
+
+    private func checkPanels(againstAny obstacles: [BuildingRoomClearance.Part], collision: BuildingRoomTopology.Issue) throws {
         for panel in cad.manifest.cabinets.filter({ $0.placement == nil }).flatMap(\.panelBindings) {
             let a = panel.worldBoundsMin, b = panel.worldBoundsMax
             guard a.count == 3, b.count == 3 else { throw BuildingRoomTopology.Issue.unknownBounds }
             let part = BuildingRoomClearance.Part([.init(a[0],-a[2]), .init(b[0],-a[2]),
                                                   .init(b[0],-b[2]), .init(a[0],-b[2])],a[1],b[1])
-            if part.overlaps(obstacle) { throw collision }
+            if obstacles.contains(where: { part.overlaps($0) }) { throw collision }
         }
         for cabinet in cad.manifest.cabinets where cabinet.placement != nil {
             try cad.validateCabinetBinding(cabinet)
             for corners in try cabinet.roomCorners() {
-                if try BuildingRoomClearance.parts(corners).contains(where: { $0.overlaps(obstacle) }) {
+                for part in try BuildingRoomClearance.parts(corners) where obstacles.contains(where: { part.overlaps($0) }) {
                     throw collision
                 }
             }
@@ -312,6 +415,7 @@ public extension BuildingEditorProjectSession {
         case floor(CADBuildingElement, String?)
         case wall(BuildingWallCommand)
         case plan(BuildingPlanEdit)
+        case cadFloor(CADFloorPreview)
     }
 
     private func commitWallEdit(_ edit: Edit, _ expectedChangeCount: Int,
@@ -346,6 +450,14 @@ public extension BuildingEditorProjectSession {
         let beforeRooms = cad.manifest.building?.rooms ?? []
         var rooms = beforeRooms
         switch edit {
+        case .cadFloor(let preview):
+            try requireFloorImportTarget(preview.snapshot, mount: preview.mount, floor: preview.storeyID)
+            guard nativeBuilding == preview.original else { throw CADFloorImportIssue.target }
+            try checkFloorImport(preview, in: beforeBuilding)
+            model.elements.append(contentsOf: preview.walls)
+            model.sources = preview.sources
+            changedGeometry = true
+            resultWallID = preview.walls.first?.id
         case let .roomHeight(id, height, drop, _):
             guard let space = model.elements.first(where: { $0.id == id && $0.kind == .space }),
                   let level = model.storeys.first(where: { $0.id == space.storeyID }) else {

@@ -165,24 +165,25 @@ private struct RemotePeerRow: View {
         .task(id: phase == .active && center.enabled) {
             guard phase == .active, center.enabled else { return }
             while !Task.isCancelled {
+                let ticket = journal.beginDirectory(peer.id)
                 do {
                     let directory = try await center.deviceTask(.directory, from: peer.id)
                     try Task.checkCancellation()
                     guard let projects = directory.projects else { throw DeviceHistorySyncError.invalidResponse }
-                    let scopes = Set(projects.map { RemoteWorkScope(peer: peer.id, project: $0.projectID, grant: $0.grantID) })
-                    try journal.prune { $0.peer == peer.id && !scopes.contains($0) }
+                    try journal.applyDirectory(projects, ticket: ticket, peer: peer.id)
                     available = !projects.isEmpty
                     status = available ? remoteLabel("可用 · \(projects.count) 个项目", "Available · Projects: \(projects.count)") :
                         remoteLabel("等待项目授权", "Project access needed")
+                } catch is CancellationError {
+                    guard !Task.isCancelled else { return }
+                    // A newer read or task write superseded this row.
                 } catch {
                     guard !Task.isCancelled else { return }
                     available = false
                     switch error {
                     case DeviceHistorySyncError.notShared:
-                        do {
-                            try journal.prune { $0.peer == peer.id }
-                            status = remoteLabel("需要电脑授权", "Access needed")
-                        } catch { status = remoteLabel("请检查本机存储", "Check device storage") }
+                        journal.denyDirectory(ticket, peer: peer.id)
+                        status = remoteLabel("需要电脑授权", "Access needed")
                     case DeviceHistorySyncError.unsupportedVersion:
                         status = remoteLabel("不支持项目任务", "Project tasks unavailable")
                     case DeviceHistorySyncError.busy: status = remoteLabel("电脑正忙", "Busy")

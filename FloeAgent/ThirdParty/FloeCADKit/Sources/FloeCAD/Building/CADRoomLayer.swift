@@ -21,6 +21,100 @@ public nonisolated struct CADRoomItem: Equatable, Sendable {
     }
 }
 
+/// Local to the architectural viewport. Never writes a CAD camera or a history entry.
+nonisolated struct CADRoomCameraPose: Equatable, Sendable {
+    struct Box: Equatable, Sendable {
+        let low: SIMD3<Float>
+        let high: SIMD3<Float>
+        var center: SIMD3<Float> { (low + high) * 0.5 }
+
+        init?(_ low: SIMD3<Float>, _ high: SIMD3<Float>) {
+            guard (0..<3).allSatisfy({ low[$0].isFinite && high[$0].isFinite && low[$0] <= high[$0] }) else { return nil }
+            self.low = low
+            self.high = high
+        }
+
+        func includes(_ point: SIMD3<Float>, padding: Float = 0) -> Bool {
+            (0..<3).allSatisfy { point[$0] >= low[$0] - padding && point[$0] <= high[$0] + padding }
+        }
+    }
+
+    var camera: TurntableCamera
+    var lookingAround = false
+
+    static func framed(_ box: Box, aspect: Float, elevation: Float = .pi * 0.38) -> Self {
+        var view = TurntableCamera()
+        view.elevation = elevation
+        view.fit(boundsMin: box.low, boundsMax: box.high, aspect: aspect)
+        return Self(camera: view)
+    }
+
+    static func plan(_ box: Box, aspect: Float) -> Self {
+        var view = TurntableCamera()
+        let size = box.high - box.low
+        view.target = box.center
+        view.azimuth = 0
+        view.elevation = .pi / 2
+        view.upVector = SIMD3(0, 0, -1)
+        view.projection = .orthographic
+        let halfHeight = max(size.z, size.x / max(0.01, aspect)) * 0.56
+        view.distance = max(1, size.y * 0.55, halfHeight / tan(view.fovY / 2))
+        return Self(camera: view)
+    }
+
+    // Look from within the room containing the subject (or nearest the
+    // current aim), not from outside a solid wall with a shallow orbit.
+    static func interior(rooms: [Box], aim: SIMD3<Float>, subject: Box?, obstacles: [Box]) -> Self? {
+        func separation(_ box: Box) -> Float {
+            let point = subject?.center ?? aim
+            return simd_distance_squared(simd_clamp(point, box.low, box.high), point)
+        }
+        guard let room = rooms.min(by: { separation($0) < separation($1) }) else { return nil }
+        let size = room.high - room.low
+        guard min(size.x, size.y, size.z) > 1 else { return nil }
+        let subject = subject.flatMap { room.includes($0.center) ? $0 : nil }
+        var target = subject?.center ?? room.center
+        if subject == nil { target.y = room.low.y + min(1050, size.y * 0.45) }
+        let height = room.low.y + min(1500, size.y * 0.76)
+        let dx = max(0.35 * size.x, size.x / 2 - 260)
+        let dz = max(0.35 * size.z, size.z / 2 - 260)
+        let center = SIMD3(room.center.x, height, room.center.z)
+        let candidates: [(Float, Float)] = [(-dx, dz), (dx, dz), (-dx, -dz), (dx, -dz),
+                          (0, dz), (0, -dz), (dx, 0), (-dx, 0)]
+        var best: SIMD3<Float>?
+        var span: Float = 0
+        for (x,z) in candidates {
+            let eye = center + SIMD3(x, 0, z)
+            let horizontal = hypot(eye.x - target.x, eye.z - target.z)
+            guard horizontal > span, !obstacles.contains(where: { $0.includes(eye, padding: 20) }) else { continue }
+            best = eye
+            span = horizontal
+        }
+        guard let eye = best else { return nil }
+        let offset = eye - target
+        var view = TurntableCamera()
+        view.target = target
+        view.distance = simd_length(offset)
+        view.azimuth = atan2(offset.x, offset.z)
+        view.elevation = atan2(offset.y, span)
+        view.projection = .perspective(fovY: .pi * 0.38)
+        return Self(camera: view, lookingAround: true)
+    }
+
+    mutating func drag(_ delta: CGSize, viewport: CGSize) {
+        guard delta != .zero else { return }
+        let eye = camera.position
+        if camera.projection == .orthographic {
+            // Leave the pole with the ordinary Y-up basis. Keeping -Z as
+            // up after orbiting through the horizon would invert the view.
+            camera.projection = .perspective(fovY: TurntableCamera.defaultFovY)
+            camera.upVector = SIMD3(0, 1, 0)
+        }
+        camera.navigateDrag(deltaPixels: delta, viewportSize: viewport, planar: false)
+        if lookingAround { camera.target += eye - camera.position }
+    }
+}
+
 /// Only the architectural presentation removes redundant import geometry.
 /// Never modify document visibility, infer ownership from names, or suppress a
 /// free-standing body on the strength of a stale manifest alone.
@@ -80,6 +174,28 @@ struct CADRoomLayer {
 
     func presenting(_ view: ViewportScene) -> Self {
         Self(scene: view, owners: owners, panes: panes, floorOverlays: floorOverlays)
+    }
+
+    // Only the actual displayed occurrences owned by this instance count.
+    // The source mesh can be at the origin and another copy can share its name.
+    func bounds(of item: UUID? = nil) -> CADRoomCameraPose.Box? {
+        var frame = scene
+        if let item {
+            frame = ViewportScene()
+            frame.bodies = scene.bodies.filter { owners[$0.id.raw] == item }
+        }
+        guard let box = frame.worldBounds else { return nil }
+        return .init(box.min, box.max)
+    }
+
+    func indoorObstacles() -> [CADRoomCameraPose.Box] {
+        scene.bodies.compactMap { part in
+            guard part.assemblyInstanceID != nil, !part.renderMesh.indices.isEmpty else { return nil }
+            var single = ViewportScene()
+            single.bodies = [part]
+            guard let box = single.worldBounds else { return nil }
+            return .init(box.min, box.max)
+        }
     }
 
     // Keep the render scene intact. Only whole transparent window panes can

@@ -1,4 +1,25 @@
 // SPDX-License-Identifier: MPL-2.0
+import Foundation
+
+enum ToolboxNavigationViewMode: Equatable {
+    case following, overview, browsing
+
+    var receivesFixes: Bool { self == .following }
+
+    func acceptsUpdate(positionedByUser: Bool) -> Bool {
+        receivesFixes && !positionedByUser
+    }
+
+    static func sidebar(width: CGFloat, height: CGFloat) -> CGFloat? {
+        guard width >= 780 || (width >= 560 && width > height) else { return nil }
+        return min(370, max(280, width * 0.44))
+    }
+
+    static func canEnd(requested: UUID?, active: UUID?) -> Bool {
+        requested != nil && requested == active
+    }
+}
+
 #if canImport(UIKit) && canImport(MapKit)
 import MapKit
 import FloeCore
@@ -22,7 +43,11 @@ struct ToolboxRouteNavigationView: View {
     @Environment(\.dynamicTypeSize) private var typeSize
     @State private var query = ""
     @State private var camera = MapCameraPosition.automatic
-    @State private var following = true
+    @State private var viewMode = ToolboxNavigationViewMode.following
+    @State private var simpleDriving = false
+    @State private var northUp = false
+    @State private var mapBearing = NavigationMapBearing()
+    @State private var endingJourney: UUID?
     @State private var showingSteps = false
     @State private var mapsFailed = false
     @State private var editingStops: EditRequest?
@@ -42,7 +67,9 @@ struct ToolboxRouteNavigationView: View {
 
     var body: some View {
         GeometryReader { geometry in
-            if UIDevice.current.userInterfaceIdiom == .pad && geometry.size.width >= 780 {
+            if turnByTurn {
+                cockpit(size: geometry.size)
+            } else if UIDevice.current.userInterfaceIdiom == .pad && geometry.size.width >= 780 {
                 HStack(spacing: 0) {
                     map
                     Divider()
@@ -56,11 +83,11 @@ struct ToolboxRouteNavigationView: View {
                 }
             } else {
                 VStack(spacing: 0) {
-                    map.safeAreaInset(edge: .top, spacing: 0) {
-                        if session.phase == .guiding, session.mode != .transit { maneuverCard.padding(10) }
-                    }
+                    map
                     if session.active {
-                        compactPanel
+                        ScrollView { panel().padding(12) }
+                            .scrollBounceBehavior(.basedOnSize)
+                            .frame(maxHeight: geometry.size.height * 0.58)
                     } else {
                         compactPlanner(height: geometry.size.height)
                     }
@@ -107,7 +134,7 @@ struct ToolboxRouteNavigationView: View {
             FloeLogger(category: .app).info("directions appear")
             session.showPlanner(planner)
             query = session.destination?.name ?? ""
-            syncCamera()
+            if !session.active || viewMode != .browsing { syncCamera() }
         }
         .onDisappear {
             FloeLogger(category: .app).info("directions disappear")
@@ -121,18 +148,43 @@ struct ToolboxRouteNavigationView: View {
             guard searching else { return }
             search.suggest(value, near: session.fix)
         }
-        .onChange(of: session.selectedID) { _, _ in syncCamera() }
+        .onChange(of: session.selectedID) { _, _ in
+            if !turnByTurn || !camera.positionedByUser { syncCamera() }
+        }
+        .onChange(of: session.legs.map(\.id)) { _, _ in
+            if (viewMode == .overview || session.phase == .preview) && !camera.positionedByUser { showWholeRoute() }
+        }
         .onChange(of: session.phase) { _, phase in
             if phase == .guiding {
                 searching = false
-                following = true
+                viewMode = .following
+            }
+            if !session.active {
+                simpleDriving = false
+                northUp = false
+                endingJourney = nil
             }
             syncCamera()
         }
         .onChange(of: session.fix) { _, sample in
-            if session.active, following, let sample { follow(sample) }
+            if turnByTurn, viewMode.acceptsUpdate(positionedByUser: camera.positionedByUser),
+               let sample, session.liveFix != nil { follow(sample) }
         }
-        .onChange(of: camera.positionedByUser) { _, moved in if moved { following = false } }
+        .onChange(of: camera.positionedByUser) { _, moved in
+            if moved { viewMode = .browsing }
+        }
+        .alert(t("结束导航？", "End navigation?"), isPresented: Binding(
+            get: { endingJourney != nil }, set: { if !$0 { endingJourney = nil } }
+        ), presenting: endingJourney) { requested in
+            Button(t("结束导航", "End navigation"), role: .destructive) {
+                guard ToolboxNavigationViewMode.canEnd(requested: requested, active: session.activeJourney) else { return }
+                session.clearActiveNavigation()
+                query = ""
+            }.accessibilityIdentifier("toolbox.navigation.confirmEnd")
+            Button(t("继续导航", "Keep navigating"), role: .cancel) {}
+        } message: { _ in
+            Text(t("只想收起地图？点左上角即可保留导航。", "To keep guidance active, hide the map with the top-left button."))
+        }
         .sheet(isPresented: $showingSteps) { stepsSheet }
         .sheet(item: $editingStops, onDismiss: applyEditor) { edit in
             ToolboxWaypointEditor(stops: edit.value.stops, mode: edit.value.mode, origin: edit.value.origin) {
@@ -183,15 +235,9 @@ struct ToolboxRouteNavigationView: View {
         .background(.regularMaterial)
     }
 
-    private var compactPanel: some View {
-        Group {
-            if session.phase == .guiding { guidanceControls }
-            else { panel() }
-        }
-        .padding(12)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(.regularMaterial)
-    }
+    private var turnByTurn: Bool { session.phase == .guiding && session.mode != .transit }
+
+    private var simple: Bool { simpleDriving && session.mode == .driving }
 
     private var map: some View {
         Map(position: $camera) {
@@ -213,17 +259,19 @@ struct ToolboxRouteNavigationView: View {
                     }
                 }
             }
-            if let fix = session.fix {
+            if let fix = turnByTurn ? session.liveFix : session.fix {
                 Annotation(t("当前位置", "Current location"), coordinate: coordinate(fix), anchor: .center) {
-                    Image(systemName: "location.circle.fill")
-                        .font(.title2)
-                        .symbolRenderingMode(.palette)
-                        .foregroundStyle(.white, .blue)
-                        .rotationEffect(.degrees((fix.course ?? 0) + 45 - (session.active && following ? heading(fix) : 0)))
+                    NavigationPointer(course: turnByTurn && session.mode == .driving
+                                      ? session.drivingCourse.degrees : fix.course, bearing: mapBearing)
+                        .accessibilityElement(children: .ignore)
+                        .accessibilityLabel(t("当前位置", "Current location"))
                 }
             }
         }
         .mapStyle(.standard(elevation: .flat))
+        .onMapCameraChange(frequency: .continuous) { context in
+            mapBearing.update(context.camera.heading)
+        }
         .accessibilityIdentifier("toolbox.navigation.map")
         .onGeometryChange(for: Bool.self) { geometry in
             geometry.size.width > 0 && geometry.size.height > 0
@@ -233,12 +281,14 @@ struct ToolboxRouteNavigationView: View {
             FloeLogger(category: .app).info("directions firstLayout")
         }
         .overlay(alignment: .bottomTrailing) {
-            if let fix = session.fix {
+            if turnByTurn {
+                mapActions.padding(10)
+            } else if let fix = session.fix {
                 Button {
-                    following = true
+                    viewMode = .following
                     follow(fix)
                 } label: {
-                    Image(systemName: following ? "location.fill" : "location")
+                    Image(systemName: viewMode.receivesFixes ? "location.fill" : "location")
                         .frame(width: 44, height: 44)
                 }
                 .buttonStyle(.borderedProminent)
@@ -265,8 +315,7 @@ struct ToolboxRouteNavigationView: View {
                     .accessibilityIdentifier("toolbox.navigation.resumeSaved")
                 Button(t("结束上次行程", "End previous trip"), role: .destructive) { discardRecovery = true }
             } else if session.phase == .guiding {
-                if session.mode != .transit { maneuverCard }
-                guidanceControls
+                transitControls
             } else if session.phase == .atStop {
                 let reached = session.currentGuidePlace?.name ?? session.title
                 Label(t("已到达\(reached)", "Arrived at \(reached)"), systemImage: "mappin.circle.fill").font(.headline)
@@ -401,6 +450,11 @@ struct ToolboxRouteNavigationView: View {
                              : t("正在规划路线…", "Calculating routes…"))
                 Button(t("取消", "Cancel")) { session.end() }.frame(minHeight: 44)
             } else if let route = session.route {
+                HStack {
+                    Text(t("路线预览", "Route preview")).font(.headline)
+                    Spacer()
+                    stepsButton
+                }
                 if session.routes.count > 1 {
                     ScrollView(.horizontal) {
                         HStack(spacing: 8) {
@@ -409,18 +463,29 @@ struct ToolboxRouteNavigationView: View {
                                     session.selectRoute(option.id)
                                 } label: {
                                     VStack(alignment: .leading, spacing: 3) {
-                                        Text(option.name.isEmpty ? routeLabel(index) : option.name).font(.caption)
-                                        Text(duration(option.duration)).font(.subheadline.bold())
+                                        HStack(spacing: 6) {
+                                            if option.id == route.id {
+                                                Image(systemName: "checkmark.circle.fill").foregroundStyle(.tint).accessibilityHidden(true)
+                                            }
+                                            Text(duration(option.duration)).font(.headline)
+                                        }
+                                        Text(navigationDistance(option.distance, locale: locale)).font(.subheadline.monospacedDigit())
+                                        Text(option.name.isEmpty ? routeLabel(index) : option.name)
+                                            .font(.caption).lineLimit(2).frame(maxWidth: 190, alignment: .leading)
                                     }
-                                    .padding(.horizontal, 10).frame(minHeight: 48)
+                                    .padding(12).frame(minWidth: 122, alignment: .leading)
                                     .background(option.id == route.id ? Color.accentColor.opacity(0.18) : Color.secondary.opacity(0.12),
                                                 in: RoundedRectangle(cornerRadius: 10))
                                 }
                                 .buttonStyle(.plain)
+                                .accessibilityIdentifier("toolbox.navigation.route.\(index)")
                                 .accessibilityAddTraits(option.id == route.id ? .isSelected : [])
                             }
                         }
                     }.scrollIndicators(.hidden)
+                }
+                if session.routes.count == 1, !route.name.isEmpty {
+                    Text(route.name).font(.subheadline).foregroundStyle(.secondary)
                 }
                 if let distance = session.remainingDistance, let time = session.remainingDuration {
                     Text(summary(distance, time)).font(.headline)
@@ -471,73 +536,198 @@ struct ToolboxRouteNavigationView: View {
         }
     }
 
+    @ViewBuilder private func cockpit(size: CGSize) -> some View {
+        if let width = ToolboxNavigationViewMode.sidebar(width: size.width, height: size.height) {
+            HStack(spacing: 0) {
+                VStack(spacing: 0) {
+                    ScrollView {
+                        VStack(spacing: 12) {
+                            maneuverCard
+                            tripDetails
+                        }.padding(12)
+                    }
+                    .scrollBounceBehavior(.basedOnSize)
+                    Divider()
+                    drivingActions.padding(.horizontal, 12)
+                }
+                .frame(width: width)
+                .background(.background)
+                map
+            }
+        } else {
+            VStack(spacing: 0) {
+                NavigationShelf(height: size.height * 0.29) { maneuverCard.padding(8) }
+                map
+                NavigationShelf(height: size.height * 0.25) {
+                    tripDetails.padding(.horizontal, 14).padding(.top, 10)
+                }
+                drivingActions.padding(.horizontal, 12)
+            }
+        }
+    }
+
+    private var mapActions: some View {
+        let canShowRoute = session.route != nil
+        let remaining = (session.trip?.stops.count ?? 0) - (session.trip?.completedCount ?? 0)
+        let overview = session.legs.count < remaining ? t("已规划路段", "Planned legs") : t("全程", "Overview")
+        let followLabel = session.mode == .driving ? t("回到跟车", "Resume follow") : t("回到当前位置", "Recenter")
+        return VStack(alignment: .trailing, spacing: 8) {
+            if viewMode.receivesFixes, session.mode == .driving {
+                Button {
+                    guard viewMode.acceptsUpdate(positionedByUser: camera.positionedByUser) else { return }
+                    northUp.toggle()
+                    if let fix = session.liveFix { follow(fix) }
+                } label: {
+                    Image(systemName: northUp ? "n.circle.fill" : "location.north.fill")
+                        .font(.title3).frame(width: 44, height: 44)
+                        .background(.regularMaterial, in: Circle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(northUp ? t("切换为车头朝上", "Switch to course up") : t("切换为正北朝上", "Switch to north up"))
+                .accessibilityValue(northUp ? t("正北朝上", "North up") : t("车头朝上", "Course up"))
+                .accessibilityIdentifier("toolbox.navigation.orientation")
+            }
+            if viewMode != .overview, canShowRoute {
+                Button {
+                    viewMode = .overview
+                    showWholeRoute()
+                } label: {
+                    Label(overview, systemImage: "point.topleft.down.to.point.bottomright.curvepath")
+                        .padding(.horizontal, 12).frame(minHeight: 44)
+                        .background(.regularMaterial, in: Capsule())
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("toolbox.navigation.overview")
+            }
+            if !viewMode.receivesFixes {
+                Button {
+                    viewMode = .following
+                    if let sample = session.liveFix { follow(sample) }
+                    else { camera = .automatic }
+                } label: {
+                    Label(followLabel, systemImage: "location.fill")
+                        .padding(.horizontal, 12).frame(minHeight: 44)
+                        .foregroundStyle(.white).background(Color.indigo, in: Capsule())
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("toolbox.navigation.recenter")
+            }
+        }
+        .font(.subheadline.bold())
+        .dynamicTypeSize(...DynamicTypeSize.accessibility1)
+    }
+
     private var maneuverCard: some View {
+        let live = session.liveProgress != nil
         let instruction: (symbol: String, title: String) = switch session.guidanceState {
         case .locating: ("location.slash", t("等待精确定位", "Waiting for an accurate location"))
         case .offRoute: ("arrow.triangle.turn.up.right.diamond", t("已偏离路线", "Off the route"))
         case .rerouting: ("arrow.trianglehead.clockwise", t("正在重算路线…", "Recalculating…"))
-        case .disconnected: ("wifi.slash", t("暂时无法重算路线", "Can't recalculate the route right now"))
-        case .following: (session.step?.symbol ?? "arrow.up", session.step?.text ?? t("继续前往目的地", "Continue to your destination"))
+        case .disconnected: ("wifi.slash", t("暂时无法重算路线", "Can't recalculate right now"))
+        case .following where !live: ("location.slash", t("等待精确定位", "Waiting for an accurate location"))
+        case .following: (session.step?.symbol ?? "location.fill", session.step?.text ?? t("继续前往目的地", "Continue to your destination"))
         }
-        return HStack(alignment: .center, spacing: 14) {
-            Image(systemName: instruction.symbol).font(.system(size: 35, weight: .semibold))
-                .foregroundStyle(.tint).accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 3) {
-                if session.guidanceState == .following, let maneuver = session.maneuver {
-                    Text(navigationDistance(maneuver.distance, locale: locale))
-                        .font(.title.bold()).monospacedDigit()
-                }
-                Text(instruction.title)
-                    .font(session.mode == .driving ? .title3.bold() : .headline)
-                    .accessibilityIdentifier("toolbox.navigation.instruction")
-            }
-            Spacer(minLength: 0)
-        }
-        .padding(14)
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16))
+        let next: ToolboxNavigationRoute.Step? = {
+            guard !simple, live, let route = session.route, let index = session.maneuver?.index,
+                  route.steps.indices.contains(index + 1) else { return nil }
+            return route.steps[index + 1]
+        }()
+        return NavigationTurnBanner(instruction: instruction, distance: live ? session.maneuver?.distance : nil,
+                                    next: next.map { ($0.symbol, $0.text) }, simple: simple, live: live, locale: locale)
     }
 
-    private var guidanceControls: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            if session.mode == .transit {
-                if let next = session.trip?.next { Label(next.place.name, systemImage: "bus").font(.headline) }
-                HStack {
-                    mapsButton(title: t("在 Apple 地图打开本段", "Open this leg in Apple Maps"))
-                    Button(t("本段已完成", "Complete leg")) { session.completeTransitLeg() }.buttonStyle(.bordered)
+    private var tripDetails: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            if let estimate = session.readout {
+                if let next = session.trip?.next, (session.trip?.stops.count ?? 0) > 1 {
+                    if estimate.scope == .nextStop {
+                        Text(t("仅至下一站 · \(next.place.name)", "To next stop only · \(next.place.name)"))
+                    } else if !simple, let time = session.nextStopDuration, time > 0 {
+                        Text(t("下一站 · \(next.place.name) · \(duration(time))", "Next stop · \(next.place.name) · \(duration(time))"))
+                            .font(.subheadline).lineLimit(2)
+                    }
                 }
-                if let issue = session.issue { issueLabel(issue) }
-            } else if let next = session.trip?.next, let time = session.nextStopDuration,
-               session.trip?.stops.count ?? 0 > 1, session.guidanceState == .following {
-                Text(t("下一站 \(next.place.name) · \(duration(time))", "Next: \(next.place.name) · \(duration(time))"))
-                    .font(.subheadline).lineLimit(1)
-            }
-            if let distance = session.remainingDistance, let time = session.remainingDuration {
-                Text(summary(distance, time)).font(.headline).monospacedDigit()
-                    .accessibilityIdentifier("toolbox.navigation.summary")
-            }
-            if session.guidanceState == .disconnected {
+                NavigationTripMetrics(estimate: estimate, locale: locale)
+            } else if session.guidanceState == .disconnected {
                 Button(t("重试重算", "Retry route")) { session.retryReroute() }.frame(minHeight: 44)
                 if let issue = session.issue { issueLabel(issue) }
-            } else if let index = session.upcomingFailedLeg {
+            } else {
+                Text(session.title).font(.headline).lineLimit(2)
+            }
+            if let index = session.upcomingFailedLeg {
                 Text(t("第 \(index) 段暂不可用", "Leg \(index) is unavailable")).font(.caption).foregroundStyle(.secondary)
             }
-            HStack(spacing: 12) {
-                Button(session.muted ? t("打开语音", "Unmute") : t("静音", "Mute"),
-                       systemImage: session.muted ? "speaker.slash" : "speaker.wave.2") { session.toggleMute() }
-                    .accessibilityIdentifier("toolbox.navigation.mute")
-                Button(t("查看全程", "Route overview"), systemImage: "point.topleft.down.to.point.bottomright.curvepath") {
-                    following = false
-                    showWholeRoute()
-                    showingSteps = true
-                }
-                .accessibilityIdentifier("toolbox.navigation.overview")
-                Spacer(minLength: 0)
-                Button(t("结束导航", "End navigation"), systemImage: "xmark.circle", role: .destructive, action: endNavigation)
-                .foregroundStyle(.red)
-                .accessibilityIdentifier("toolbox.navigation.stop")
+            if session.storageFailed {
+                Label(t("最近的进度或轨迹未能保存", "Recent progress or track points couldn't be saved"), systemImage: "exclamationmark.circle")
+                    .font(.footnote)
             }
-            .labelStyle(.iconOnly)
-            .buttonStyle(NavigationControlStyle())
+            if !simple, let fix = session.liveFix {
+                NavigationInstruments(fix: fix)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private var stepsButton: some View {
+        Button(turnByTurn ? t("步骤", "Steps") : t("路线步骤", "Route steps"), systemImage: "list.bullet") {
+            showingSteps = true
+        }
+        .frame(minWidth: 44, minHeight: 44)
+        .accessibilityLabel(t("路线步骤", "Route steps"))
+        .accessibilityIdentifier("toolbox.navigation.steps")
+    }
+
+    private var drivingActions: some View {
+        HStack(spacing: 0) {
+            muteButton
+            Button(t("重播", "Repeat"), systemImage: "arrow.counterclockwise") {
+                session.repeatInstruction()
+            }
+            .disabled(session.muted || session.liveProgress == nil || session.step == nil)
+            .accessibilityLabel(t("重播下一步", "Repeat direction"))
+            .accessibilityIdentifier("toolbox.navigation.repeat")
+            stepsButton
+            if session.mode == .driving {
+                Button(simple ? t("详情", "Details") : t("简洁", "Simple"),
+                       systemImage: simple ? "rectangle.grid.2x2" : "rectangle") {
+                    simpleDriving.toggle()
+                }
+                .accessibilityLabel(simple ? t("显示详情", "Show details") : t("简洁导航", "Simple guidance"))
+                .accessibilityIdentifier("toolbox.navigation.simple")
+            }
+            stopButton
+        }
+        .labelStyle(NavigationActionLabel())
+        .buttonStyle(NavigationControlStyle())
+        .padding(.vertical, 6)
+    }
+
+    private var muteButton: some View {
+        Button(session.muted ? t("开声音", "Unmute") : t("静音", "Mute"),
+               systemImage: session.muted ? "speaker.slash.fill" : "speaker.wave.2.fill") { session.toggleMute() }
+            .accessibilityValue(session.muted ? t("语音已关闭", "Voice off") : t("语音已开启", "Voice on"))
+            .accessibilityIdentifier("toolbox.navigation.mute")
+    }
+
+    private var stopButton: some View {
+        Button(t("结束", "End"), systemImage: "xmark.circle.fill", role: .destructive, action: endNavigation)
+            .accessibilityLabel(t("结束导航", "End navigation"))
+            .foregroundStyle(.red)
+            .accessibilityIdentifier("toolbox.navigation.stop")
+    }
+
+    private var transitControls: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if let next = session.trip?.next { Label(next.place.name, systemImage: "bus").font(.headline) }
+            mapsButton(title: t("在 Apple 地图打开本段", "Open this leg in Apple Maps"))
+            Button(t("本段已完成", "Complete leg")) { session.completeTransitLeg() }.buttonStyle(.bordered)
+            if let issue = session.issue { issueLabel(issue) }
+            HStack {
+                muteButton
+                stepsButton
+                Spacer()
+                stopButton
+            }.buttonStyle(.bordered)
             guideControls
             recordingControl
         }
@@ -574,13 +764,23 @@ struct ToolboxRouteNavigationView: View {
     private var stepsSheet: some View {
         NavigationStack {
             List {
+                if turnByTurn {
+                    Section(t("沿途服务", "On the way")) {
+                        ScrollView(.horizontal) { guideControls }
+                        recordingControl
+                    }
+                }
                 if let trip = session.trip {
                     ToolboxStopList(stops: trip.stops, origin: session.draft?.origin, completed: trip.completedCount)
                     if session.mode != .transit, trip.stops.count - trip.completedCount > 1 { estimateControl }
                 }
                 if let route = session.route {
-                    ForEach(Array(route.steps.enumerated()), id: \.offset) { _, step in
-                        Label(step.text, systemImage: step.symbol)
+                    Section(session.active ? t("本段路线", "Current leg") : t("路线预览", "Route preview")) {
+                        if !route.name.isEmpty { Text(route.name).font(.headline) }
+                        if route.steps.isEmpty { Text(t("暂无转向指引", "No turn directions available")) }
+                        ForEach(route.steps.indices, id: \.self) { index in
+                            stepRow(route.steps[index], at: index)
+                        }
                     }
                     if !route.notices.isEmpty {
                         Section(t("路线提示", "Route notices")) {
@@ -596,6 +796,25 @@ struct ToolboxRouteNavigationView: View {
                 }
             }
         }
+    }
+
+    private func stepRow(_ step: ToolboxNavigationRoute.Step, at index: Int) -> some View {
+        let current = session.liveProgress != nil && index == session.maneuver?.index
+        return VStack(alignment: .leading, spacing: 5) {
+            if current {
+                Text(t("下一步", "Next")).font(.caption.bold()).foregroundStyle(.tint)
+            }
+            Label(step.text, systemImage: step.symbol).font(current ? .headline : .body)
+            if let travelled = session.liveProgress, let next = session.maneuver, index >= next.index {
+                Text(navigationDistance(step.offset - travelled, locale: locale))
+                    .font(.subheadline.monospacedDigit())
+            } else if session.phase == .preview {
+                let distance = navigationDistance(step.offset, locale: locale)
+                Text(t("距起点 \(distance)", "\(distance) from start")).font(.caption)
+            }
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(current ? .isSelected : [])
     }
 
     private func issueLabel(_ issue: ToolboxNavigationSession.Issue) -> some View {
@@ -678,11 +897,15 @@ struct ToolboxRouteNavigationView: View {
     }
 
     private func endNavigation() {
-        session.clearActiveNavigation()
-        query = ""
+        endingJourney = session.activeJourney
     }
 
-    private func heading(_ fix: SendableLocation) -> Double { (fix.speed ?? 0) >= 2 ? fix.course ?? 0 : 0 }
+    private func heading(_ fix: SendableLocation) -> Double {
+        if turnByTurn && session.mode == .driving {
+            return session.drivingCourse.heading(northUp: northUp)
+        }
+        return (fix.speed ?? 0) >= 2 ? fix.course ?? 0 : 0
+    }
 
     private func follow(_ fix: SendableLocation) {
         let driving = session.mode == .driving
@@ -693,36 +916,212 @@ struct ToolboxRouteNavigationView: View {
 
     private func showWholeRoute() {
         guard let line = session.route?.line else { return }
-        let rect = session.legs.reduce(line.boundingMapRect) { $0.union($1.line.boundingMapRect) }
+        var rect = session.legs.reduce(line.boundingMapRect) { $0.union($1.line.boundingMapRect) }
+        if turnByTurn, let fix = session.liveFix {
+            rect = rect.union(MKMapRect(origin: MKMapPoint(coordinate(fix)), size: .init(width: 1, height: 1)))
+        }
         camera = .rect(rect.insetBy(dx: -max(rect.width * 0.16, 350), dy: -max(rect.height * 0.16, 350)))
     }
 
     private func syncCamera() {
-        if session.active, following, let sample = session.fix { follow(sample) }
-        else if !session.active { showWholeRoute() }
+        if session.active && viewMode == .browsing { return }
+        if !session.active || viewMode == .overview {
+            showWholeRoute()
+        } else if viewMode.receivesFixes, let sample = session.liveFix {
+            follow(sample)
+        }
     }
 
     private func duration(_ seconds: TimeInterval) -> String {
-        Duration.seconds(max(0, seconds)).formatted(.units(allowed: [.hours, .minutes],
-                                                           width: .abbreviated, maximumUnitCount: 2).locale(locale))
+        ToolboxNavigationReadout.durationText(seconds, locale: locale)
     }
 
     private func summary(_ distance: Double, _ time: TimeInterval) -> String {
-        let arrival = Date.now.addingTimeInterval(time).formatted(.dateTime.hour().minute().locale(locale))
-        return "\(navigationDistance(distance, locale: locale)) · \(duration(time)) · \(arrival)"
+        let length = navigationDistance(distance, locale: locale)
+        guard time > 0 else { return length }
+        let now = Date.now
+        let arrival = ToolboxNavigationReadout.arrivalText(now.addingTimeInterval(time), now: now, locale: locale)
+        return "\(length) · \(duration(time)) · " + t("预计 \(arrival) 到达", "Arrive around \(arrival)")
     }
 
     private func routeLabel(_ index: Int) -> String {
-        index == 0 ? t("推荐路线", "Recommended") : t("备选路线 \(index)", "Option \(index + 1)")
+        t("路线 \(index + 1)", "Route \(index + 1)")
     }
 
     private func t(_ zh: String, _ en: String) -> String { navigationText(zh, en, locale) }
 }
 
+/// A manual rotation changes the actual camera bearing even when tracking
+/// is off. Only the marker observes this value, not the entire route or HUD.
+@MainActor
+private final class NavigationMapBearing: ObservableObject {
+    @Published private(set) var heading: Double = 0
+
+    func update(_ value: Double) {
+        if value.isFinite && heading != value { heading = value }
+    }
+}
+
+private struct NavigationPointer: View {
+    let course: Double?
+    @ObservedObject var bearing: NavigationMapBearing
+
+    var body: some View {
+        ZStack {
+            Circle().fill(.blue).stroke(.white, lineWidth: 2)
+            if let course {
+                Image(systemName: "location.north.fill")
+                    .font(.system(size: 16, weight: .bold))
+                    .foregroundStyle(.white)
+                    .rotationEffect(.degrees(ToolboxDrivingCourse.pointer(course: course, mapHeading: bearing.heading)))
+            }
+        }
+        .frame(width: course == nil ? 18 : 34, height: course == nil ? 18 : 34)
+        .shadow(radius: 2)
+    }
+}
+
+private struct NavigationShelf<Content: View>: View {
+    let height: CGFloat
+    @ViewBuilder var content: Content
+
+    var body: some View {
+        ViewThatFits(in: .vertical) {
+            content.fixedSize(horizontal: false, vertical: true)
+            ScrollView { content }.scrollBounceBehavior(.basedOnSize)
+        }
+        .frame(maxHeight: height)
+    }
+}
+
+private struct NavigationTurnBanner: View {
+    let instruction: (symbol: String, title: String)
+    let distance: Double?
+    let next: (symbol: String, text: String)?
+    let simple: Bool
+    let live: Bool
+    let locale: Locale
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 14) {
+                Image(systemName: instruction.symbol).font(.system(size: simple ? 44 : 36, weight: .bold))
+                    .frame(width: 50).accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 3) {
+                    if let distance {
+                        Text(distance > 0 ? navigationDistance(distance, locale: locale) : navigationText("现在", "Now", locale))
+                            .font(.largeTitle.bold()).monospacedDigit()
+                            .accessibilityIdentifier("toolbox.navigation.turnDistance")
+                    }
+                    Text(instruction.title)
+                        .font(simple ? .title2.bold() : .title3.bold())
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("toolbox.navigation.instruction")
+                }
+            }
+            .accessibilityElement(children: .combine)
+            if let next {
+                Divider().overlay(.white.opacity(0.35))
+                Label(navigationText("随后 · \(next.text)", "Then · \(next.text)", locale), systemImage: next.symbol)
+                    .font(.subheadline.weight(.medium)).lineLimit(2)
+            }
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .foregroundStyle(.white)
+        .background(live ? Color(red: 0.02, green: 0.34, blue: 0.26) : Color(red: 0.21, green: 0.26, blue: 0.33),
+                    in: RoundedRectangle(cornerRadius: 18))
+    }
+}
+
+private struct NavigationTripMetrics: View {
+    let estimate: ToolboxNavigationReadout
+    let locale: Locale
+
+    var body: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 10) {
+                columns(horizontal: true)
+            }
+            VStack(alignment: .leading, spacing: 4) {
+                columns(horizontal: false)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("toolbox.navigation.summary")
+    }
+
+    @ViewBuilder private func columns(horizontal: Bool) -> some View {
+        metric(navigationText("预计到达", "Arrival", locale),
+               ToolboxNavigationReadout.arrivalText(estimate.arrival, now: .now, locale: locale), horizontal)
+        if horizontal { Spacer(minLength: 0) }
+        metric(navigationText("剩余时间", "Time left", locale),
+               ToolboxNavigationReadout.durationText(estimate.duration, locale: locale), horizontal)
+        if horizontal { Spacer(minLength: 0) }
+        metric(navigationText("剩余里程", "Distance left", locale),
+               navigationDistance(estimate.distance, locale: locale), horizontal)
+    }
+
+    @ViewBuilder private func metric(_ label: String, _ value: String, _ horizontal: Bool) -> some View {
+        if horizontal {
+            VStack(spacing: 1) {
+                Text(value).font(.title3.bold()).monospacedDigit()
+                Text(label).font(.caption).foregroundStyle(.secondary)
+            }.fixedSize()
+        } else {
+            Text(label + "  " + value).font(.headline).monospacedDigit()
+        }
+    }
+}
+
+/// Refresh only the instrument strip as the speedometer's five-second
+/// freshness limit elapses. No extra location stream or map redraw timer.
+private struct NavigationInstruments: View {
+    let fix: SendableLocation
+    @Environment(\.locale) private var locale
+
+    var body: some View {
+        TimelineView(.explicit([fix.timestamp, fix.timestamp.addingTimeInterval(5.01)])) { context in
+            let reading = ToolboxSpeedReading(
+                fix: .init(latitude: fix.latitude, longitude: fix.longitude, horizontalAccuracy: fix.accuracy,
+                           timestamp: fix.timestamp, altitude: fix.altitude, verticalAccuracy: fix.verticalAccuracy,
+                           speed: fix.speed, course: fix.course),
+                live: true, precise: true, unit: .metric, now: max(context.date, Date.now))
+            HStack(spacing: 14) {
+                if let speed = reading.speed {
+                    let amount = speed.formatted(.number.precision(.fractionLength(0)).locale(locale))
+                    Label(amount + " km/h", systemImage: "speedometer")
+                        .accessibilityLabel(navigationText("速度", "Speed", locale) + " " + amount + " km/h")
+                }
+                if let altitude = reading.altitude {
+                    let amount = altitude.formatted(.number.precision(.fractionLength(0)).locale(locale))
+                    Label(amount + " m", systemImage: "mountain.2")
+                        .accessibilityLabel(navigationText("海拔", "Altitude", locale) + " " + amount + " m")
+                }
+            }
+            .font(.subheadline.monospacedDigit())
+            .foregroundStyle(.secondary)
+        }
+    }
+}
+
+private struct NavigationActionLabel: LabelStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        VStack(spacing: 3) {
+            configuration.icon.font(.title3.weight(.semibold))
+            configuration.title.font(.caption.weight(.medium))
+                .lineLimit(1).minimumScaleFactor(0.8)
+        }
+        .frame(maxWidth: .infinity, minHeight: 48)
+        .contentShape(Rectangle())
+    }
+}
+
 private struct NavigationControlStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
-        configuration.label.frame(minWidth: 48, minHeight: 48)
-            .background(.quaternary, in: Circle())
+        configuration.label.frame(minWidth: 44, minHeight: 48)
+            .background(configuration.isPressed ? Color.secondary.opacity(0.18) : .clear, in: RoundedRectangle(cornerRadius: 12))
             .opacity(configuration.isPressed ? 0.65 : 1)
     }
 }

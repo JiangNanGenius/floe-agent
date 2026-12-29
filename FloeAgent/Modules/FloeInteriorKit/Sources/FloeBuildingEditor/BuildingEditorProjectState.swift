@@ -33,11 +33,13 @@ struct BuildingEditorProjectState: Codable, Equatable, Sendable {
     /// every accepted wall command, including finish-only edits that do not
     /// change the native building change count.
     var wallRevision: Int = 0
+    /// Floor ID to calibrated page. Page pixels are independent project resources.
+    var planUnderlays: [String: BuildingPlanUnderlay]?
 
     init(projectID: ProjectID) {self.projectID=projectID}
 
     private enum CodingKeys: String, CodingKey {
-        case schemaVersion, projectID, native, roomLinks, assetPins, wallFinishes, openingFinishes, floorFinishes, wallRevision
+        case schemaVersion, projectID, native, roomLinks, assetPins, wallFinishes, openingFinishes, floorFinishes, wallRevision, planUnderlays
     }
 
     /// Additive decoding keeps older editor-state files readable. A missing
@@ -49,6 +51,7 @@ struct BuildingEditorProjectState: Codable, Equatable, Sendable {
         native = try values.decode(FloeBuildingCADManifest.self, forKey: .native)
         roomLinks = try values.decodeIfPresent([BuildingEditorRoomLink].self, forKey: .roomLinks) ?? []
         assetPins = try values.decodeIfPresent([FurnitureAssetPin].self, forKey: .assetPins) ?? []
+        planUnderlays = try values.decodeIfPresent([String: BuildingPlanUnderlay].self, forKey: .planUnderlays)
         floorFinishes = try values.decodeIfPresent([String:String].self, forKey: .floorFinishes)
         openingFinishes = try values.decodeIfPresent([String:String].self, forKey: .openingFinishes) ?? [:]
         wallFinishes = try values.decodeIfPresent([InteriorWallFinishAssignment].self, forKey: .wallFinishes) ?? []
@@ -85,6 +88,9 @@ struct BuildingEditorProjectState: Codable, Equatable, Sendable {
         func hash(_ value:String)->Bool {
             value.utf8.count==64 && value.utf8.allSatisfy{(48...57).contains($0) || (97...102).contains($0)}
         }
+        guard (planUnderlays?.count ?? 0) <= 128, (planUnderlays ?? [:]).allSatisfy({
+            UUID(uuidString: $0.key)?.uuidString == $0.key && hash($0.value.digest) && $0.value.isValid
+        }) else { throw BuildingProjectStateError.invalidPin }
         for pin in assetPins {
             let key=Key(assetID:pin.assetID,version:pin.version)
             guard pins[key]==nil,!pin.assetID.isEmpty,!pin.version.isEmpty,

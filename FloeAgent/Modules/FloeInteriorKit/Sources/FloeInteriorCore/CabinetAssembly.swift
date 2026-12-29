@@ -27,6 +27,15 @@ public struct CabinetPanel: Codable, Equatable, Sendable {
     public var volumeM3: Double { sizeMM.x*sizeMM.y*sizeMM.z/1_000_000_000 }
 }
 
+/// Equal design faces with the same orientation and material. This is a
+/// quantity takeoff only. It includes no edge banding, kerf or trim allowances.
+public struct CabinetPanelGroup: Identifiable, Sendable {
+    public let panel: CabinetPanel
+    public fileprivate(set) var quantity: Int
+    public var id: String { panel.id }
+    public var faceAreaM2: Double { panel.faceAreaM2 * Double(quantity) }
+}
+
 public struct CabinetAssembly: Codable, Equatable, Sendable {
     public var recipe: CabinetRecipe
     public var panels: [CabinetPanel]
@@ -37,6 +46,29 @@ public struct CabinetAssembly: Codable, Equatable, Sendable {
         ["cut-size-and-allowance-rules","edge-and-grain-rules","joinery-rules","hardware-and-drilling-rules"]
     }
     public var designFaceAreaM2: Double { panels.reduce(0){$0+$1.faceAreaM2} }
+    public var designPanelGroups: [CabinetPanelGroup] {
+        struct Key: Hashable {
+            let role: CabinetPanelRole
+            let axis: InteriorAxis
+            let face: [Double]
+            let thickness: Double
+            let material: String
+            let version: String
+        }
+        var indices: [Key: Int] = [:]
+        var groups: [CabinetPanelGroup] = []
+        for panel in panels {
+            let key = Key(role: panel.role, axis: panel.thicknessAxis, face: panel.faceDimensionsMM,
+                          thickness: panel.material.thicknessMM, material: panel.material.id, version: panel.material.version)
+            if let index = indices[key] {
+                groups[index].quantity += 1
+            } else {
+                indices[key] = groups.count
+                groups.append(.init(panel: panel, quantity: 1))
+            }
+        }
+        return groups
+    }
     public func validateGeneratedSnapshot() throws {
         guard self == (try CabinetBuilder.build(recipe)) else { throw InteriorDesignError.staleAssemblySnapshot }
     }
@@ -78,7 +110,7 @@ public enum CabinetBuilder {
                 let key="between/"+bay.id.uuidString.lowercased()+"/"+recipe.bays[index+1].id.uuidString.lowercased()
                 append(key,.partition,.init(bayX+bayWidth,0,t),.init(t,d-b,innerH),.x,recipe.carcassMaterial)
             }
-            let gap=(innerH-Double(bay.shelfIDs.count)*t)/Double(bay.shelfIDs.count+1)
+            let gap = recipe.clearHeightMM(shelves: bay.shelfIDs.count)
             for (shelfIndex,id) in bay.shelfIDs.enumerated() {
                 let z=t+Double(shelfIndex+1)*gap+Double(shelfIndex)*t
                 append("shelf/"+id.uuidString.lowercased(),.shelf,

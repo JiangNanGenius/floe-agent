@@ -5,6 +5,28 @@ import MetalKit
 import simd
 import OCCTShim
 
+/// An immediate command, not persistent request state. Never replay a focus
+/// or restore when SwiftUI delivers a later selection, frame or mount.
+@MainActor public final class CADRoomCameraControls {
+    public struct Bookmark {
+        fileprivate let surface: UUID
+        fileprivate let scope: CADBuildingRoomViewport.Scope
+        fileprivate let pose: CADRoomCameraPose
+        public let changed: Bool
+    }
+    public enum Shot {
+        case fit, top, oblique, interior(UUID?), focus(UUID), restore(Bookmark)
+    }
+
+    fileprivate weak var surface: RoomSurface?
+    public init() {}
+
+    public func change(_ shot: Shot, in scope: CADBuildingRoomViewport.Scope,
+                       generation: Int, revision: Int) -> Bookmark? {
+        surface?.change(shot, scope: scope, generation: generation, revision: revision)
+    }
+}
+
 /// The host owns placements, validation, undo and saving. This adapter only
 /// projects the document, owns a camera and emits a single terminal edit.
 public struct CADBuildingRoomViewport: UIViewRepresentable {
@@ -33,6 +55,8 @@ public struct CADBuildingRoomViewport: UIViewRepresentable {
     let wallMode: CADRoomVisibility
     let ceilingMode: CADRoomVisibility
     let nearWall: CADRoomNearWall?
+    let camera: CADRoomCameraControls?
+    let cameraOnly: Bool
     let acceptsTouches: Bool
     let copyFloor: Double?
     let copyTarget: SIMD2<Double>?
@@ -42,9 +66,11 @@ public struct CADBuildingRoomViewport: UIViewRepresentable {
                 items: [CADRoomItem], selected: UUID?, reset: Int, wallMode: CADRoomVisibility,
                 ceilingMode: CADRoomVisibility, nearWall: CADRoomNearWall? = nil,
                 acceptsTouches: Bool, copyFloor: Double?, copyTarget: SIMD2<Double>?,
-                scope: Scope = .document,
+                scope: Scope = .document, camera: CADRoomCameraControls? = nil, cameraOnly: Bool = false,
                 action: @escaping @MainActor (Event) -> SIMD2<Double>?) {
         self.scope = scope
+        self.camera = camera
+        self.cameraOnly = cameraOnly || scope == .overview
         self.document = document
         self.generation = generation
         self.revision = revision
@@ -56,8 +82,8 @@ public struct CADBuildingRoomViewport: UIViewRepresentable {
         self.ceilingMode = ceilingMode
         self.nearWall = nearWall
         self.acceptsTouches = acceptsTouches
-        self.copyFloor = scope == .overview ? nil : copyFloor
-        self.copyTarget = scope == .overview ? nil : copyTarget
+        self.copyFloor = self.cameraOnly ? nil : copyFloor
+        self.copyTarget = self.cameraOnly ? nil : copyTarget
         self.action = action
     }
 
@@ -190,7 +216,7 @@ public struct CADBuildingRoomViewport: UIViewRepresentable {
 }
 
 @MainActor
-private final class RoomSurface: MTKView {
+fileprivate final class RoomSurface: MTKView {
     typealias Request = CADBuildingRoomViewport
     var renderer: Renderer?
     private var request: Request?
@@ -205,7 +231,65 @@ private final class RoomSurface: MTKView {
         visible = displayed.presenting(view)
         redraw()
     }
-    private var editCamera: TurntableCamera?
+    private let surfaceID = UUID()
+    private var lookingAround = false
+    private var editCamera: CADRoomCameraPose?
+    private var suppressUntilLift = false
+
+    private func indoorPose(request: Request, layer: CADRoomLayer, aim: SIMD3<Float>) -> CADRoomCameraPose? {
+        guard case .editing(let floorID) = request.scope,
+              let building = try? request.document.building(),
+              let floor = building.storeys.first(where: { $0.id == floorID }) else { return nil }
+        let rooms = building.elements.compactMap { room -> CADRoomCameraPose.Box? in
+            guard room.kind == .space, room.storeyID == floorID, room.a.count == 2, room.b.count == 2 else { return nil }
+            let h = floor.elevationMM + room.baseOffsetMM
+            let a = SIMD3(Float(room.a[0]), Float(h), -Float(room.a[1]))
+            let b = SIMD3(Float(room.b[0]), Float(h + room.clearHeight(on: floor)), -Float(room.b[1]))
+            return .init(simd_min(a, b), simd_max(a, b))
+        }
+        return .interior(rooms: rooms, aim: aim, subject: request.selected.flatMap { layer.bounds(of: $0) },
+                         obstacles: layer.indoorObstacles())
+    }
+
+    func change(_ shot: CADRoomCameraControls.Shot, scope: Request.Scope, generation: Int,
+                revision: Int) -> CADRoomCameraControls.Bookmark? {
+        guard let renderer, let request, request.scope == scope, request.generation == generation,
+              request.revision == revision, request.canPresent, request.acceptsTouches,
+              let layer = displayed, !fitPending, bounds.width > 1, bounds.height > 1 else { return nil }
+        let aspect = Float(bounds.width / bounds.height)
+        let before = CADRoomCameraPose(camera: renderer.camera, lookingAround: lookingAround)
+        let next: CADRoomCameraPose
+        switch shot {
+        case .fit, .top, .oblique:
+            guard let box = layer.bounds() else { return nil }
+            switch shot {
+            case .top: next = .plan(box, aspect: aspect)
+            case .oblique: next = .framed(box, aspect: aspect, elevation: .pi / 4)
+            default: next = .framed(box, aspect: aspect)
+            }
+        case .focus(let id):
+            guard request.selected == id, let box = layer.bounds(of: id) else { return nil }
+            next = renderer.camera.projection == .orthographic
+                ? .plan(box, aspect: aspect) : .framed(box, aspect: aspect)
+        case .interior(let selected):
+            guard selected == request.selected, let pose = indoorPose(request: request, layer: layer, aim: before.camera.target) else { return nil }
+            next = pose
+        case .restore(let previous):
+            guard previous.surface == surfaceID, previous.scope == scope else { return nil }
+            next = previous.pose
+        }
+        interruptContacts()
+        renderer.camera = next.camera
+        lookingAround = next.lookingAround
+        updateCutaway()
+        return .init(surface: surfaceID, scope: scope, pose: before, changed: next != before)
+    }
+
+    private func interruptContacts() {
+        suppressUntilLift = !fingers.isEmpty
+        invalidateDrag(notify: false)
+    }
+
     private var fitPending = true
     private var single: UITouch?
     private var first = CGPoint.zero
@@ -244,26 +328,34 @@ private final class RoomSurface: MTKView {
     private var previousSize = CGSize.zero
 
     func apply(_ next: Request) {
+        if request?.camera !== next.camera {
+            if request?.camera?.surface === self { request?.camera?.surface = nil }
+            next.camera?.surface = self
+        }
         let changed = request?.scope != next.scope || request?.document !== next.document || request?.generation != next.generation
             || request?.revision != next.revision || request?.palette != next.palette
             || request?.items != next.items || request?.wallMode != next.wallMode
             || request?.ceilingMode != next.ceilingMode || request?.nearWall != next.nearWall
         let reset = request?.reset != next.reset
         let newSelection = request?.selected != next.selected
-        if changed || reset || !next.acceptsTouches || request?.copyFloor != next.copyFloor || (newSelection && single != nil && grabbed?.id != next.selected) {
-            invalidateDrag(notify: false)
+        if changed || reset || request?.cameraOnly != next.cameraOnly || !next.acceptsTouches || request?.copyFloor != next.copyFloor || (newSelection && single != nil && grabbed?.id != next.selected) {
+            interruptContacts()
         }
         if request?.document !== next.document {
             editCamera = nil
             fitPending = true
         } else if next.scope == .overview, request?.scope != .overview {
-            editCamera = fitPending ? nil : renderer?.camera
+            editCamera = fitPending ? nil : renderer.map { CADRoomCameraPose(camera: $0.camera, lookingAround: lookingAround) }
             fitPending = true
         } else if request?.scope == .overview, next.scope != .overview {
-            if let editCamera, !reset { renderer?.camera = editCamera; fitPending = false }
+            if let editCamera, !reset {
+                renderer?.camera = editCamera.camera
+                lookingAround = editCamera.lookingAround
+                fitPending = false
+            }
             else { fitPending = true }
             editCamera = nil
-        } else if reset { fitPending = true }
+        } else if reset || request?.scope != next.scope { fitPending = true }
         request = next
         if changed {
             displayed = next.layer()
@@ -275,6 +367,7 @@ private final class RoomSurface: MTKView {
     }
 
     func detach() {
+        if request?.camera?.surface === self { request?.camera?.surface = nil }
         invalidateDrag(notify: false)
         request = nil
         displayed = nil
@@ -293,6 +386,7 @@ private final class RoomSurface: MTKView {
         }
         guard let renderer, fitPending, bounds.width > 1, bounds.height > 1,
               let box = displayed?.scene.worldBounds else { return }
+        lookingAround = false
         renderer.camera = TurntableCamera()
         renderer.camera.elevation = .pi * 0.38
         renderer.camera.fit(boundsMin: box.min, boundsMax: box.max, aspect: Float(bounds.width / bounds.height))
@@ -339,9 +433,9 @@ private final class RoomSurface: MTKView {
     }
 
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
-        if fingers.isEmpty { invalidated = false; multi = false }
+        if fingers.isEmpty { invalidated = false; multi = false; suppressUntilLift = false }
         fingers.formUnion(touches)
-        guard !fitPending, request?.acceptsTouches == true, request?.canPresent == true else {
+        guard !suppressUntilLift, !fitPending, request?.acceptsTouches == true, request?.canPresent == true else {
             invalidateDrag(notify: false)
             return
         }
@@ -361,7 +455,7 @@ private final class RoomSurface: MTKView {
             // yet rendered the previous tap. Only a fresh tap can re-arm it.
             marker.isHidden = true
             _ = request.action(.cancel)
-        } else if let ray = ray(first), let hit = visible?.hit(ray) {
+        } else if !request.cameraOnly, let ray = ray(first), let hit = visible?.hit(ray) {
             grabbed = hit
             _ = request.action(.select(hit.id))
             redraw()
@@ -387,8 +481,9 @@ private final class RoomSurface: MTKView {
             // Never draw a second mesh or leave an illegal pose on screen.
             if !final { redraw(delta: result ?? .zero) }
         } else {
-            renderer.camera.navigateDrag(deltaPixels: .init(width: p.x-last.x, height: p.y-last.y),
-                                         viewportSize: bounds.size, planar: false)
+            var pose = CADRoomCameraPose(camera: renderer.camera, lookingAround: lookingAround)
+            pose.drag(.init(width: p.x-last.x, height: p.y-last.y), viewport: bounds.size)
+            renderer.camera = pose.camera
             updateCutaway()
         }
         if request.copyFloor != nil { marker.isHidden = true }
@@ -398,6 +493,7 @@ private final class RoomSurface: MTKView {
     }
 
     override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
+        guard !suppressUntilLift else { return }
         if multi {
             guard let request, request.acceptsTouches, !request.document.isClosed,
                   request.generation == request.document.buildingChangeCount,
@@ -421,7 +517,7 @@ private final class RoomSurface: MTKView {
         }
         guard !multi, !invalidated, let single, touches.contains(single) else { return }
         let step = track(single.location(in: self), final: true)
-        if !invalidated && step == .tap && grabbed == nil && request?.scope != .overview {
+        if !invalidated && step == .tap && grabbed == nil && request?.cameraOnly == false {
             if let floor = request?.copyFloor {
                 guard let aim = ray(first), let point = visible?.visibleFloor(aim, elevation: floor) else {
                     _ = request?.action(.cancel)

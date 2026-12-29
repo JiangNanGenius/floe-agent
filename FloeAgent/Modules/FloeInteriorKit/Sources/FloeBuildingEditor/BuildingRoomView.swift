@@ -19,6 +19,10 @@ import FloeInteriorCore
     @State private var introducedMove = false
     @State private var placedCopyID: UUID?
     @State private var reset = 0
+    @State private var camera = CADRoomCameraControls()
+    @State private var cameraOnly = false
+    @State private var floorViews: [CADRoomCameraControls.Bookmark] = []
+    @State private var overviewViews: [CADRoomCameraControls.Bookmark] = []
     private enum WallChoice: Hashable {
         case all(CADRoomVisibility)
         case near(CADRoomNearWall.Style)
@@ -258,9 +262,10 @@ import FloeInteriorCore
                     nearWall: nearStyle.map { CADRoomNearWall(storeyID: scene.floor, style: $0) },
                     acceptsTouches: active && !busy && phase == .active && inspector == nil && !advanced && !confirmingRemoval && conversion == nil && backupWindow == nil,
                     copyFloor: copying?.item.placementInput.pose.floorElevationMM, copyTarget: target,
-                    scope: overview ? .overview : .editing(scene.floor)) {
+                    scope: overview ? .overview : .editing(scene.floor), camera: camera,
+                    cameraOnly: cameraOnly || project.nativeDocument.isReadOnly) {
                         // A Fit tap can precede the representable update.
-                        guard !overview, presentedScope == scopeVersion, presentedReset == reset,
+                        guard !overview, !cameraOnly, !project.nativeDocument.isReadOnly, presentedScope == scopeVersion, presentedReset == reset,
                               presentedWalls == wallChoice.wrappedValue,
                               presentedCeiling == ceilingMode else { return nil }
                         return respond($0, in: scene)
@@ -284,7 +289,7 @@ import FloeInteriorCore
                                     try? await Task.sleep(for: .seconds(5))
                                     if !Task.isCancelled, placedCopyID == id { placedCopyID = nil }
                                 }
-                        } else if active, !overview, !introducedMove, copying == nil, !scene.picks.isEmpty,
+                        } else if active, !overview, !cameraOnly, !introducedMove, copying == nil, !scene.picks.isEmpty,
                                   !project.nativeDocument.isReadOnly,
                                   !busy, inspector == nil, !advanced, !confirmingRemoval,
                                   conversion == nil, backupWindow == nil {
@@ -298,14 +303,18 @@ import FloeInteriorCore
             }
             bottom.frame(height: 58)
         }
-        .task(id: project.mountID) { dropPrompts(); overview = false; refresh() }
+        .task(id: project.mountID) {
+            clearViews()
+            dropPrompts(); overview = false; refresh()
+        }
+        .onChange(of: overview) { _, _ in overviewViews.removeAll() }
         .onChange(of: active) { _, visible in
             scopeVersion &+= 1
             dropPrompts()
             if visible { refresh() } else { overview = false; nearStyle = nil; cancelCopy() }
         }
         .onChange(of: storeyID) { old, next in
-            if old != nil, old != next { scopeVersion &+= 1; dropPrompts(); overview = false; placedCopyID = nil; nearStyle = nil; reset += 1; refresh() }
+            if old != nil, old != next { clearViews(); scopeVersion &+= 1; dropPrompts(); overview = false; placedCopyID = nil; nearStyle = nil; reset += 1; refresh() }
         }
         .onChange(of: project.nativeDocument.buildingChangeCount) { _,_ in refresh() }
         .onChange(of: selectedID) { _, id in
@@ -431,15 +440,126 @@ import FloeInteriorCore
         overview = show
     }
 
+    private func clearViews() {
+        floorViews.removeAll()
+        overviewViews.removeAll()
+        cameraOnly = false
+    }
+
+    private var lastView: CADRoomCameraControls.Bookmark? {
+        overview ? overviewViews.last : floorViews.last
+    }
+
+    private func changeCamera(_ shot: CADRoomCameraControls.Shot) {
+        guard let scene, scene.floor == storeyID, scene.mount == project.mountID,
+              active, !busy, phase == .active, !project.closed,
+              scene.snapshot.wallRevision == project.state.wallRevision else { return }
+        guard let previous = camera.change(shot, in: overview ? .overview : .editing(scene.floor),
+                generation: scene.snapshot.changeCount, revision: scene.snapshot.wallRevision) else {
+            if case .interior = shot {
+                message = t("请先建好房间，并留出观察位置。", "Create a room with space for an indoor view.")
+            } else {
+                message = t("暂时无法切换视角，请重新选择。", "View unavailable. Select again.")
+            }
+            return
+        }
+        // Invalidate an in-flight drag and any floor point from the old ray.
+        scopeVersion &+= 1
+        target = nil
+        placedCopyID = nil
+        message = nil
+        if case .fit = shot { nearStyle = nil }
+        var history = overview ? overviewViews : floorViews
+        if case .restore = shot {
+            _ = history.popLast()
+        } else if previous.changed {
+            history.append(previous)
+            if history.count > 8 { history.removeFirst() }
+        }
+        if overview { overviewViews = history } else { floorViews = history }
+    }
+
+    private var orbitButton: some View {
+        let title = t("只转镜头", "Camera only")
+        return Button {
+            guard !overview, !busy, copying == nil else { return }
+            scopeVersion &+= 1
+            target = nil
+            message = nil
+            placedCopyID = nil
+            cameraOnly.toggle()
+        } label: {
+            Label(title, systemImage: cameraOnly ? "lock.fill" : "lock.open")
+                .frame(minWidth: 44, minHeight: 44)
+                .background(cameraOnly ? Color.accentColor.opacity(0.16) : .clear, in: Capsule())
+        }
+        .accessibilityLabel(title)
+        .accessibilityValue(cameraOnly ? t("已开启", "On") : t("已关闭", "Off"))
+        .accessibilityHint(t("切换单指拖动家具或只转镜头。", "Switch between moving furniture and orbiting anywhere."))
+        .accessibilityIdentifier("building.room.cameraOnly")
+        .disabled(overview || copying != nil || project.nativeDocument.isReadOnly)
+        .help(title)
+    }
+
+    private func shotButton(_ title: String, _ image: String, _ id: String,
+                            _ shot: CADRoomCameraControls.Shot?) -> some View {
+        Button { if let shot { changeCamera(shot) } } label: {
+            Label(title, systemImage: image).frame(minWidth: 44, minHeight: 44)
+        }
+        .accessibilityLabel(title)
+        .accessibilityIdentifier("building.room." + id)
+        .help(title)
+        .disabled(shot == nil || scene == nil)
+    }
+
+    @ViewBuilder private var viewpoints: some View {
+        shotButton(t("上一视角", "Previous view"), "arrow.uturn.backward.circle", "previousView",
+                   lastView.map { .restore($0) })
+        shotButton(t("正俯视", "Top view"), "square.grid.2x2", "top", .top)
+        shotButton(t("斜视", "Angled view"), "cube", "oblique", .oblique)
+        if !overview {
+            shotButton(t("室内视角", "Indoor view"), "eye", "interior", .interior(selectedID))
+            shotButton(t("聚焦选中家具", "Frame selected furniture"), "scope", "focus",
+                       selected.map { .focus($0.id) })
+        }
+    }
+
     private var actions: some View {
-        HStack(spacing: 2) {
+        GeometryReader { bounds in
+            cameraBar(width: bounds.size.width)
+        }.frame(height: 46)
+    }
+
+    private func cameraBar(width: CGFloat) -> some View {
+        HStack(spacing: width >= 364 ? 3 : 0) {
             Button { history(true) } label: { Image(systemName: "arrow.uturn.backward").frame(width: 44,height: 44) }
                 .accessibilityLabel(t("撤销", "Undo")).accessibilityIdentifier("building.room.undo").disabled(overview || !project.canUndoWallChange || copying != nil)
             Button { history(false) } label: { Image(systemName: "arrow.uturn.forward").frame(width: 44,height: 44) }
                 .accessibilityLabel(t("重做", "Redo")).accessibilityIdentifier("building.room.redo").disabled(overview || !project.canRedoWallChange || copying != nil)
-            Spacer()
-            Button { placedCopyID = nil; nearStyle = nil; target = nil; reset &+= 1; message = nil } label: { Image(systemName: "viewfinder").frame(width: 44,height: 44) }
-                .accessibilityLabel(t("复位视角", "Fit view")).accessibilityIdentifier("building.room.fit")
+            Spacer(minLength: 0)
+            if width >= 540 {
+                viewpoints.labelStyle(.iconOnly)
+            } else {
+                Menu {
+                    viewpoints
+                    if width < 316, !overview { orbitButton }
+                } label: {
+                    Image(systemName: cameraOnly && !overview ? "lock.fill" : "camera")
+                        .frame(width: 44, height: 44)
+                }
+                .accessibilityLabel(t("切换视角", "Camera views"))
+                .accessibilityIdentifier("building.room.views")
+            }
+            shotButton(t("复位视角","Fit view"), "viewfinder", "fit", .fit).labelStyle(.iconOnly)
+            if width >= 316, !overview {
+                if width >= 700 {
+                    ViewThatFits(in: .horizontal) {
+                        orbitButton.fixedSize()
+                        orbitButton.labelStyle(.iconOnly)
+                    }
+                } else { orbitButton.labelStyle(.iconOnly) }
+            }
+            Spacer(minLength: 0)
             Menu {
                 if let scene, scene.snapshot.storeys.count > 1 {
                     Toggle(isOn: Binding(get: { overview }, set: { setOverview($0) })) {
@@ -473,9 +593,10 @@ import FloeInteriorCore
                     .accessibilityIdentifier("building.corners.previous")
                 Button(t("高级 · 导出独立 CAD 副本","Advanced · Export a CAD copy")) { placedCopyID = nil; advanced = true }
             } label: { Image(systemName: "ellipsis.circle").frame(width: 44,height: 44) }
+            .accessibilityLabel(t("更多操作", "More actions"))
             .accessibilityIdentifier("building.room.more")
             .disabled(overview || copying != nil)
-        }.padding(.horizontal,8).disabled(busy)
+        }.padding(.horizontal, 4).disabled(busy)
     }
 
     private func notice(_ text: String) -> some View {
@@ -523,6 +644,26 @@ import FloeInteriorCore
                     .accessibilityLabel(Text(place))
                     .accessibilityIdentifier("building.room.placeCopy")
             }.padding(.horizontal, 12)
+        } else if cameraOnly || project.nativeDocument.isReadOnly {
+            HStack(spacing: 8) {
+                let hint = t("拖动任意位置转动镜头，双指平移或缩放。", "Drag anywhere to look around. Use two fingers to pan or zoom.")
+                ViewThatFits {
+                    Text(hint).font(.footnote).fixedSize(horizontal: false, vertical: true)
+                    Text(t("只转镜头", "Camera only")).font(.footnote).lineLimit(1)
+                }
+                .foregroundStyle(.secondary)
+                .accessibilityLabel(hint)
+                if cameraOnly && !project.nativeDocument.isReadOnly {
+                    let edit = t("恢复编辑", "Edit")
+                    Button {
+                        cameraOnly = false
+                        scopeVersion &+= 1
+                    } label: { copyLabel(edit, icon: "lock.open") }
+                    .accessibilityLabel(edit)
+                    .layoutPriority(1).disabled(busy)
+                    .accessibilityIdentifier("building.room.edit")
+                }
+            }.padding(.horizontal, 8)
         } else if let item = selected {
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 12) {

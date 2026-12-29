@@ -82,9 +82,11 @@ struct RemoteProjectView: View {
                 do { try await Task.sleep(for: .seconds(waiting ? 1.5 : 4)) } catch { return }
             }
         }
+        .onChange(of: session.accessChanged) { session.discardStaleSnapshot() }
         .onChange(of: session.selected?.grantID) { clearInputs() }
         .onChange(of: session.conversation) { clearInputs() }
-        .onChange(of: session.detail?.run?.runID) { guidance = ""; confirmStop = false }
+        .onChange(of: session.detail?.run?.runID) { guidance = ""; filePath = ""; confirmStop = false }
+        .onChange(of: session.detail?.lastTerminal?.runID) { filePath = "" }
         .onDisappear { session.suspend(); clearInputs() }
         .privacySensitive()
     }
@@ -121,6 +123,7 @@ struct RemoteProjectView: View {
                     case .rejected: Text(remoteLabel("电脑未接受这次操作。", "The computer declined the action."))
                     case .notPending: Text(remoteLabel("请求已处理或过期。", "Already resolved or expired."))
                     case .changed: Text(remoteLabel("内容已变化，请刷新后核对。", "Content changed. Refresh to review."))
+                    case .notFetched: Text(remoteLabel("本次未取到文件，请核对路径后重试。", "Couldn’t fetch the file this time. Check the path and try again."))
                     case .invalidResult: Text(remoteLabel("文件已变化或不完整，请重新取回。", "The file changed or is incomplete. Fetch it again."))
                     case .retryDownload: Text(remoteLabel("下载中断，请重新取回。", "Download interrupted. Fetch it again."))
                     }
@@ -139,8 +142,9 @@ struct RemoteProjectView: View {
                     Text(remoteLabel("请在这台电脑上为本设备授权项目。", "Grant this device access to a project on the computer."))
                 }
                 ForEach(session.projects) { project in
+                    let stamp = session.stamp(for: project)
                     Button {
-                        session.select(project)
+                        guard session.selectListed(project, stamp: stamp) else { return }
                         Task { await session.refresh() }
                     } label: {
                         VStack(alignment: .leading, spacing: 4) {
@@ -212,8 +216,9 @@ struct RemoteProjectView: View {
         if !session.tasks.isEmpty {
             Section(remoteLabel("已交办的任务", "Assigned tasks")) {
                 ForEach(session.tasks) { task in
+                    let stamp = session.currentStamp
                     Button {
-                        session.open(task.id)
+                        guard session.openListed(task, stamp: stamp) else { return }
                         Task { await session.refresh() }
                     } label: {
                         Label(task.started.formatted(date: .abbreviated, time: .standard), systemImage: "clock.arrow.circlepath")
@@ -321,11 +326,20 @@ struct RemoteProjectView: View {
                 Button(remoteLabel("取消下载", "Cancel download"), role: .cancel) { session.cancelDownload() }
             } else {
                 if let file = session.result {
-                    ShareLink(item: file) { Label(file.lastPathComponent, systemImage: "square.and.arrow.up") }
+                    let source = session.resultPath ?? remoteLabel("完整回复", "Full reply")
+                    Text(remoteLabel("上次校验的副本 · ", "Last verified copy · ") + source)
+                        .font(.footnote).foregroundStyle(.secondary)
+                    ShareLink(item: file) {
+                        Label(remoteLabel("分享或存储到文件", "Share or save to Files"), systemImage: "square.and.arrow.up")
+                    }
+                    .id(file)
                 }
                 Group {
                     Button(remoteLabel("取回完整回复", "Fetch full reply")) { session.fetch(path: nil) }
                     if project.files {
+                        Text(remoteLabel("按路径取回电脑上的当前文件，内容可能已变化。",
+                                         "Files are fetched by path and may have changed since the task finished."))
+                            .font(.footnote).foregroundStyle(.secondary)
                         ForEach(run?.toolActivities ?? []) { activity in
                             if let path = activity.outputPath, RemoteWorkDownload.safePath(path) {
                                 Button(path, systemImage: "arrow.down.doc") { session.fetch(path: path) }
@@ -336,7 +350,7 @@ struct RemoteProjectView: View {
                         Button(remoteLabel("取回文件", "Fetch file")) { session.fetch(path: filePath) }
                             .disabled(!RemoteWorkDownload.safePath(filePath))
                     }
-                }.disabled(!canSend)
+                }.disabled(!session.canFetch)
             }
         }
     }

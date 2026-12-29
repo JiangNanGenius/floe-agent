@@ -8,6 +8,25 @@ import FloeBuildingWorkspace
 import FloeBuildingCAD
 @testable import FloeBuildingEditor
 
+final class CabinetPositionNumberTests: XCTestCase {
+    func testLiftUsesWorkbenchDecimalSeparatorWithoutGrouping() throws {
+        for identifier in ["zh_CN", "en_US"] {
+            let locale = Locale(identifier: identifier)
+            XCTAssertNil(CabinetPositionNumbers("0", "0", "1,200", "90", locale: locale))
+            XCTAssertNil(CabinetPositionNumbers("2,000", "0", "0", "90", locale: locale))
+            XCTAssertNil(CabinetPositionNumbers("0", "0", "-1", "90", locale: locale))
+            XCTAssertNil(CabinetPositionNumbers("0", "0", "0", "90°", locale: locale))
+            let pose = try XCTUnwrap(CabinetPositionNumbers("-10", "20", "1200.5", "90", locale: locale))
+            XCTAssertEqual(pose.lift, 1200.5)
+            XCTAssertGreaterThan(pose.lift + 2000, 2700)
+        }
+        let decimalComma = Locale(identifier: "de_DE")
+        let pose = try XCTUnwrap(CabinetPositionNumbers("-0,5", "25.5", "12,5", "90", locale: decimalComma))
+        XCTAssertEqual([pose.x, pose.y, pose.lift, pose.yaw], [-0.5, 25.5, 12.5, 90])
+        XCTAssertNil(CabinetPositionNumbers("0", "0", "1.200,5", "90", locale: decimalComma))
+    }
+}
+
 @MainActor final class BuildingCabinetPositionTests: XCTestCase {
     typealias Pose = FloeBuildingCADCabinetPlacement
     typealias Project = BuildingEditorProjectSession
@@ -37,6 +56,53 @@ import FloeBuildingCAD
         } catch {
             if !p.closed { try? await p.close(discardWorkingCopy: false) }
             throw error
+        }
+    }
+
+    private func target(_ project: Project, _ input: BuildingWorkbenchCheckpoint, _ pose: Pose) throws -> BuildingCabinetTarget {
+        try XCTUnwrap(BuildingCabinetTarget.design(input, mount: project.mountID, snapshot: project.wallSnapshot(),
+            model: XCTUnwrap(project.nativeDocument.building()), preferred: pose.roomID))
+    }
+
+    func testDesignPreviewAlignsFrontRejectsLowCeilingAndReusesExistingBoards() async throws {
+        try await room(openings: false) { p, input, pose in
+            var draft = input
+            draft.cabinetRecipe.widthMM = 2200
+            let selected = try self.target(p, draft, pose)
+            let scene = try CabinetRoomPreview(project: p, target: selected, recipe: draft.cabinetRecipe, floor: pose.storeyID)
+            XCTAssertEqual(scene.assembly.recipe.widthMM, 2200)
+            let room = try XCTUnwrap(selected.rooms.first)
+            let projection = CabinetRoomPreview.projection(room, size: CGSize(width: 300, height: 190))
+            XCTAssertEqual(projection.plan(projection.screen([2000, 1500])), [2000, 1500])
+            func at(_ y: Double, _ lift: Double, _ yaw: Double) -> Pose {
+                Pose(storeyID: pose.storeyID, roomID: pose.roomID, floorMM: 0,
+                     xMM: 2000, yMM: y, liftMM: lift, yawDegrees: yaw)
+            }
+            let bad = at(319, 0, 0)
+            let overrun = try scene.evaluate(bad)
+            XCTAssertEqual(overrun.destinationError as? BuildingRoomClearance.Conflict, .outside)
+            let y = try XCTUnwrap(CabinetRoomPreview.aligned(bad, parts: overrun.parts, room: room, axis: 1, high: false))
+            XCTAssertEqual(y, 320, accuracy: 0.001)
+            XCTAssertNil(try scene.evaluate(at(y, 0, 0)).issue)
+            let turned = try scene.evaluate(pose)
+            XCTAssertEqual(try XCTUnwrap(CabinetRoomPreview.aligned(pose, parts: turned.parts, room: room,
+                axis: 0, high: true)), 3680, accuracy: 0.001)
+            XCTAssertEqual(try scene.evaluate(at(1500, 301, 90)).issue as? BuildingRoomTopology.Issue, .contents)
+            XCTAssertNil(try scene.evaluate(at(1500, 300, 90)).issue)
+            XCTAssertTrue(p.cad.manifest.cabinets.isEmpty)
+            XCTAssertEqual(try p.wallSnapshot(), selected.snapshot)
+            try await p.applyCabinet(draft, placement: pose, mount: selected.mount, snapshot: selected.snapshot)
+            XCTAssertThrowsError(try CabinetRoomPreview(project: p, target: selected, recipe: draft.cabinetRecipe, floor: pose.storeyID))
+            let next = try self.target(p, draft, pose)
+            let moved = at(1400, 50, 90)
+            let update = try CabinetRoomPreview(project: p, target: next, recipe: draft.cabinetRecipe, floor: pose.storeyID)
+            let original = try XCTUnwrap(update.source)
+            XCTAssertNil(try update.evaluate(moved).issue)
+            try await p.applyCabinet(draft, placement: moved, mount: next.mount, snapshot: next.snapshot)
+            XCTAssertEqual(p.cad.manifest.cabinets.count, 1)
+            let placed = try XCTUnwrap(p.cad.manifest.cabinets.first)
+            XCTAssertEqual(placed.panelBindings.map(\.instanceID), original.panelBindings.map(\.instanceID))
+            XCTAssertEqual(placed.placement, moved)
         }
     }
 
@@ -169,6 +235,9 @@ import FloeBuildingCAD
             let id = await chair()
             XCTAssertEqual(library.completedPlacementID, id)
             let token = try p.wallSnapshot()
+            let preview = try CabinetRoomPreview(project: p, target: self.target(p, input, pose),
+                recipe: input.cabinetRecipe, floor: pose.storeyID)
+            XCTAssertEqual(try preview.evaluate(pose).issue as? BuildingRoomClearance.Conflict, .occupied)
             do { try await p.applyCabinet(input, placement: pose, mount: p.mountID, snapshot: token)
                 XCTFail("Cabinet intersected chair")
             } catch BuildingRoomClearance.Conflict.occupied {}
@@ -222,6 +291,11 @@ import FloeBuildingCAD
             try await p.applyCabinet(request, placement: a, mount: p.mountID, snapshot: p.wallSnapshot())
             let start = try p.wallSnapshot(), before = p.state
             let destination = right(3000)
+            let preview = try CabinetRoomPreview(project: p, target: self.target(p, request, a),
+                recipe: request.cabinetRecipe, floor: floor)
+            let route = try preview.evaluate(destination)
+            XCTAssertNil(route.destinationError)
+            XCTAssertEqual(route.pathError as? BuildingRoomClearance.Conflict, .crossing)
             let approval = CabinetReinstallation(source: a, destination: destination, request: request, roomName: other.name)
             for pose in [destination, right(3000, 51)] {
                 do {

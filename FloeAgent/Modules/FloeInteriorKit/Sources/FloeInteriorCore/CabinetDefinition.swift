@@ -154,9 +154,12 @@ public struct CabinetRecipe: Codable, Equatable, Sendable {
                   widthMM-2*fronts.revealMM-Double(bays.count-1)*fronts.gapMM>0,
                   heightMM-2*fronts.revealMM>0 else { throw InteriorDesignError.insufficientInternalSpace }
         }
-        let count=5+max(0,bays.count-1)+bays.reduce(0){$0+$1.shelfIDs.count}+(fronts == nil ? 0:bays.count)
-        guard count<=512 else { throw InteriorDesignError.researchBudgetExceeded }
+        let count = fixedPanelCount + bays.reduce(0) { $0 + $1.shelfIDs.count }
+        guard count <= Self.panelLimit else { throw InteriorDesignError.researchBudgetExceeded }
     }
+
+    private static let panelLimit = 512
+    private var fixedPanelCount: Int { 5 + max(0, bays.count - 1) + (fronts == nil ? 0 : bays.count) }
 }
 
 extension CabinetRecipe {
@@ -218,6 +221,37 @@ extension CabinetRecipe {
         counts[index] = count
         var next = self
         next.bays = try arranged(counts)
+        try next.validate()
+        return next
+    }
+
+    func clearHeightMM(shelves: Int) -> Double {
+        let t = carcassMaterial.thicknessMM
+        return (heightMM - 2 * t - Double(shelves) * t) / Double(shelves + 1)
+    }
+
+    /// A nil bay requests a uniform layout across the whole cabinet. Preview
+    /// without allocating panel IDs, using the same clearance as the builder.
+    public func shelfSpacing(minimumClearHeightMM minimum: Double, in bayID: UUID?) throws
+        -> (shelves: Int, clearHeightMM: Double) {
+        try validate()
+        guard minimum.isFinite, minimum > 0 else { throw InteriorDesignError.invalidDimension("clearHeight") }
+        let untouched = bays.filter { bayID != nil && $0.id != bayID }
+        let affected = bays.count - untouched.count
+        guard affected > 0 else { throw InteriorDesignError.invalidBayConfiguration }
+        let reserved = fixedPanelCount + untouched.reduce(0) { $0 + $1.shelfIDs.count }
+        for count in Self.shelfRange.reversed() where reserved + affected * count <= Self.panelLimit {
+            let clearance = clearHeightMM(shelves: count)
+            if clearance >= minimum { return (count, clearance) }
+        }
+        throw InteriorDesignError.insufficientInternalSpace
+    }
+
+    public func spacingShelves(minimumClearHeightMM minimum: Double, in bayID: UUID?) throws -> Self {
+        let spacing = try shelfSpacing(minimumClearHeightMM: minimum, in: bayID)
+        if let bayID { return try settingShelfCount(spacing.shelves, in: bayID) }
+        var next = self
+        next.bays = try arranged(Array(repeating: spacing.shelves, count: bays.count))
         try next.validate()
         return next
     }

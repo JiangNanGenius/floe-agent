@@ -11,16 +11,31 @@ private final class HostFixture {
     var project = DeviceTaskProject(projectID: UUID(), grantID: UUID(), name: "North", files: true)
     let peer = "desktop"
     let conversation = UUID(), run = UUID()
-    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    // In an isolated retrieval-only run Foundation may ignore TMPDIR.
+    // Keep the same per-fixture UUID and never clear the supplied parent.
+    let root: URL = {
+        let parent: URL
+        if CommandLine.arguments.dropFirst().elementsEqual(["--retrieval-only"]),
+           let path = ProcessInfo.processInfo.environment["FLOE_RETRIEVAL_TMP"], path.hasPrefix("/") {
+            parent = URL(fileURLWithPath: path, isDirectory: true)
+        } else {
+            parent = FileManager.default.temporaryDirectory
+        }
+        return parent.appendingPathComponent(UUID().uuidString, isDirectory: true)
+    }()
     var detail: DeviceRemoteTaskDetail
     var mutations: [UUID] = []
     var requests: [DeviceTaskRequest] = []
     var noRoute = false, lostReply = false, expired = false, revoked = false
     var failChunk = false, corrupt = false
     var delayLastChunk = false
+    var holdProgress = false
+    var holdOperation: DeviceTaskRequest.Operation?
+    var missingFile = false
+    var emptyDirectory = false
     var delayed: CheckedContinuation<Void, Never>?
     var released = false
-    let file = Data(repeating: 51, count: 405_001)
+    var file = Data(repeating: 51, count: 405_001)
 
     init() {
         detail = .init(conversationID: conversation, title: "North",
@@ -29,7 +44,7 @@ private final class HostFixture {
 
     lazy var host = DeviceTaskHost(directory: root.appendingPathComponent("host"), projects: { [unowned self] id in
         guard id == "phone", !revoked else { throw DeviceHistorySyncError.notShared }
-        return [project]
+        return emptyDirectory ? [] : [project]
     }, mutate: { [unowned self] _, request in
         let id = request.operationID!
         mutations.append(id)
@@ -44,10 +59,13 @@ private final class HostFixture {
         }
         return .init(operationID: id, state: .accepted, conversationID: conversation, runID: run, response: result)
     }, snapshot: { [unowned self] _, _ in detail },
-       result: { [unowned self] _, request in request.path == nil ? Data("完成".utf8) : file })
+       result: { [unowned self] _, request in
+           if request.path != nil && missingFile { throw DeviceHistorySyncError.notShared }
+           return request.path == nil ? Data("完成".utf8) : file
+       })
 
-    func session() -> RemoteProjectSession {
-        .init(peer: peer, journal: .init(directory: root.appendingPathComponent("index")), folder: root) {
+    func session(journal: RemoteWorkJournal? = nil) -> RemoteProjectSession {
+        .init(peer: peer, journal: journal ?? .init(directory: root.appendingPathComponent("index")), folder: root) {
             [unowned self] request, peer in
             precondition(peer == self.peer)
             self.requests.append(request)
@@ -63,7 +81,8 @@ private final class HostFixture {
             let payload = try await self.host.handle("phone", payload: JSONEncoder().encode(request))
             // Hold an already-authorized reply beyond revocation. Transport may
             // complete an in-flight receive even after the caller cancelled.
-            if self.delayLastChunk, request.offset == 393216 {
+            if self.holdOperation == request.operation || (self.delayLastChunk && request.offset == 393216)
+                || (self.holdProgress && request.operation == .progress) {
                 await withCheckedContinuation { self.delayed = $0 }
                 self.released = true
             }
@@ -85,6 +104,10 @@ struct RemoteProjectChecks {
             try await coldStart(stage: CommandLine.arguments[1], root: URL(fileURLWithPath: CommandLine.arguments[2]))
             return
         }
+        try await verifyJournalFences(holdReceipt: false)
+        try await verifyJournalFences(holdReceipt: true)
+        try await verifyRetrieval()
+        if CommandLine.arguments.dropFirst().elementsEqual(["--retrieval-only"]) { return }
         try verifyWire()
         try await verifyLocalPeers()
         let f = HostFixture()
@@ -178,12 +201,14 @@ struct RemoteProjectChecks {
         }
         client.fetch(path: nil)
         try await waitForDownload(client)
-        let response = try Data(contentsOf: client.result!)
+        let replyURL = client.result!
+        let response = try Data(contentsOf: replyURL)
         precondition(response == Data("完成".utf8))
         f.corrupt = true
         client.fetch(path: "outputs/report.pdf")
         try await waitForDownload(client)
-        precondition(client.result == nil)
+        precondition(client.result == replyURL && client.resultPath == nil && client.notice == .invalidResult)
+        precondition((try? Data(contentsOf: replyURL)) == response)
         f.corrupt = false
         f.failChunk = true
         client.fetch(path: "outputs/report.pdf")
@@ -482,5 +507,262 @@ extension RemoteProjectChecks {
     @MainActor private final class Counters {
         var creates = 0
         var round = 0
+    }
+}
+
+extension RemoteProjectChecks {
+    @MainActor private static func eventually(_ condition: @MainActor () -> Bool) async throws {
+        for _ in 0..<500 {
+            if condition() { return }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        preconditionFailure("Timed out waiting for a retrieval boundary")
+    }
+
+    // Hold a genuine accepted response. A session at the project list
+    // and a session that reset its detail must both fail closed immediately.
+    @MainActor private static func verifyJournalFences(holdReceipt: Bool) async throws {
+        let f = HostFixture()
+        let fm = FileManager.default
+        defer { try? fm.removeItem(at: f.root) }
+        let index = f.root.appendingPathComponent("index")
+        let journal = RemoteWorkJournal(directory: index)
+        let a = f.session(journal: journal)
+        let b = f.session(journal: journal)
+        let list = f.session(journal: journal)
+        let project = f.project
+        let old = RemoteWorkScope(peer: f.peer, project: project.projectID, grant: project.grantID)
+        let seed = RemoteWorkJournal.Pending(scope: old, id: UUID(), conversation: nil,
+            payload: try JSONEncoder().encode(RemoteProjectSession.Mutation.create("Earlier")))
+        await a.refresh()
+        try journal.begin(seed)
+        try journal.finish(seed, accepted: UUID())
+        await list.refresh()
+        guard let stamp = list.stamp(for: project) else { preconditionFailure("Missing list stamp") }
+        precondition(a.selectListed(project, stamp: stamp))
+        let task = a.tasks[0]
+        precondition(a.openListed(task, stamp: stamp))
+        a.open(nil)
+        precondition(a.conversation == nil && a.detail == nil && a.tasks == [task])
+        let id = UUID()
+        if holdReceipt {
+            f.lostReply = true
+            await a.create("Build north", operationID: id)
+            f.holdOperation = .receipt
+        } else {
+            f.holdOperation = .create
+        }
+        let inFlight = Task { @MainActor in
+            if holdReceipt { await a.refresh() }
+            else { await a.create("Build north", operationID: id) }
+        }
+        try await eventually { f.delayed != nil }
+        guard let late = f.delayed, let record = a.pending else { preconditionFailure("No delayed receipt") }
+        precondition(record.id == id && list.hasPending(project) && f.mutations == [id])
+        f.holdOperation = nil
+        if holdReceipt {
+            // Temporary denial preserves the ledger. Re-listing exactly
+            // the same peer/project/grant must still change the stamp.
+            journal.denyDirectory(journal.beginDirectory(f.peer), peer: f.peer)
+            await b.refresh()
+            precondition(b.projects == [project] && b.stamp(for: project) != stamp)
+        } else {
+            let saved = f.root.appendingPathComponent("saved-index")
+            try fm.moveItem(at: index, to: saved)
+            try Data("block".utf8).write(to: index)
+            f.project = .init(projectID: project.projectID, grantID: UUID(), name: project.name, files: true)
+            await b.refresh()
+            precondition(b.state == .storageFailure)
+            try fm.removeItem(at: index)
+            try fm.moveItem(at: saved, to: index)
+        }
+        // No view lifecycle callback, refresh or disk cleanup on A.
+        precondition(a.accessChanged && a.selected == nil && a.projects.isEmpty)
+        precondition(a.pending == nil && a.pendingMutation == nil && a.tasks.isEmpty && !a.canRetry)
+        precondition(list.projects.isEmpty && !list.hasPending(project))
+        precondition(!list.selectListed(project, stamp: stamp))
+        precondition(!list.openListed(task, stamp: stamp))
+        precondition(journal.tasks == [task] && journal.pending == [record])
+        late.resume()
+        await inFlight.value
+        precondition(a.conversation == nil && !a.sending && !a.openListed(task, stamp: stamp))
+        precondition(journal.tasks == [task] && journal.pending == [record])
+        let disk = RemoteWorkJournal(directory: index)
+        try disk.prune { _ in false }
+        precondition(disk.tasks == [task] && disk.pending == [record])
+        if holdReceipt {
+            // Only a current receipt lookup can consume the pending ID.
+            precondition(!b.selectListed(project, stamp: stamp))
+            b.select(project)
+            precondition(!b.openListed(task, stamp: stamp) && b.pending == record)
+            await b.refresh()
+            precondition(b.conversation == f.conversation && b.pending == nil && b.tasks.count == 2)
+            precondition(f.requests.filter { $0.operation == .receipt }.count == 2)
+        } else {
+            await b.refresh(forceDirectory: true)
+            precondition(journal.tasks.isEmpty && journal.pending.isEmpty)
+            b.select(f.project)
+            guard let current = b.currentStamp else { preconditionFailure("New grant unavailable") }
+            let renewed = RemoteWorkScope(peer: f.peer, project: f.project.projectID, grant: f.project.grantID)
+            let fresh = RemoteWorkJournal.Pending(scope: renewed, id: id, conversation: nil, payload: record.payload)
+            try journal.begin(fresh)
+            a.discardStaleSnapshot()
+            await a.retry()
+            precondition(b.pending == fresh && b.currentStamp == current && journal.pending == [fresh])
+        }
+        precondition(f.mutations == [id])
+    }
+
+    @MainActor private static func verifyRetrieval() async throws {
+        let f = HostFixture()
+        let fm = FileManager.default
+        defer { try? fm.removeItem(at: f.root) }
+        let index = f.root.appendingPathComponent("index")
+        let journal = RemoteWorkJournal(directory: index)
+        let client = f.session(journal: journal)
+        await client.refresh()
+        client.select(f.project)
+        await client.create("Build north")
+        f.detail.run?.phase = .ended
+        f.detail.lastTerminal = .init(runID: f.run, conversationID: f.conversation, outcome: .completed, confirmed: true)
+        await client.refresh()
+        let path = "out/one.pdf"
+        client.fetch(path: path)
+        try await waitForDownload(client)
+        guard let first = client.result else { preconditionFailure("No initial result") }
+        precondition(client.resultPath == path && (try? Data(contentsOf: first)) == f.file)
+
+        f.corrupt = true
+        client.fetch(path: "other/one.pdf")
+        try await waitForDownload(client)
+        precondition(client.result == first && client.resultPath == path && client.notice == .invalidResult)
+        f.corrupt = false
+        f.delayLastChunk = true
+        client.fetch(path: "other/one.pdf")
+        try await eventually { f.delayed != nil }
+        precondition(client.result == nil && fm.fileExists(atPath: first.path))
+        client.cancelDownload()
+        precondition(client.result == first)
+        f.delayed!.resume()
+        try await eventually { f.released }
+        f.delayLastChunk = false
+        f.delayed = nil
+        precondition(client.result == first && (try? Data(contentsOf: first)) == f.file)
+
+        // The same path can now contain different bytes, with the same
+        // length and terminal. The host reads the file at request time.
+        f.file = Data(repeating: 52, count: f.file.count)
+        client.fetch(path: path)
+        try await waitForDownload(client)
+        guard let current = client.result else { preconditionFailure("No updated file") }
+        precondition(current != first && client.resultPath == path && (try? Data(contentsOf: current)) == f.file)
+        try await eventually { !fm.fileExists(atPath: first.path) }
+        client.fetch(path: nil)
+        try await waitForDownload(client)
+        guard let next = client.result else { preconditionFailure("No replacement") }
+        precondition(next != first && client.resultPath == nil && (try? Data(contentsOf: next)) == Data("完成".utf8))
+        try await eventually { !fm.fileExists(atPath: current.path) }
+
+        let scope = RemoteWorkScope(peer: f.peer, project: f.project.projectID, grant: f.project.grantID)
+        let taskB = UUID()
+        let create = RemoteWorkJournal.Pending(scope: scope, id: UUID(), conversation: nil,
+                                              payload: try JSONEncoder().encode(RemoteProjectSession.Mutation.create("B")))
+        try journal.begin(create)
+        try journal.finish(create, accepted: taskB)
+        let request = UUID()
+        let command = DeviceRemoteControlRequest.stop(operationID: request, conversationID: taskB, runID: UUID())
+        let pending = RemoteWorkJournal.Pending(scope: scope, id: request, conversation: taskB,
+                                               payload: try JSONEncoder().encode(RemoteProjectSession.Mutation.control(command)))
+        // Another view starts B while A's denied file is being fetched.
+        f.missingFile = true
+        f.holdProgress = true
+        client.fetch(path: "missing.txt")
+        try journal.begin(pending)
+        try await eventually { f.delayed != nil }
+        precondition(client.result == nil && fm.fileExists(atPath: next.path))
+        precondition(f.requests.suffix(3).map(\.operation) == [.result, .directory, .progress])
+        precondition(f.requests.last?.after == nil)
+        f.holdProgress = false
+        f.delayed!.resume()
+        try await eventually { client.result == next }
+        precondition(journal.pending == [pending] && Set(journal.tasks.map(\.id)) == [taskB, f.conversation])
+        precondition(!f.requests.contains { $0.operationID == request })
+        precondition(client.notice == .notFetched && f.mutations.count == 1)
+        try journal.finish(pending, accepted: nil)
+        await client.refresh(forceDirectory: true)
+
+        // Same UUID with a changed terminal must evict, never revive on recovery.
+        f.detail.lastTerminal?.outcome = .failed
+        await client.refresh()
+        precondition(client.result == nil && !client.canFetch)
+        try await eventually { !fm.fileExists(atPath: next.path) }
+        f.detail.lastTerminal?.outcome = .completed
+        await client.refresh()
+        precondition(client.result == nil && client.canFetch)
+        client.fetch(path: nil)
+        try await waitForDownload(client)
+        let third = client.result!
+        f.detail.lastTerminal?.confirmed = false
+        await client.refresh()
+        precondition(client.result == nil && !client.canFetch)
+        try await eventually { !fm.fileExists(atPath: third.path) }
+        f.detail.lastTerminal?.confirmed = true
+        await client.refresh()
+        client.fetch(path: nil)
+        try await waitForDownload(client)
+        let fourth = client.result!
+        f.detail.run = .init(runID: UUID(), answerText: "Another run")
+        client.fetch(path: "missing.txt")
+        try await eventually { client.conversation == nil && client.state == .ready }
+        precondition(client.result == nil && client.detail == nil && client.selected == f.project)
+        precondition(journal.tasks.contains { $0.id == taskB })
+        try await eventually { !fm.fileExists(atPath: fourth.path) }
+
+        f.detail.run = .init(runID: f.run, answerText: "Original")
+        f.detail.run?.phase = .ended
+        client.open(f.conversation)
+        await client.refresh()
+        client.fetch(path: nil)
+        try await waitForDownload(client)
+        let fifth = client.result!
+        client.suspend()
+        precondition(client.result == nil && !client.downloading)
+        try await eventually { !fm.fileExists(atPath: fifth.path) }
+        client.resume()
+        await client.refresh()
+        client.fetch(path: nil)
+        try await waitForDownload(client)
+        let sixth = client.result!
+        // A valid empty directory removes sharing before the index can fail.
+        let saved = f.root.appendingPathComponent("index.saved")
+        try fm.moveItem(at: index, to: saved)
+        try Data("block".utf8).write(to: index)
+        f.emptyDirectory = true
+        await client.refresh(forceDirectory: true)
+        precondition(client.state == .storageFailure && client.result == nil && client.selected == nil)
+        try await eventually { !fm.fileExists(atPath: sixth.path) }
+        try fm.removeItem(at: index)
+        try fm.moveItem(at: saved, to: index)
+        await client.refresh(forceDirectory: true)
+        precondition(journal.tasks.isEmpty && client.projects.isEmpty && journal.pending.isEmpty)
+
+        // Shared row/session. An old empty directory cannot prune a newer grant.
+        let stale = journal.beginDirectory(f.peer)
+        let renewed = DeviceTaskProject(projectID: f.project.projectID, grantID: UUID(), name: "New", files: true)
+        let scope2 = RemoteWorkScope(peer: f.peer, project: renewed.projectID, grant: renewed.grantID)
+        try journal.applyDirectory([renewed], ticket: journal.beginDirectory(f.peer), peer: f.peer)
+        let fresh = RemoteWorkJournal.Pending(scope: scope2, id: UUID(), conversation: nil, payload: create.payload)
+        try journal.begin(fresh)
+        do {
+            try journal.applyDirectory([], ticket: stale, peer: f.peer)
+            preconditionFailure("A stale directory was applied")
+        } catch is CancellationError {}
+        journal.denyDirectory(stale, peer: f.peer)
+        precondition(journal.pending == [fresh] && journal.stamp(scope2, files: true) != nil)
+        journal.denyDirectory(journal.beginDirectory(f.peer), peer: f.peer)
+        precondition(journal.pending == [fresh] && journal.stamp(scope2, files: true) == nil)
+        try journal.applyDirectory([], ticket: journal.beginDirectory(f.peer), peer: f.peer)
+        precondition(journal.pending.isEmpty)
+        print("PASS verified replacement, task isolation, terminal changes, delayed replies and revocation")
     }
 }

@@ -43,6 +43,26 @@ final class BuildingEditorProjectIntegrationTests:XCTestCase {
         }
     }
 
+    func testLockedMoveRequiresOriginalViewAndSingleTargetUntilLift() async throws {
+        try await fixture { project, _, _ in
+            let snapshot = try project.wallSnapshot()
+            let floor = try XCTUnwrap(snapshot.storeys.first?.id)
+            let size = CGSize(width: 600, height: 400), id = UUID()
+            let base = WallViewport(centre: [2000, 1500], mmPerPoint: 10)
+            let origin = PlanDragOrigin.move(id, project.mountID, floor, snapshot, true, base, size)
+            let shift = CGSize(width: -50, height: 45)
+            XCTAssertEqual(origin.travel(to: origin, translation: shift), SIMD2(-500, -450))
+            let changed: [PlanDragOrigin] = [.cancelled, .pan,
+                .move(UUID(), project.mountID, floor, snapshot, true, base, size),
+                .move(id, project.mountID, floor, snapshot, true, base.panned(by: shift), size),
+                .move(id, project.mountID, floor, snapshot, true, base, CGSize(width: 400, height: 600))]
+            for end in changed {
+                XCTAssertNil(origin.travel(to: end, translation: shift))
+                XCTAssertNil(end.travel(to: origin, translation: shift))
+            }
+        }
+    }
+
     func testActualRoomSourcesAndNativeIdentityReopenTogether() async throws {
         try await fixture {session,project,library in
             let initial=try await session.recordsSnapshot()
@@ -808,6 +828,25 @@ final class BuildingEditorProjectIntegrationTests:XCTestCase {
 final class WallPlanNavigationTests: XCTestCase {
     private let size = CGSize(width: 600, height: 400)
     private let base = WallViewport(centre: [1000, 2000], mmPerPoint: 10)
+
+    func testOffCentreGrabKeepsOffsetUpToLiftAndSecondFingerTakesOver() {
+        let view = WallViewport(centre: [2000, 1500], mmPerPoint: 10)
+        let plan = WallPlanProjection(size: size, centre: view.centre, mmPerPoint: view.mmPerPoint)
+        let centre = SIMD2<Double>(3200, 1950)
+        for offset in [-600.0, 600.0] {
+            let start = plan.screen([centre.x + offset, centre.y])
+            let lift = plan.screen([2700 + offset, 1500])
+            let shift = CGSize(width: lift.x - start.x, height: lift.y - start.y)
+            XCTAssertEqual(centre + view.planDelta(shift), SIMD2(2700, 1500))
+            var fingers = WallPlanNavigation<Int>()
+            _ = fingers.update([(1, start, true)], base: view, size: size)
+            XCTAssertFalse(fingers.navigating)
+            _ = fingers.update([(1, lift, false), (2, start, true)], base: view, size: size)
+            XCTAssertTrue(fingers.navigating)
+            _ = fingers.update([(2, lift, false)], base: view, size: size)
+            XCTAssertTrue(fingers.navigating)
+        }
+    }
 
     func testPanAndZoomKeepThePlanPointUnderTheMidpoint() throws {
         var contacts = WallPlanNavigation<Int>()
