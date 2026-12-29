@@ -632,55 +632,55 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Floe uses the local network to find nearby devices, sync selected conversations with paired devices, send files to a print service you choose and check print progress."
+            "value": "Floe uses the local network to find nearby devices, send and receive files you choose, sync selected conversations with paired devices, send files to a print service you choose and check print progress."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "Floe 使用本地网络查找附近设备、与配对设备同步所选会话、向你选择的打印服务发送文件并查看打印进度。"
+            "value": "Floe 使用本地网络查找附近设备、与配对设备同步所选会话、向你选择的打印服务发送文件并查看打印进度。你还可以与附近设备收发文件。"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "Floe 使用區域網路尋找附近裝置、與配對裝置同步所選對話、傳送檔案至你選取的列印服務並查看列印進度。"
+            "value": "Floe 使用區域網路尋找附近裝置、與配對裝置同步所選對話、傳送檔案至你選取的列印服務並查看列印進度。你也可以與附近裝置收發檔案。"
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "Floe は、要求に応じて近くのデバイスを検索し、選択したチャットをペアリング済みのデバイスと同期するために、ローカルネットワークを使用します。"
+            "value": "Floe は、要求に応じて近くのデバイスを検索し、選択したチャットをペアリング済みのデバイスと同期するために、ローカルネットワークを使用します。近くのデバイスとファイルを送受信することもできます。"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "Floe는 요청 시 주변 기기를 찾고 선택한 대화를 페어링한 기기와 동기화하기 위해 로컬 네트워크를 사용합니다."
+            "value": "Floe는 요청 시 주변 기기를 찾고 선택한 대화를 페어링한 기기와 동기화하기 위해 로컬 네트워크를 사용합니다. 주변 기기와 파일을 주고받을 수도 있습니다."
           }
         },
         "fr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Floe utilise le réseau local pour rechercher des appareils à proximité sur demande et synchroniser les conversations sélectionnées avec les appareils jumelés."
+            "value": "Floe utilise le réseau local pour rechercher des appareils à proximité sur demande et synchroniser les conversations sélectionnées avec les appareils jumelés. Vous pouvez aussi échanger des fichiers avec les appareils à proximité."
           }
         },
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "Floe nutzt das lokale Netzwerk, um auf Anfrage Geräte in der Nähe zu finden und ausgewählte Unterhaltungen mit gekoppelten Geräten zu synchronisieren."
+            "value": "Floe nutzt das lokale Netzwerk, um auf Anfrage Geräte in der Nähe zu finden und ausgewählte Unterhaltungen mit gekoppelten Geräten zu synchronisieren. Du kannst auch Dateien mit Geräten in der Nähe austauschen."
           }
         },
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Floe usa la red local para buscar dispositivos cercanos cuando lo solicitas y sincronizar las conversaciones seleccionadas con los dispositivos enlazados."
+            "value": "Floe usa la red local para buscar dispositivos cercanos cuando lo solicitas y sincronizar las conversaciones seleccionadas con los dispositivos enlazados. También puedes enviar y recibir archivos con dispositivos cercanos."
           }
         },
         "pt-BR": {
           "stringUnit": {
             "state": "translated",
-            "value": "O Floe usa a rede local para procurar dispositivos próximos quando solicitado e sincronizar as conversas selecionadas com dispositivos emparelhados."
+            "value": "O Floe usa a rede local para procurar dispositivos próximos quando solicitado e sincronizar as conversas selecionadas com dispositivos emparelhados. Você também pode enviar e receber arquivos de dispositivos próximos."
           }
         }
       }

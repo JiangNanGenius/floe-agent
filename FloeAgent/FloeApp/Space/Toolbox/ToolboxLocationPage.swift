@@ -57,7 +57,7 @@ struct ToolboxLocationPage: View {
                 }
             }
             .fullScreenCover(isPresented: $showingSpeed) {
-                ToolboxSpeedometer(location: location, requested: $requested)
+                ToolboxSpeedometer(location: location, pageRequested: $requested)
             }
             .task { await saved.load() }
             .onAppear { pageVisible = true; reconcilePage() }
@@ -202,22 +202,101 @@ struct ToolboxSpeedReading {
     }
 }
 
+/// Accumulate consecutive GPS speed samples, not straight lines between coordinates.
+/// Distance, time and mean all use the same intervals, including measured stops.
+struct ToolboxSpeedTrip {
+    private(set) var metres = 0.0
+    private(set) var seconds = 0.0
+    private(set) var peak: Double?
+    private var start: Date?
+    private var previous: (time: Date, speed: Double)?
+    var average: Double? { seconds > 0 ? metres / seconds : nil }
+
+    mutating func resume(at time: Date) {
+        start = time
+        previous = nil
+    }
+
+    mutating func pause() {
+        start = nil
+        previous = nil
+    }
+
+    func accepts(_ fix: ToolboxLocationFix?, at now: Date) -> Bool {
+        guard let start, let fix else { return false }
+        return fix.timestamp >= start && fix.isFresh(at: now, maximumAge: 5)
+    }
+
+    mutating func observe(_ fix: ToolboxLocationFix?, precise: Bool, at now: Date) {
+        guard precise, let fix else { previous = nil; return }
+        if let previous, fix.timestamp <= previous.time { return }
+        guard accepts(fix, at: now), fix.horizontalAccuracy <= 50, let speed = fix.speed,
+              (speed * 3.6).isFinite else { previous = nil; return }
+        if let previous {
+            let delta = fix.timestamp.timeIntervalSince(previous.time)
+            if delta <= 5 {
+                let distance = delta * (previous.speed + speed) / 2
+                if (metres + distance).isFinite {
+                    metres += distance
+                    seconds += delta
+                }
+            }
+        }
+        previous = (fix.timestamp, speed)
+        peak = max(peak ?? speed, speed)
+    }
+
+    func distance(in unit: ToolboxSpeedUnit) -> Double {
+        metres / (unit == .imperial ? 1609.344 : 1000)
+    }
+
+    var elapsed: String {
+        let total = Int(min(seconds, Double(Int32.max)))
+        return String(format: "%02d:%02d:%02d", total / 3600, total / 60 % 60, total % 60)
+    }
+}
+
+struct ToolboxCompassReading {
+    enum TopEdge: Double { case top = 0, right = 90, bottom = 180, left = 270 }
+    let degrees: Int
+    let trueNorth: Bool
+    let accuracy: Int
+
+    init?(_ sample: ForegroundHeading?, edge: TopEdge?, allowTrueNorth: Bool, now: Date) {
+        guard let sample, let edge, (0...180).contains(sample.accuracy),
+              (-1...5).contains(now.timeIntervalSince(sample.timestamp)) else { return nil }
+        trueNorth = allowTrueNorth && (0..<360).contains(sample.trueNorth)
+        let raw = trueNorth ? sample.trueNorth : sample.magnetic
+        guard (0..<360).contains(raw) else { return nil }
+        degrees = Int((raw + edge.rawValue).rounded()) % 360
+        accuracy = Int(sample.accuracy.rounded(.up))
+    }
+
+    static func cardinal(_ degrees: Int, chinese: Bool) -> String {
+        let names = chinese ? ["北", "东北", "东", "东南", "南", "西南", "西", "西北"]
+                            : ["N", "NE", "E", "SE", "S", "SW", "W", "NW"]
+        return names[((degrees + 22) / 45) % 8]
+    }
+}
+
 @MainActor
 private struct ToolboxSpeedometer: View {
     @ObservedObject var location: LocationServicesCenter
-    @Binding var requested: Bool
+    @Binding var pageRequested: Bool
     @Environment(\.dismiss) private var dismiss
     @Environment(\.locale) private var locale
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.dynamicTypeSize) private var typeSize
     @State private var owner = UUID()
     @State private var visible = false
+    @State private var requested = false
+    @State private var trip = ToolboxSpeedTrip()
     @State private var unit: ToolboxSpeedUnit = .metric
+    @State private var confirmingReset = false
 
-    private func t(_ zh: String, _ en: String) -> String {
-        locale.language.languageCode?.identifier == "zh" ? zh : en
-    }
-
+    private var chinese: Bool { locale.language.languageCode?.identifier == "zh" }
+    private func t(_ zh: String, _ en: String) -> String { chinese ? zh : en }
+    private var observing: Bool { visible && requested && scenePhase == .active }
     private var running: Bool {
         guard requested else { return false }
         switch location.foregroundState {
@@ -229,31 +308,15 @@ private struct ToolboxSpeedometer: View {
     var body: some View {
         NavigationStack {
             GeometryReader { bounds in
-                let wide = bounds.size.width >= 620 && bounds.size.width > bounds.size.height * 1.2
-                    && !typeSize.isAccessibilitySize
-                let layout = wide ? AnyLayout(HStackLayout(spacing: 32)) : AnyLayout(VStackLayout(spacing: 8))
-                let margin: CGFloat = wide ? 28 : 16
-                let available = max(1, bounds.size.width - 2 * margin - (wide ? 248 : 0))
-                let diameter = min(available, min(620, max(232, bounds.size.height * (wide ? 1.03 : 0.68))))
-                ScrollView {
-                    TimelineView(.periodic(from: .now, by: 1)) { tick in
-                        let reading = ToolboxSpeedReading(
-                            fix: location.toolboxFix,
-                            live: visible && requested && scenePhase == .active && location.foregroundState == .active,
-                            precise: location.foregroundPrecise, unit: unit, now: tick.date
-                        )
-                        layout {
-                            ToolboxSpeedDial(reading: reading, unit: unit, title: t("当前速度", "Current speed"))
-                                .frame(width: diameter, height: diameter * 0.88)
-                            controls(reading).frame(maxWidth: wide ? 216 : 390)
-                        }
-                        .frame(maxWidth: .infinity, minHeight: max(0, bounds.size.height - 24))
-                        .padding(.vertical, 12)
-                        .padding(.horizontal, margin)
-                    }
+                TimelineView(.periodic(from: .now, by: 1)) { tick in
+                    let fix = location.toolboxFix
+                    let live = observing && location.foregroundState == .active && trip.accepts(fix, at: tick.date)
+                    let reading = ToolboxSpeedReading(fix: fix, live: live, precise: location.foregroundPrecise,
+                                                      unit: unit, now: tick.date)
+                    dashboard(reading, size: bounds.size)
                 }
-                .scrollBounceBehavior(.basedOnSize)
             }
+            .safeAreaInset(edge: .bottom, spacing: 0) { controls }
             .background(RadialGradient(colors: [Color(red: 0.045, green: 0.14, blue: 0.18), .black],
                                        center: .center, startRadius: 0, endRadius: 610).ignoresSafeArea())
             .navigationTitle(t("速度表", "Speedometer"))
@@ -263,23 +326,57 @@ private struct ToolboxSpeedometer: View {
                     Button(t("完成", "Done")) { dismiss() }.accessibilityIdentifier("toolbox.speed.done")
                 }
             }
+            .confirmationDialog(t("重置本次行程？", "Reset this trip?"), isPresented: $confirmingReset,
+                                titleVisibility: .visible) {
+                Button(t("重置行程", "Reset trip"), role: .destructive) {
+                    trip = ToolboxSpeedTrip()
+                    if observing { trip.resume(at: .now) }
+                }
+                Button(t("取消", "Cancel"), role: .cancel) {}
+            } message: {
+                Text(t("清零里程、用时和速度统计，不影响导航。", "Clears distance, time and speed statistics. Navigation continues unchanged."))
+            }
         }
         .preferredColorScheme(.dark)
-        .onAppear { visible = true; reconcile() }
+        .onAppear {
+            visible = true
+            requested = pageRequested
+            reconcile()
+        }
         .onChange(of: scenePhase) { _, _ in reconcile() }
-        .onDisappear { visible = false; location.endForegroundObservation(owner: owner) }
+        .onChange(of: location.foregroundLocation) { _, _ in
+            guard observing, location.foregroundState == .active else { return }
+            trip.observe(location.toolboxFix, precise: location.foregroundPrecise, at: .now)
+        }
+        .onChange(of: location.foregroundState) { _, state in
+            if observing && state != .active { trip.resume(at: .now) }
+        }
+        .onChange(of: location.foregroundPrecise) { _, precise in
+            if observing && !precise { trip.resume(at: .now) }
+        }
+        .onDisappear { visible = false; reconcile() }
     }
 
     private func reconcile() {
-        if visible && requested && scenePhase == .active {
-            location.beginForegroundObservation(owner: owner)
+        if observing {
+            trip.resume(at: .now)
+            location.beginForegroundObservation(owner: owner, includeCompass: true)
         } else {
+            trip.pause()
             location.endForegroundObservation(owner: owner)
         }
     }
 
+    private func pause() {
+        requested = false
+        pageRequested = false
+        reconcile()
+    }
+
     private func status(_ reading: ToolboxSpeedReading) -> String {
-        guard requested else { return t("定位已暂停", "Location paused") }
+        guard requested else {
+            return trip.peak == nil ? t("开始后显示实时速度", "Start to see live speed") : t("行程已暂停", "Trip paused")
+        }
         switch location.foregroundState {
         case .denied: return t("请在系统设置中允许定位", "Allow location access in Settings")
         case .servicesDisabled: return t("系统定位服务已关闭", "Location Services are off")
@@ -290,6 +387,9 @@ private struct ToolboxSpeedometer: View {
             guard location.foregroundPrecise else { return t("请开启精确位置", "Turn on Precise Location") }
             guard reading.speed != nil else { return t("暂无速度读数", "Speed unavailable") }
             let value = distanceText(accuracy)
+            if (location.toolboxFix?.horizontalAccuracy ?? 0) > 50 {
+                return t("定位误差 ±\(value)，暂不计入行程", "Accuracy ±\(value) · Not counted toward trip")
+            }
             return t("水平精度 ±\(value)", "Horizontal accuracy ±\(value)")
         default: return t("正在定位…", "Locating…")
         }
@@ -297,79 +397,237 @@ private struct ToolboxSpeedometer: View {
 
     private func distanceText(_ value: Double?) -> String {
         guard let value else { return "—" }
-        let number = value.formatted(.number.precision(.fractionLength(0...1)))
-        return number + (unit == .imperial ? " ft" : " m")
+        return value.formatted(.number.precision(.fractionLength(0...1))) + (unit == .imperial ? " ft" : " m")
     }
 
-    private func instrument(_ title: String, value: String, detail: String, id: String) -> some View {
-        VStack(spacing: 3) {
-            Text(title).font(.caption.weight(.medium)).foregroundStyle(.secondary)
+    private func speedText(_ speed: Double?) -> String {
+        guard let speed, let converted = unit.value(metresPerSecond: speed) else { return "—" }
+        return converted.formatted(.number.precision(.fractionLength(1))) + " " + unit.rawValue
+    }
+
+    private func instrument(_ title: String, _ value: String, id: String) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(title).font(.subheadline).foregroundStyle(.secondary)
             Text(verbatim: value).font(.title3.weight(.semibold)).monospacedDigit()
-                .lineLimit(1).minimumScaleFactor(0.58)
-            Text(verbatim: detail).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                .lineLimit(1).minimumScaleFactor(0.55)
         }
-        .multilineTextAlignment(.center)
-        .frame(maxWidth: .infinity)
+        .frame(maxWidth: .infinity, alignment: .leading)
         .accessibilityElement(children: .combine)
-        .accessibilityIdentifier(id)
+        .accessibilityIdentifier("toolbox.speed." + id)
     }
 
     private func instruments(_ reading: ToolboxSpeedReading) -> some View {
-        let layout = typeSize.isAccessibilitySize
-            ? AnyLayout(VStackLayout(spacing: 14)) : AnyLayout(HStackLayout(spacing: 10))
-        let compass = locale.language.languageCode?.identifier == "zh"
-            ? ["北", "东北", "东", "东南", "南", "西南", "西", "西北"]
-            : ["N", "NE", "E", "SE", "S", "SW", "W", "NW"]
-        let vertical = reading.verticalAccuracy.map { "±" + distanceText($0) } ?? "—"
-        return layout {
-            instrument(t("海拔", "Altitude"), value: distanceText(reading.altitude),
-                       detail: vertical, id: "toolbox.speed.altitude")
-                .accessibilityHint(t("正负值为垂直精度", "The plus or minus value is vertical accuracy"))
-            instrument(t("行进方向", "Course"), value: reading.courseDegrees.map { "\($0)°" } ?? "—",
-                       detail: reading.compassIndex.map { compass[$0] } ?? "—", id: "toolbox.speed.course")
+        let number = trip.distance(in: unit).formatted(.number.precision(.fractionLength(2)))
+        let columns = Array(repeating: GridItem(.flexible(), alignment: .leading), count: typeSize.isAccessibilitySize ? 1 : 2)
+        return VStack(spacing: 16) {
+            LazyVGrid(columns: columns, spacing: 16) {
+                instrument(t("行程里程", "Trip distance"), number + (unit == .imperial ? " mi" : " km"), id: "distance")
+                instrument(t("计入时长", "Tracked time"), trip.elapsed, id: "elapsed")
+                instrument(t("平均速度", "Average speed"), speedText(trip.average), id: "average")
+                instrument(t("最高速度", "Top speed"), speedText(trip.peak), id: "peak")
+            }
+            Divider()
+            ToolboxSpeedCompass(location: location, active: observing && running,
+                                preciseFix: location.foregroundPrecise && reading.accuracy != nil,
+                                course: reading.courseDegrees, chinese: chinese)
+            Divider()
+            LazyVGrid(columns: columns, spacing: 16) {
+                instrument(t("海拔", "Altitude"), distanceText(reading.altitude), id: "altitude")
+                instrument(t("垂直精度", "Vertical accuracy"),
+                           reading.verticalAccuracy.map { "±" + distanceText($0) } ?? "—", id: "verticalAccuracy")
+            }
         }
+        .padding(18)
+        .background(.white.opacity(0.065), in: RoundedRectangle(cornerRadius: 24))
     }
 
-    private func controls(_ reading: ToolboxSpeedReading) -> some View {
-        VStack(spacing: 14) {
-            instruments(reading)
-            Label(status(reading), systemImage: reading.speed == nil ? "location.slash" : "location.fill")
-                .font(.subheadline.weight(.medium))
-                .foregroundStyle(reading.speed == nil ? Color.secondary : Color.mint)
-                .multilineTextAlignment(.center)
-                .fixedSize(horizontal: false, vertical: true)
-                .accessibilityIdentifier("toolbox.speed.status")
-            Picker(t("速度单位", "Speed unit"), selection: $unit) {
-                ForEach(ToolboxSpeedUnit.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+    private func dashboard(_ reading: ToolboxSpeedReading, size: CGSize) -> some View {
+        let wide = size.width >= 710 && !typeSize.isAccessibilitySize
+        let margin: CGFloat = wide ? 24 : 16
+        let layout = wide ? AnyLayout(HStackLayout(spacing: 24)) : AnyLayout(VStackLayout(spacing: 18))
+        let diameter = min(wide ? max(260, size.width * 0.49 - 40) : size.width - 2 * margin,
+                           max(228, min(570, size.height * (wide ? 0.94 : 0.55))))
+        return ScrollView {
+            layout {
+                VStack(spacing: 8) {
+                    ToolboxSpeedDial(reading: reading, unit: unit, title: t("当前速度", "Current speed"))
+                        .frame(width: max(1, diameter), height: max(1, diameter * 0.88))
+                    Label(status(reading), systemImage: reading.speed == nil ? "location.slash" : "location.fill")
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(reading.speed == nil ? Color.secondary : Color.mint)
+                        .multilineTextAlignment(.center)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("toolbox.speed.status")
+                    Picker(t("速度单位", "Speed unit"), selection: $unit) {
+                        ForEach(ToolboxSpeedUnit.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                    }
+                    .pickerStyle(.segmented)
+                    .frame(maxWidth: 330)
+                    .accessibilityIdentifier("toolbox.speed.unit")
+                }
+                .frame(maxWidth: wide ? max(260, diameter) : .infinity)
+                VStack(spacing: 12) {
+                    instruments(reading)
+                    Text(t("里程和均速按连续有效的 GPS 速度估算，退出速度表后清零。",
+                           "Distance and average use continuous GPS speed readings. Closing the speedometer clears this trip."))
+                        .font(.footnote).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .frame(maxWidth: 460)
             }
-            .pickerStyle(.segmented)
-            .accessibilityIdentifier("toolbox.speed.unit")
+            .frame(maxWidth: .infinity, minHeight: max(0, size.height - 32))
+            .padding(.horizontal, margin)
+            .padding(.vertical, 16)
+        }
+        .scrollBounceBehavior(.basedOnSize)
+    }
+
+    private var controls: some View {
+        let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout()) : AnyLayout(HStackLayout(spacing: 12))
+        let start = trip.peak == nil ? t("开始行程", "Start trip") : t("继续", "Resume")
+        return layout {
             Button {
                 guard visible && scenePhase == .active else { return }
-                if requested && !running {
-                    location.beginForegroundObservation(owner: owner)
-                } else {
-                    requested.toggle()
-                    reconcile()
-                }
+                if running { pause() }
+                else { requested = true; reconcile() }
             } label: {
-                Label(running ? t("暂停定位", "Pause location") :
-                        (requested ? t("重试", "Retry") : t("开始定位", "Start location")),
-                      systemImage: running ? "pause.fill" : "location.fill")
+                Label(running ? t("暂停", "Pause") : (requested ? t("重试", "Retry") : start),
+                      systemImage: running ? "pause.fill" : "play.fill")
                     .frame(maxWidth: .infinity, minHeight: 32)
             }
-            .buttonStyle(.bordered)
-            .controlSize(.large)
-            .tint(.mint)
+            .buttonStyle(.borderedProminent).tint(.mint).foregroundStyle(.black)
             .accessibilityIdentifier("toolbox.speed.toggle")
             if requested && !running {
-                Button(t("停止定位", "Stop location")) {
-                    requested = false
-                    reconcile()
-                }
-                .frame(minHeight: 44)
-                .accessibilityIdentifier("toolbox.speed.stop")
+                Button(t("停止定位", "Stop location")) { pause() }
+                    .frame(minHeight: 44)
+                    .accessibilityIdentifier("toolbox.speed.stop")
             }
+            Button(t("重置", "Reset")) { confirmingReset = true }
+                .disabled(trip.peak == nil)
+                .frame(minWidth: 64, minHeight: 44)
+                .accessibilityIdentifier("toolbox.speed.reset")
+        }
+        .frame(maxWidth: 480)
+        .padding(.horizontal, 16)
+        .padding(.vertical, 8)
+        .frame(maxWidth: .infinity)
+        .background(.bar)
+    }
+}
+
+/// Read this window's top edge, never another active iPad scene or the device's last gravity event.
+@MainActor
+private final class SpeedCompassWindow {
+    weak var probe: UIView?
+    var topEdge: ToolboxCompassReading.TopEdge? {
+        guard let orientation = probe?.window?.windowScene?.effectiveGeometry.interfaceOrientation else { return nil }
+        switch orientation {
+        case .portrait: return .top
+        case .portraitUpsideDown: return .bottom
+        case .landscapeLeft: return .left
+        case .landscapeRight: return .right
+        default: return nil
+        }
+    }
+}
+
+private struct SpeedWindowProbe: UIViewRepresentable {
+    let reference: SpeedCompassWindow
+    func makeUIView(context: Context) -> UIView {
+        let view = UIView()
+        view.isUserInteractionEnabled = false
+        reference.probe = view
+        return view
+    }
+    func updateUIView(_ uiView: UIView, context: Context) {}
+}
+
+@MainActor
+private struct ToolboxSpeedCompass: View {
+    let location: LocationServicesCenter
+    let active: Bool
+    let preciseFix: Bool
+    let course: Int?
+    let chinese: Bool
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @State private var window = SpeedCompassWindow()
+
+    private func t(_ zh: String, _ en: String) -> String { chinese ? zh : en }
+
+    var body: some View {
+        TimelineView(.animation(minimumInterval: 0.15, paused: !active)) { tick in
+            let sample = active ? location.foregroundHeading : nil
+            let reading = ToolboxCompassReading(sample, edge: window.topEdge, allowTrueNorth: preciseFix, now: tick.date)
+            let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(spacing: 10)) : AnyLayout(HStackLayout(spacing: 16))
+            layout {
+                ring(reading?.degrees)
+                    .aspectRatio(1, contentMode: .fit)
+                    .frame(maxWidth: 138)
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 6) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(t("屏幕朝向", "Screen heading")).font(.subheadline).foregroundStyle(.secondary)
+                        Text(direction(reading?.degrees)).font(.title2.bold()).foregroundStyle(.mint).monospacedDigit()
+                        Text(reference(reading)).font(.caption).foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    .accessibilityElement(children: .combine)
+                    .accessibilityIdentifier("toolbox.speed.compass")
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(t("GPS 行进方向", "GPS course")).font(.subheadline).foregroundStyle(.secondary)
+                        Text(direction(course)).font(.headline.monospacedDigit())
+                    }
+                    .accessibilityElement(children: .combine)
+                    .accessibilityIdentifier("toolbox.speed.course")
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }
+        .background(SpeedWindowProbe(reference: window))
+    }
+
+    private func reference(_ reading: ToolboxCompassReading?) -> String {
+        guard active else { return t("指南针已暂停", "Compass paused") }
+        if location.compassUnavailable { return t("指南针不可用", "Compass unavailable") }
+        guard let reading else { return t("等待有效朝向", "Waiting for heading") }
+        return (reading.trueNorth ? t("真北", "True north") : t("磁北", "Magnetic north")) + " ±\(reading.accuracy)°"
+    }
+
+    private func direction(_ degrees: Int?) -> String {
+        guard let degrees else { return "—" }
+        return "\(degrees)° " + ToolboxCompassReading.cardinal(degrees, chinese: chinese)
+    }
+
+    private func ring(_ degrees: Int?) -> some View {
+        Canvas { context, size in
+            let r = min(size.width, size.height) * 0.48
+            let center = CGPoint(x: size.width / 2, y: size.height / 2)
+            func point(_ angle: Double, _ scale: CGFloat) -> CGPoint {
+                let a = angle * .pi / 180
+                return CGPoint(x: center.x + r * scale * sin(a), y: center.y - r * scale * cos(a))
+            }
+            let heading = Double(degrees ?? 0)
+            for tick in 0..<36 {
+                let angle = Double(tick * 10) - heading
+                var path = Path()
+                path.move(to: point(angle, 1))
+                path.addLine(to: point(angle, tick.isMultiple(of: 9) ? 0.83 : 0.92))
+                context.stroke(path, with: .color(.white.opacity(degrees == nil ? 0.18 : 0.55)), lineWidth: 1.5)
+            }
+            guard degrees != nil else { return }
+            for index in 0..<4 {
+                let code = ToolboxCompassReading.cardinal(index * 90, chinese: chinese)
+                let label = Text(verbatim: code).font(.system(size: r * 0.24, weight: .bold))
+                    .foregroundColor(index == 0 ? .red : .white)
+                context.draw(label, at: point(Double(index * 90) - heading, 0.64))
+            }
+            var arrow = Path()
+            arrow.move(to: point(0, 0.42))
+            arrow.addLine(to: point(145, 0.34))
+            arrow.addLine(to: point(180, 0.16))
+            arrow.addLine(to: point(215, 0.34))
+            arrow.closeSubpath()
+            context.fill(arrow, with: .color(.mint))
         }
     }
 }

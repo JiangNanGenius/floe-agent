@@ -229,10 +229,12 @@ final class ToolboxWorkbenchUITests: XCTestCase {
         XCTAssertTrue(observed, "The production probe must publish actual hop observations")
         if app.buttons["停止"].exists {
             app.buttons["停止"].tap()
-            XCTAssertTrue(app.staticTexts["本次检测已停止。"].waitForExistence(timeout: 10))
+            let stopped = app.staticTexts["toolbox.traceroute.stopped"]
+            XCTAssertTrue(stopped.waitForExistence(timeout: 10))
+            XCTAssertEqual(stopped.label, "本次检测已停止。")
             capture(app, "traceroute-real-simulator-stopped")
         } else {
-            XCTAssertTrue(app.staticTexts["检测完成。"].exists, "The probe may finish before the UI can press Stop")
+            XCTAssertTrue(app.staticTexts["toolbox.traceroute.finished"].exists, "The probe may finish before the UI can press Stop")
         }
     }
 
@@ -243,9 +245,9 @@ final class ToolboxWorkbenchUITests: XCTestCase {
         let app = open("traceroute", anchor: "qualification.traceroute.count", extra: ["--dark"])
         defer { app.terminate() }
         app.buttons["开始"].tap()
-        XCTAssertTrue(app.staticTexts["检测完成。"].waitForExistence(timeout: 45))
+        XCTAssertTrue(app.staticTexts["toolbox.traceroute.finished"].waitForExistence(timeout: 45))
         let install = app.buttons["toolbox.traceroute.installIPDatabase"]
-        revealInForm(install, app: app, towardTop: true)
+        revealInForm(install, app: app, towardTop: false)
         XCTAssertTrue(install.waitForExistence(timeout: 10))
         capture(app, "traceroute-real-empty-database-action")
         install.tap()
@@ -269,7 +271,7 @@ final class ToolboxWorkbenchUITests: XCTestCase {
         XCTAssertTrue(receipt.waitForExistence(timeout: 45))
         XCTAssertTrue(receipt.label.hasPrefix("Installed: 2026-11"), receipt.label)
         app.buttons["开始"].tap()
-        XCTAssertTrue(app.staticTexts["检测完成。"].waitForExistence(timeout: 45))
+        XCTAssertTrue(app.staticTexts["toolbox.traceroute.finished"].waitForExistence(timeout: 45))
         let location = app.buttons["toolbox.traceroute.location.8.8.8.8"]
         revealInForm(location, app: app, towardTop: false)
         XCTAssertTrue(location.waitForExistence(timeout: 10))
@@ -315,11 +317,13 @@ final class ToolboxWorkbenchUITests: XCTestCase {
         app.buttons["toolbox.traceroute.map.done"].tap()
         XCTAssertTrue(app.staticTexts["qualification.traceroute.count"].exists)
         let refresh = app.buttons["toolbox.traceroute.refreshIPInformation"]
-        revealInForm(refresh, app: app, towardTop: true)
+        revealInForm(refresh, app: app, towardTop: false)
         XCTAssertTrue(refresh.exists && refresh.isHittable)
         XCTAssertTrue(refresh.isEnabled)
         refresh.tap()
-        XCTAssertTrue(app.staticTexts["检测完成。"].exists)
+        let finished = app.staticTexts["toolbox.traceroute.finished"]
+        revealInForm(finished, app: app, towardTop: true)
+        XCTAssertTrue(finished.exists)
     }
 
     @MainActor

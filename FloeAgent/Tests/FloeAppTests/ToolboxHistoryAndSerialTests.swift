@@ -1,11 +1,26 @@
 // SPDX-License-Identifier: MPL-2.0
-#if canImport(UIKit)
 import Foundation
 import Testing
 import FloeToolboxCore
+import FloeToolboxUI
+
+@Suite("Toolbox discovery")
+struct ToolboxDiscoveryTests {
+    @Test(arguments: ["zh_CN", "en_US"])
+    func tracerouteIsDiscoverableAcrossLanguages(_ identifier: String) {
+        for query in ["路由追踪", "路由跟踪", "tracerout", "Trace Route", "tracert"] {
+            let matches = ToolboxDirectoryFilter.tools(
+                availability: [.traceroute: .available, .ping: .available], group: .utilities,
+                query: query, locale: Locale(identifier: identifier)
+            )
+            #expect(matches == [.traceroute], "Query: \(query)")
+        }
+    }
+}
+
+#if canImport(UIKit)
 import FloeToolboxDiagnostics
 import FloeToolboxClients
-import FloeToolboxUI
 import FloeToolboxWorkbenches
 @testable import FloeApp
 

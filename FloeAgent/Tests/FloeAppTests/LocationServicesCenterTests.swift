@@ -21,7 +21,23 @@ import FloeTools
 @testable import FloeApp
 
 @MainActor
-private final class FakeLocationDriver: ForegroundLocationDriving, NavigationLocationDriving {
+private final class FakeLocationDriver: ForegroundHeadingDriving, NavigationLocationDriving {
+    var hasCompass = true
+    private(set) var headingStarts = 0
+    private(set) var headingStops = 0
+    private(set) var headingCallback: (@MainActor (ForegroundHeading?) -> Void)?
+    func startHeadingUpdates(id: UUID, receive: @escaping @MainActor (ForegroundHeading?) -> Void) -> Bool {
+        guard hasCompass, foregroundID == id else { return false }
+        headingStarts += 1
+        headingCallback = receive
+        return true
+    }
+    func stopHeadingUpdates(id: UUID) {
+        guard foregroundID == id else { return }
+        headingStops += 1
+        headingCallback = nil
+    }
+
     private(set) var foregroundID: UUID?
     private(set) var navigationID: UUID?
     private(set) var navigationCallback: (@MainActor (NavigationLocationEvent) -> Void)?
@@ -193,6 +209,56 @@ struct LocationServicesCenterTests {
             accuracy: accuracy,
             timestamp: timestamp
         )
+    }
+
+    @Test func speedCompassIsScopedToTheVisibleMeterNotTheNavigationLease() throws {
+        let driver = FakeLocationDriver(status: .authorizedWhenInUse)
+        let service = LocationServicesCenter(driver: driver)
+        enterForeground(service)
+        let map = UUID(), meter = UUID(), second = UUID(), navigation = UUID()
+        service.beginForegroundObservation(owner: map)
+        let stream = try #require(driver.foregroundID)
+        let started = service.beginNavigationObservation(owner: navigation, driving: true) { _ in }
+        #expect(started && driver.headingStarts == 0)
+        service.beginForegroundObservation(owner: meter, includeCompass: true)
+        service.beginForegroundObservation(owner: second, includeCompass: true)
+        #expect(driver.foregroundID == stream && driver.headingStarts == 1)
+        let old = try #require(driver.headingCallback)
+        let sample = ForegroundHeading(magnetic: 0, trueNorth: 3, accuracy: 1, timestamp: .now)
+        old(sample)
+        #expect(service.foregroundHeading == sample)
+        service.endForegroundObservation(owner: second)
+        #expect(driver.headingStops == 0)
+        service.endForegroundObservation(owner: meter)
+        #expect(driver.headingStops == 1 && service.foregroundHeading == nil)
+        #expect(driver.foregroundID == stream && driver.navigationID == navigation)
+        service.beginForegroundObservation(owner: meter, includeCompass: true)
+        old(.init(magnetic: 90, trueNorth: 95, accuracy: 2, timestamp: .now))
+        #expect(service.foregroundHeading == nil)
+        driver.headingCallback?(.init(magnetic: 190, trueNorth: 193, accuracy: 2, timestamp: .now))
+        #expect(service.foregroundHeading?.magnetic == 190)
+        service.applyBackgroundLocationInputs(supportEnabled: false, workEligible: false, fullyBackgroundScene: true)
+        #expect(driver.headingStops == 2 && service.foregroundHeading == nil)
+        enterForeground(service)
+        #expect(driver.headingStarts == 3)
+        driver.authorizationStatus = .denied
+        service.refreshAuthorizationStatus()
+        #expect(driver.headingStops == 3 && driver.headingCallback == nil)
+        #expect(service.foregroundHeading == nil)
+    }
+
+    @Test func noCompassStillAllowsForegroundLocation() throws {
+        let driver = FakeLocationDriver(status: .authorizedWhenInUse)
+        driver.hasCompass = false
+        let service = LocationServicesCenter(driver: driver)
+        enterForeground(service)
+        let meter = UUID()
+        service.beginForegroundObservation(owner: meter, includeCompass: true)
+        let id = try #require(driver.foregroundID)
+        driver.onEvent?(.foregroundLocation(id: id, value: sample(timestamp: .now)))
+        #expect(service.compassUnavailable && service.foregroundState == .active)
+        service.endForegroundObservation(owner: meter)
+        #expect(!service.compassUnavailable && driver.headingStops == 0)
     }
 
     @Test("A status refresh reads service availability once, even during an authorization change")
@@ -1085,6 +1151,79 @@ struct ToolboxSpeedometerTests {
                                      timestamp: now.addingTimeInterval(-age), altitude: altitude,
                                      verticalAccuracy: vertical, speed: speed, course: course)
         return ToolboxSpeedReading(fix: fix, live: live, precise: precise, unit: unit, now: now)
+    }
+
+    private func fix(_ offset: Double, _ speed: Double?, accuracy: Double = 5) -> ToolboxLocationFix {
+        .init(latitude: 0, longitude: 0, horizontalAccuracy: accuracy,
+              timestamp: now.addingTimeInterval(offset), speed: speed)
+    }
+
+    @Test func tripUsesMatchedIntervalsAcrossStopsAndUnitChanges() {
+        var trip = ToolboxSpeedTrip()
+        trip.resume(at: now)
+        trip.observe(fix(0, 10), precise: true, at: now)
+        #expect(trip.average == nil && trip.peak == 10)
+        trip.observe(fix(2, 20), precise: true, at: now.addingTimeInterval(2))
+        #expect(trip.metres == 30 && trip.seconds == 2 && trip.average == 15)
+        trip.observe(fix(2, 90), precise: true, at: now.addingTimeInterval(2))
+        trip.observe(fix(1, 99), precise: true, at: now.addingTimeInterval(2))
+        trip.observe(fix(3, 0), precise: true, at: now.addingTimeInterval(3))
+        trip.observe(fix(5, 0), precise: true, at: now.addingTimeInterval(5))
+        #expect(trip.peak == 20 && trip.average == 8 && trip.elapsed == "00:00:05")
+        #expect(trip.distance(in: .metric) == 0.04)
+        #expect(abs(trip.distance(in: .imperial) * 1609.344 - 40) < 0.001)
+        #expect(trip.distance(in: .metres) == 0.04)
+        #expect(ToolboxSpeedUnit.metric.value(metresPerSecond: trip.average ?? 0) == 28.8)
+    }
+
+    @Test func pauseLossOfPrecisionAndSignalGapsNeverBridgeSegments() {
+        var trip = ToolboxSpeedTrip()
+        func observe(_ time: Double, _ speed: Double?, _ precision: Bool = true, accuracy: Double = 5) {
+            trip.observe(fix(time, speed, accuracy: accuracy), precise: precision, at: now.addingTimeInterval(time))
+        }
+        trip.resume(at: now)
+        observe(-1, 100)
+        #expect(trip.peak == nil)
+        observe(0, 10)
+        trip.pause()
+        observe(1, 70)
+        trip.resume(at: now.addingTimeInterval(2))
+        observe(1.5, 80)
+        observe(2, 10)
+        observe(8, 10)
+        observe(9, nil)
+        observe(10, 10)
+        observe(11, 80, false)
+        observe(12, 10)
+        observe(13, 70, accuracy: 51)
+        observe(14, 10)
+        #expect(trip.peak == 10 && trip.seconds == 0)
+        observe(15, 10)
+        #expect(trip.metres == 10 && trip.seconds == 1)
+        trip = ToolboxSpeedTrip()
+        trip.resume(at: now.addingTimeInterval(16))
+        observe(15, 80)
+        #expect(trip.metres == 0 && trip.seconds == 0 && trip.peak == nil && trip.average == nil)
+    }
+
+    @Test func compassIsScreenRelativeAndIndependentOfGPSCourse() {
+        func compass(_ edge: ToolboxCompassReading.TopEdge?, north: Double = 350, accuracy: Double = 5,
+                     age: Double = 0, precise: Bool = true) -> ToolboxCompassReading? {
+            let sample = ForegroundHeading(magnetic: 10, trueNorth: north, accuracy: accuracy,
+                                           timestamp: now.addingTimeInterval(-age))
+            return ToolboxCompassReading(sample, edge: edge, allowTrueNorth: precise, now: now)
+        }
+        #expect(compass(.top)?.degrees == 350 && compass(.top)?.trueNorth == true)
+        #expect(compass(.right)?.degrees == 80 && compass(.left)?.degrees == 260)
+        #expect(compass(.bottom)?.degrees == 170)
+        #expect(compass(.top, north: -1)?.degrees == 10 && compass(.top, north: -1)?.trueNorth == false)
+        #expect(compass(.top, precise: false)?.degrees == 10)
+        #expect(compass(.top, north: 359.8)?.degrees == 0)
+        #expect(compass(nil) == nil && compass(.top, accuracy: -1) == nil)
+        #expect(compass(.top, age: 5.01) == nil && compass(.top, age: -2) == nil)
+        #expect(ToolboxCompassReading.cardinal(359, chinese: true) == "北")
+        #expect(ToolboxCompassReading.cardinal(135, chinese: false) == "SE")
+        #expect(reading(0, course: 95).courseDegrees == nil && compass(.top) != nil)
     }
 
     @Test func actualSpeedAndUnits() {

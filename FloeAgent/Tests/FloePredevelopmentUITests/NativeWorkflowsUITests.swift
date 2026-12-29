@@ -135,7 +135,7 @@ import UIKit
         XCTAssertTrue(close.isHittable)
         close.tap()
         XCTAssertTrue(entry.waitForExistence(timeout: 10))
-        XCTAssertTrue(entry.wait(for: \.isHittable, equalTo: true, timeout: 5))
+        XCTAssertTrue(entry.wait(for: \.isHittable, toEqual: true, timeout: 5))
         entry.tap()
         XCTAssertTrue(search.waitForExistence(timeout: 10))
         XCTAssertEqual(app.textFields.matching(identifier: "toolbox.navigation.search").count, 1)
@@ -144,11 +144,17 @@ import UIKit
         search.typeText("Ab")
         XCTAssertEqual(search.value as? String, "Ab")
         XCTAssertEqual(app.textFields.matching(identifier: "toolbox.navigation.search").count, 1)
+        let cancel = app.buttons["toolbox.navigation.cancelSearch"]
+        XCTAssertTrue(cancel.isHittable)
+        cancel.tap()
+        XCTAssertTrue(app.buttons["toolbox.navigation.mode.transit"].waitForExistence(timeout: 5))
+        XCTAssertFalse(cancel.exists)
+        XCTAssertEqual(app.textFields.matching(identifier: "toolbox.navigation.search").count, 1)
         XCTAssertTrue(search.isHittable)
         XCTAssertTrue(close.isHittable)
         close.tap()
         XCTAssertTrue(entry.waitForExistence(timeout: 10))
-        XCTAssertTrue(entry.wait(for: \.isHittable, equalTo: true, timeout: 5))
+        XCTAssertTrue(entry.wait(for: \.isHittable, toEqual: true, timeout: 5))
     }
     func testDiagnosticsRefreshExpandAndFeedbackAreIndependent() {
         let settings = app.buttons["sidebar.settings"].firstMatch

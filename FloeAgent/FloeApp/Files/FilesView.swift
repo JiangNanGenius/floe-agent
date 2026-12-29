@@ -15,6 +15,7 @@ import FloeWorkspace
 struct FilesView: View {
     @StateObject private var viewModel: FilesViewModel
     @StateObject private var center: FilesCenter
+    @State private var lanTransfer: LANTransferView.Start?
     @State private var imageCreation: RemoteImageCreationView.Start?
     @State private var videoEditingAttachment: AttachmentRef?
     @State private var engineeringAttachment: AttachmentRef?
@@ -38,6 +39,7 @@ struct FilesView: View {
                         Button("files.files_view.generate_image") { imageCreation = .init() }
                     }
                     .buttonStyle(.borderedProminent)
+                    lanButton.buttonStyle(.bordered)
                 }
             } else {
                 recentList
@@ -46,6 +48,9 @@ struct FilesView: View {
         .background(FloeTheme.readingSurface)
         .navigationTitle("tab.files")
         .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                lanButton
+            }
             ToolbarItem(placement: .primaryAction) {
                 Menu {
                     Button("files.open", systemImage: "doc.badge.plus") {
@@ -70,6 +75,9 @@ struct FilesView: View {
                 Task { await viewModel.didPickDocument(url: url) }
             }
             .ignoresSafeArea()
+        }
+        .sheet(item: $lanTransfer) { start in
+            LANTransferView(start: start)
         }
         .sheet(item: $imageCreation) { start in
             RemoteImageCreationView(center: center, start: start)
@@ -111,6 +119,12 @@ struct FilesView: View {
                 }
             )
         }
+    }
+
+    private var lanButton: some View {
+        Button { lanTransfer = .init() } label: {
+            Label(WorkbenchText.t("局域网传输", "Local Network Transfer"), systemImage: "arrow.left.arrow.right.circle")
+        }.accessibilityIdentifier("files.lan")
     }
 
     static func isVideoAttachment(_ attachment: AttachmentRef) -> Bool {
@@ -155,6 +169,14 @@ struct FilesView: View {
                             Label("files.preview", systemImage: "eye")
                         }
                         .accessibilityIdentifier("files.row.preview")
+                        Button(WorkbenchText.t("发送到附近设备", "Send to Nearby Device"), systemImage: "paperplane") {
+                            if let source = try? center.resolveURL(for: attachment) {
+                                lanTransfer = .init(file: .init(source, name: attachment.displayName))
+                            } else {
+                                lanTransfer = .init(inaccessible: true)
+                            }
+                        }
+                        .accessibilityIdentifier("files.row.sendNearby")
                         if attachment.kind == .image {
                             Button("files.image.reference_action", systemImage: "photo.badge.plus") {
                                 imageCreation = .init(useReferences: true, source: attachment)

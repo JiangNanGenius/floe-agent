@@ -206,6 +206,7 @@ public enum ToolboxDirectoryFilter {
     public static func aliases(for tool: ToolboxTool) -> String {
         return switch tool {
         case .location: "GPS GNSS 经纬度 定位 地图"
+        case .traceroute: "路由跟踪 路由追踪 路径跟踪 路径追踪 逐跳 tracert trace route traceroute"
         case .level: "水平 倾斜 角度 校准 归零 inclinometer tilt angle"
         case .ruler: "尺子 量角器 长度 角度 protractor"
         case .motion: "陀螺仪 加速度 gyroscope accelerometer"

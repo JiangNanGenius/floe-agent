@@ -143,6 +143,20 @@ protocol ForegroundLocationDriving: LocationServiceDriving {
     func stopForegroundUpdates(id: UUID)
 }
 
+/// Raw heading is referenced to the hardware top edge. Each window may be rotated differently.
+struct ForegroundHeading: Equatable, Sendable {
+    let magnetic: Double
+    let trueNorth: Double
+    let accuracy: Double
+    let timestamp: Date
+}
+
+@MainActor
+protocol ForegroundHeadingDriving: ForegroundLocationDriving {
+    func startHeadingUpdates(id: UUID, receive: @escaping @MainActor (ForegroundHeading?) -> Void) -> Bool
+    func stopHeadingUpdates(id: UUID)
+}
+
 enum NavigationLocationEvent: Sendable {
     case fix(SendableLocation)
     case waiting
@@ -160,7 +174,7 @@ protocol NavigationLocationDriving: LocationServiceDriving {
 /// static initializer or the launch path — so app startup does not block on a
 /// location XPC connection.
 @MainActor
-final class CoreLocationDriver: NSObject, ForegroundLocationDriving, NavigationLocationDriving {
+final class CoreLocationDriver: NSObject, ForegroundHeadingDriving, NavigationLocationDriving {
     var onEvent: (@MainActor (LocationDriverEvent) -> Void)?
 
     private var _authorizationManager: CLLocationManager?
@@ -223,7 +237,17 @@ final class CoreLocationDriver: NSObject, ForegroundLocationDriving, NavigationL
             guard let value = locations.last else { return }
             deliver(.foregroundLocation(id: id, value: .init(systemLocation: value)))
         }
+        var receiveHeading: (@MainActor (ForegroundHeading?) -> Void)?
+        func locationManager(_ manager: CLLocationManager, didUpdateHeading heading: CLHeading) {
+            receiveHeading?(ForegroundHeading(magnetic: heading.magneticHeading, trueNorth: heading.trueHeading,
+                                               accuracy: heading.headingAccuracy, timestamp: heading.timestamp))
+        }
         func locationManager(_ manager: CLLocationManager, didFailWithError error: any Error) {
+            // A compass fault must not end a shared location stream.
+            if (error as? CLError)?.code == .headingFailure {
+                receiveHeading?(nil)
+                return
+            }
             guard CoreLocationDriver.shouldStopCoarseUpdates(after: error) else { return }
             deliver(.foregroundFailed(id: id))
         }
@@ -242,8 +266,23 @@ final class CoreLocationDriver: NSObject, ForegroundLocationDriving, NavigationL
         manager.startUpdatingLocation()
     }
 
+    func startHeadingUpdates(id: UUID, receive: @escaping @MainActor (ForegroundHeading?) -> Void) -> Bool {
+        guard let request = foregroundRequest, request.id == id, CLLocationManager.headingAvailable() else { return false }
+        request.delegate.receiveHeading = receive
+        request.manager.headingFilter = kCLHeadingFilterNone
+        request.manager.startUpdatingHeading()
+        return true
+    }
+
+    func stopHeadingUpdates(id: UUID) {
+        guard let request = foregroundRequest, request.id == id, request.delegate.receiveHeading != nil else { return }
+        request.delegate.receiveHeading = nil
+        request.manager.stopUpdatingHeading()
+    }
+
     func stopForegroundUpdates(id: UUID) {
         guard let request = foregroundRequest, request.id == id else { return }
+        stopHeadingUpdates(id: id)
         request.manager.stopUpdatingLocation()
         request.manager.delegate = nil
         foregroundRequest = nil
@@ -495,6 +534,11 @@ final class LocationServicesCenter: ObservableObject {
     @Published private(set) var foregroundPrecise = false
     private var foregroundOwners: Set<UUID> = []
     private var foregroundGeneration: UUID?
+    private var compassOwners: Set<UUID> = []
+    private var compassGeneration: UUID?
+    // Read by the compass dial on its own refresh schedule. Do not invalidate every map on each sensor event.
+    private(set) var foregroundHeading: ForegroundHeading?
+    private(set) var compassUnavailable = false
     private var navigationLease: (id: UUID, receive: @MainActor (NavigationLocationEvent) -> Void)?
     /// Memory-only recent background fix, consumed by the same explicit
     /// location tool as a one-shot. Accuracy remains the system's real value.
@@ -646,9 +690,10 @@ final class LocationServicesCenter: ObservableObject {
 
     // MARK: - Explicit, visible Toolbox observation
 
-    func beginForegroundObservation(owner: UUID) {
+    func beginForegroundObservation(owner: UUID, includeCompass: Bool = false) {
         guard allowsSystemLocation else { foregroundState = .unavailable; return }
         foregroundOwners.insert(owner)
+        if includeCompass { compassOwners.insert(owner) }
         refreshAuthorizationStatus()
         if authorizationStatus == .notDetermined {
             foregroundState = .waitingForPermission
@@ -658,6 +703,7 @@ final class LocationServicesCenter: ObservableObject {
     }
 
     func endForegroundObservation(owner: UUID) {
+        compassOwners.remove(owner)
         foregroundOwners.remove(owner)
         reconcileForegroundObservation()
     }
@@ -668,7 +714,36 @@ final class LocationServicesCenter: ObservableObject {
         refreshAuthorizationStatus()
     }
 
+    private func stopCompass() {
+        let started = compassGeneration != nil && !compassUnavailable
+        compassGeneration = nil
+        foregroundHeading = nil
+        compassUnavailable = false
+        if started, let id = foregroundGeneration {
+            (driver as? any ForegroundHeadingDriving)?.stopHeadingUpdates(id: id)
+        }
+    }
+
+    private func reconcileCompass() {
+        guard let id = foregroundGeneration, !compassOwners.isEmpty else { stopCompass(); return }
+        guard compassGeneration == nil else { return }
+        let capture = UUID()
+        compassGeneration = capture
+        let started = Date()
+        let available = (driver as? any ForegroundHeadingDriving)?.startHeadingUpdates(id: id) { [weak self] sample in
+            guard let self, self.foregroundGeneration == id, self.compassGeneration == capture,
+                  !self.compassOwners.isEmpty, !self.fullyBackgroundScene else { return }
+            if let sample {
+                guard sample.timestamp >= started, sample.timestamp.timeIntervalSinceNow <= 1,
+                      self.foregroundHeading.map({ sample.timestamp >= $0.timestamp }) ?? true else { return }
+            }
+            self.foregroundHeading = sample
+        }
+        compassUnavailable = available != true
+    }
+
     private func stopForegroundStream() {
+        stopCompass()
         if let id = foregroundGeneration {
             (driver as? any ForegroundLocationDriving)?.stopForegroundUpdates(id: id)
         }
@@ -700,6 +775,7 @@ final class LocationServicesCenter: ObservableObject {
             foregroundState = .locating
             observer.startForegroundUpdates(id: id)
         }
+        reconcileCompass()
     }
 
     /// Requests the first When-In-Use authorization from an active feature.

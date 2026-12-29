@@ -29,7 +29,7 @@ private actor HeldWorkbenchTrace: DiagnosticWorkbenchService {
     func emit(_ index: Int, ttl: Int, address: String? = "192.0.2.1", status: TraceHop.Status = .intermediate,
               requestID: UUID? = nil) async {
         guard let id = requests[index] else { return }
-        let value = TraceHop(ttl: ttl, address: address, milliseconds: status == .timeout ? [] : [1], status: status)
+        let value = TraceHop(ttl: ttl, address: address, milliseconds: status == .timeout || status == .unreachable ? [] : [1], status: status)
         hops[index, default: []].append(value)
         await observers[index]?(.init(requestID: requestID ?? id, value: .hop(value)))
     }
@@ -85,11 +85,48 @@ private actor WorkbenchInformationGate {
         await service.emit(1, ttl: 2, address: nil, status: .timeout)
         await service.emit(1, ttl: 3, address: "192.0.2.9", status: .reached)
         #expect(model.running && model.rows.count == 3)
+        #expect(model.traceSummary?.outcome == .running)
+        #expect(model.traceSummary?.destinationTimes == [])
+        #expect(model.traceSummary?.count == 3 && model.traceSummary?.timeouts == 1)
+        let filtered = model.displayRows(hidingTimeouts: true)
+        #expect(filtered.map(\.id) == [first, model.rows[2].id])
+        #expect(filtered.map(\.title) == ["1 · 192.0.2.1", "3 · 192.0.2.9"])
+        #expect(model.displayRows(hidingTimeouts: false).count == 3)
         if case .timeout = model.rows[1].status {} else { Issue.record("Timeout row was not explicit") }
         await service.finish(1); await run.value
         #expect(!model.running && !model.failed && model.rows.count == 3)
+        #expect(model.traceSummary?.outcome == .reached)
+        #expect(model.traceSummary?.destinationTimes == [1])
         #expect(model.rows.first?.id == first)
         observation.cancel(); await model.close()
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func timeoutsAndUnreachableDoNotImplyArrivalEvenAfterRestoring() async throws {
+        let service = HeldWorkbenchTrace(), model = try DiagnosticWorkbenchModel(tool: .traceroute, service: service)
+        model.target = "fixture.example"
+        #expect(model.traceSummary == nil)
+        let first = try #require(model.run()); await service.wait(1)
+        await service.emit(1, ttl: 1, address: nil, status: .timeout)
+        await service.emit(1, ttl: 2, address: nil, status: .timeout)
+        await service.finish(1); await first.value
+        #expect(model.traceSummary?.outcome == .unconfirmed)
+        #expect(model.traceSummary?.canHideTimeouts == false)
+        #expect(model.displayRows(hidingTimeouts: true).count == 2)
+        let second = try #require(model.run()); await service.wait(2)
+        #expect(model.traceSummary?.timeouts == 0)
+        await service.emit(2, ttl: 1)
+        await service.emit(2, ttl: 2, address: nil, status: .unreachable)
+        await service.finish(2); await second.value
+        #expect(model.traceSummary?.outcome == .unreachable)
+        #expect(model.traceSummary?.destinationTimes == [])
+        let retained = try #require(model.retainedTraceroute)
+        await model.close()
+        let fresh = try DiagnosticWorkbenchModel(tool: .traceroute, service: service)
+        fresh.restoreTraceroute(retained.removingIPInformation())
+        #expect(fresh.traceSummary == model.traceSummary)
+        #expect(await service.invocationCount == 2)
+        await fresh.close()
     }
 
     @Test(.timeLimit(.minutes(1)))
@@ -122,6 +159,7 @@ private actor WorkbenchInformationGate {
         let run = try #require(model.run()); await service.wait(1); await service.emit(1, ttl: 1)
         await service.finish(1, failure: .system("fixture socket error")); await run.value
         #expect(model.failed && model.rows.count == 1)
+        #expect(model.traceSummary?.outcome == .failed)
         model.target = "close.example"
         let next = try #require(model.run()); await service.wait(2); await service.emit(2, ttl: 1)
         await model.close(); await next.value
@@ -369,6 +407,7 @@ private actor WorkbenchInformationGate {
         fresh.restoreTraceroute(retained)
         #expect(fresh.rows.map(\.id) == oldModel.rows.map(\.id))
         #expect(fresh.cancelled && !fresh.running && !fresh.stopping)
+        #expect(fresh.traceSummary?.outcome == .stopped)
         #expect(fresh.request?.target == "old.example" && fresh.target == "next-draft.example")
         #expect(await freshService.invocationCount == 0)
         await oldService.emit(1, ttl: 2)

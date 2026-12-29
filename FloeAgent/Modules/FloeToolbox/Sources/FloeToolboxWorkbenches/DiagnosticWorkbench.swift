@@ -329,6 +329,51 @@ public struct DiagnosticRequestSnapshot: Sendable {
     }
 }
 public enum DiagnosticRequestState: Sendable { case running, completed, failed, cancelled }
+/// A presentation of the accepted observations only. Ending the worker does not imply arrival.
+public struct TracerouteSummary: Equatable, Sendable {
+    public enum Outcome: Sendable { case running, stopped, failed, reached, unreachable, unconfirmed }
+    public let outcome: Outcome
+    public let count: Int
+    public let timeouts: Int
+    public let destinationTimes: [Double]
+
+    init(hops: [TraceHop], running: Bool, cancelled: Bool, failed: Bool) {
+        count = hops.count
+        timeouts = hops.filter { $0.status == .timeout }.count
+        if cancelled { outcome = .stopped }
+        else if failed { outcome = .failed }
+        else if running { outcome = .running }
+        else if hops.last?.status == .reached { outcome = .reached }
+        else if hops.last?.status == .unreachable { outcome = .unreachable }
+        else { outcome = .unconfirmed }
+        destinationTimes = outcome == .reached ? (hops.last?.milliseconds ?? []) : []
+    }
+
+    public var canHideTimeouts: Bool { timeouts > 0 && timeouts < count }
+    var finished: Bool { outcome == .reached || outcome == .unreachable || outcome == .unconfirmed }
+
+    func headline(locale: Locale) -> String {
+        switch outcome {
+        case .running: workbenchText("正在追踪…", "Tracing…", locale)
+        case .stopped: workbenchText("本次检测已停止。", "This check was stopped.", locale)
+        case .failed: workbenchText("追踪中断", "Trace interrupted", locale)
+        case .reached: workbenchText("已到达目标", "Destination reached", locale)
+        case .unreachable: workbenchText("本次未能到达目标", "Couldn’t reach the destination", locale)
+        case .unconfirmed: workbenchText("追踪结束，未确认到达", "Trace ended without confirming arrival", locale)
+        }
+    }
+
+    var symbol: String {
+        switch outcome {
+        case .running: "point.3.connected.trianglepath.dotted"
+        case .stopped: "stop.circle"
+        case .failed, .unreachable: "exclamationmark.triangle"
+        case .reached: "checkmark.circle.fill"
+        case .unconfirmed: "questionmark.circle"
+        }
+    }
+}
+
 @MainActor public final class DiagnosticWorkbenchModel: ObservableObject {
     @Published public var target = ""
     @Published public var ports = "22, 80, 443"
@@ -358,6 +403,16 @@ public enum DiagnosticRequestState: Sendable { case running, completed, failed, 
     private var stopGeneration = UUID()
     private let ipInformation: TracerouteIPInformationProvider?
     private var traceHops: [TraceHop] = []
+    public var traceSummary: TracerouteSummary? {
+        guard tool == .traceroute, request != nil else { return nil }
+        return .init(hops: traceHops, running: running, cancelled: cancelled, failed: failed)
+    }
+
+    public func displayRows(hidingTimeouts: Bool) -> [DiagnosticDisplayRow] {
+        guard hidingTimeouts, traceSummary?.canHideTimeouts == true else { return rows }
+        return rows.filter { $0.status != .timeout }
+    }
+
     private var traceRowIDs: [Int: UUID] = [:]
     private var traceAddresses: [Int: String] = [:]
     private var ipGeneration = UUID()
@@ -704,6 +759,7 @@ public struct DiagnosticWorkbenchView: View {
     private let ipInformationSettings: AnyView?
     @State private var showsIPInformationSettings = false
     @State private var ipLocation: TracerouteIPMapSelection?
+    @State private var hidingTimeoutsFor: UUID?
     public init(model: DiagnosticWorkbenchModel, history: AnyView? = nil,
                 onUseEndpoint: ((ToolboxTool, String, UInt16?) -> Void)? = nil, onOpenSettings: (() -> Void)? = nil,
                 ipInformationSettings: AnyView? = nil) {
@@ -733,17 +789,25 @@ public struct DiagnosticWorkbenchView: View {
         Form {
             if model.tool == .lan {
                 LANDiscoveryWorkbenchSections(model: model, onUseEndpoint: onUseEndpoint, onOpenSettings: onOpenSettings)
-            } else {
-            Section {
-                if ![ToolboxTool.lan,.wifi].contains(model.tool) { TextField(workbenchText("地址或主机名","Address or hostname",locale),text:$model.target).autocorrectionDisabled().disabled(model.running) }
-                if model.tool == .port { TextField(workbenchText("端口，以逗号分隔","Comma-separated ports",locale),text:$model.ports).disabled(model.running) }
-                if model.tool == .dns { Picker(workbenchText("记录类型","Record type",locale),selection:$model.recordType) { ForEach(DNSRecordType.allCases,id:\.rawValue) { Text(String(describing:$0).uppercased()).tag($0) } }.disabled(model.running) }
-                HStack {
-                    Button(workbenchText("开始","Start",locale)) { model.run() }.disabled(model.running || model.stopping)
-                    if model.running { ProgressView().controlSize(.small); Button(workbenchText("停止","Stop",locale)) { model.cancel() } }
-                    if model.stopping { ProgressView().controlSize(.small); Text(workbenchText("正在停止…", "Stopping…", locale)).foregroundStyle(.secondary) }
+            } else if model.tool == .traceroute {
+                Section {
+                    traceInput
+                    traceActions
                 }
-            }
+            } else {
+                Section {
+                    if model.tool != .wifi {
+                        TextField(workbenchText("地址或主机名","Address or hostname",locale),text:$model.target)
+                            .autocorrectionDisabled().disabled(model.running)
+                    }
+                    if model.tool == .port { TextField(workbenchText("端口，以逗号分隔","Comma-separated ports",locale),text:$model.ports).disabled(model.running) }
+                    if model.tool == .dns { Picker(workbenchText("记录类型","Record type",locale),selection:$model.recordType) { ForEach(DNSRecordType.allCases,id:\.rawValue) { Text(String(describing:$0).uppercased()).tag($0) } }.disabled(model.running) }
+                    HStack {
+                        Button(workbenchText("开始","Start",locale)) { model.run() }.disabled(model.running || model.stopping)
+                        if model.running { ProgressView().controlSize(.small); Button(workbenchText("停止","Stop",locale)) { model.cancel() } }
+                        if model.stopping { ProgressView().controlSize(.small); Text(workbenchText("正在停止…", "Stopping…", locale)).foregroundStyle(.secondary) }
+                    }
+                }
             }
             if let error = model.failure {
                 Section {
@@ -758,14 +822,18 @@ public struct DiagnosticWorkbenchView: View {
                 if let request = model.request {
                     LabeledContent(workbenchText("本次检测","This check",locale),value:request.description)
                 }
-                if model.cancelled { Text(workbenchText("本次检测已停止。","This check was stopped.",locale)).foregroundStyle(.secondary) }
-                if model.tool == .traceroute, model.request != nil, !model.running, !model.stopping, !model.failed, !model.cancelled {
-                    Text(workbenchText("检测完成。", "Check complete.", locale)).foregroundStyle(.secondary)
+                if let summary = model.traceSummary {
+                    traceHeader(summary)
+                } else if model.cancelled {
+                    Text(workbenchText("本次检测已停止。","This check was stopped.",locale)).foregroundStyle(.secondary)
                 }
-                if model.tool == .traceroute { ipInformationControls }
-                ForEach(model.rows) { row in
+                ForEach(model.displayRows(hidingTimeouts: hideTimeouts)) { row in
                     VStack(alignment: .leading, spacing: 4) {
-                        LabeledContent(row.title) { Text(display(row)).textSelection(.enabled) }
+                        if model.tool == .traceroute {
+                            traceRow(row)
+                        } else {
+                            LabeledContent(row.title) { Text(display(row)).textSelection(.enabled) }
+                        }
                         if let information = row.ipInformation {
                             TracerouteIPInformationSummary(information: information) {
                                 ipLocation = TracerouteIPMapSelection(information: information)
@@ -775,6 +843,7 @@ public struct DiagnosticWorkbenchView: View {
                         }
                     }
                 }
+                if model.tool == .traceroute { ipInformationControls }
                 if model.tool == .wifi { Text(workbenchText("未取得的信息显示为 —。","Unavailable information is shown as —.",locale)).font(.caption).foregroundStyle(.secondary) }
             }
             }
@@ -804,6 +873,98 @@ public struct DiagnosticWorkbenchView: View {
             TracerouteIPLocationView(information: selection.information)
         }
     }
+    private var emptyTarget: Bool { model.target.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+    private var hideTimeouts: Bool { hidingTimeoutsFor != nil && hidingTimeoutsFor == model.request?.id }
+
+    private var traceActions: some View {
+        HStack(spacing: 12) {
+            if model.stopping {
+                ProgressView().controlSize(.small)
+                Text(workbenchText("正在停止…", "Stopping…", locale)).foregroundStyle(.secondary)
+            } else if model.running {
+                ProgressView().controlSize(.small)
+                Button(workbenchText("停止", "Stop", locale), role: .cancel) { model.cancel() }
+                    .buttonStyle(.bordered)
+            } else {
+                Button(workbenchText("开始", "Start", locale)) { model.run() }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(emptyTarget)
+            }
+        }
+        .frame(minHeight: 44)
+    }
+
+    private var traceInput: some View {
+        HStack {
+            TextField(workbenchText("地址或主机名", "Address or hostname", locale), text: $model.target)
+                .autocorrectionDisabled()
+                #if os(iOS)
+                .keyboardType(.URL)
+                .textInputAutocapitalization(.never)
+                #endif
+                .submitLabel(.go)
+                .onSubmit { if !emptyTarget { model.run() } }
+                .accessibilityIdentifier("toolbox.traceroute.target")
+            if !model.target.isEmpty && !model.running {
+                Button(workbenchText("清空地址", "Clear address", locale), systemImage: "xmark.circle.fill") {
+                    model.target = ""
+                }
+                .labelStyle(.iconOnly).buttonStyle(.borderless)
+                .foregroundStyle(.secondary).frame(minWidth: 44, minHeight: 44)
+            }
+        }
+        .disabled(model.running || model.stopping)
+    }
+
+    @ViewBuilder private func traceHeader(_ summary: TracerouteSummary) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(alignment: .firstTextBaseline) {
+                Image(systemName: summary.symbol)
+                    .foregroundStyle(summary.outcome == .reached ? Color.green : Color.secondary)
+                    .accessibilityHidden(true)
+                Text(summary.headline(locale: locale))
+                    .font(.headline)
+                    .accessibilityIdentifier(summary.finished ? "toolbox.traceroute.finished" :
+                        (summary.outcome == .stopped ? "toolbox.traceroute.stopped" : "toolbox.traceroute.progress"))
+            }
+            if summary.count > 0 {
+                let hops = workbenchText("已记录 \(summary.count) 跳",
+                                         summary.count == 1 ? "1 hop recorded" : "\(summary.count) hops recorded", locale)
+                let timeouts = workbenchText("\(summary.timeouts) 跳超时",
+                                             summary.timeouts == 1 ? "1 timeout" : "\(summary.timeouts) timeouts", locale)
+                Text("\(hops) · \(timeouts)").font(.subheadline.monospacedDigit()).foregroundStyle(.secondary)
+            }
+            if !summary.destinationTimes.isEmpty {
+                let times = summary.destinationTimes.map { String(format: "%.2f ms", $0) }.joined(separator: " · ")
+                Text(workbenchText("目标往返时间 \(times)", "Destination round trip: \(times)", locale))
+                    .font(.subheadline.monospacedDigit())
+            }
+            if summary.timeouts > 0 {
+                Text(workbenchText("部分节点可能不回应，超时不一定表示网络中断。",
+                                   "Some hops do not reply. A timeout alone does not mean the connection failed.", locale))
+                    .font(.footnote).foregroundStyle(.secondary)
+            }
+        }
+        .padding(.vertical, 4)
+        if summary.canHideTimeouts {
+            Toggle(workbenchText("隐藏超时节点", "Hide timed-out hops", locale), isOn: Binding(
+                get: { hideTimeouts },
+                set: { hidingTimeoutsFor = $0 ? model.request?.id : nil }
+            ))
+            .accessibilityIdentifier("toolbox.traceroute.hideTimeouts")
+        }
+    }
+
+    private func traceRow(_ row: DiagnosticDisplayRow) -> some View {
+        let hop = Text(row.title).font(.body.monospacedDigit()).textSelection(.enabled)
+        let value = Text(display(row)).font(.subheadline.monospacedDigit()).textSelection(.enabled)
+            .foregroundStyle(row.status == .unreachable ? Color.orange : Color.secondary)
+        return ViewThatFits(in: .horizontal) {
+            HStack { hop.fixedSize(); Spacer(minLength: 12); value.fixedSize() }
+            VStack(alignment: .leading, spacing: 4) { hop; value }
+        }
+    }
+
     @ViewBuilder private var ipInformationControls: some View {
         if model.ipInformationDatabaseUnavailable {
             VStack(alignment: .leading, spacing: 8) {

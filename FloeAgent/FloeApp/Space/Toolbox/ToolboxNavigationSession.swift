@@ -75,7 +75,70 @@ struct ToolboxDrivingCourse: Equatable {
     }
 }
 
+/// Ignore callbacks from before the latest fix, including a newer weak fix.
+/// Reprojecting the same fix on a newly installed leg is not a driver callback.
+struct ToolboxNavigationSignal {
+    enum Decision { case ignore, suspend, use }
+    private var latest: Date?
+
+    mutating func receive(_ timestamp: Date, usable: Bool, now: Date) -> Decision {
+        guard ToolboxNavigationReadout.fresh(timestamp, now: now),
+              latest.map({ timestamp > $0 }) ?? true else { return .ignore }
+        latest = timestamp
+        return usable ? .use : .suspend
+    }
+}
+
+enum ToolboxRerouteStatus {
+    case locating, checking, calculating, offline, coolingDown, ready
+
+    static func resolve(hasFix: Bool, needsRoute: Bool, calculating: Bool,
+                        online: Bool, retryAfter: Date, now: Date) -> Self {
+        guard hasFix else { return .locating }
+        if calculating { return .calculating }
+        guard needsRoute else { return .checking }
+        guard online else { return .offline }
+        return now < retryAfter ? .coolingDown : .ready
+    }
+}
+
 enum ToolboxNavigationTurn {
+    struct FollowOn {
+        let symbol: String
+        let text: String
+        let gap: Double
+
+        init?(ahead: Double, current: Double, following: Double, symbol: String, text: String) {
+            // Only link adjacent, closely spaced maneuvers on this leg. Once
+            // past the first turn, the spacing is no longer a live distance.
+            let gap = following - current
+            guard (0...150).contains(ahead), gap > 0, gap <= 100 else { return nil }
+            self.symbol = symbol
+            self.text = text
+            self.gap = gap
+        }
+
+        func instruction(_ locale: Locale) -> String {
+            let distance = ToolboxNavigationTurn.distanceText(gap, locale: locale)
+            return navigationText("随后再行\(distance)，\(text)", "Then in \(distance), \(text)", locale)
+        }
+    }
+
+    static func distanceText(_ metres: Double, locale: Locale) -> String {
+        guard metres > 0 else { return navigationText("现在", "Now", locale) }
+        guard metres < 200, locale.measurementSystem == .metric else {
+            return navigationDistance(metres, locale: locale)
+        }
+        // Avoid showing zero before the turn or rounding to a fraction of a kilometre.
+        let value = max(1, metres.rounded())
+        return Measurement(value: value, unit: UnitLength.meters)
+            .formatted(.measurement(width: .abbreviated, usage: .asProvided).locale(locale))
+    }
+
+    static func canSpeak(muted: Bool, onceWhileMuted: Bool, live: Bool) -> Bool {
+        live && (!muted || onceWhileMuted)
+    }
+
     static func symbol(incoming a: (x: Double, y: Double)?, outgoing b: (x: Double, y: Double)?) -> String {
         guard let a, let b else { return "location.fill" }
         let turn = atan2(a.x * b.y - a.y * b.x, a.x * b.x + a.y * b.y)
@@ -85,10 +148,12 @@ enum ToolboxNavigationTurn {
         return "arrow.up"
     }
 
-    static func spokenText(_ instruction: String, ahead distance: Double, locale: Locale) -> String {
-        guard distance > 0 else { return instruction }
-        let amount = navigationDistance(distance, locale: locale)
-        return navigationText("\(amount) 后，\(instruction)", "In \(amount), \(instruction)", locale)
+    static func spokenText(_ instruction: String, ahead distance: Double, locale: Locale,
+                           followOn: FollowOn? = nil) -> String {
+        let amount = distanceText(distance, locale: locale)
+        let first = distance > 0 ? navigationText("\(amount) 后，\(instruction)", "In \(amount), \(instruction)", locale) : instruction
+        guard let followOn else { return first }
+        return first + navigationText("。", ". ", locale) + followOn.instruction(locale)
     }
 }
 
@@ -151,6 +216,7 @@ struct ToolboxNavigationRoute: Identifiable {
         let offset: Double
         let text: String
         let symbol: String
+        let coordinate: CLLocationCoordinate2D?
     }
 
     let id = UUID()
@@ -195,8 +261,11 @@ struct ToolboxNavigationRoute: Identifiable {
             let instructions = step.instructions.trimmingCharacters(in: .whitespacesAndNewlines)
             if !instructions.isEmpty {
                 let position = max(minimum, offset ?? expected)
+                // Estimated offsets remain useful for distances, but never pin an inferred turn.
+                let anchor = stepCount > 0 ? geometry[0].coordinate : nil
                 guidance.append(.init(offset: position, text: instructions,
-                                      symbol: ToolboxNavigationTurn.symbol(incoming: lastSegment, outgoing: next)))
+                                      symbol: ToolboxNavigationTurn.symbol(incoming: lastSegment, outgoing: next),
+                                      coordinate: anchor.flatMap { CLLocationCoordinate2DIsValid($0) ? $0 : nil }))
                 minimum = position
             }
             lastSegment = Self.vector(geometry, count: stepCount, fromStart: false) ?? lastSegment
@@ -303,6 +372,20 @@ final class ToolboxNavigationSession: ObservableObject {
         guard let route, let index = maneuver?.index, route.steps.indices.contains(index) else { return nil }
         return route.steps[index]
     }
+    var followOn: ToolboxNavigationTurn.FollowOn? {
+        guard mode == .driving, let travelled = liveProgress, let route, let index = maneuver?.index,
+              let current = step, current.coordinate != nil, route.steps.indices.contains(index + 1) else { return nil }
+        let next = route.steps[index + 1]
+        guard next.coordinate != nil else { return nil }
+        return .init(ahead: current.offset - travelled, current: current.offset, following: next.offset,
+                     symbol: next.symbol, text: next.text)
+    }
+
+    var rerouteStatus: ToolboxRerouteStatus? {
+        guard phase == .guiding, mode != .transit, guidanceState != .following else { return nil }
+        return .resolve(hasFix: liveFix != nil, needsRoute: confirmedDeviation || route == nil,
+                        calculating: routeCalculating, online: online, retryAfter: nextReroute, now: .now)
+    }
     var title: String { destination?.name ?? navigationText("目的地", "Destination", locale) }
     var finalTitle: String { (trip?.stops.last ?? draft?.stops.last)?.place.name ?? title }
     var currentTripLocation: CLLocation? {
@@ -350,6 +433,7 @@ final class ToolboxNavigationSession: ObservableObject {
     private var previewObservation: Bool = false
     private var locationWait: Task<Void, Never>?
     private var signalWatchdog: Task<Void, Never>?
+    private var signal = ToolboxNavigationSignal()
     private var request: Task<Void, Never>?
     private var requestID = UUID()
     private var lookahead: Task<Void, Never>?
@@ -376,7 +460,7 @@ final class ToolboxNavigationSession: ObservableObject {
     private var wantsStart = false
     private var nextReroute = Date.distantPast
     private var confirmedDeviation = false
-    private var online = true
+    @Published private var online = true
     private var network: NWPathMonitor?
     private var guideModel: ToolboxGuideModel?
     private var modelID: UUID?
@@ -526,13 +610,14 @@ final class ToolboxNavigationSession: ObservableObject {
         locateForPreview()
     }
 
-    func repeatInstruction() {
-        guard !muted, liveProgress != nil, let maneuver, let step else { return }
-        speak(step.text, ahead: maneuver.distance)
+    func repeatInstruction(onceWhileMuted: Bool = false) {
+        guard ToolboxNavigationTurn.canSpeak(muted: muted, onceWhileMuted: onceWhileMuted, live: liveProgress != nil),
+              let maneuver, let step else { return }
+        speak(step.text, ahead: maneuver.distance, followOn: followOn)
     }
 
-    private func speak(_ instruction: String, ahead distance: Double) {
-        voice.say(ToolboxNavigationTurn.spokenText(instruction, ahead: distance, locale: locale), locale: locale)
+    private func speak(_ instruction: String, ahead distance: Double, followOn: ToolboxNavigationTurn.FollowOn?) {
+        voice.say(ToolboxNavigationTurn.spokenText(instruction, ahead: distance, locale: locale, followOn: followOn), locale: locale)
     }
 
     func toggleMute() {
@@ -849,6 +934,16 @@ final class ToolboxNavigationSession: ObservableObject {
         let owner = UUID()
         guard location.beginNavigationObservation(owner: owner, driving: mode == .driving, receive: { [weak self] event in
             guard let self, self.liveOwner == owner else { return }
+            if self.phase == .guiding, self.mode != .transit, case .fix(let sample) = event {
+                if let current = self.fix, sample.timestamp < current.timestamp { return }
+                switch self.signal.receive(sample.timestamp, usable: Self.usable(sample, accuracy: 50), now: .now) {
+                case .ignore: return
+                case .suspend:
+                    if self.fix != nil || self.guidanceState != .locating { self.loseSignal() }
+                    return
+                case .use: break
+                }
+            }
             self.consumeLive(event)
         }) else { return false }
         liveOwner = owner
@@ -909,8 +1004,8 @@ final class ToolboxNavigationSession: ObservableObject {
                 issue = .permission
             }
         case .waiting:
-            breakTrack()
-            if phase == .guiding, mode != .transit, route != nil { loseSignal() }
+            if phase == .guiding, mode != .transit { loseSignal() }
+            else { breakTrack() }
         case .fix(let sample):
             guard Self.usable(sample, accuracy: 50) else { return }
             if let previous = fix, sample.timestamp < previous.timestamp { return }
@@ -922,7 +1017,13 @@ final class ToolboxNavigationSession: ObservableObject {
                 return
             }
             guard mode != .transit else { return }
+            armWatchdog(sample.timestamp)
+            if request != nil {
+                if guidanceState != .rerouting { guidanceState = .rerouting }
+                return
+            }
             guard let route, var tracker else {
+                guidanceState = .disconnected
                 retryReroute()
                 return
             }
@@ -930,8 +1031,6 @@ final class ToolboxNavigationSession: ObservableObject {
             let result = tracker.observe(point: route.point(Self.position(sample).coordinate), accuracy: sample.accuracy,
                                          speed: sample.speed, timestamp: sample.timestamp, course: sample.course)
             guard result != .waiting else { return }
-            armWatchdog(sample.timestamp)
-            guard request == nil else { return }
             self.tracker = tracker
             if result == .arrived || passedWaypoint(sample, previousRemaining: previousRemaining) {
                 arrive(at: sample)
@@ -944,14 +1043,18 @@ final class ToolboxNavigationSession: ObservableObject {
                 confirmedDeviation = false
                 let fraction = tracker.remainingDistance / tracker.totalDistance
                 updateEstimates(distance: route.distance * fraction, duration: route.duration * fraction)
+                let previousIndex = maneuver?.index
                 maneuver = maneuvers?.observe(travelled: tracker.travelled, speed: sample.speed)
+                if previousIndex != nil, previousIndex != maneuver?.index { voice.stop() }
                 if !muted, let next = maneuver, let prompt = next.prompt, let step {
-                    speak(step.text, ahead: prompt == .upcoming ? next.distance : 0)
+                    speak(step.text, ahead: prompt == .upcoming ? next.distance : 0,
+                          followOn: prompt == .upcoming ? followOn : nil)
                 }
                 prepareUpcomingLegs()
                 updateGuide(route: route, travelled: tracker.travelled, speed: sample.speed)
             case .offRoute, .reroute:
                 voice.stop()
+                maneuver = nil
                 invalidateGuideWindow()
                 if result == .reroute { confirmedDeviation = true }
                 let lostRoute = guidanceState == .disconnected
@@ -1052,9 +1155,7 @@ final class ToolboxNavigationSession: ObservableObject {
     }
 
     func retryReroute() {
-        guard phase == .guiding, mode != .transit, confirmedDeviation || route == nil,
-              guidanceState == .disconnected || guidanceState == .offRoute, online,
-              let fix, Self.usable(fix, accuracy: 50), Date.now >= nextReroute else { return }
+        guard rerouteStatus == .ready, let fix = liveFix else { return }
         requestRoute(from: Self.position(fix), replacing: true)
     }
 
@@ -1066,7 +1167,7 @@ final class ToolboxNavigationSession: ObservableObject {
             let available = path.status == .satisfied
             Task { @MainActor in
                 guard let self, self.active, self.liveOwner == owner else { return }
-                self.online = available
+                if self.online != available { self.online = available }
                 if !available && self.guidanceState == .offRoute {
                     self.guidanceState = .disconnected
                 } else if available { self.retryReroute() }
@@ -1087,6 +1188,7 @@ final class ToolboxNavigationSession: ObservableObject {
 
     private func loseSignal() {
         fix = nil
+        maneuver = nil
         breakTrack()
         guidanceState = .locating
         confirmedDeviation = false
@@ -1097,6 +1199,7 @@ final class ToolboxNavigationSession: ObservableObject {
 
     private func stopTracking() {
         drivingCourse = .init()
+        signal = .init()
         if let owner = liveOwner { location.endNavigationObservation(owner: owner) }
         liveOwner = nil
         signalWatchdog?.cancel()

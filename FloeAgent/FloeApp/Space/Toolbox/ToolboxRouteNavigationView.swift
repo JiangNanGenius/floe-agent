@@ -3,6 +3,20 @@ import Foundation
 
 enum ToolboxNavigationViewMode: Equatable {
     case following, overview, browsing
+    case inspecting(route: UUID, step: Int)
+
+    func inspectedStep(route: UUID?, count: Int) -> Int? {
+        guard case let .inspecting(id, index) = self, id == route,
+              index >= 0, index < count else { return nil }
+        return index
+    }
+
+    /// Only offer steps with a real map location. Keep the original list numbering.
+    func adjacentStep(route: UUID, count: Int, forward: Bool, hasPoint: (Int) -> Bool) -> Int? {
+        guard let index = inspectedStep(route: route, count: count) else { return nil }
+        let direction = forward ? 1 : -1
+        return stride(from: index + direction, to: forward ? count : -1, by: direction).first(where: hasPoint)
+    }
 
     var receivesFixes: Bool { self == .following }
 
@@ -11,8 +25,12 @@ enum ToolboxNavigationViewMode: Equatable {
     }
 
     static func sidebar(width: CGFloat, height: CGFloat) -> CGFloat? {
-        guard width >= 780 || (width >= 560 && width > height) else { return nil }
+        guard width >= 780 || (width >= 560 && width > height) || (width >= 500 && height < 380) else { return nil }
         return min(370, max(280, width * 0.44))
+    }
+
+    static func compactMapActions(width: CGFloat, height: CGFloat) -> Bool {
+        width < 440 || height < 220
     }
 
     static func canEnd(requested: UUID?, active: UUID?) -> Bool {
@@ -52,7 +70,9 @@ struct ToolboxRouteNavigationView: View {
     @State private var mapsFailed = false
     @State private var editingStops: EditRequest?
     @State private var editedDraft: ToolboxTripDraft?
-    @State private var addingStop = false
+    @State private var stopDraft: ToolboxTripDraft?
+    @State private var editingQuery = false
+    @State private var invalidStop = false
     @State private var showingLibrary = false
     @State private var namingRoute = false
     @State private var routeName = ""
@@ -110,7 +130,10 @@ struct ToolboxRouteNavigationView: View {
                 }
             }
             ToolbarItemGroup(placement: .secondaryAction) {
-                Button(t("我的路线", "My routes"), systemImage: "bookmark") { showingLibrary = true }
+                Button(t("我的路线", "My routes"), systemImage: "bookmark") {
+                    cancelSearch()
+                    showingLibrary = true
+                }
                     .accessibilityIdentifier("toolbox.navigation.library")
                 if session.draft != nil {
                     Button(t("保存路线", "Save route"), systemImage: "bookmark.fill") {
@@ -133,30 +156,32 @@ struct ToolboxRouteNavigationView: View {
         .onAppear {
             FloeLogger(category: .app).info("directions appear")
             session.showPlanner(planner)
-            query = session.destination?.name ?? ""
+            query = destinationName
             if !session.active || viewMode != .browsing { syncCamera() }
         }
         .onDisappear {
             FloeLogger(category: .app).info("directions disappear")
             session.hidePlanner(planner)
-            search.cancel()
+            cancelSearch()
         }
         .onChange(of: scenePhase) { _, phase in
             if phase == .active { session.refreshAuthorization() }
         }
-        .onChange(of: query) { _, value in
-            guard searching else { return }
-            search.suggest(value, near: session.fix)
-        }
+        .onChange(of: session.routeID) { _, _ in cancelSearch() }
+        .onChange(of: session.draft) { _, _ in cancelSearch() }
         .onChange(of: session.selectedID) { _, _ in
+            if case .inspecting = viewMode {
+                viewMode = turnByTurn ? (camera.positionedByUser ? .browsing : .following) : .overview
+            }
             if !turnByTurn || !camera.positionedByUser { syncCamera() }
         }
         .onChange(of: session.legs.map(\.id)) { _, _ in
+            if case .inspecting = viewMode { return }
             if (viewMode == .overview || session.phase == .preview) && !camera.positionedByUser { showWholeRoute() }
         }
         .onChange(of: session.phase) { _, phase in
             if phase == .guiding {
-                searching = false
+                cancelSearch()
                 viewMode = .following
             }
             if !session.active {
@@ -171,7 +196,11 @@ struct ToolboxRouteNavigationView: View {
                let sample, session.liveFix != nil { follow(sample) }
         }
         .onChange(of: camera.positionedByUser) { _, moved in
-            if moved { viewMode = .browsing }
+            if moved {
+                // Keep the inspected turn marked while the user zooms or pans around it.
+                if case .inspecting = viewMode { return }
+                viewMode = .browsing
+            }
         }
         .alert(t("结束导航？", "End navigation?"), isPresented: Binding(
             get: { endingJourney != nil }, set: { if !$0 { endingJourney = nil } }
@@ -216,7 +245,7 @@ struct ToolboxRouteNavigationView: View {
     }
 
     private func compactPlanner(height: CGFloat) -> some View {
-        let focused = searching && showsPlaceSearch
+        let focused = showsSearchOptions && showsPlaceSearch
         let simple = showsPlaceSearch && !focused && session.destination == nil
             && places.places.isEmpty && search.results.isEmpty && search.completions.isEmpty
             && !session.storageFailed && !typeSize.isAccessibilitySize && height >= 410
@@ -246,7 +275,14 @@ struct ToolboxRouteNavigationView: View {
                     MapPolyline(route.line).stroke(.blue.opacity(0.35), lineWidth: 5)
                 }
             }
-            if let route = session.route { MapPolyline(route.line).stroke(.blue, lineWidth: 7) }
+            if let route = session.route {
+                MapPolyline(route.line).stroke(turnByTurn && session.liveProgress == nil ? Color.secondary : .blue, lineWidth: 7)
+                if let index = viewMode.inspectedStep(route: route.id, count: route.steps.count),
+                   let point = route.steps[index].coordinate {
+                    Marker(route.steps[index].text, systemImage: route.steps[index].symbol, coordinate: point)
+                        .tint(.indigo)
+                }
+            }
             ForEach(session.legs.filter { $0.id != session.selectedID }) { leg in
                 MapPolyline(leg.line).stroke(.blue.opacity(0.5), lineWidth: 4)
             }
@@ -280,23 +316,91 @@ struct ToolboxRouteNavigationView: View {
             recordedLayout = true
             FloeLogger(category: .app).info("directions firstLayout")
         }
-        .overlay(alignment: .bottomTrailing) {
-            if turnByTurn {
-                mapActions.padding(10)
-            } else if let fix = session.fix {
-                Button {
-                    viewMode = .following
-                    follow(fix)
-                } label: {
-                    Image(systemName: viewMode.receivesFixes ? "location.fill" : "location")
-                        .frame(width: 44, height: 44)
-                }
-                .buttonStyle(.borderedProminent)
-                .padding(12)
-                .accessibilityLabel(t("回到当前位置", "Recenter"))
-                .accessibilityIdentifier("toolbox.navigation.recenter")
+        .overlay(alignment: .topLeading) {
+            if session.phase == .preview, !showsSearchOptions, let route = session.route,
+               let index = viewMode.inspectedStep(route: route.id, count: route.steps.count) {
+                stepBrowser(route, index: index).padding(10)
             }
         }
+        .overlay(alignment: .bottomTrailing) {
+            if turnByTurn {
+                GeometryReader { proxy in
+                    mapActions(size: proxy.size)
+                        .padding(10)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
+                }
+            } else {
+                HStack(spacing: 8) {
+                    if session.route != nil && viewMode != .overview {
+                        Button {
+                            viewMode = .overview
+                            showWholeRoute()
+                        } label: {
+                            Image(systemName: "point.topleft.down.to.point.bottomright.curvepath")
+                                .frame(width: 44, height: 44)
+                                .background(.regularMaterial, in: Circle())
+                        }
+                        .accessibilityLabel(t("查看已规划路线", "Show planned route"))
+                        .accessibilityIdentifier("toolbox.navigation.overview")
+                    }
+                    if let fix = session.fix {
+                        Button {
+                            viewMode = .following
+                            follow(fix)
+                        } label: {
+                            Image(systemName: viewMode.receivesFixes ? "location.fill" : "location")
+                                .frame(width: 44, height: 44)
+                                .foregroundStyle(.white).background(Color.indigo, in: Circle())
+                        }
+                        .accessibilityLabel(t("回到当前位置", "Recenter"))
+                        .accessibilityIdentifier("toolbox.navigation.recenter")
+                    }
+                }
+                .buttonStyle(.plain)
+                .padding(12)
+            }
+        }
+    }
+
+    private func inspect(_ route: ToolboxNavigationRoute, index: Int) {
+        guard session.route?.id == route.id, route.steps.indices.contains(index),
+              let point = route.steps[index].coordinate else { return }
+        showingSteps = false
+        viewMode = .inspecting(route: route.id, step: index)
+        camera = .camera(.init(centerCoordinate: point, distance: 550, heading: 0, pitch: 0))
+    }
+
+    private func stepBrowser(_ route: ToolboxNavigationRoute, index: Int) -> some View {
+        let count = route.steps.count
+        func arrow(forward: Bool) -> some View {
+            let target = viewMode.adjacentStep(route: route.id, count: count, forward: forward) {
+                route.steps[$0].coordinate != nil
+            }
+            return Button {
+                if let target { inspect(route, index: target) }
+            } label: {
+                Image(systemName: forward ? "chevron.forward" : "chevron.backward")
+                    .frame(width: 44, height: 44).contentShape(Rectangle())
+            }
+            .disabled(target == nil)
+            .accessibilityLabel(forward ? t("下一个转向点", "Next direction") : t("上一个转向点", "Previous direction"))
+            .accessibilityIdentifier(forward ? "toolbox.navigation.nextStep" : "toolbox.navigation.previousStep")
+        }
+        return HStack(spacing: 0) {
+            arrow(forward: false)
+            Button { inspect(route, index: index) } label: {
+                Text("\(index + 1) / \(count)")
+                    .font(.subheadline.bold().monospacedDigit())
+                    .lineLimit(1)
+                    .frame(minWidth: 44, minHeight: 44)
+                    .contentShape(Rectangle())
+            }
+            .accessibilityLabel(t("回到第 \(index + 1) 步", "Center on step \(index + 1)"))
+            .accessibilityValue(route.steps[index].text)
+            arrow(forward: true)
+        }
+        .buttonStyle(.borderless)
+        .background(.regularMaterial, in: Capsule())
     }
 
     private var showsPlaceSearch: Bool { !session.active && session.phase != .arrived && session.resumeCheckpoint == nil }
@@ -341,8 +445,8 @@ struct ToolboxRouteNavigationView: View {
                     .buttonStyle(.borderedProminent)
                     .accessibilityIdentifier("toolbox.navigation.done")
             } else {
-                if !searching { modePicker }
-                if searching || !search.results.isEmpty || !search.completions.isEmpty { searchOptions }
+                if !showsSearchOptions { modePicker }
+                if showsSearchOptions { searchOptions }
                 else if session.destination == nil { savedPlaces }
                 else { routePreview }
             }
@@ -354,22 +458,55 @@ struct ToolboxRouteNavigationView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
+    private var destinationName: String { session.draft?.stops.last?.place.name ?? session.destination?.name ?? "" }
+
+    private var showsSearchOptions: Bool {
+        searching || editingQuery || stopDraft != nil || search.loading || search.failed
+            || !search.results.isEmpty || !search.completions.isEmpty
+    }
+
+    private func cancelSearch() {
+        search.cancel()
+        searching = false
+        editingQuery = false
+        stopDraft = nil
+        invalidStop = false
+        query = destinationName
+    }
+
     private var searchBar: some View {
         HStack(spacing: 4) {
             Image(systemName: "magnifyingglass").foregroundStyle(.secondary).accessibilityHidden(true)
-            TextField(t("搜索地址或地点", "Search addresses or places"), text: $query)
+            TextField(stopDraft == nil ? t("搜索地址或地点", "Search addresses or places") : t("搜索途经点", "Search for a stop"),
+                      text: Binding(get: { query }, set: { value in
+                          query = value
+                          editingQuery = true
+                          invalidStop = false
+                          search.suggest(value, near: session.fix)
+                      }))
                 .focused($searching)
                 .submitLabel(.search)
-                .onSubmit { search.search(query, near: session.fix) }
+                .onSubmit {
+                    invalidStop = false
+                    search.search(query, near: session.fix)
+                }
                 .accessibilityIdentifier("toolbox.navigation.search")
             if !query.isEmpty {
                 Button(t("清空搜索", "Clear search"), systemImage: "xmark.circle.fill") {
                     query = ""
+                    editingQuery = true
+                    invalidStop = false
                     search.cancel()
                     searching = true
                 }
                 .labelStyle(.iconOnly)
                 .frame(minWidth: 44, minHeight: 44)
+            }
+            if showsSearchOptions {
+                Button(t("取消", "Cancel")) { cancelSearch() }
+                    .frame(minWidth: 44, minHeight: 44)
+                    .padding(.trailing, 8)
+                    .accessibilityIdentifier("toolbox.navigation.cancelSearch")
             }
         }
         .padding(.leading, 12)
@@ -378,6 +515,14 @@ struct ToolboxRouteNavigationView: View {
     }
 
     @ViewBuilder private var searchOptions: some View {
+        if let stopDraft, let destination = stopDraft.stops.last?.place.name {
+            Label(t("在到达\(destination)前添加途经点", "Add a stop before \(destination)"), systemImage: "plus.circle")
+                .font(.subheadline.weight(.medium))
+        }
+        if invalidStop {
+            Text(t("无法添加此站，请选择与相邻站点不同的地点。", "Choose a different location from the stops immediately before and after it."))
+                .font(.callout).foregroundStyle(.secondary)
+        }
         if search.loading { ProgressView(t("正在搜索…", "Searching…")) }
         if search.failed {
             Text(t("未找到地点。请检查网络或换个名称。", "No places found. Check your connection or try another name."))
@@ -431,10 +576,11 @@ struct ToolboxRouteNavigationView: View {
                 ToolboxStopList(stops: draft.stops, origin: draft.origin, completed: 0)
                 HStack {
                     Button(t("添加途经点", "Add stop"), systemImage: "plus") {
-                        addingStop = true
+                        stopDraft = draft
                         query = ""
                         searching = true
                     }
+                    .accessibilityIdentifier("toolbox.navigation.addStop")
                     Button(t("编辑站序", "Edit stops")) { openEditor() }
                 }
             }
@@ -566,12 +712,15 @@ struct ToolboxRouteNavigationView: View {
         }
     }
 
-    private var mapActions: some View {
+    private func mapActions(size: CGSize) -> some View {
+        let compact = ToolboxNavigationViewMode.compactMapActions(width: size.width, height: size.height)
+        let layout = size.height < 180 ? AnyLayout(HStackLayout(spacing: 8)) :
+            AnyLayout(VStackLayout(alignment: .trailing, spacing: 8))
         let canShowRoute = session.route != nil
         let remaining = (session.trip?.stops.count ?? 0) - (session.trip?.completedCount ?? 0)
         let overview = session.legs.count < remaining ? t("已规划路段", "Planned legs") : t("全程", "Overview")
         let followLabel = session.mode == .driving ? t("回到跟车", "Resume follow") : t("回到当前位置", "Recenter")
-        return VStack(alignment: .trailing, spacing: 8) {
+        return layout {
             if viewMode.receivesFixes, session.mode == .driving {
                 Button {
                     guard viewMode.acceptsUpdate(positionedByUser: camera.positionedByUser) else { return }
@@ -592,8 +741,7 @@ struct ToolboxRouteNavigationView: View {
                     viewMode = .overview
                     showWholeRoute()
                 } label: {
-                    Label(overview, systemImage: "point.topleft.down.to.point.bottomright.curvepath")
-                        .padding(.horizontal, 12).frame(minHeight: 44)
+                    mapActionLabel(overview, symbol: "point.topleft.down.to.point.bottomright.curvepath", compact: compact)
                         .background(.regularMaterial, in: Capsule())
                 }
                 .buttonStyle(.plain)
@@ -605,8 +753,7 @@ struct ToolboxRouteNavigationView: View {
                     if let sample = session.liveFix { follow(sample) }
                     else { camera = .automatic }
                 } label: {
-                    Label(followLabel, systemImage: "location.fill")
-                        .padding(.horizontal, 12).frame(minHeight: 44)
+                    mapActionLabel(followLabel, symbol: "location.fill", compact: compact)
                         .foregroundStyle(.white).background(Color.indigo, in: Capsule())
                 }
                 .buttonStyle(.plain)
@@ -617,23 +764,36 @@ struct ToolboxRouteNavigationView: View {
         .dynamicTypeSize(...DynamicTypeSize.accessibility1)
     }
 
+    @ViewBuilder private func mapActionLabel(_ title: String, symbol: String, compact: Bool) -> some View {
+        if compact {
+            Label(title, systemImage: symbol).labelStyle(.iconOnly).font(.title3)
+                .frame(width: 44, height: 44).contentShape(Circle())
+        } else {
+            Label(title, systemImage: symbol)
+                .padding(.horizontal, 12).frame(minHeight: 44)
+        }
+    }
+
     private var maneuverCard: some View {
         let live = session.liveProgress != nil
-        let instruction: (symbol: String, title: String) = switch session.guidanceState {
-        case .locating: ("location.slash", t("等待精确定位", "Waiting for an accurate location"))
-        case .offRoute: ("arrow.triangle.turn.up.right.diamond", t("已偏离路线", "Off the route"))
-        case .rerouting: ("arrow.trianglehead.clockwise", t("正在重算路线…", "Recalculating…"))
-        case .disconnected: ("wifi.slash", t("暂时无法重算路线", "Can't recalculate right now"))
-        case .following where !live: ("location.slash", t("等待精确定位", "Waiting for an accurate location"))
-        case .following: (session.step?.symbol ?? "location.fill", session.step?.text ?? t("继续前往目的地", "Continue to your destination"))
+        let instruction: (symbol: String, title: String) = switch session.rerouteStatus {
+        case .checking: ("location.magnifyingglass", t("正在确认是否偏航", "Checking your position on the route"))
+        case .calculating: ("arrow.trianglehead.clockwise", t("正在重算路线…", "Recalculating…"))
+        case .offline: ("wifi.slash", t("网络已断开，等待重算", "Offline · Waiting to reroute"))
+        case .coolingDown: ("clock", t("重算未成功，请稍后重试", "Couldn't reroute. Try again shortly."))
+        case .ready: ("arrow.triangle.turn.up.right.diamond", t("需要重新规划路线", "New route needed"))
+        case nil where live: (session.step?.symbol ?? "location.fill", session.step?.text ?? t("继续前往目的地", "Continue to your destination"))
+        default: ("location.slash", t("等待精确定位", "Waiting for an accurate location"))
         }
-        let next: ToolboxNavigationRoute.Step? = {
+        let next: (symbol: String, text: String)? = {
+            if let close = session.followOn { return (close.symbol, close.instruction(locale)) }
             guard !simple, live, let route = session.route, let index = session.maneuver?.index,
                   route.steps.indices.contains(index + 1) else { return nil }
-            return route.steps[index + 1]
+            let following = route.steps[index + 1]
+            return (following.symbol, t("随后 · \(following.text)", "Then · \(following.text)"))
         }()
         return NavigationTurnBanner(instruction: instruction, distance: live ? session.maneuver?.distance : nil,
-                                    next: next.map { ($0.symbol, $0.text) }, simple: simple, live: live, locale: locale)
+                                    next: next, simple: simple, live: live, locale: locale)
     }
 
     private var tripDetails: some View {
@@ -648,7 +808,7 @@ struct ToolboxRouteNavigationView: View {
                     }
                 }
                 NavigationTripMetrics(estimate: estimate, locale: locale)
-            } else if session.guidanceState == .disconnected {
+            } else if session.rerouteStatus == .ready {
                 Button(t("重试重算", "Retry route")) { session.retryReroute() }.frame(minHeight: 44)
                 if let issue = session.issue { issueLabel(issue) }
             } else {
@@ -680,11 +840,12 @@ struct ToolboxRouteNavigationView: View {
     private var drivingActions: some View {
         HStack(spacing: 0) {
             muteButton
-            Button(t("重播", "Repeat"), systemImage: "arrow.counterclockwise") {
-                session.repeatInstruction()
+            let once = session.muted
+            Button(once ? t("播一次", "Play once") : t("重播", "Repeat"), systemImage: "arrow.counterclockwise") {
+                session.repeatInstruction(onceWhileMuted: once)
             }
-            .disabled(session.muted || session.liveProgress == nil || session.step == nil)
-            .accessibilityLabel(t("重播下一步", "Repeat direction"))
+            .disabled(session.liveProgress == nil || session.step == nil)
+            .accessibilityLabel(once ? t("播报下一步一次，保持静音", "Play direction once and stay muted") : t("重播下一步", "Repeat direction"))
             .accessibilityIdentifier("toolbox.navigation.repeat")
             stepsButton
             if session.mode == .driving {
@@ -779,7 +940,25 @@ struct ToolboxRouteNavigationView: View {
                         if !route.name.isEmpty { Text(route.name).font(.headline) }
                         if route.steps.isEmpty { Text(t("暂无转向指引", "No turn directions available")) }
                         ForEach(route.steps.indices, id: \.self) { index in
-                            stepRow(route.steps[index], at: index)
+                            let step = route.steps[index]
+                            if step.coordinate != nil {
+                                Button {
+                                    inspect(route, index: index)
+                                } label: {
+                                    HStack {
+                                        stepRow(step, at: index)
+                                        Spacer(minLength: 8)
+                                        Image(systemName: "map").foregroundStyle(.tint).accessibilityHidden(true)
+                                    }
+                                    .frame(minHeight: 44)
+                                    .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityHint(t("在地图上查看这一步", "Show this step on the map"))
+                                .accessibilityIdentifier("toolbox.navigation.step.\(index)")
+                            } else {
+                                stepRow(step, at: index)
+                            }
                         }
                     }
                     if !route.notices.isEmpty {
@@ -851,19 +1030,24 @@ struct ToolboxRouteNavigationView: View {
 
     private func select(_ item: MKMapItem, userPin: Bool = false) {
         let lookup = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        searching = false
-        query = item.name ?? query
-        search.cancel()
-        if addingStop, var stops = session.draft?.stops,
-           let place = ToolboxMapPlace(item: item, query: lookup.isEmpty ? nil : lookup, userPin: userPin) {
-            addingStop = false
+        guard showsPlaceSearch else { cancelSearch(); return }
+        if let stopDraft {
+            guard stopDraft == session.draft, !stopDraft.stops.isEmpty else { cancelSearch(); return }
+            guard let place = ToolboxMapPlace(item: item, query: lookup.isEmpty ? nil : lookup, userPin: userPin) else {
+                invalidStop = true
+                return
+            }
+            var stops = stopDraft.stops
             stops.insert(.init(place: place, behavior: .passThrough), at: stops.count - 1)
+            guard ToolboxTripDraft(origin: stopDraft.origin, stops: stops, mode: stopDraft.mode).isValid else {
+                invalidStop = true
+                return
+            }
             session.editStops(stops)
-            query = session.finalTitle
         } else {
-            addingStop = false
             session.prepare(item, query: lookup.isEmpty ? nil : lookup, userPin: userPin)
         }
+        cancelSearch()
     }
 
     private func openEditor() {
@@ -924,6 +1108,7 @@ struct ToolboxRouteNavigationView: View {
     }
 
     private func syncCamera() {
+        if case .inspecting = viewMode { return }
         if session.active && viewMode == .browsing { return }
         if !session.active || viewMode == .overview {
             showWholeRoute()
@@ -1009,7 +1194,7 @@ private struct NavigationTurnBanner: View {
                     .frame(width: 50).accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 3) {
                     if let distance {
-                        Text(distance > 0 ? navigationDistance(distance, locale: locale) : navigationText("现在", "Now", locale))
+                        Text(ToolboxNavigationTurn.distanceText(distance, locale: locale))
                             .font(.largeTitle.bold()).monospacedDigit()
                             .accessibilityIdentifier("toolbox.navigation.turnDistance")
                     }
@@ -1022,8 +1207,9 @@ private struct NavigationTurnBanner: View {
             .accessibilityElement(children: .combine)
             if let next {
                 Divider().overlay(.white.opacity(0.35))
-                Label(navigationText("随后 · \(next.text)", "Then · \(next.text)", locale), systemImage: next.symbol)
+                Label(next.text, systemImage: next.symbol)
                     .font(.subheadline.weight(.medium)).lineLimit(2)
+                    .accessibilityIdentifier("toolbox.navigation.followOn")
             }
         }
         .padding(14)
