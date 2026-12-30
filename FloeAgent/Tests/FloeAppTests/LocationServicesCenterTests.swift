@@ -1193,6 +1193,46 @@ struct ToolboxSpeedometerTests {
               timestamp: now.addingTimeInterval(offset), speed: speed)
     }
 
+    @Test func drivingDashboardFitsPhoneSafeAreasWithoutScrollingSpeedOrControls() {
+        // Safe viewport before navigation chrome. Include display zoom, landscape home
+        // indicator and camera cutouts, and an unusually short multitasking window.
+        for size in [CGSize(width: 480, height: 270), CGSize(width: 568, height: 320),
+                     CGSize(width: 667, height: 375), CGSize(width: 812 - 88, height: 375 - 21),
+                     CGSize(width: 852 - 118, height: 393 - 21), CGSize(width: 812, height: 409),
+                     CGSize(width: 710, height: 190)] {
+            #expect(SpeedDashboardPlan.usesDrivingLayout(size))
+            for scale in [CGFloat(1), 1.35, 3.1] {
+                let plan = SpeedDashboardPlan(size: size, textScale: scale, accessible: scale > 1.5, driving: true)
+                #expect(plan.split && plan.tight)
+                #expect(plan.panelWidth >= SpeedDashboardPlan.minimumControlsWidth + 16)
+                #expect(plan.dialWidth + plan.panelWidth + plan.gap + 2 * plan.inset <= size.width + 0.001)
+                if scale > 1.2 || size.height < 260 { #expect(plan.statusInPanel) }
+                let space = plan.height - (plan.statusInPanel ? 0 : 60)
+                let width = plan.fixedGaugeWidth(remainingHeight: space)
+                #expect(width >= 150 && width <= plan.dialWidth)
+                #expect(width * 0.88 <= space + 0.001)
+                if size.width >= 700 && size.height >= 350 { #expect(width >= 300) }
+            }
+        }
+        #expect(!SpeedDashboardPlan.usesDrivingLayout(.init(width: 390, height: 760)))
+        #expect(!SpeedDashboardPlan.usesDrivingLayout(.init(width: 1024, height: 745)))
+        #expect(!SpeedDashboardPlan.usesDrivingLayout(.init(width: 507, height: 850)))
+    }
+
+    @Test func tripUsesOneContinuousSampleSeriesAcrossWindowChanges() {
+        var trip = ToolboxSpeedTrip()
+        trip.resume(at: now)
+        let portrait = CGSize(width: 390, height: 760)
+        let landscape = CGSize(width: 724, height: 354)
+        for (index, size) in [portrait, landscape, portrait].enumerated() {
+            let time = now.addingTimeInterval(Double(index))
+            trip.observe(fix(Double(index), Double(index + 1) * 10), precise: true, at: time)
+            #expect(SpeedDashboardPlan.usesDrivingLayout(size) == (index == 1))
+            #expect(trip.seconds == Double(index))
+        }
+        #expect(trip.metres == 40 && trip.average == 20 && trip.peak == 30)
+    }
+
     @Test func tripUsesMatchedIntervalsAcrossStopsAndUnitChanges() {
         var trip = ToolboxSpeedTrip()
         trip.resume(at: now)

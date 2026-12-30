@@ -15,6 +15,7 @@ import Foundation
 import SwiftUI
 import WebKit
 import FloeCore
+import FloeTools
 import FloeExecution
 import FloeSecurity
 
@@ -54,6 +55,17 @@ final class BrowserSessionCenter: NSObject, ObservableObject {
         /// True when this call created the holding period rather than joining
         /// the run's existing one.
         let acquiredNow: Bool
+    }
+
+    /// One delegated child's acquired lane: the lease the child presents on
+    /// later calls and `browser.release`, plus the exact background tab the
+    /// child is bound to. `createdTab` is true when this acquisition minted
+    /// the lane (and its tab) rather than reusing it.
+    struct ChildModelControl {
+        let session: BrowserTaskSession
+        let lease: BrowserControlLease
+        let tabID: UUID
+        let createdTab: Bool
     }
 
     /// The conversation whose browser the UI currently projects. Binding is a
@@ -419,6 +431,61 @@ final class BrowserSessionCenter: NSObject, ObservableObject {
         objectWillChange.send()
         prepareInitialTabs(of: session)
         return ModelControl(session: session, lease: lease, acquiredNow: true)
+    }
+
+    /// Atomic first acquisition for one delegated child lane. The identity is
+    /// runtime-issued (depth 1, same root task), never model-supplied: the
+    /// child gets its own exclusive background tab inside the SAME task
+    /// session, the main run's selected tab is untouched, and no global tab
+    /// switch ever happens on the child's behalf. The successful acquisition
+    /// registers the lane's terminal reclamation under the exact identity, so
+    /// the subagent runner's settle reclaims exactly this lane when the child
+    /// ends — and never another center's or another test's lane.
+    func beginChildModelControl(
+        conversationID: UUID,
+        identity: ChildExecutionIdentity
+    ) throws -> ChildModelControl {
+        guard identity.depth == 1, identity.rootTaskID == conversationID else {
+            throw FloeError.validationFailed(
+                "A delegated child can only use its own root task's browser lane"
+            )
+        }
+        let session: BrowserTaskSession
+        if let existing = store.session(for: conversationID) {
+            session = existing
+        } else {
+            if isReleaseFenced(conversationID) {
+                throw FloeError.validationFailed("This task's browser session was released")
+            }
+            makeRoomForSession()
+            session = BrowserTaskSession(
+                conversationID: conversationID,
+                generation: generation(for: conversationID),
+                configuration: sessionConfiguration,
+                host: self
+            )
+            try store.insert(session)
+            objectWillChange.send()
+            prepareInitialTabs(of: session)
+        }
+        switch try session.acquireChildModelControl(identity: identity) {
+        case .acquired(let lease, let tabID, let createdTab):
+            ChildExecutionLifecycleNotifier.shared.register({ [weak session] ended in
+                guard let session, session.childLanes[ended.childID]?.tabID == tabID else { return }
+                session.reclaimChildLane(childID: ended.childID, parentRunID: ended.parentRunID)
+            }, for: identity)
+            return ChildModelControl(session: session, lease: lease, tabID: tabID, createdTab: createdTab)
+        case .needsUser(let message):
+            throw BrowserControlError.needsUser(message)
+        }
+    }
+
+    /// Reclaims exactly one lane of one task session when its delegated child
+    /// reached the real terminal state. Other lanes, the main run's page and
+    /// every other task session are untouched.
+    func endChildBrowserLane(conversationID: UUID, childID: UUID, parentRunID: UUID) async {
+        guard let session = store.session(for: conversationID) else { return }
+        session.reclaimChildLane(childID: childID, parentRunID: parentRunID)
     }
 
     /// Explicit release of one holding period. Never creates a session and

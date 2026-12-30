@@ -133,6 +133,36 @@ enum BrowserControlReleaseOutcome: Equatable {
     case heldByAnotherRun
 }
 
+/// One delegated child's exclusive background tab inside this task's browser
+/// session. The lane is selected ONLY from the runtime-issued
+/// `ChildExecutionIdentity` on the tool context: the `childID` keys the lane,
+/// the `parentRunID` is the logical run the lane is reclaimed with, and the
+/// lane's `tabID` is the one page the child may navigate, read and act on.
+/// The main run's selected tab and the other children's tabs are never the
+/// lane's target, and no global tab switching ever happens on the lane's
+/// behalf.
+struct BrowserChildLane: Equatable {
+    let identity: ChildExecutionIdentity
+    var childID: UUID { identity.childID }
+    var parentRunID: UUID { identity.parentRunID }
+    /// The one background tab this lane owns for its whole lifetime.
+    let tabID: UUID
+    /// The current holding period. Nil after an explicit child release, a
+    /// user takeover, or reclamation; the next acquisition mints a fresh
+    /// lease on the SAME tab (reuse) with that tab's evidence invalidated.
+    var lease: BrowserControlLease?
+    var lastActivityAt: Date
+}
+
+enum BrowserChildLaneAcquisition: Equatable {
+    /// The exact lease and tab this child must present and target.
+    case acquired(lease: BrowserControlLease, tabID: UUID, createdTab: Bool)
+    /// The user controls the browser, or the six-tab limit was reached and
+    /// no lane tab can be created. Both are honest waits: the model should
+    /// continue other work, not retry in a loop.
+    case needsUser(String)
+}
+
 /// Publicly safe description of the last model action for the preview strip.
 /// It never carries page text, typed content, credentials or coordinates.
 struct BrowserModelActivity: Equatable {
@@ -708,6 +738,17 @@ final class BrowserTaskSession: NSObject, ObservableObject {
         let continuation: CheckedContinuation<Bool, Never>
     }
 
+    /// Delegated children's exclusive lanes, keyed by the runtime-issued
+    /// `childID`. A lane owns exactly one background tab and its own lease,
+    /// so parallel sub-agents of one task never contend for the main run's
+    /// selected page. Lane commands dispatch on their own tab queue and never
+    /// reselect or blank the main tab.
+    private(set) var childLanes: [UUID: BrowserChildLane] = [:]
+    /// Per-tab command serialization: lane-tab commands run concurrently on
+    /// DIFFERENT tabs, while every tab still serializes its own commands.
+    private var tabDispatchBusy = Set<UUID>()
+    private var tabDispatchWaiters: [UUID: [DispatchWaiter]] = [:]
+
     // A lease can span multiple model turns. Only active tool work belongs in the UI.
     private struct VisibleOperation {
         let id: UUID
@@ -731,9 +772,22 @@ final class BrowserTaskSession: NSObject, ObservableObject {
         visibleOperations.removeAll { $0.id == id }
     }
 
-    var hasModelControlHolder: Bool { modelControl != nil }
-    var currentModelRunID: UUID? { modelControl?.runID }
+    var hasModelControlHolder: Bool {
+        modelControl != nil || childLanes.values.contains(where: { $0.lease != nil })
+    }
+    var currentModelRunID: UUID? { modelControl?.runID ?? childLanes.values.first(where: { $0.lease != nil })?.parentRunID }
     var isModelActive: Bool { modelControl != nil && !isUserControlling && !takeoverPending }
+
+    /// True when `tabID` is a delegated child's exclusive lane tab.
+    func isLaneTab(_ tabID: UUID) -> Bool {
+        childLanes.values.contains(where: { $0.tabID == tabID })
+    }
+
+    /// The lane (if any) whose current holding period is exactly `lease`.
+    private func laneHolding(_ lease: BrowserControlLease) -> BrowserChildLane? {
+        guard let lane = childLanes[lease.runID], lane.lease == lease else { return nil }
+        return lane
+    }
 
     /// Native Impeccable capture/Needs bridge for this task's browser.
     /// Records are fenced synchronously from the lifecycle points below;
@@ -760,8 +814,10 @@ final class BrowserTaskSession: NSObject, ObservableObject {
     private let usesWideLayout: @MainActor (URL?) -> Bool
     private let openSystemURL: @MainActor (URL) -> Void
     private var tabObservations: [UUID: [NSKeyValueObservation]] = [:]
-    // Native command dispatch is serialized per session.
-    private var navigationReceipt: BrowserNavigationReceipt?
+    // Native navigation receipts are per tab: lane tabs navigate concurrently
+    // with the main tab, and each tab's in-flight navigation settles on its
+    // own receipt. Session-wide stops address every receipt at once.
+    private var navigationReceipts: [UUID: BrowserNavigationReceipt] = [:]
 
     var tabLimit: Int { maximumTabs }
     var websiteDataStore: WKWebsiteDataStore {
@@ -807,7 +863,11 @@ final class BrowserTaskSession: NSObject, ObservableObject {
     }
 
     var activeWebView: WKWebView? { activeTab?.webView }
-    var fixedViewportTab: Tab? { tabs.first { $0.viewport.fixedSize != nil } }
+    /// The MAIN run's fixed-viewport page. Lane tabs keep their own fixed
+    /// viewports for off-screen execution but are never the visible model
+    /// page, so the preview strip and takeover focus never jump to a child's
+    /// background tab.
+    var fixedViewportTab: Tab? { tabs.first { $0.viewport.fixedSize != nil && !isLaneTab($0.id) } }
     var humanBrowsingTab: Tab? { tabs.first { $0.id == humanBrowsingTabID } }
 
     var previewPageIdentity: BrowserPreviewPageIdentity? {
@@ -826,7 +886,7 @@ final class BrowserTaskSession: NSObject, ObservableObject {
     /// The committed plain-GET pages, in tab order, eligible for restore.
     var restorablePages: [RestorablePage] {
         tabs.compactMap { tab in
-            guard let url = tab.restorableURL, BrowserURLPolicy.isRestorablePageURL(url) else { return nil }
+            guard !isLaneTab(tab.id), let url = tab.restorableURL, BrowserURLPolicy.isRestorablePageURL(url) else { return nil }
             return RestorablePage(id: tab.id, pageURL: url)
         }
     }
@@ -906,7 +966,8 @@ final class BrowserTaskSession: NSObject, ObservableObject {
 
     private func makeTab(for popup: (configuration: WKWebViewConfiguration, opener: Tab)? = nil,
                          selectForModel: Bool = true,
-                         restoredID: UUID? = nil) -> UUID? {
+                         restoredID: UUID? = nil,
+                         laneTab: Bool = false) -> UUID? {
         guard !isReleased, !takeoverPending, !returningToModel else { return nil }
         guard tabs.count < maximumTabs else {
             tabLimitNotice = IDELanguageRunText.t(
@@ -949,7 +1010,7 @@ final class BrowserTaskSession: NSObject, ObservableObject {
             resetLivePreview()
             activeTabID = id
             if modelControl != nil, let tab = activeTab { lockViewport(tab) }
-        } else if restoredID == nil {
+        } else if restoredID == nil, !laneTab {
             humanBrowsingTabID = id
         }
         installObservers(for: id, webView: webView)
@@ -963,7 +1024,7 @@ final class BrowserTaskSession: NSObject, ObservableObject {
     func browseWhileModelRuns(_ id: UUID?) {
         guard modelControl != nil, !isUserControlling, !takeoverPending else { return }
         guard let id else { humanBrowsingTabID = nil; return }
-        guard let tab = tabs.first(where: { $0.id == id }),
+        guard !isLaneTab(id), let tab = tabs.first(where: { $0.id == id }),
               tab.viewport.fixedSize == nil else { return }
         humanBrowsingTabID = id
     }
@@ -999,6 +1060,12 @@ final class BrowserTaskSession: NSObject, ObservableObject {
 
     func activate(_ id: UUID) {
         guard !isReleased, !takeoverPending, !returningToModel, tabs.contains(where: { $0.id == id }) else { return }
+        // A lane tab is a sub-agent's exclusive background page. Letting the
+        // user (or the main run) activate it would retarget the main line's
+        // default page onto a child's tab, so it stays non-selectable while
+        // its lane exists; reclamation closes the tab, and a former lane tab
+        // that survived a takeover-locked close becomes an ordinary tab.
+        guard !isLaneTab(id) else { return }
         // A user tab switch is presentation only. Any in-flight tool command
         // captured its own tabID/webView before awaiting, so switching here
         // never retargets a pending AI action.
@@ -1017,15 +1084,15 @@ final class BrowserTaskSession: NSObject, ObservableObject {
     }
 
     private func close(_ id: UUID, returningTo openerID: UUID?, discarding stopped: BrowserNavigationReceipt? = nil) {
-        guard !isReleased, (!takeoverPending || stopped != nil), !returningToModel,
+        guard !isReleased, (isLaneTab(id) || ((!takeoverPending || stopped != nil) && !returningToModel)),
               let index = tabs.firstIndex(where: { $0.id == id }) else { return }
         let page = tabs[index].webView
-        let receipt = navigationReceipt.flatMap { $0.page === page ? $0 : nil }
+        let receipt = navigationReceipts.values.first(where: { $0.page === page })
         if let stopped, receipt !== stopped || unresponsiveNavigationID != stopped.id { return }
         impeccableCaptures.fence(tabID: id, reason: .tabClosed)
         stagedExports.fenceTab(id, reason: .tabClosed)
         page.stopLoading()
-        if tabs.count == 1, openerID == nil, receipt == nil {
+        if !isLaneTab(id), !tabs.contains(where: { $0.id != id && !isLaneTab($0.id) }), openerID == nil, receipt == nil {
             // Closing the last tab leaves an honest blank tab; the task's
             // browser session and its ownership remain intact.
             blank(tabID: id)
@@ -1039,10 +1106,16 @@ final class BrowserTaskSession: NSObject, ObservableObject {
         page.isUserInteractionEnabled = false
         tabs.remove(at: index)
         noteRestoreSettled(tabID: id)
+        // Keep the closed binding until terminal cleanup. A late operation
+        // must never allocate a replacement tab or fall back to the main page.
+        if let child = childLanes.first(where: { $0.value.tabID == id })?.key {
+            childLanes[child]?.lease = nil
+        }
         if humanBrowsingTabID == id {
             humanBrowsingTabID = tabs.first(where: { $0.id == openerID && $0.viewport.fixedSize == nil })?.id
         }
         pendingNativePreviews.removeValue(forKey: id)?.finish(nil)
+        navigationReceipts.removeValue(forKey: id)
         if let receipt {
             settleNavigation(receipt, as: .replaced)
             if stopped != nil { finishTakeoverIfIdle() }
@@ -1054,8 +1127,14 @@ final class BrowserTaskSession: NSObject, ObservableObject {
             return
         }
         if activeTabID == id {
-            let next = tabs.first(where: { $0.id == openerID }) ?? tabs[min(index, tabs.count - 1)]
-            activate(next.id)
+            let remaining = tabs.filter { !isLaneTab($0.id) }
+            if remaining.isEmpty {
+                activeTabID = nil
+                _ = createTab()
+            } else {
+                let next = remaining.first(where: { $0.id == openerID }) ?? remaining[min(index, remaining.count - 1)]
+                activate(next.id)
+            }
             return
         }
         syncChromeState()
@@ -1233,7 +1312,9 @@ final class BrowserTaskSession: NSObject, ObservableObject {
         if isUserControlling || takeoverPending {
             return "The user controls this browser; wait until the user returns control"
         }
-        if navigationReceipt?.awaitingStop == true { return "The browser is waiting for its previous navigation to stop." }
+        if navigationReceipts.values.contains(where: { $0.awaitingStop }) {
+            return "The browser is waiting for its previous navigation to stop."
+        }
         if isEditingAddress { return "The user is using the address bar; wait until they return control" }
         return nil
     }
@@ -1245,13 +1326,16 @@ final class BrowserTaskSession: NSObject, ObservableObject {
             throw FloeError.validationFailed("This task's browser session was released")
         }
         if let userControlMessage { return .needsUser(userControlMessage) }
+        if childLanes.values.contains(where: { $0.parentRunID != runID }) { return .heldByAnotherRun }
         if let holder = modelControl {
             return holder.runID == runID ? .acquired(holder) : .heldByAnotherRun
         }
         // A new holding period after any earlier release/handoff must not
-        // reuse element or visual evidence from the previous period.
+        // reuse element or visual evidence from the previous period. Only
+        // the main line's pages are invalidated: a delegated child's lane
+        // keeps its own evidence across the main run's idle releases.
         if controlEpochCounter > 0 {
-            invalidateDocumentsForHandoff()
+            invalidateMainDocumentsForHandoff()
         }
         controlEpochCounter += 1
         let lease = BrowserControlLease(id: UUID(), runID: runID, epoch: controlEpochCounter)
@@ -1261,57 +1345,183 @@ final class BrowserTaskSession: NSObject, ObservableObject {
         return .acquired(lease)
     }
 
+    /// Acquire (or reuse) one delegated child's exclusive lane. The identity
+    /// is runtime-issued on the tool context, never model-supplied. The
+    /// first acquisition creates the lane's dedicated background tab; later
+    /// acquisitions reuse the SAME tab with a fresh holding period whose
+    /// evidence is invalidated, so a child never inherits another holder's
+    /// element or visual references. The main run's selected tab is never
+    /// reselected or cleared for a lane.
+    func acquireChildModelControl(
+        identity: ChildExecutionIdentity
+    ) throws -> BrowserChildLaneAcquisition {
+        guard !isReleased else {
+            throw FloeError.validationFailed("This task's browser session was released")
+        }
+        if let userControlMessage { return .needsUser(userControlMessage) }
+        guard identity.rootTaskID == conversationID, identity.depth == 1,
+              identity.childID != identity.parentRunID,
+              modelControl.map({ $0.runID == identity.parentRunID }) ?? true,
+              childLanes.values.allSatisfy({ $0.parentRunID == identity.parentRunID }) else {
+            throw BrowserControlError.heldByAnotherRun
+        }
+        if let lane = childLanes[identity.childID] {
+            guard lane.identity == identity else { throw BrowserControlError.heldByAnotherRun }
+            guard tabs.contains(where: { $0.id == lane.tabID }) else {
+                return .needsUser(IDELanguageRunText.t(
+                    "这个子代理的标签页已关闭，请将操作交还主任务。",
+                    "This agent’s tab was closed. Return the work to the main task."
+                ))
+            }
+            if let lease = lane.lease {
+                lastActivityAt = Date()
+                return .acquired(lease: lease, tabID: lane.tabID, createdTab: false)
+            }
+            // Re-acquisition after an explicit child release or a user
+            // takeover: a new holding period on the same tab, with exactly
+            // this tab's evidence fenced. Sibling lanes and the main tab are
+            // untouched.
+            invalidateLaneTabForHandoff(lane.tabID)
+            let lease = BrowserControlLease(id: UUID(), runID: identity.childID, epoch: 0)
+            childLanes[identity.childID]?.lease = lease
+            childLanes[identity.childID]?.lastActivityAt = Date()
+            lastActivityAt = Date()
+            if let tab = tabs.first(where: { $0.id == lane.tabID }) { lockViewport(tab, lane: lease) }
+            return .acquired(lease: lease, tabID: lane.tabID, createdTab: false)
+        }
+        guard let tabID = makeTab(selectForModel: false, laneTab: true) else {
+            return .needsUser(tabLimitNotice ?? IDELanguageRunText.t(
+                "此浏览器最多支持 6 个标签页。关闭一个标签页后再打开新的标签页。",
+                "This browser supports up to 6 tabs. Close a tab before opening another."
+            ))
+        }
+        let lease = BrowserControlLease(id: UUID(), runID: identity.childID, epoch: 0)
+        childLanes[identity.childID] = BrowserChildLane(
+            identity: identity,
+            tabID: tabID,
+            lease: lease,
+            lastActivityAt: Date()
+        )
+        lastActivityAt = Date()
+        if let tab = tabs.first(where: { $0.id == tabID }) { lockViewport(tab, lane: lease) }
+        return .acquired(lease: lease, tabID: tabID, createdTab: true)
+    }
+
+    /// Releases exactly one lane's holding period. The lane and its tab stay
+    /// (the child may re-acquire); only the token dies.
+    private func releaseLaneLease(childID: UUID) {
+        guard let lane = childLanes[childID], lane.lease != nil else { return }
+        childLanes[childID]?.lease = nil
+        navigationReceipts[lane.tabID]?.requestStop(.cancelled)
+        impeccableCaptures.fence(tabID: lane.tabID, reason: .ownerHandoff)
+        stagedExports.fenceTab(lane.tabID, reason: .ownerHandoff)
+        pendingNativePreviews.removeValue(forKey: lane.tabID)?.finish(nil)
+        releaseViewportsIfIdle()
+    }
+
+    /// The private background tab stays isolated until it has actually closed.
+    func reclaimChildLane(childID: UUID, parentRunID: UUID? = nil) {
+        guard let lane = childLanes[childID] else { return }
+        if let parentRunID, lane.parentRunID != parentRunID { return }
+        childLanes[childID]?.lease = nil
+        navigationReceipts[lane.tabID]?.requestStop(.cancelled)
+        impeccableCaptures.fence(tabID: lane.tabID, reason: .ownerHandoff)
+        stagedExports.fenceTab(lane.tabID, reason: .ownerHandoff)
+        pendingNativePreviews.removeValue(forKey: lane.tabID)?.finish(nil)
+        close(lane.tabID)
+        childLanes.removeValue(forKey: childID)
+        releaseViewportsIfIdle()
+    }
+
     /// Explicit model release. Releasing an already released holding period,
     /// or a token from an earlier holding period, is a no-op; it can never
-    /// release the run's newer acquisition.
+    /// release the run's newer acquisition. A child's lane token releases
+    /// exactly that lane and never the main holding period (and vice versa).
     func releaseModelControl(controlID: UUID, runID: UUID) -> BrowserControlReleaseOutcome {
-        guard let holder = modelControl else { return .alreadyReleased }
-        guard holder.runID == runID else { return .heldByAnotherRun }
-        guard holder.id == controlID else { return .alreadyReleased }
-        navigationReceipt?.requestStop(.cancelled)
-        controlEpochCounter += 1
-        modelControl = nil
-        lastModelActivity = nil
-        resetLivePreview()
-        // In-flight page work of this holding period is fenced with it; an
-        // uncommitted capture/export is never published after release.
-        impeccableCaptures.fenceAll(reason: .ownerHandoff)
-        stagedExports.fenceAll(reason: .ownerHandoff)
-        downloads.cancelAll()
-        fenceDispatchQueue()
-        releaseViewportsIfIdle()
-        return .released
+        if let holder = modelControl {
+            guard holder.runID == runID else { return .heldByAnotherRun }
+            guard holder.id == controlID else {
+                // The token may name a delegated child's lane; only a token
+                // matching nothing live is "already released".
+                return releaseLaneControl(controlID: controlID, parentRunID: runID) ?? .alreadyReleased
+            }
+            for (tabID, receipt) in navigationReceipts where !isLaneTab(tabID) {
+                receipt.requestStop(.cancelled)
+            }
+            controlEpochCounter += 1
+            modelControl = nil
+            lastModelActivity = nil
+            resetLivePreview()
+            // In-flight page work of this holding period is fenced with it; an
+            // uncommitted capture/export is never published after release.
+            impeccableCaptures.fenceAll(reason: .ownerHandoff)
+            stagedExports.fenceAll(reason: .ownerHandoff)
+            downloads.cancelAll()
+            fenceDispatchQueue()
+            releaseViewportsIfIdle()
+            return .released
+        }
+        return releaseLaneControl(controlID: controlID, parentRunID: runID) ?? .alreadyReleased
+    }
+
+    /// Releases the lane whose live lease matches `controlID`, when its
+    /// parent run matches. Returns nil when no lane holds that token.
+    private func releaseLaneControl(controlID: UUID, parentRunID: UUID) -> BrowserControlReleaseOutcome? {
+        for (childID, lane) in childLanes where lane.lease?.id == controlID {
+            guard lane.parentRunID == parentRunID else { return .heldByAnotherRun }
+            releaseLaneLease(childID: childID)
+            return .released
+        }
+        return nil
     }
 
     /// The owning run reached a real terminal state (completed, failed,
     /// cancelled, or checkpointed). Only that exact logical run loses the
     /// page; the page, tabs, login and scroll position are preserved. A user
-    /// takeover is never undone by a run ending.
+    /// takeover is never undone by a run ending. Every lane this run owns is
+    /// reclaimed with it: its delegated children ended together with the
+    /// parent, and their background tabs and leases must not outlive them.
     @discardableResult
     func endModelControl(runID: UUID) -> Bool {
-        guard let holder = modelControl, holder.runID == runID else { return false }
-        navigationReceipt?.requestStop(.cancelled)
-        controlEpochCounter += 1
-        modelControl = nil
-        lastModelActivity = nil
-        resetLivePreview()
-        impeccableCaptures.fenceAll(reason: .ownerHandoff)
-        stagedExports.fenceAll(reason: .ownerHandoff)
-        downloads.cancelAll()
-        fenceDispatchQueue()
-        releaseViewportsIfIdle()
-        return true
+        var released = false
+        if let holder = modelControl, holder.runID == runID {
+            for (tabID, receipt) in navigationReceipts where !isLaneTab(tabID) {
+                receipt.requestStop(.cancelled)
+            }
+            controlEpochCounter += 1
+            modelControl = nil
+            lastModelActivity = nil
+            resetLivePreview()
+            impeccableCaptures.fenceAll(reason: .ownerHandoff)
+            stagedExports.fenceAll(reason: .ownerHandoff)
+            downloads.cancelAll()
+            fenceDispatchQueue()
+            released = true
+        }
+        let ownedLanes = childLanes.filter { $0.value.parentRunID == runID }.map(\.key)
+        for childID in ownedLanes {
+            reclaimChildLane(childID: childID, parentRunID: runID)
+        }
+        if released { releaseViewportsIfIdle() }
+        return released || !ownedLanes.isEmpty
     }
 
     /// Whether this exact holding period still authorizes page access. Every
     /// page payload is checked against it immediately before it is returned
-    /// or committed.
+    /// or committed. A lane lease is current while its lane still binds it
+    /// and the session is not user-controlled; the main lease additionally
+    /// requires its control epoch, and the main run's idle releases between
+    /// tool batches never fence a sibling lane's lease.
     func isModelControlCurrent(_ lease: BrowserControlLease?) -> Bool {
         guard !isReleased, !isUserControlling, !takeoverPending else { return false }
         guard let lease else { return true }
-        guard let holder = modelControl, holder == lease,
-              controlEpochCounter == lease.epoch else { return false }
-        return true
+        if let holder = modelControl, holder == lease {
+            return controlEpochCounter == lease.epoch
+        }
+        if laneHolding(lease) != nil {
+            return true
+        }
+        return false
     }
 
     func assertModelControlCurrent(_ lease: BrowserControlLease?) throws {
@@ -1330,7 +1540,7 @@ final class BrowserTaskSession: NSObject, ObservableObject {
         guard !isReleased, !returningToModel else { return false }
         host?.browserSessionUserStartedInput(self, reason: reason)
         if !takeoverPending { humanActivitySequence &+= 1 }
-        return !takeoverPending && modelControl == nil
+        return !takeoverPending && !hasModelControlHolder
     }
 
     @discardableResult
@@ -1342,17 +1552,24 @@ final class BrowserTaskSession: NSObject, ObservableObject {
 
     /// Transfers the page to the user. The model holder is revoked
     /// synchronously, queued model dispatches are fenced, and user input is
-    /// held back only while an action already sent to WebKit settles.
+    /// held back only while an action already sent to WebKit settles. Every
+    /// delegated child's lane lease is revoked with the main holder — a user
+    /// takeover fences ALL model work in this session — but the lanes and
+    /// their tabs survive, so each child re-acquires its own tab when the
+    /// user returns control.
     func beginUserTakeover(reason: String?) {
         guard !isReleased else { return }
         resetLivePreview()
         controlEpochCounter += 1
         modelControl = nil
         lastModelActivity = nil
+        for childID in childLanes.keys { childLanes[childID]?.lease = nil }
         fenceDispatchQueue()
+        fenceTabDispatchQueues()
         isUserControlling = true
-        navigationReceipt?.requestStop(.cancelled)
-        takeoverPending = activeExecutionCount > 0 || navigationReceipt?.awaitingStop == true
+        for receipt in navigationReceipts.values { receipt.requestStop(.cancelled) }
+        takeoverPending = activeExecutionCount > 0
+            || navigationReceipts.values.contains(where: { $0.awaitingStop })
         releaseViewportsIfIdle()
         activeWebView?.isUserInteractionEnabled = !takeoverPending
         // The user can move any tab at any moment now; every capture bound to
@@ -1389,7 +1606,7 @@ final class BrowserTaskSession: NSObject, ObservableObject {
     func finishTakeoverIfIdle() {
         releaseViewportsIfIdle()
         guard isUserControlling, takeoverPending, activeExecutionCount == 0 else { return }
-        if navigationReceipt?.awaitingStop == true {
+        if navigationReceipts.values.contains(where: { $0.awaitingStop }) {
             objectWillChange.send()
             return
         }
@@ -1400,12 +1617,13 @@ final class BrowserTaskSession: NSObject, ObservableObject {
 
     var unresponsiveNavigationID: UUID? {
         guard isUserControlling, takeoverPending, !returningToModel, activeExecutionCount == 0,
-              let receipt = navigationReceipt, receipt.awaitingStop else { return nil }
+              let receipt = navigationReceipts.values.first(where: { $0.awaitingStop }) else { return nil }
         return receipt.id
     }
 
     func closeUnresponsiveNavigation(_ confirmedID: UUID) {
-        guard unresponsiveNavigationID == confirmedID, let receipt = navigationReceipt,
+        guard unresponsiveNavigationID == confirmedID,
+              let receipt = navigationReceipts.values.first(where: { $0.id == confirmedID }),
               let tab = tabs.first(where: { $0.webView === receipt.page }) else { return }
         close(tab.id, returningTo: tab.openerID, discarding: receipt)
     }
@@ -1413,20 +1631,28 @@ final class BrowserTaskSession: NSObject, ObservableObject {
     private func settleNavigation(_ receipt: BrowserNavigationReceipt, as state: BrowserNavigationReceipt.State) {
         let wasStopping = receipt.awaitingStop
         receipt.settle(state)
-        if wasStopping, navigationReceipt === receipt {
-            navigationReceipt = nil
+        if wasStopping, let entry = navigationReceipts.first(where: { $0.value === receipt }) {
+            navigationReceipts.removeValue(forKey: entry.key)
             // The delegate may still be updating the tab by index. Process deferred
             // popup closures only after this callback has finished using that index.
             Task { @MainActor [weak self] in self?.finishTakeoverIfIdle() }
         }
     }
 
-    private func lockViewport(_ tab: Tab, destination: URL? = nil) {
-        guard modelControl != nil else { return }
-        // Dispatch is serialized: once a new model target is selected, old
-        // tabs no longer need a fixed viewport and remain available to users.
-        for other in tabs where other.id != tab.id && other.viewport.fixedSize != nil {
-            other.viewport.release(other.webView)
+    /// Pins one tab to a fixed off-screen viewport. The MAIN line's target
+    /// switches release the previous main tab's viewport so the user regains
+    /// that page; a lane lock never releases anyone else's viewport, so two
+    /// sub-agents (and the main run) keep concurrent off-screen pages alive.
+    private func lockViewport(_ tab: Tab, destination: URL? = nil, lane: BrowserControlLease? = nil) {
+        if let lane {
+            guard laneHolding(lane) != nil else { return }
+        } else {
+            guard modelControl != nil else { return }
+            // Only the main line's previously locked page becomes user
+            // presentable again; lane tabs keep their own fixed viewports.
+            for other in tabs where other.id != tab.id && other.viewport.fixedSize != nil && !isLaneTab(other.id) {
+                other.viewport.release(other.webView)
+            }
         }
         // Existing pages keep the dimensions chosen at acquisition. A new origin may have an explicit wide layout.
         if tab.viewport.fixedSize == nil || destination != nil {
@@ -1436,7 +1662,9 @@ final class BrowserTaskSession: NSObject, ObservableObject {
     }
 
     private func releaseViewportsIfIdle() {
-        guard usesFixedViewport, modelControl == nil, activeExecutionCount == 0, navigationReceipt?.awaitingStop != true else { return }
+        guard usesFixedViewport, modelControl == nil, activeExecutionCount == 0,
+              !navigationReceipts.values.contains(where: { $0.awaitingStop }),
+              childLanes.values.allSatisfy({ $0.lease == nil }) else { return }
         for tab in tabs { tab.viewport.release(tab.webView) }
         usesFixedViewport = false
         if let id = humanBrowsingTabID {
@@ -1502,18 +1730,97 @@ final class BrowserTaskSession: NSObject, ObservableObject {
         dispatchBusy = false
     }
 
+    /// Session-global actions (tab create/activate/close, listings, panel
+    /// handoffs) keep the historical session-wide serialization. Lane-tab
+    /// actions use their own per-tab queue so parallel sub-agents on
+    /// different tabs never block each other.
+    private func fenceTabDispatchQueues() {
+        let queues = tabDispatchWaiters
+        tabDispatchWaiters.removeAll()
+        for (_, waiters) in queues {
+            for waiter in waiters { waiter.continuation.resume(returning: false) }
+        }
+    }
+
+    private func enterTabDispatch(tabID: UUID) async -> Bool {
+        if !tabDispatchBusy.contains(tabID) {
+            tabDispatchBusy.insert(tabID)
+            return true
+        }
+        let waiterID = UUID()
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                if Task.isCancelled {
+                    continuation.resume(returning: false)
+                } else {
+                    tabDispatchWaiters[tabID, default: []].append(DispatchWaiter(
+                        id: waiterID, epoch: controlEpochCounter, continuation: continuation))
+                }
+            }
+        } onCancel: {
+            Task { @MainActor [weak self] in self?.cancelTabDispatchWaiter(tabID, id: waiterID) }
+        }
+    }
+
+    private func cancelTabDispatchWaiter(_ tabID: UUID, id: UUID) {
+        guard var queue = tabDispatchWaiters[tabID],
+              let index = queue.firstIndex(where: { $0.id == id }) else { return }
+        let waiter = queue.remove(at: index)
+        tabDispatchWaiters[tabID] = queue
+        waiter.continuation.resume(returning: false)
+    }
+
+    /// Wakes this tab's next queued command. Unlike the session queue, the
+    /// wake does not fence on the control epoch: lane leases survive the main
+    /// run's idle releases, and every command re-verifies its own lease
+    /// immediately after the queue (a takeover fences the whole queue first).
+    private func leaveTabDispatch(tabID: UUID) {
+        while var queue = tabDispatchWaiters[tabID], !queue.isEmpty {
+            let next = queue.removeFirst()
+            tabDispatchWaiters[tabID] = queue
+            if !isUserControlling, !takeoverPending {
+                next.continuation.resume(returning: true)
+                return
+            }
+            next.continuation.resume(returning: false)
+        }
+        tabDispatchWaiters[tabID] = nil
+        tabDispatchBusy.remove(tabID)
+    }
+
     /// Invalidate every element/document reference before the user or a new
     /// run takes the page. Only this task's evidence is affected.
     func invalidateDocumentsForHandoff() {
         guard !isReleased else { return }
         resetLivePreview()
         for index in tabs.indices {
-            tabs[index].documentID = UUID().uuidString
-            tabs[index].documentGeneration += 1
-            tabs[index].visualFallbackEvidence = nil
-            impeccableCaptures.fence(tabID: tabs[index].id, reason: .ownerHandoff)
-            stagedExports.fenceTab(tabs[index].id, reason: .ownerHandoff)
+            invalidateTabEvidence(at: index)
         }
+    }
+
+    /// The main line's fresh holding period invalidates only the main line's
+    /// pages: a delegated child's lane evidence stays valid across the main
+    /// run's idle releases between tool batches.
+    private func invalidateMainDocumentsForHandoff() {
+        guard !isReleased else { return }
+        resetLivePreview()
+        for index in tabs.indices where !isLaneTab(tabs[index].id) {
+            invalidateTabEvidence(at: index)
+        }
+    }
+
+    /// One lane's fresh holding period invalidates exactly its own tab.
+    private func invalidateLaneTabForHandoff(_ tabID: UUID) {
+        guard !isReleased, let index = tabs.firstIndex(where: { $0.id == tabID }) else { return }
+        invalidateTabEvidence(at: index)
+    }
+
+    private func invalidateTabEvidence(at index: Int) {
+        tabs[index].documentID = UUID().uuidString
+        tabs[index].documentGeneration += 1
+        tabs[index].visualFallbackEvidence = nil
+        impeccableCaptures.fence(tabID: tabs[index].id, reason: .ownerHandoff)
+        stagedExports.fenceTab(tabs[index].id, reason: .ownerHandoff)
     }
 
     /// Service-owned release. Stops only this task's WebViews and fences its
@@ -1528,14 +1835,16 @@ final class BrowserTaskSession: NSObject, ObservableObject {
         isReleased = true
         restoreInProgress = false
         restoredTabIDsPending.removeAll()
-        navigationReceipt?.settle(.replaced)
-        navigationReceipt = nil
+        for receipt in navigationReceipts.values { receipt.settle(.replaced) }
+        navigationReceipts.removeAll()
+        childLanes.removeAll()
         for tab in tabs { tab.viewport.release(tab.webView) }
         usesFixedViewport = false
         controlEpochCounter += 1
         modelControl = nil
         lastModelActivity = nil
         fenceDispatchQueue()
+        fenceTabDispatchQueues()
         impeccableCaptures.fenceAll(reason: .released)
         stagedExports.fenceAll(reason: .released)
         downloads.cancelAll()
@@ -1568,10 +1877,13 @@ final class BrowserTaskSession: NSObject, ObservableObject {
     }
 
     /// Executes one command for a model holding a lease, or for a native
-    /// service that already passed the same user-control fence. Dispatches
-    /// are serialized; a takeover or release while queued returns without
-    /// touching the page, and every page payload is rechecked before it is
-    /// returned.
+    /// service that already passed the same user-control fence. Session-global
+    /// actions (tab management, listings, panel handoffs) keep the historical
+    /// session-wide serialization; tab-scoped actions serialize only on their
+    /// own tab, so parallel sub-agent lanes and the main line run concurrently
+    /// without stealing each other's dispatch slot. A takeover or release
+    /// while queued returns without touching the page, and every page payload
+    /// is rechecked before it is returned.
     func execute(_ command: BrowserCommand, control: BrowserControlLease?) async -> BrowserResult {
         guard !isReleased else {
             return failure(command, status: .stale, code: "released", "This task's browser session was released")
@@ -1605,9 +1917,9 @@ final class BrowserTaskSession: NSObject, ObservableObject {
                         "Browser control was released or handed to the user"
                     )
                 }
-            } else if modelControl != nil {
+            } else if hasModelControlHolder {
                 // A native/protocol caller without a run identity must never
-                // bypass the run that currently owns this page.
+                // bypass the run (or a live sub-agent lane) that owns this page.
                 return failure(
                     command,
                     status: .stale,
@@ -1617,8 +1929,45 @@ final class BrowserTaskSession: NSObject, ObservableObject {
             }
         }
 
-        let epoch = controlEpochCounter
-        guard await enterDispatch(epoch: epoch) else {
+        // Resolve ownership before queueing. The selected tab may change during a wait.
+        var command = command
+        let bound = control.flatMap { laneHolding($0)?.tabID }
+        if command.action != .protocolInfo {
+            if let bound {
+                switch command.action {
+                case .create, .activateTab, .closeTab, .takeover:
+                    return failure(command, status: .blocked, code: "child-tab",
+                                   "A delegated agent can only use its assigned tab")
+                default: break
+                }
+                guard command.tabID == nil || command.tabID == bound else {
+                    return failure(command, status: .blocked, code: "child-tab", "Use the assigned tab")
+                }
+                command.tabID = bound
+            } else {
+                switch command.action {
+                case .activateTab(let id), .closeTab(let id):
+                    guard !isLaneTab(id) else {
+                        return failure(command, status: .blocked, code: "child-tab", "This tab is assigned to a delegated agent")
+                    }
+                default: break
+                }
+                if let id = command.tabID, isLaneTab(id) {
+                    return failure(command, status: .blocked, code: "child-tab", "This tab is assigned to a delegated agent")
+                }
+                if command.tabID == nil { command.tabID = activeTabID }
+            }
+        }
+        // Keep the original serialization of main-line commands. Only
+        // independent delegated tabs run alongside that queue.
+        let dispatchTabID = bound
+        let entered: Bool
+        if let tabID = dispatchTabID {
+            entered = await enterTabDispatch(tabID: tabID)
+        } else {
+            entered = await enterDispatch(epoch: controlEpochCounter)
+        }
+        guard entered else {
             let takenOver = isUserControlling || takeoverPending
             return failure(
                 command,
@@ -1629,8 +1978,15 @@ final class BrowserTaskSession: NSObject, ObservableObject {
                     : "Browser control was released or handed to the user"
             )
         }
-        defer { leaveDispatch() }
-        if command.action != .protocolInfo, navigationReceipt?.awaitingStop == true {
+        defer {
+            if let tabID = dispatchTabID {
+                leaveTabDispatch(tabID: tabID)
+            } else {
+                leaveDispatch()
+            }
+        }
+        if command.action != .protocolInfo, let tabID = command.tabID,
+           let receipt = navigationReceipts[tabID], receipt.awaitingStop {
             return failure(command, status: isUserControlling ? .needsUser : .blocked, code: "navigation-stopping",
                            "The previous navigation is still stopping. No new action was dispatched.")
         }
@@ -1656,7 +2012,7 @@ final class BrowserTaskSession: NSObject, ObservableObject {
                         "Browser control was released or handed to the user"
                     )
                 }
-            } else if modelControl != nil {
+            } else if hasModelControlHolder {
                 return failure(
                     command,
                     status: .stale,
@@ -1670,7 +2026,7 @@ final class BrowserTaskSession: NSObject, ObservableObject {
             resetLivePreview()
         }
         let kind = activityKind(for: command.action)
-        let visible = command.action == .protocolInfo ? nil : beginVisibleOperation(kind, lease: control)
+        let visible = command.action == .protocolInfo || bound != nil ? nil : beginVisibleOperation(kind, lease: control)
         defer { endVisibleOperation(visible) }
         let result = await executeAuthorized(command, control: control)
         if command.action != .protocolInfo, !isModelControlCurrent(control) {
@@ -1693,7 +2049,7 @@ final class BrowserTaskSession: NSObject, ObservableObject {
                     : "Browser control was released or handed to the user; this result was withheld"
             )
         }
-        if result.status == .ok, let control, command.action != .protocolInfo,
+        if result.status == .ok, let control, modelControl == control, command.action != .protocolInfo,
            let page = result.page, let tab = tabs.first(where: { $0.documentID == page.documentID }) {
             lastModelActivity = BrowserModelActivity(kind: kind, at: Date())
             recordLivePreview(for: command, page: page, tab: tab, lease: control)
@@ -1882,15 +2238,15 @@ final class BrowserTaskSession: NSObject, ObservableObject {
             guard let id = createTab() else {
                 return failure(command, status: .blocked, code: "tab-limit", "The six-tab limit was reached")
             }
-            return await observeResult(command, tabID: id, cursor: nil)
+            return await observeResult(command, tabID: id, cursor: nil, control: control)
         case .listTabs:
-            return await observeResult(command, tabID: command.tabID ?? activeTabID, cursor: nil)
+            return await observeResult(command, tabID: command.tabID ?? activeTabID, cursor: nil, control: control)
         case .activateTab(let id):
             activate(id)
-            return await observeResult(command, tabID: id, cursor: nil)
+            return await observeResult(command, tabID: id, cursor: nil, control: control)
         case .closeTab(let id):
             close(id)
-            return await observeResult(command, tabID: activeTabID, cursor: nil)
+            return await observeResult(command, tabID: activeTabID, cursor: nil, control: control)
         case .takeover:
             host?.browserSessionRequestedUserControl(self, reason: "Browser control was handed to the user")
             return failure(command, status: .needsUser, code: "takeover", "Browser control was handed to the user")
@@ -1902,8 +2258,20 @@ final class BrowserTaskSession: NSObject, ObservableObject {
               let index = tabs.firstIndex(where: { $0.id == tabID }) else {
             return failure(command, status: .stale, code: "tab", "Browser tab is no longer available")
         }
+        // Lane isolation, enforced at the last moment before the page is
+        // touched: a lane lease addresses exactly its own tab, and the main
+        // line (or an unleased native caller) can never address a lane tab.
+        if let control, let lane = laneHolding(control) {
+            guard lane.tabID == tabID else {
+                return failure(command, status: .stale, code: "control",
+                               "This delegated sub-agent is bound to its own browser tab")
+            }
+        } else if isLaneTab(tabID) {
+            return failure(command, status: .blocked, code: "lane-tab",
+                           "This tab belongs to another delegated sub-agent of this task; use your own tab")
+        }
         let tab = tabs[index]
-        if control != nil { lockViewport(tab) }
+        if let control { lockViewport(tab, lane: laneHolding(control)?.lease) }
         if let expected = command.expectedDocumentID, expected != tab.documentID {
             return failure(command, status: .stale, code: "document", "The page changed; observe it again")
         }
@@ -1913,7 +2281,7 @@ final class BrowserTaskSession: NSObject, ObservableObject {
             case .navigate(let value):
                 let url = try BrowserURLPolicy.validate(value, conversationID: conversationID, allowLocalNetwork: true)
                 if let denied = pageAccessFailure(command, control: control) { return denied }
-                if control != nil { lockViewport(tab, destination: url) }
+                if let control { lockViewport(tab, destination: url, lane: laneHolding(control)?.lease) }
                 impeccableCaptures.fence(tabID: tabID, reason: .navigation)
                 stagedExports.fenceTab(tabID, reason: .navigation)
                 return await navigateAndObserve(command, tab: tab, url: url, control: control)
@@ -1933,7 +2301,7 @@ final class BrowserTaskSession: NSObject, ObservableObject {
                 stagedExports.fenceTab(tabID, reason: .reload)
                 tab.webView.reload()
             case .observe(let cursor):
-                return await observeResult(command, tabID: tabID, cursor: cursor)
+                return await observeResult(command, tabID: tabID, cursor: cursor, control: control)
             case .screenshot:
                 return try await captureVisualEvidence(command, in: tab, control: control).result
             case .click(let requestedTarget):
@@ -2040,13 +2408,14 @@ final class BrowserTaskSession: NSObject, ObservableObject {
                 )
                 appendEvent(tabID: tabID, method: "Input.dispatchMouseEvent", detail: "scroll")
             case .wait(let condition):
-                return await waitResult(command, tabID: tabID, condition: condition)
+                return await waitResult(command, tabID: tabID, condition: condition, control: control)
             case .events(let afterSequence, let limit):
                 return await eventsResult(
                     command,
                     tabID: tabID,
                     afterSequence: afterSequence,
-                    limit: limit
+                    limit: limit,
+                    control: control
                 )
             case .listLinks(let cursor, let limit):
                 return await linksResult(command, tabID: tabID, cursor: cursor, limit: limit)
@@ -2057,7 +2426,7 @@ final class BrowserTaskSession: NSObject, ObservableObject {
             case .protocolInfo, .create, .listTabs, .activateTab, .closeTab, .takeover:
                 break
             }
-            let observation = await observeResult(command, tabID: tabID, cursor: nil)
+            let observation = await observeResult(command, tabID: tabID, cursor: nil, control: control)
             if case .type(_, _, let submit) = command.action, submit,
                observation.status == .stale, observation.error?.code == "document" {
                 return BrowserResult(
@@ -2310,7 +2679,7 @@ final class BrowserTaskSession: NSObject, ObservableObject {
         defer { if !committed { discardArtifact(artifact) } }
         try assertModelControlCurrent(control)
         let regions = try recognizeVisualText(in: artifact)
-        var result = await observeResult(command, tabID: tab.id, cursor: nil)
+        var result = await observeResult(command, tabID: tab.id, cursor: nil, control: control)
         let after = try await pageGeometry(tab, deadline: deadline)
         try assertModelControlCurrent(control)
         guard before == after, !native.recheckNow(), let page = result.page, result.status == .ok,
@@ -2359,24 +2728,29 @@ final class BrowserTaskSession: NSObject, ObservableObject {
             return failure(command, status: .failed, code: "navigation", "WebKit did not start the navigation.")
         }
         let receipt = BrowserNavigationReceipt(page: tab.webView, navigation: navigation)
-        navigationReceipt = receipt
-        defer { if navigationReceipt === receipt, !receipt.awaitingStop { navigationReceipt = nil } }
+        navigationReceipts[tab.id] = receipt
+        defer { if navigationReceipts[tab.id] === receipt, !receipt.awaitingStop { navigationReceipts[tab.id] = nil } }
         await receipt.wait(until: deadline)
         var retriedRouteObservation = false
         while true {
             if let denied = pageAccessFailure(command, control: control) { return denied }
             guard !Task.isCancelled else { return failure(command, status: .failed, code: "cancelled", "Navigation was cancelled after dispatch.") }
-            guard epoch == controlEpochCounter else { return failure(command, status: .stale, code: "control", "Browser control changed.") }
+            // Main-lease navigations fence on the control epoch; lane
+            // navigations fence on their own lease, which deliberately
+            // survives the main run's idle releases between tool batches.
+            let stillCurrent = control.map { isModelControlCurrent($0) } ?? (epoch == controlEpochCounter)
+            guard stillCurrent else { return failure(command, status: .stale, code: "control", "Browser control changed.") }
             switch receipt.state {
             case .committed(let document, let generation, let finalURL):
                 guard let current = tabs.first(where: { $0.id == tab.id }), current.webView === tab.webView,
                       current.documentID == document, current.documentGeneration == generation, current.webView.url == finalURL else {
                     return failure(command, status: .stale, code: "document", "The navigation was replaced before observation.")
                 }
-                let result = await observeResult(command, tabID: tab.id, cursor: nil, until: deadline)
+                let result = await observeResult(command, tabID: tab.id, cursor: nil, until: deadline, control: control)
                 if let denied = pageAccessFailure(command, control: control) { return denied }
                 guard !Task.isCancelled else { return failure(command, status: .failed, code: "cancelled", "Navigation observation was cancelled.") }
-                guard case .committed = receipt.state, epoch == controlEpochCounter,
+                let observationCurrent = control.map { isModelControlCurrent($0) } ?? (epoch == controlEpochCounter)
+                guard observationCurrent, case .committed = receipt.state,
                       let after = tabs.first(where: { $0.id == tab.id }), after.documentID == document,
                       after.documentGeneration == generation, after.webView.url == finalURL else {
                     return failure(command, status: .stale, code: "document", "The navigation was replaced during observation.")
@@ -2402,17 +2776,21 @@ final class BrowserTaskSession: NSObject, ObservableObject {
     }
 
     private func observeResult(_ command: BrowserCommand, tabID: UUID?, cursor: Int?,
-                               until limit: ContinuousClock.Instant? = nil) async -> BrowserResult {
+                               until limit: ContinuousClock.Instant? = nil,
+                               control: BrowserControlLease? = nil) async -> BrowserResult {
         guard let tabID, let tab = tabs.first(where: { $0.id == tabID }) else {
             return failure(command, status: .stale, code: "tab", "Browser tab is no longer available")
         }
         let deadline = limit ?? ContinuousClock.now.advanced(by: .milliseconds(min(30_000, max(250, command.timeoutMilliseconds))))
         let trace = command.requestID.uuidString
         let epoch = controlEpochCounter
-        let owner = modelControl
         func accessFailure() -> BrowserResult? {
-            if let denied = pageAccessFailure(command, control: owner) { return denied }
-            guard controlEpochCounter == epoch else {
+            if let denied = pageAccessFailure(command, control: control) { return denied }
+            // The main line fences on the control epoch; a lane's observation
+            // fences on its own lease so the main run's idle releases between
+            // batches never starve a sibling sub-agent mid-read.
+            let stillCurrent = control.map { isModelControlCurrent($0) } ?? (controlEpochCounter == epoch)
+            guard stillCurrent else {
                 return failure(command, status: .stale, code: "control", "Browser control changed during observation.")
             }
             guard let current = tabs.first(where: { $0.id == tabID }), current.webView === tab.webView,
@@ -2457,7 +2835,7 @@ final class BrowserTaskSession: NSObject, ObservableObject {
                 viewportHeight: probe.viewportHeight,
                 scrollX: Double(tab.webView.scrollView.contentOffset.x),
                 scrollY: Double(tab.webView.scrollView.contentOffset.y),
-                tabs: tabSnapshots(),
+                tabs: tabSnapshots(for: tab.id),
                 nodes: probe.nodes,
                 nextCursor: probe.nextCursor,
                 screenshotArtifact: nil
@@ -2706,9 +3084,10 @@ final class BrowserTaskSession: NSObject, ObservableObject {
         _ command: BrowserCommand,
         tabID: UUID,
         afterSequence: Int?,
-        limit: Int
+        limit: Int,
+        control: BrowserControlLease?
     ) async -> BrowserResult {
-        await collectProbeEvents(tabID: tabID)
+        await collectProbeEvents(tabID: tabID, control: control)
         guard let tab = tabs.first(where: { $0.id == tabID }) else {
             return failure(command, status: .stale, code: "tab", "Browser tab is no longer available")
         }
@@ -2728,7 +3107,8 @@ final class BrowserTaskSession: NSObject, ObservableObject {
     private func waitResult(
         _ command: BrowserCommand,
         tabID: UUID,
-        condition: BrowserWaitCondition
+        condition: BrowserWaitCondition,
+        control: BrowserControlLease?
     ) async -> BrowserResult {
         let timeout = min(30_000, max(250, command.timeoutMilliseconds))
         let deadline = Date().addingTimeInterval(Double(timeout) / 1_000)
@@ -2742,11 +3122,11 @@ final class BrowserTaskSession: NSObject, ObservableObject {
             guard let tab = tabs.first(where: { $0.id == tabID }) else {
                 return failure(command, status: .stale, code: "tab", "Browser tab is no longer available")
             }
-            await collectProbeEvents(tabID: tabID)
+            await collectProbeEvents(tabID: tabID, control: control)
             if case .documentChanged(let oldDocumentID) = condition,
                tab.documentID != oldDocumentID {
                 appendEvent(tabID: tabID, method: "Runtime.waitConditionSatisfied")
-                return await observeResult(command, tabID: tabID, cursor: nil)
+                return await observeResult(command, tabID: tabID, cursor: nil, control: control)
             }
             do {
                 let state = try await probeState(
@@ -2775,7 +3155,7 @@ final class BrowserTaskSession: NSObject, ObservableObject {
                 }
                 if satisfied {
                     appendEvent(tabID: tabID, method: "Runtime.waitConditionSatisfied")
-                    return await observeResult(command, tabID: tabID, cursor: nil)
+                    return await observeResult(command, tabID: tabID, cursor: nil, control: control)
                 }
             } catch {
                 // Document-start script injection and the isolated content
@@ -2822,7 +3202,11 @@ final class BrowserTaskSession: NSObject, ObservableObject {
         return try JSONDecoder().decode(ProbeState.self, from: data)
     }
 
-    private func collectProbeEvents(tabID: UUID, deadline: ContinuousClock.Instant? = nil) async {
+    private func collectProbeEvents(
+        tabID: UUID,
+        deadline: ContinuousClock.Instant? = nil,
+        control: BrowserControlLease? = nil
+    ) async {
         guard let tab = tabs.first(where: { $0.id == tabID }) else { return }
         let epoch = controlEpochCounter
         guard !isUserControlling, !takeoverPending, !isReleased, !Task.isCancelled else { return }
@@ -2833,7 +3217,8 @@ final class BrowserTaskSession: NSObject, ObservableObject {
                 in: tab.webView,
                 deadline: deadline ?? ContinuousClock.now.advanced(by: .seconds(15))
             )
-            guard !isReleased, !isUserControlling, !takeoverPending, !Task.isCancelled, epoch == controlEpochCounter,
+            let stillCurrent = control.map { isModelControlCurrent($0) } ?? (epoch == controlEpochCounter)
+            guard !isReleased, !isUserControlling, !takeoverPending, !Task.isCancelled, stillCurrent,
                   let current = tabs.first(where: { $0.id == tabID }), current.webView === tab.webView,
                   current.documentID == tab.documentID, current.documentGeneration == tab.documentGeneration,
                   current.routeGeneration == tab.routeGeneration, JSONSerialization.isValidJSONObject(value as Any) else { return }
@@ -3342,13 +3727,14 @@ final class BrowserTaskSession: NSObject, ObservableObject {
         )
     }
 
-    private func tabSnapshots() -> [BrowserTabSnapshot] {
-        tabs.map {
+    private func tabSnapshots(for target: UUID) -> [BrowserTabSnapshot] {
+        let isolated = isLaneTab(target)
+        return tabs.filter { isolated ? $0.id == target : !isLaneTab($0.id) }.map {
             BrowserTabSnapshot(
                 id: $0.id,
                 url: ($0.webView.url ?? $0.restorableURL)?.absoluteString ?? "",
                 title: $0.webView.title ?? "",
-                isActive: $0.id == activeTabID
+                isActive: isolated || $0.id == activeTabID
             )
         }
     }
@@ -3400,7 +3786,15 @@ extension BrowserTaskSession: WKNavigationDelegate, WKUIDelegate {
                 return (.cancel, preferences)
             }
             if usesWideLayout(url) { preferences.preferredContentMode = .desktop }
-            if !restoring || tab.id == activeTabID { lockViewport(tab, destination: url) }
+            // A lane tab keeps its own fixed viewport; only the main line's
+            // navigation may replace the main tab's viewport, and only lane
+            // leases hold lane viewports.
+            if let laneEntry = childLanes.first(where: { $0.value.tabID == tab.id }),
+               let lease = laneEntry.value.lease {
+                lockViewport(tab, destination: url, lane: lease)
+            } else if !restoring || tab.id == activeTabID {
+                lockViewport(tab, destination: url)
+            }
             tabs[index].formSubmissionPending = nonGETSubmission
         }
         return (policy, preferences)
@@ -3408,7 +3802,7 @@ extension BrowserTaskSession: WKNavigationDelegate, WKUIDelegate {
 
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
         guard let index = tabs.firstIndex(where: { $0.webView === webView }) else { return }
-        if let receipt = navigationReceipt, receipt.page === webView {
+        if let receipt = navigationReceipts.values.first(where: { $0.page === webView }) {
             settleNavigation(receipt, as: .failed("WebKit ended the page process."))
         }
         let id = tabs[index].id
@@ -3449,7 +3843,7 @@ extension BrowserTaskSession: WKNavigationDelegate, WKUIDelegate {
 
     func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
         guard !isReleased, let tabID = tabs.first(where: { $0.webView === webView })?.id else { return }
-        if let receipt = navigationReceipt, receipt.page === webView {
+        if let receipt = navigationReceipts.values.first(where: { $0.page === webView }) {
             if receipt.navigation === navigation {
                 receipt.started = true
                 receipt.stopIfStarted()
@@ -3471,7 +3865,7 @@ extension BrowserTaskSession: WKNavigationDelegate, WKUIDelegate {
             loadURL: webView.url, formSubmission: tabs[index].formSubmissionPending
         )
         tabs[index].formSubmissionPending = false
-        if let receipt = navigationReceipt, receipt.page === webView {
+        if let receipt = navigationReceipts.values.first(where: { $0.page === webView }) {
             if receipt.navigation === navigation {
                 receipt.started = true
                 settleNavigation(receipt, as: .committed(document: tabs[index].documentID, generation: tabs[index].documentGeneration, url: webView.url))
@@ -3495,7 +3889,8 @@ extension BrowserTaskSession: WKNavigationDelegate, WKUIDelegate {
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         guard !isReleased, let index = tabs.firstIndex(where: { $0.webView === webView }) else { return }
         // Some same-document navigations finish without replacing the native document.
-        if let receipt = navigationReceipt, receipt.page === webView, receipt.navigation === navigation {
+        if let receipt = navigationReceipts.values.first(where: { $0.page === webView }),
+           receipt.navigation === navigation {
             receipt.started = true
             if receipt.awaitingStop {
                 settleNavigation(receipt, as: .replaced)
@@ -3544,7 +3939,7 @@ extension BrowserTaskSession: WKNavigationDelegate, WKUIDelegate {
     }
 
     private func recordNavigationFailure(_ navigation: WKNavigation?, in page: WKWebView, error: any Error) -> Bool {
-        guard let receipt = navigationReceipt, receipt.page === page, receipt.navigation === navigation else { return false }
+        guard let receipt = navigationReceipts.values.first(where: { $0.page === page && $0.navigation === navigation }) else { return false }
         if case .replaced = receipt.state { return false }
         let failure = error as NSError
         let stopped = receipt.awaitingStop
@@ -3579,6 +3974,10 @@ extension BrowserTaskSession: WKNavigationDelegate, WKUIDelegate {
                              configuration: WKWebViewConfiguration) -> WKWebView? {
         guard !isReleased, !takeoverPending, !returningToModel,
               let opener = tabs.first(where: { $0.webView === webView }) else { return nil }
+        // A lane owns exactly one tab. A popup from a child's page must never
+        // seize the main line's selected tab or invent a second lane tab; the
+        // child follows links with its own navigation on its own tab.
+        guard !isLaneTab(opener.id) else { return nil }
         if let request, let url = request.url, url.absoluteString != "about:blank" {
             guard (try? BrowserURLPolicy.validate(url.absoluteString, conversationID: conversationID, allowLocalNetwork: true)) != nil,
                   !shouldConsumeLink(url, from: webView, canOpenExternally: Self.canOpenExternally(request)) else { return nil }

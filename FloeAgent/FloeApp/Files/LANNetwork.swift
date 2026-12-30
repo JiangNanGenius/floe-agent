@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 import Darwin
+import dnssd
 import Foundation
 import Network
 
@@ -68,6 +69,87 @@ struct LANNearby: Sendable, Identifiable, Equatable {
     var service: NWListener.Service {
         let record = NWTXTRecord(["ip": host, "port": String(port), "fp": fingerprint])
         return NWListener.Service(name: name, type: Self.type, domain: nil, txtRecord: record.data)
+    }
+}
+
+/// Short-lived routing hints. Only a fresh HTTPS registration can supply the
+/// certificate shown to the user and pinned for subsequent requests.
+struct LANDiscovery {
+    /// Bonjour may wait while local network access is being decided. A busy
+    /// listener or unavailable multicast entitlement is a separate condition.
+    static func accessDenied(_ state: NWBrowser.State) -> Bool {
+        switch state {
+        case .waiting(.dns(let code)), .failed(.dns(let code)):
+            return code == Int32(kDNSServiceErr_PolicyDenied)
+        default:
+            return false
+        }
+    }
+
+    struct Device: Identifiable, Sendable, Equatable {
+        let host: String
+        let port: Int
+        let name: String
+        let bonjourPin: String?
+        var id: String { host + ":" + String(port) }
+
+        func matches(_ peer: LANPeer) -> Bool {
+            guard peer.port == port, peer.protocol == "https" else { return false }
+            if let bonjourPin { return peer.fingerprint == bonjourPin }
+            return peer.alias == name
+        }
+    }
+
+    let network: LANInterface
+    var bonjour: [LANNearby] = []
+    private var registrations: [String: (Device, TimeInterval)] = [:]
+
+    init(network: LANInterface) { self.network = network }
+
+    mutating func observe(_ peer: LANPeer, from host: String, now: TimeInterval) {
+        let name = peer.alias
+        guard network.accepts(host), peer.protocol == "https", (1...65535).contains(peer.port),
+              peer.version.hasPrefix("2."), !peer.fingerprint.isEmpty, peer.fingerprint.utf8.count <= 256,
+              !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, name.utf8.count <= 256,
+              !name.unicodeScalars.contains(where: {
+                  CharacterSet.controlCharacters.contains($0) || CharacterSet.newlines.contains($0) ||
+                      $0.properties.isBidiControl
+              }) else { return }
+        let device = Device(host: host, port: peer.port, name: name, bonjourPin: nil)
+        registrations = registrations.filter { $0.value.1 > now }
+        guard registrations.count < 32 || registrations[device.id] != nil else { return }
+        registrations[device.id] = (device, now + 90)
+    }
+
+    mutating func devices(now: TimeInterval) -> [Device] {
+        registrations = registrations.filter { $0.value.1 > now }
+        var devices = registrations.mapValues { $0.0 }
+        // An untrusted registration must never override a Bonjour fingerprint.
+        for item in bonjour where network.accepts(item.host) {
+            devices[item.id] = Device(host: item.host, port: item.port, name: item.name, bonjourPin: item.fingerprint)
+        }
+        return devices.values.sorted { ($0.name, $0.id) < ($1.name, $1.id) }
+    }
+
+    static func announcement(_ peer: LANPeer) throws -> Data {
+        struct Announcement: Encodable {
+            let announce = true
+            let peer: LANPeer
+            enum Keys: String, CodingKey { case announce }
+            func encode(to encoder: Encoder) throws {
+                try peer.encode(to: encoder)
+                var fields = encoder.container(keyedBy: Keys.self)
+                try fields.encode(announce, forKey: .announce)
+            }
+        }
+        return try JSONEncoder().encode(Announcement(peer: peer))
+    }
+
+    static func multicastPeer(_ data: Data) -> LANPeer? {
+        struct Header: Decodable { let announce: Bool }
+        guard data.count <= 4096, (try? JSONDecoder().decode(Header.self, from: data)) != nil else { return nil }
+        // Accept both announcements and fallback replies. Never auto-connect.
+        return try? JSONDecoder().decode(LANPeer.self, from: data)
     }
 }
 

@@ -47,6 +47,21 @@ private final class BrowserToolEnvironment: @unchecked Sendable {
         return owner
     }
 
+    /// Entries that cannot be safely isolated to one delegated child's lane
+    /// are refused for child contexts: panel handoffs, session tab
+    /// management, staged export, downloads and the design/sensitive-data
+    /// surfaces stay main-run (or ordinary-run) only. Lane-safe reads and
+    /// interactions (navigate/observe/click/type/scroll/wait/screenshot/
+    /// events/links/table/text) remain available to sub-agents on their own
+    /// tab. The identity under test is the runtime-issued ToolContext one,
+    /// never model text.
+    func refuseForDelegatedChild(_ context: ToolContext, entry: String) throws {
+        guard context.childExecution != nil else { return }
+        throw FloeError.validationFailed(
+            "\(entry) is not available to a delegated sub-agent; keep to your assigned browser tab or hand the work back to the main run"
+        )
+    }
+
     /// One acquired model holding period plus the exact task session it
     /// covers. Every page read/action entry resolves this before touching the
     /// page; the lease is what later calls and `browser.release` present.
@@ -56,11 +71,16 @@ private final class BrowserToolEnvironment: @unchecked Sendable {
         let session: BrowserTaskSession
         let lease: BrowserControlLease
         let acquiredNow: Bool
+        /// The delegated child's exclusive lane tab. Nil for the main run,
+        /// which keeps using the session's selected page.
+        let laneTabID: UUID?
     }
 
-    /// Atomic acquisition before the first page read/create. The logical run
-    /// is runtime-issued: a delegated child acts for its original parent run,
-    /// and a mismatched/nested identity is refused by `handoffRun`.
+    /// Atomic acquisition before the first page read/create. Main-run calls
+    /// keep the historical session holding period. A delegated child
+    /// receives its own exclusive lane: the exact background tab it must use,
+    /// inside the same task session, with the main line's selected page never
+    /// reselected or blanked on its behalf.
     @MainActor
     func control(for context: ToolContext) throws -> Control {
         guard let center else {
@@ -68,13 +88,29 @@ private final class BrowserToolEnvironment: @unchecked Sendable {
         }
         let owner = try owner(for: context)
         try context.cancellation.throwIfCancelled()
-        let runID = try handoffRun(for: context, owner: owner)
-        let model = try center.beginModelControl(conversationID: owner, runID: runID)
+        if let child = context.childExecution {
+            let identity = child.identity
+            guard identity.depth == 1, identity.rootTaskID == owner else {
+                throw FloeError.validationFailed(
+                    "A delegated child can only use its own root task's browser lane"
+                )
+            }
+            let lane = try center.beginChildModelControl(conversationID: owner, identity: identity)
+            return Control(
+                owner: owner,
+                session: lane.session,
+                lease: lane.lease,
+                acquiredNow: lane.createdTab,
+                laneTabID: lane.tabID
+            )
+        }
+        let model = try center.beginModelControl(conversationID: owner, runID: context.runID)
         return Control(
             owner: owner,
             session: model.session,
             lease: model.lease,
-            acquiredNow: model.acquiredNow
+            acquiredNow: model.acquiredNow,
+            laneTabID: nil
         )
     }
 
@@ -113,11 +149,17 @@ private final class BrowserToolEnvironment: @unchecked Sendable {
 
     /// Fixed native measurement only. Engine execution remains in the
     /// resolved Linux environment through the existing exec.shell lifecycle.
+    /// Design capture is a main-run surface: it cannot be isolated to one
+    /// delegated child's lane.
     @MainActor
     func design(context: ToolContext, action: String, tabID: UUID?, captureID: UUID?, needsFile: String?) async throws -> ToolExecutionOutput {
+        try refuseForDelegatedChild(context, entry: "browser design capture")
         let owner = try owner(for: context)
         try context.cancellation.throwIfCancelled()
         guard let center else { throw FloeError.invalidConfiguration("The task browser service is unavailable") }
+        if let tabID, let session = center.session(for: owner), session.isLaneTab(tabID) {
+            throw FloeError.validationFailed("That browser tab belongs to a delegated sub-agent of this task")
+        }
         if action != "release", let message = center.session(for: owner)?.userControlMessage {
             return needsUserOutput(message)
         }
@@ -253,6 +295,7 @@ private final class BrowserToolEnvironment: @unchecked Sendable {
         expectedWidth: Int?,
         expectedHeight: Int?
     ) async throws -> ToolExecutionOutput {
+        try refuseForDelegatedChild(context, entry: "browser.exportFile")
         let owner = try owner(for: context)
         try context.cancellation.throwIfCancelled()
         guard let root = context.workspaceRootURL, root.isFileURL,
@@ -280,13 +323,18 @@ private final class BrowserToolEnvironment: @unchecked Sendable {
             throw FloeError.validationFailed("The export destination belongs to a different workspace")
         }
         let control = try self.control(for: context)
+        // The staged export belongs to this task's own preview page, never to
+        // a delegated child's lane tab.
+        if let tabID, control.session.isLaneTab(tabID) {
+            throw FloeError.validationFailed("That browser tab belongs to a delegated sub-agent of this task")
+        }
         let visible = control.session.beginVisibleOperation(.exporting, lease: control.lease)
         defer { control.session.endVisibleOperation(visible) }
         guard control.owner == owner else {
             throw FloeError.validationFailed("The staged export task changed while validating the destination")
         }
         let session = control.session
-        guard let selectedTab = tabID ?? session.activeTabID else {
+        guard let selectedTab = (control.laneTabID ?? tabID) ?? session.activeTabID else {
             throw FloeError.validationFailed("Open the artifact preview in a browser tab before exporting its staged file")
         }
         let receipt = try await session.stagedExports.export(
@@ -345,6 +393,7 @@ private final class BrowserToolEnvironment: @unchecked Sendable {
         maxBytes: Int?,
         overwrite: Bool?
     ) async throws -> ToolExecutionOutput {
+        try refuseForDelegatedChild(context, entry: "browser.download")
         let owner = try owner(for: context)
         try context.cancellation.throwIfCancelled()
         let url = try BrowserURLPolicy.validate(urlString, conversationID: owner, allowLocalNetwork: true)
@@ -373,6 +422,11 @@ private final class BrowserToolEnvironment: @unchecked Sendable {
             conversationID: context.conversationID
         )
         let control = try self.control(for: context)
+        // A download borrows the source tab's cookie store; it never borrows a
+        // delegated child's lane tab.
+        if let tabID, control.session.isLaneTab(tabID) {
+            throw FloeError.validationFailed("That browser tab belongs to a delegated sub-agent of this task")
+        }
         let visible = control.session.beginVisibleOperation(.downloading, lease: control.lease)
         defer { control.session.endVisibleOperation(visible) }
         guard control.owner == owner else {
@@ -380,7 +434,7 @@ private final class BrowserToolEnvironment: @unchecked Sendable {
         }
         let session = control.session
         let receipt = try await session.startDownload(
-            tabID: tabID,
+            tabID: (control.laneTabID ?? tabID),
             url: url,
             destinationURL: destination,
             relativePath: path,
@@ -484,14 +538,35 @@ private final class BrowserToolEnvironment: @unchecked Sendable {
         do {
             control = try self.control(for: context)
         } catch BrowserControlError.needsUser(let message) {
-            // The user owns the page. Return an honest needsUser result with
-            // no page, screenshot, event or control token instead of reading
-            // anything, and do not queue for a later attempt.
+            // The user owns the page (or the child's tab was closed). Return
+            // an honest needsUser result with no page, screenshot, event or
+            // control token instead of reading anything, and do not queue for
+            // a later attempt.
             return needsUserOutput(message)
+        }
+        // Lane isolation at the tool boundary: a delegated child is pinned to
+        // its own tab and can never name another; the main line (and ordinary
+        // runs) can never name a child's lane tab. The session enforces the
+        // same rule again at dispatch time.
+        let effectiveTabID: UUID?
+        if let laneTabID = control.laneTabID {
+            if let requested = tabID, requested != laneTabID {
+                throw FloeError.validationFailed(
+                    "This delegated sub-agent is bound to its own browser tab and cannot use another tab"
+                )
+            }
+            effectiveTabID = laneTabID
+        } else {
+            if let requested = tabID, control.session.isLaneTab(requested) {
+                throw FloeError.validationFailed(
+                    "That browser tab belongs to a delegated sub-agent of this task; use your own tab"
+                )
+            }
+            effectiveTabID = tabID
         }
         let command = BrowserCommand(
             sessionID: control.session.sessionID,
-            tabID: tabID,
+            tabID: effectiveTabID,
             expectedDocumentID: documentID,
             timeoutMilliseconds: timeoutMilliseconds,
             visualEvidenceSHA256: visualEvidenceSHA256,
@@ -580,6 +655,26 @@ private struct BrowserPanelTool: AgentTool {
         try validate(args)
         guard let center = environment.center else { throw FloeError.invalidConfiguration("Browser is unavailable") }
         let owner = try environment.owner(for: context)
+        // Keep legacy task-level requests before delegated browsing starts.
+        // A background tab cannot hand the main page to the user by accident.
+        if context.childExecution != nil, let session = center.session(for: owner),
+           !session.childLanes.isEmpty {
+            throw FloeError.validationFailed(
+                "Ask the main run to handle human interaction. A background tab cannot take over the panel."
+            )
+        }
+        if let tabID = args.tabID {
+            if context.childExecution != nil {
+                throw FloeError.validationFailed(
+                    "browser.panel with a tab is not available to a delegated sub-agent; request the user without a tab or hand the work back to the main run"
+                )
+            }
+            if let session = center.session(for: owner), session.isLaneTab(tabID) {
+                throw FloeError.validationFailed(
+                    "That browser tab belongs to a delegated sub-agent of this task"
+                )
+            }
+        }
         if args.action == "requestUser" {
             let reason = args.reason!.trimmingCharacters(in: .whitespacesAndNewlines)
             // The handoff run is the exact original run: this run's own id for
@@ -596,6 +691,9 @@ private struct BrowserPanelTool: AgentTool {
             )
             return ToolExecutionOutput(digesting: "Human interaction was requested for this task's browser. Browser actions are blocked. You may continue other authorized work while waiting for the user.")
         }
+        // Withdrawing a handoff request is a session-level control decision; a
+        // delegated child cannot retract what the main run or the user owns.
+        try environment.refuseForDelegatedChild(context, entry: "browser.panel hide")
         try center.requestPanelDismissal(conversationID: owner)
         return ToolExecutionOutput(digesting: "This task's browser assistance request was cleared.")
     }
@@ -604,7 +702,7 @@ private struct BrowserPanelTool: AgentTool {
 private struct BrowserTabsTool: AgentTool {
     struct Arguments: Decodable, Sendable {}
     static let name = "browser.tabs"
-    static let toolDescription = "List tabs in this task's browser session with exact tab IDs and active state. Does not open, switch or close tabs."
+    static let toolDescription = "List tabs in this task's browser session with exact tab IDs and active state. Delegated agents see only their assigned background tab, created on first use."
     static let parametersJSON = #"{"type":"object","properties":{},"additionalProperties":false}"#
     static let riskLabels: Set<RiskLabel> = []
     static let isSideEffecting = false
@@ -640,6 +738,11 @@ private struct BrowserTabTool: AgentTool {
     func execute(_ args: Arguments, context: ToolContext) async throws -> ToolExecutionOutput {
         try context.cancellation.throwIfCancelled()
         try validate(args)
+        // Session tab management (create steals the main selection;
+        // activate/close address other tabs) cannot be isolated to one
+        // delegated child's lane. Lanes keep their one assigned tab for
+        // their whole life; the main run and the user manage the tab set.
+        try environment.refuseForDelegatedChild(context, entry: "browser.tab")
         let action: BrowserAction
         switch args.action {
         case "create": action = .create
@@ -725,7 +828,7 @@ private struct BrowserWaitTool: AgentTool {
 private struct BrowserNavigateTool: AgentTool {
     struct Arguments: Decodable, Sendable { let url: String; let tabID: UUID? }
     static let name = "browser.navigate"
-    static let toolDescription = "Navigate this task's browser to an http or https URL without opening the user's panel. Use browser.panel requestUser only for a required human interaction"
+    static let toolDescription = "Navigate this task's browser to an http or https URL without opening the user's panel. Delegated agents automatically get one background tab each. Omit tabID to use your own tab. Return requests for human interaction to the main run."
     static let parametersJSON = #"{"type":"object","properties":{"url":{"type":"string"},"tabID":{"type":"string"}},"required":["url"],"additionalProperties":false}"#
     static let riskLabels: Set<RiskLabel> = [.networkAccess]
     static let isSideEffecting = false
@@ -1118,14 +1221,18 @@ private struct BrowserCookiesTool: AgentTool {
         try validate(args)
         try context.cancellation.throwIfCancelled()
         _ = try environment.owner(for: context)
+        try environment.refuseForDelegatedChild(context, entry: "browser.cookies")
         try context.cancellation.throwIfCancelled()
         let recipient = try await environment.requireBrowserDataAccess(context: context)
         let control = try environment.control(for: context)
+        if let requested = args.tabID, control.session.isLaneTab(requested) {
+            throw FloeError.validationFailed("That browser tab belongs to a delegated sub-agent of this task")
+        }
         let visible = control.session.beginVisibleOperation(.observing, lease: control.lease)
         defer { control.session.endVisibleOperation(visible) }
         let session = control.session
         let bridge = BrowserWebDataBridge(session: session)
-        let selectedTab = args.tabID ?? session.activeTabID
+        let selectedTab = (control.laneTabID ?? args.tabID) ?? session.activeTabID
         let pageOrigin = session.tabs.first(where: { $0.id == selectedTab })
             .flatMap { HTTPCookiePolicy.origin($0.webView.url ?? URL(string: "about:blank")!) }
 
@@ -1259,16 +1366,20 @@ private struct BrowserStorageTool: AgentTool {
         try validate(args)
         try context.cancellation.throwIfCancelled()
         _ = try environment.owner(for: context)
+        try environment.refuseForDelegatedChild(context, entry: "browser.storage")
         try context.cancellation.throwIfCancelled()
         let recipient = try await environment.requireBrowserDataAccess(context: context)
         let control = try environment.control(for: context)
+        if let requested = args.tabID, control.session.isLaneTab(requested) {
+            throw FloeError.validationFailed("That browser tab belongs to a delegated sub-agent of this task")
+        }
         let visible = control.session.beginVisibleOperation(.observing, lease: control.lease)
         defer { control.session.endVisibleOperation(visible) }
         let session = control.session
         let bridge = BrowserWebDataBridge(session: session)
         let kind = BrowserStorageKind(rawValue: args.kind ?? "local") ?? .local
         let includeValues = args.includeValues == true
-        let origin = args.origin ?? session.tabs.first(where: { $0.id == (args.tabID ?? session.activeTabID) })
+        let origin = args.origin ?? session.tabs.first(where: { $0.id == ((control.laneTabID ?? args.tabID) ?? session.activeTabID) })
             .flatMap { $0.webView.url }
             .flatMap(HTTPCookiePolicy.origin)
 
@@ -1421,6 +1532,7 @@ private struct BrowserSiteDataTool: AgentTool {
     }
 
     @MainActor func execute(_ args: Arguments, context: ToolContext) async throws -> ToolExecutionOutput {
+        try environment.refuseForDelegatedChild(context, entry: Self.name)
         try validate(args)
         try context.cancellation.throwIfCancelled()
         _ = try environment.owner(for: context)
@@ -1571,13 +1683,52 @@ private struct BrowserReleaseTool: AgentTool {
             throw FloeError.invalidConfiguration("The task browser service is unavailable")
         }
         let owner = try environment.owner(for: context)
-        let runID = try environment.handoffRun(for: context, owner: owner)
         // Never create a browser just to release one.
         guard let session = center.session(for: owner), !session.isReleased else {
             return ToolExecutionOutput(digesting: "No task browser is open; nothing was released")
         }
         if session.isUserControlling {
             return ToolExecutionOutput(digesting: "The user controls this browser; nothing was released")
+        }
+        let runID: UUID
+        if let child = context.childExecution {
+            // A delegated child may release ONLY its own lane's live holding
+            // period: the exact runtime-issued identity must own the lane and
+            // the presented token must be that lane's current lease. A
+            // sibling of the same parent, the main run's control and every
+            // other lane stay unreachable — the token match is exact, so a
+            // same-parent-different-child token can never release anything.
+            let identity = child.identity
+            guard identity.depth == 1, identity.rootTaskID == owner else {
+                throw FloeError.validationFailed(
+                    "A delegated child can only release its own root task's browser lane"
+                )
+            }
+            guard let lane = session.childLanes[identity.childID],
+                  lane.parentRunID == identity.parentRunID else {
+                throw FloeError.validationFailed(
+                    "That browser control does not belong to this delegated sub-agent"
+                )
+            }
+            guard lane.lease?.id == args.controlID else {
+                if lane.lease == nil {
+                    return ToolExecutionOutput(digesting: "That browser control was already released; nothing changed")
+                }
+                throw FloeError.validationFailed(
+                    "That browser control does not belong to this delegated sub-agent"
+                )
+            }
+            runID = identity.parentRunID
+        } else {
+            // Main line: the token must not name a delegated child's lane.
+            // Lane tokens are handed only to the owning child; the main run
+            // releases exactly its own holding period.
+            if session.childLanes.values.contains(where: { $0.lease?.id == args.controlID }) {
+                throw FloeError.validationFailed(
+                    "That browser control belongs to a delegated sub-agent of this task and cannot be released here"
+                )
+            }
+            runID = context.runID
         }
         switch center.releaseModelControl(
             conversationID: owner,

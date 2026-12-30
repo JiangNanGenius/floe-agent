@@ -9,8 +9,14 @@ import Network
 final class LANReceiver: Sendable {
     private let engine: ReceiveEngine
 
-    init(peer: LANPeer, directory: URL, report: @escaping LANReport) {
-        engine = ReceiveEngine(peer: peer, directory: directory, report: report)
+    convenience init(peer: LANPeer, directory: URL, report: @escaping LANReport) {
+        self.init(peer: peer, directory: directory, discovered: { _, _ in }, report: report)
+    }
+
+    /// A nil directory authorizes only the LocalSend discovery routes.
+    init(peer: LANPeer, directory: URL?, discovered: @escaping @Sendable (String, LANPeer) -> Void,
+         report: @escaping LANReport) {
+        engine = ReceiveEngine(peer: peer, directory: directory, discovered: discovered, report: report)
     }
 
     func handle(_ connection: NWConnection, host: String) {
@@ -107,7 +113,7 @@ private final class IncomingRequest {
         return value
     }
 
-    func parseHeaders() throws -> Bool {
+    func parseHeaders(discoveryOnly: Bool) throws -> Bool {
         guard let text = try line(until: "\r\n\r\n", limit: 16_384) else { return false }
         let lines = text.components(separatedBy: "\r\n")
         guard lines.count <= 100, lines.allSatisfy({ line in
@@ -125,6 +131,8 @@ private final class IncomingRequest {
             throw ReceiveError(404)
         }
         guard first[0] == (route == "info" ? "GET" : "POST") else { throw ReceiveError(405) }
+        // Refuse before 100 Continue, upload claims, or any offer/session state.
+        if discoveryOnly && route != "info" && route != "register" { throw ReceiveError(403) }
         if parts.count == 2 && !parts[1].isEmpty {
             for pair in parts[1].split(separator: "&", omittingEmptySubsequences: false) {
                 let kv = pair.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false)
@@ -308,16 +316,19 @@ private final class IncomingFile {
 private final class ReceiveEngine: @unchecked Sendable {
     let queue = DispatchQueue(label: "Floe.LAN.receive", qos: .utility)
     private let peer: LANPeer
-    private let directory: ReceiveDirectory
+    private let directory: ReceiveDirectory?
+    private let discovered: @Sendable (String, LANPeer) -> Void
     private let report: LANReport
     private var requests: [UUID: IncomingRequest] = [:]
     private var session: IncomingSession?
     private var timer: DispatchSourceTimer?
     private var stopped = false
 
-    init(peer: LANPeer, directory: URL, report: @escaping LANReport) {
+    init(peer: LANPeer, directory: URL?, discovered: @escaping @Sendable (String, LANPeer) -> Void,
+         report: @escaping LANReport) {
         self.peer = peer
-        self.directory = ReceiveDirectory(directory)
+        self.directory = directory.map { ReceiveDirectory($0) }
+        self.discovered = discovered
         self.report = report
     }
 
@@ -417,7 +428,7 @@ private final class ReceiveEngine: @unchecked Sendable {
             do {
                 request.buffer.append(data)
                 if case .headers = request.framing {
-                    guard try request.parseHeaders() else {
+                    guard try request.parseHeaders(discoveryOnly: self.directory == nil) else {
                         if eof { self.lost(id) } else { self.read(request) }
                         return
                     }
@@ -443,7 +454,7 @@ private final class ReceiveEngine: @unchecked Sendable {
     }
 
     private func claim(_ r: IncomingRequest) throws {
-        guard let s = session, let grant = s.grant, s.host == r.host,
+        guard let directory, let s = session, let grant = s.grant, s.host == r.host,
               r.query["sessionId"] == grant.sessionId,
               let id = r.query["fileId"], let file = s.files[id],
               file.id.utf8.elementsEqual(id.utf8), let token = grant.files[id],
@@ -466,8 +477,15 @@ private final class ReceiveEngine: @unchecked Sendable {
         switch r.route {
         case "info", "register":
             if r.route == "register" {
-                let sender = try JSONDecoder().decode(SenderInfo.self, from: r.body)
-                guard !sender.fingerprint.isEmpty else { throw ReceiveError() }
+                // A bare info request (or a legacy partial registration) doesn't
+                // tell us the sender's listening port. Never infer it from TCP.
+                if let remote = try? JSONDecoder().decode(LANPeer.self, from: r.body) {
+                    guard !remote.fingerprint.isEmpty else { throw ReceiveError() }
+                    discovered(r.host, remote)
+                } else {
+                    let sender = try JSONDecoder().decode(SenderInfo.self, from: r.body)
+                    guard !sender.fingerprint.isEmpty else { throw ReceiveError() }
+                }
             }
             reply(r, 200, try JSONEncoder().encode(peer))
         case "prepare-upload":
@@ -504,6 +522,7 @@ private final class ReceiveEngine: @unchecked Sendable {
     }
 
     private func validate(_ offer: UploadOffer) throws {
+        guard let directory else { throw ReceiveError(403) }
         func clean(_ value: String, _ limit: Int) -> Bool {
             !value.isEmpty && value.utf8.count <= limit &&
                 value == value.trimmingCharacters(in: .whitespacesAndNewlines) &&
@@ -535,7 +554,7 @@ private final class ReceiveEngine: @unchecked Sendable {
     }
 
     func decide(_ id: UUID, accept: Bool) {
-        guard let s = session, s.id == id, s.grant == nil,
+        guard let directory, let s = session, s.id == id, s.grant == nil,
               let r = requests[s.offerID], !r.replying else { return }
         guard uptime() < s.idle else { abort("timeout", status: 408); return }
         guard accept else { abort("declined", status: 403); return }

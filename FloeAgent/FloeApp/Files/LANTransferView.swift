@@ -12,6 +12,7 @@ struct LANTransferView: View {
 
     let start: Start
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.openURL) private var openURL
     @Environment(\.scenePhase) private var phase
     @StateObject private var model = LANTransferCenter()
     @State private var receive = false
@@ -88,6 +89,7 @@ struct LANTransferView: View {
         }
         .onChange(of: receive) { _, _ in model.stop(); model.reload() }
         .onChange(of: phase) { _, state in
+            if state == .background { model.clearDirectory() }
             if state == .background, model.waiting || model.connecting || model.sending || model.discovering || model.destination != nil {
                 model.stop()
                 model.notice = model.notice ?? t("已停止连接。请核对已收文件后再继续。", "Connection stopped. Check received files before continuing.")
@@ -144,22 +146,49 @@ struct LANTransferView: View {
         } else {
             Section {
                 ForEach(model.nearby) { device in
-                    Button { model.connect(host: device.host, port: String(device.port), expected: device.fingerprint) } label: {
-                        Label(device.name + " · " + device.host, systemImage: "iphone.and.ipad")
+                    Button { model.connect(device) } label: {
+                        Label {
+                            VStack(alignment: .leading) {
+                                Text(verbatim: device.name).lineLimit(2)
+                                Text(verbatim: device.id).font(.caption.monospacedDigit())
+                            }
+                        } icon: { Image(systemName: "iphone.and.ipad") }
                     }
                 }
                 if model.discovering {
+                    if model.discoveryAccessDenied, let settings = URL(string: UIApplication.openSettingsURLString) {
+                        Text(t("本地网络访问受限。请在设置中允许 Floe 访问本地网络，返回后重新搜索。",
+                               "Local network access is restricted. Allow Local Network for Floe in Settings, then search again."))
+                            .font(.callout)
+                        Button(t("打开 Floe 设置", "Open Floe Settings")) { openURL(settings) }
+                            .accessibilityIdentifier("lan.openSettings")
+                    }
                     HStack {
-                        ProgressView()
+                        if !model.discoveryAccessDenied { ProgressView() }
                         Button(t("停止搜索", "Stop Searching")) { model.endBrowse() }
                     }
                 } else {
                     Button { model.browse() } label: {
-                        Label(t("搜索附近的 Floe", "Find Nearby Floe Devices"), systemImage: "dot.radiowaves.left.and.right")
+                        Label(t("搜索 Floe 和 LocalSend", "Find Floe and LocalSend Devices"), systemImage: "dot.radiowaves.left.and.right")
                     }
                 }
+            } header: {
+                Text(t("附近设备", "Nearby Devices"))
             } footer: {
-                Text(t("连接同一 Wi-Fi，让对方在 Floe 中开启接收。", "Join the same Wi-Fi and have the other person start receiving in Floe."))
+                if model.discoveryAccessDenied {
+                    EmptyView()
+                } else if model.discovering, let address = model.discoveryAddress {
+                    if model.announced {
+                        Text(t("已发出搜索请求。请在对方的 LocalSend 开启加密并刷新，点选设备后核对身份。搜索不会接收文件。",
+                               "Search sent. Enable encryption and refresh in LocalSend, then select and verify the device. Search won’t accept files."))
+                    } else {
+                        Text(t("请在对方的 LocalSend 开启加密并刷新，也可添加此地址：\(address)。搜索不会接收文件。",
+                               "Enable encryption and refresh in LocalSend, or add this address there: \(address). Search won’t accept files."))
+                    }
+                } else {
+                    Text(t("连接同一 Wi-Fi。请对方在 Floe 开启接收，或在 LocalSend 开启加密。搜不到时可手动连接。",
+                           "Join the same Wi-Fi. Ask the other person to start receiving in Floe or enable encryption in LocalSend. You can also connect manually."))
+                }
             }.disabled(model.busy)
 
             Section {
@@ -224,8 +253,8 @@ struct LANTransferView: View {
                 }.disabled(model.busy)
             }
         } footer: {
-            Text(t("保持此页打开，每次接收都需要确认。LocalSend 请开启加密，手动输入这里的地址和端口。",
-                   "Keep this page open. Approve each transfer. In LocalSend, enable encryption and enter the address and port shown here."))
+            Text(t("保持此页打开，每次接收都需要确认。请对方在 LocalSend 开启加密并刷新。对方注册后，停止接收并切到“发送”即可在附近设备中选择。",
+                   "Keep this page open and approve each transfer. Ask the other person to enable encryption and refresh in LocalSend. Once they register, stop receiving and switch to Send to select them under Nearby Devices."))
         }
     }
 

@@ -15,15 +15,19 @@ final class LANTransferCenter: ObservableObject {
     struct Destination {
         let address: LANNearby
         let peer: LANPeer
+        let network: LANInterface
     }
 
     @Published private(set) var selection: [LANOutgoing] = []
     @Published private(set) var inbox: [LANStoredFile] = []
-    @Published private(set) var nearby: [LANNearby] = []
+    @Published private(set) var nearby: [LANDiscovery.Device] = []
+    @Published private(set) var discoveryAddress: String?
+    @Published private(set) var announced = false
     @Published private(set) var receiverAddress: LANNearby?
     @Published private(set) var destination: Destination?
     @Published private(set) var preparing = false
     @Published private(set) var discovering = false
+    @Published private(set) var discoveryAccessDenied = false
     @Published private(set) var connecting = false
     @Published private(set) var waiting = false
     @Published private(set) var sending = false
@@ -45,6 +49,11 @@ final class LANTransferCenter: ObservableObject {
 
     private let queue = DispatchQueue(label: "floe.lan.control", qos: .userInitiated)
     private var browser: NWBrowser?
+    private var directory: LANDiscovery?
+    private var expiry: Task<Void, Never>?
+    private var pathMonitor: NWPathMonitor?
+    private var multicast: NWConnectionGroup?
+    private var announcementSent = false
     private var listener: NWListener?
     private var inbound: LANReceiver?
     private var outbound: LANSender?
@@ -141,12 +150,23 @@ final class LANTransferCenter: ObservableObject {
     }
 
     func browse() {
-        guard !busy, browser == nil else { return }
+        guard !busy, destination == nil, !discovering else { return }
         guard let network = LANInterface.current() else { notice = networkError; return }
         let token = UUID()
         browseID = token
         notice = nil
         discovering = true
+        beginDirectory(on: network)
+        work = Task {
+            do {
+                let identity = try await Task.detached { try LANIdentity() }.value
+                guard browseID == token, LANInterface.current() == network else { return }
+                try start(identity, network: network, port: LANLimits.port, token: epoch, discoveryOnly: true)
+            } catch {
+                guard browseID == token else { return }
+                notice = networkError
+            }
+        }
         let b = NWBrowser(for: .bonjourWithTXTRecord(type: LANNearby.type, domain: "local."), using: .tcp)
         browser = b
         b.browseResultsChangedHandler = { [weak self] results, _ in
@@ -156,34 +176,98 @@ final class LANTransferCenter: ObservableObject {
             }
             let devices = found.values.sorted { $0.name < $1.name }
             Task { @MainActor [weak self] in
-                guard let self, self.browseID == token else { return }
-                self.nearby = devices
+                guard let self, self.browseID == token, self.browser != nil else { return }
+                self.directory?.bonjour = devices
+                self.refreshDirectory()
             }
         }
         b.stateUpdateHandler = { [weak self] state in
-            switch state {
-            case .failed, .waiting:
-                Task { @MainActor [weak self] in
-                    guard let self, self.browseID == token else { return }
-                    self.endBrowse()
-                    self.notice = self.networkError
+            Task { @MainActor [weak self] in
+                guard let self, self.browseID == token, self.browser != nil else { return }
+                self.discoveryAccessDenied = LANDiscovery.accessDenied(state)
+                if case .failed = state {
+                    self.browser = nil
+                    self.directory?.bonjour = []
+                    self.refreshDirectory()
+                    if self.discoveryAddress == nil && !self.discoveryAccessDenied { self.notice = self.networkError }
                 }
-            default: break
             }
         }
         b.start(queue: queue)
     }
 
-    func endBrowse() {
-        browseID = UUID()
-        browser?.cancel()
-        browser = nil
-        discovering = false
+    private func beginDirectory(on network: LANInterface) {
+        if directory?.network != network { directory = LANDiscovery(network: network) }
+        nearby = directory?.devices(now: ProcessInfo.processInfo.systemUptime) ?? []
+        expiry?.cancel()
+        expiry = Task { [weak self] in
+            while !Task.isCancelled {
+                do { try await Task.sleep(for: .seconds(2)) } catch { return }
+                guard let self, self.directory != nil else { return }
+                self.refreshDirectory()
+                if !self.discovering && !self.waiting && self.nearby.isEmpty { return }
+            }
+        }
+    }
+
+    private func refreshDirectory() {
+        guard let network = directory?.network else { return }
+        guard LANInterface.current() == network else {
+            clearDirectory()
+            if discovering { endBrowse(); notice = networkError }
+            return
+        }
+        let devices = directory?.devices(now: ProcessInfo.processInfo.systemUptime) ?? []
+        if nearby != devices { nearby = devices }
+    }
+
+    func clearDirectory() {
+        expiry?.cancel()
+        expiry = nil
+        directory = nil
         nearby = []
     }
 
-    func connect(host: String, port: String, expected: String? = nil) {
+    private func observe(_ peer: LANPeer, from host: String, on network: LANInterface) {
+        guard directory?.network == network, LANInterface.current() == network else { return }
+        directory?.observe(peer, from: host, now: ProcessInfo.processInfo.systemUptime)
+        refreshDirectory()
+    }
+
+    func endBrowse() {
+        guard discovering else { return }
+        browseID = UUID()
+        browser?.cancel()
+        browser = nil
+        discoveryAccessDenied = false
+        stopMulticast()
+        discoveryAddress = nil
+        listener?.cancel()
+        listener = nil
+        inbound?.stop()
+        inbound = nil
+        work?.cancel()
+        work = nil
+        discovering = false
+        clearDirectory()
+    }
+
+    func connect(_ device: LANDiscovery.Device) {
+        refreshDirectory()
+        guard nearby.contains(device) else {
+            notice = t("设备信息已过期，请重新搜索。", "Device information expired. Search again.")
+            return
+        }
+        connect(host: device.host, port: String(device.port), selected: device)
+    }
+
+    func connect(host: String, port: String) {
+        connect(host: host, port: port, selected: nil)
+    }
+
+    private func connect(host: String, port: String, selected: LANDiscovery.Device?) {
         guard !busy else { return }
+        let selectedNetwork = directory?.network
         stop()
         guard let address = LANAddressInput(host, fallbackPort: port) else {
             notice = t("请输入 IPv4 地址，可带端口，例如 192.168.1.2:53317。",
@@ -192,7 +276,7 @@ final class LANTransferCenter: ObservableObject {
         }
         let ip = address.host, port = address.port
         guard let network = LANInterface.current() else { notice = networkError; return }
-        guard network.accepts(ip) else {
+        guard network.accepts(ip), selected == nil || selectedNetwork == network else {
             notice = t("请输入同一局域网内另一台设备的 IPv4 地址和端口。",
                        "Enter the IPv4 address and port of another device on this local network.")
             return
@@ -203,16 +287,17 @@ final class LANTransferCenter: ObservableObject {
             do {
                 let identity = try await Task.detached { try LANIdentity() }.value
                 guard epoch == token else { return }
+                guard LANInterface.current() == network else { throw LANSenderError.invalidPeer }
                 let client = LANSender(peer: identity.info(port: LANLimits.port), identity: identity.identity,
                                        host: ip, port: port)
                 outbound = client
                 let remote = try await client.register()
                 guard epoch == token else { return }
-                guard LANInterface.current() == network, expected == nil || expected == remote.fingerprint else {
+                guard LANInterface.current() == network, selected?.matches(remote) != false else {
                     throw LANSenderError.certificateChanged
                 }
                 let address = LANNearby(host: ip, port: port, fingerprint: remote.fingerprint)
-                destination = Destination(address: address, peer: remote)
+                destination = Destination(address: address, peer: remote, network: network)
                 connecting = false
             } catch {
                 guard epoch == token else { return }
@@ -224,7 +309,7 @@ final class LANTransferCenter: ObservableObject {
 
     func send() {
         guard let target = destination, let client = outbound, !selection.isEmpty, !busy else { return }
-        guard LANInterface.current()?.accepts(target.address.host) == true else {
+        guard LANInterface.current() == target.network, target.network.accepts(target.address.host) else {
             stop()
             notice = networkError
             return
@@ -289,6 +374,7 @@ final class LANTransferCenter: ObservableObject {
         guard let network = LANInterface.current() else { notice = networkError; return }
         let token = epoch
         waiting = true
+        beginDirectory(on: network)
         work = Task {
             do {
                 let identity = try await Task.detached { try LANIdentity() }.value
@@ -302,8 +388,11 @@ final class LANTransferCenter: ObservableObject {
         }
     }
 
-    private func start(_ identity: LANIdentity, network: LANInterface, port: Int, token: UUID) throws {
-        guard let ip = IPv4Address(network.address) else { throw LANIdentity.Failure.identity }
+    private func start(_ identity: LANIdentity, network: LANInterface, port: Int, token: UUID,
+                       discoveryOnly: Bool = false) throws {
+        guard let ip = IPv4Address(network.address), LANInterface.current() == network else {
+            throw LANIdentity.Failure.identity
+        }
         let options = try identity.parameters()
         options.requiredLocalEndpoint = .hostPort(host: .ipv4(ip), port: NWEndpoint.Port(rawValue: UInt16(port))!)
         let server = try NWListener(using: options)
@@ -317,21 +406,32 @@ final class LANTransferCenter: ObservableObject {
                     let bound = Int(actual.rawValue)
                     let address = LANNearby(host: network.address, port: bound, fingerprint: identity.fingerprint)
                     do {
-                        self.inbound = LANReceiver(peer: identity.info(port: bound), directory: try LANStorage.inbox(),
-                                                   report: self.report(for: token))
-                        self.receiverAddress = address
-                        server.service = address.service
+                        let peer = identity.info(port: bound)
+                        let inbox: URL?
+                        if discoveryOnly { inbox = nil } else { inbox = try LANStorage.inbox() }
+                        self.inbound = LANReceiver(peer: peer, directory: inbox, discovered: { [weak self, weak server] host, remote in
+                            Task { @MainActor [weak self, weak server] in
+                                guard let self, let server, self.epoch == token, self.listener === server else { return }
+                                self.observe(remote, from: host, on: network)
+                            }
+                        }, report: self.report(for: token))
+                        if discoveryOnly {
+                            self.discoveryAddress = address.id
+                            self.joinDiscovery(peer, on: network)
+                        } else {
+                            self.receiverAddress = address
+                            server.service = address.service
+                        }
                     } catch {
                         self.stop()
                         self.notice = self.t("无法创建收件箱。", "Couldn’t create the inbox.")
                     }
                 case .failed(.posix(.EADDRINUSE)) where port != 0:
                     server.cancel()
-                    do { try self.start(identity, network: network, port: 0, token: token) }
-                    catch { self.stop(); self.notice = self.networkError }
+                    do { try self.start(identity, network: network, port: 0, token: token, discoveryOnly: discoveryOnly) }
+                    catch { self.listenerFailed(discoveryOnly) }
                 case .failed, .waiting:
-                    self.stop()
-                    self.notice = self.networkError
+                    self.listenerFailed(discoveryOnly)
                 default: break
                 }
             }
@@ -353,6 +453,88 @@ final class LANTransferCenter: ObservableObject {
             }
         }
         server.start(queue: queue)
+    }
+
+    private func listenerFailed(_ discoveryOnly: Bool) {
+        if discoveryOnly {
+            // A busy port or denied listener must not disable Bonjour.
+            listener?.cancel()
+            listener = nil
+            inbound?.stop()
+            inbound = nil
+            discoveryAddress = nil
+            stopMulticast()
+        } else { stop() }
+        notice = networkError
+    }
+
+    private func stopMulticast() {
+        pathMonitor?.cancel()
+        pathMonitor = nil
+        multicast?.cancel()
+        multicast = nil
+        announcementSent = false
+        announced = false
+    }
+
+    // Only an explicit search joins the LocalSend v2 group. Network.framework
+    // enforces the multicast entitlement. No direct IP fallback on denial.
+    private func joinDiscovery(_ peer: LANPeer, on network: LANInterface) {
+        let token = browseID
+        let monitor = NWPathMonitor()
+        pathMonitor = monitor
+        monitor.pathUpdateHandler = { [weak self, weak monitor] path in
+            guard let link = path.availableInterfaces.first(where: { $0.name == network.name }) else { return }
+            Task { @MainActor [weak self, weak monitor] in
+                guard let self, let monitor, self.pathMonitor === monitor, self.browseID == token,
+                      LANInterface.current() == network else { return }
+                monitor.cancel()
+                self.pathMonitor = nil
+                self.startMulticast(peer, on: network, link: link, token: token)
+            }
+        }
+        monitor.start(queue: queue)
+    }
+
+    private func startMulticast(_ peer: LANPeer, on network: LANInterface, link: NWInterface, token: UUID) {
+        let endpoint = NWEndpoint.hostPort(host: "224.0.0.167", port: 53317)
+        guard let descriptor = try? NWMulticastGroup(for: [endpoint], disableUnicast: true),
+              let announcement = try? LANDiscovery.announcement(peer) else { return }
+        let parameters = NWParameters.udp
+        parameters.requiredInterface = link
+        parameters.allowLocalEndpointReuse = true
+        let group = NWConnectionGroup(with: descriptor, using: parameters)
+        multicast = group
+        group.setReceiveHandler(maximumMessageSize: 4096, rejectOversizedMessages: true) { [weak self, weak group] message, data, complete in
+            guard complete, let data, case .hostPort(.ipv4(let source), _) = message.remoteEndpoint,
+                  let remote = LANDiscovery.multicastPeer(data), remote.fingerprint != peer.fingerprint else { return }
+            let host = source.rawValue.map { String($0) }.joined(separator: ".")
+            guard network.accepts(host) else { return }
+            Task { @MainActor [weak self, weak group] in
+                guard let self, let group, self.multicast === group, self.browseID == token else { return }
+                self.observe(remote, from: host, on: network)
+            }
+        }
+        group.stateUpdateHandler = { [weak self, weak group] state in
+            Task { @MainActor [weak self, weak group] in
+                guard let self, let group, self.multicast === group, self.browseID == token else { return }
+                switch state {
+                case .ready:
+                    guard LANInterface.current() == network else { self.endBrowse(); return }
+                    guard !self.announcementSent else { return }
+                    self.announcementSent = true
+                    group.send(content: announcement) { @Sendable [weak self, weak group] error in
+                        Task { @MainActor [weak self, weak group] in
+                            guard let self, let group, self.multicast === group, self.browseID == token else { return }
+                            self.announced = error == nil
+                        }
+                    }
+                case .failed, .waiting: self.stopMulticast()
+                default: break
+                }
+            }
+        }
+        group.start(queue: queue)
     }
 
     private func report(for token: UUID) -> LANReport {
@@ -464,6 +646,7 @@ final class LANTransferCenter: ObservableObject {
 
     func close() {
         stop()
+        clearDirectory()
         discardStaging()
         listID = UUID()
     }

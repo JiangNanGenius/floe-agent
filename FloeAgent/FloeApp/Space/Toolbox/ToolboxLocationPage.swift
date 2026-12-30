@@ -279,8 +279,16 @@ struct ToolboxCompassReading {
     }
 }
 
-/// Bounds already exclude navigation chrome, safe areas and the measured control bar.
+/// Use the cover's safe content size before allocating any navigation or controls.
+/// The same phone can have a different usable width on each side of a rotation.
 struct SpeedDashboardPlan {
+    static func usesDrivingLayout(_ size: CGSize) -> Bool {
+        size.width >= 480 && size.height <= 500 && size.width > size.height * 1.15
+    }
+
+    // Unit menu, primary action, optional stop, reset and close, with four gaps.
+    static let minimumControlsWidth: CGFloat = 52 + 60 + 3 * 44 + 4 * 8
+    let statusInPanel: Bool
     let split: Bool
     let tight: Bool
     let spacious: Bool
@@ -294,18 +302,24 @@ struct SpeedDashboardPlan {
     let stackedCompass: Bool
     let inlineCourse: Bool
 
-    init(size: CGSize, textScale: CGFloat, accessible: Bool) {
+    init(size: CGSize, textScale: CGFloat, accessible: Bool, driving: Bool = false) {
         let scale = max(1, textScale)
         let width = max(0, size.width)
-        tight = size.height < 380 && !accessible
+        tight = driving || (size.height < 380 && !accessible)
         spacious = size.height >= 580 && width >= 900 && !accessible
         gap = tight ? 8 : spacious ? 22 : 12
         inset = tight ? 10 : spacious ? 22 : 14
         height = max(0, size.height - gap * 2)
         let content = max(0, width - inset * 2)
         let sideBySide = (width >= 750 && width >= size.height) || (width >= 500 && width > size.height * 1.25)
-        split = sideBySide && (!accessible || width >= 720)
-        if split {
+        split = driving || (sideBySide && (!accessible || width >= 720))
+        if driving {
+            // Keep a full-height instrument alongside a usable control row, including
+            // on display-zoom phones. A short window should not waste space on the dial's sides.
+            let available = max(0, content - gap - Self.minimumControlsWidth - 16)
+            dialWidth = min(available, content * 0.47, height / 0.88)
+            panelWidth = max(0, content - dialWidth - gap)
+        } else if split {
             let dial = min(content * 0.5, max(content * 0.36, height / 0.88))
             dialWidth = min(740, dial)
             panelWidth = min(720, content - dialWidth - gap)
@@ -314,6 +328,7 @@ struct SpeedDashboardPlan {
             panelWidth = dialWidth
         }
         let inner = max(0, panelWidth - 2 * inset)
+        statusInPanel = driving && (accessible || scale > 1.2 || height < 260 || dialWidth < 230)
         let cellWidth: CGFloat = (tight ? 109 : spacious ? 180 : 125) * scale
         columns = max(1, min(tight ? 3 : 2, Int((inner + gap) / (cellWidth + gap))))
         stackedCompass = inner < 226 * scale
@@ -325,6 +340,10 @@ struct SpeedDashboardPlan {
     // Keep a legible minimum, then allow scrolling instead of clipping readings.
     func gaugeWidth(remainingHeight: CGFloat) -> CGFloat {
         min(dialWidth, max(tight ? 150 : 212, remainingHeight / 0.88))
+    }
+
+    func fixedGaugeWidth(remainingHeight: CGFloat) -> CGFloat {
+        min(dialWidth, max(0, remainingHeight) / 0.88)
     }
 }
 
@@ -385,22 +404,24 @@ private struct ToolboxSpeedometer: View {
         }
     }
 
-    var body: some View {
+    private func reading(at time: Date) -> ToolboxSpeedReading {
+        let fix = location.toolboxFix
+        let live = observing && location.foregroundState == .active && trip.accepts(fix, at: time)
+        return ToolboxSpeedReading(fix: fix, live: live, precise: location.foregroundPrecise,
+                                   unit: unit, now: time)
+    }
+
+    private var standardDashboard: some View {
         NavigationStack {
             VStack(spacing: 0) {
                 GeometryReader { bounds in
                     TimelineView(.periodic(from: .now, by: 1)) { tick in
-                        let fix = location.toolboxFix
-                        let live = observing && location.foregroundState == .active && trip.accepts(fix, at: tick.date)
-                        let reading = ToolboxSpeedReading(fix: fix, live: live, precise: location.foregroundPrecise,
-                                                          unit: unit, now: tick.date)
-                        dashboard(reading, size: bounds.size)
+                        dashboard(reading(at: tick.date), size: bounds.size)
                     }
                 }
                 controls
             }
-            .background(RadialGradient(colors: [Color(red: 0.045, green: 0.14, blue: 0.18), .black],
-                                       center: .center, startRadius: 0, endRadius: 610).ignoresSafeArea())
+            .background(backdrop)
             .navigationTitle(t("速度表", "Speedometer"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -408,16 +429,39 @@ private struct ToolboxSpeedometer: View {
                     Button(t("完成", "Done")) { dismiss() }.accessibilityIdentifier("toolbox.speed.done")
                 }
             }
-            .confirmationDialog(t("重置本次行程？", "Reset this trip?"), isPresented: $confirmingReset,
-                                titleVisibility: .visible) {
-                Button(t("重置行程", "Reset trip"), role: .destructive) {
-                    trip = ToolboxSpeedTrip()
-                    if observing { trip.resume(at: .now) }
+        }
+    }
+
+    private var backdrop: some View {
+        RadialGradient(colors: [Color(red: 0.045, green: 0.14, blue: 0.18), .black],
+                       center: .center, startRadius: 0, endRadius: 610).ignoresSafeArea()
+    }
+
+    var body: some View {
+        // Rotate just the content. The trip, reset confirmation and location owner
+        // belong to the cover and must survive both layout changes and resizing.
+        GeometryReader { viewport in
+            if SpeedDashboardPlan.usesDrivingLayout(viewport.size) {
+                let plan = SpeedDashboardPlan(size: viewport.size, textScale: textScale,
+                                              accessible: typeSize.isAccessibilitySize, driving: true)
+                TimelineView(.periodic(from: .now, by: 1)) { tick in
+                    drivingDashboard(reading(at: tick.date), plan: plan)
                 }
-                Button(t("取消", "Cancel"), role: .cancel) {}
-            } message: {
-                Text(t("清零里程、用时和速度统计，不影响导航。", "Clears distance, time and speed statistics. Navigation continues unchanged."))
+                .frame(width: viewport.size.width, height: viewport.size.height)
+                .background(backdrop)
+            } else {
+                standardDashboard
             }
+        }
+        .confirmationDialog(t("重置本次行程？", "Reset this trip?"), isPresented: $confirmingReset,
+                            titleVisibility: .visible) {
+            Button(t("重置行程", "Reset trip"), role: .destructive) {
+                trip = ToolboxSpeedTrip()
+                if observing { trip.resume(at: .now) }
+            }
+            Button(t("取消", "Cancel"), role: .cancel) {}
+        } message: {
+            Text(t("清零里程、用时和速度统计，不影响导航。", "Clears distance, time and speed statistics. Navigation continues unchanged."))
         }
         .preferredColorScheme(.dark)
         .onAppear {
@@ -532,18 +576,56 @@ private struct ToolboxSpeedometer: View {
         .frame(width: plan.panelWidth)
     }
 
+    private func fixStatus(_ reading: ToolboxSpeedReading, plan: SpeedDashboardPlan) -> some View {
+        Label(status(reading), systemImage: reading.speed == nil ? "location.slash" : "location.fill")
+            .font((plan.tight ? Font.footnote : .subheadline).weight(.medium))
+            .foregroundStyle(reading.speed == nil ? Color.secondary : Color.mint)
+            .multilineTextAlignment(.center)
+            .fixedSize(horizontal: false, vertical: true)
+            .accessibilityIdentifier("toolbox.speed.status")
+    }
+
+    private func drivingDashboard(_ reading: ToolboxSpeedReading, plan: SpeedDashboardPlan) -> some View {
+        HStack(spacing: plan.gap) {
+            VStack(spacing: plan.gap) {
+                GeometryReader { space in
+                    let width = plan.fixedGaugeWidth(remainingHeight: space.size.height)
+                    ToolboxSpeedDial(reading: reading, unit: unit, title: t("当前速度", "Current speed"))
+                        .frame(width: width, height: width * 0.88)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
+                if !plan.statusInPanel { fixStatus(reading, plan: plan) }
+            }
+            .frame(width: plan.dialWidth)
+            VStack(spacing: plan.gap) {
+                ScrollView {
+                    VStack(spacing: plan.gap) {
+                        if plan.statusInPanel { fixStatus(reading, plan: plan) }
+                        instruments(reading, plan: plan)
+                    }
+                }
+                .scrollBounceBehavior(.basedOnSize)
+                ViewThatFits(in: .horizontal) {
+                    if !typeSize.isAccessibilitySize {
+                        controlRow(segmented: false, closing: true)
+                        controlRow(segmented: false, compact: true, closing: true)
+                    }
+                    controlRow(segmented: false, compact: true, iconsOnly: true, closing: true)
+                }
+                .frame(maxWidth: .infinity)
+            }
+            .frame(width: plan.panelWidth)
+        }
+        .frame(height: plan.height)
+    }
+
     private func dashboard(_ reading: ToolboxSpeedReading, size: CGSize) -> some View {
         let plan = SpeedDashboardPlan(size: size, textScale: textScale, accessible: typeSize.isAccessibilitySize)
         return HStack(spacing: plan.gap) {
             ScrollView {
                 SpeedDialColumn(plan: plan) {
                     ToolboxSpeedDial(reading: reading, unit: unit, title: t("当前速度", "Current speed"))
-                    Label(status(reading), systemImage: reading.speed == nil ? "location.slash" : "location.fill")
-                        .font((plan.tight ? Font.footnote : .subheadline).weight(.medium))
-                        .foregroundStyle(reading.speed == nil ? Color.secondary : Color.mint)
-                        .multilineTextAlignment(.center)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .accessibilityIdentifier("toolbox.speed.status")
+                    fixStatus(reading, plan: plan)
                     if !plan.split { instruments(reading, plan: plan) }
                 }
             }
@@ -580,7 +662,8 @@ private struct ToolboxSpeedometer: View {
         .background(.bar)
     }
 
-    private func controlRow(segmented: Bool, compact: Bool = false, iconsOnly: Bool = false) -> some View {
+    private func controlRow(segmented: Bool, compact: Bool = false, iconsOnly: Bool = false,
+                            closing: Bool = false) -> some View {
         let start = trip.peak == nil ? t("开始行程", "Start trip") : t("继续", "Resume")
         let action = running ? t("暂停", "Pause") : (requested ? t("重试", "Retry") : start)
         return HStack(spacing: segmented ? 20 : 8) {
@@ -619,6 +702,13 @@ private struct ToolboxSpeedometer: View {
             }
             .disabled(trip.peak == nil)
             .accessibilityIdentifier("toolbox.speed.reset")
+            if closing {
+                Button { dismiss() } label: {
+                    controlLabel(t("完成", "Done"), icon: "xmark", compact: true)
+                        .background(.white.opacity(0.12), in: Circle())
+                }
+                .accessibilityIdentifier("toolbox.speed.done")
+            }
         }
         .buttonStyle(.plain)
         .fixedSize()

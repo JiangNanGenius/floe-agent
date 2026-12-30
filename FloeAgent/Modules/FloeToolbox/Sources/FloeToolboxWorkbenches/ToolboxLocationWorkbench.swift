@@ -21,6 +21,13 @@ public struct ToolboxLocationWorkbench: View {
     @State private var camera = MapCameraPosition.automatic
     @State private var following = true
     @State private var satellite = false
+    #if os(iOS)
+    private enum Sky: Int, Identifiable {
+        case gps, clouds
+        var id: Int { rawValue }
+    }
+    @State private var sky: Sky?
+    #endif
     @State private var naming = false
     @State private var placeName = ""
     @State private var error: String?
@@ -72,6 +79,14 @@ public struct ToolboxLocationWorkbench: View {
             }
         }
         .background(panelBackground)
+        #if os(iOS)
+        .sheet(item: $sky) { selection in
+            switch selection {
+            case .gps: GPSSkyView(fix: phase == .live ? fix : nil, start: start)
+            case .clouds: SatelliteCloudView(fix: phase == .live ? fix : nil)
+            }
+        }
+        #endif
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("toolbox.location.workbench")
         .onChange(of: fix) { _, value in
@@ -145,6 +160,20 @@ public struct ToolboxLocationWorkbench: View {
 
     private func information(width: CGFloat) -> some View {
         VStack(alignment: .leading, spacing: 24) {
+            #if os(iOS)
+            let layout = typeSize.isAccessibilitySize || width < 265
+                ? AnyLayout(VStackLayout(spacing: 8)) : AnyLayout(HStackLayout(spacing: 10))
+            layout {
+                Button { sky = .gps } label: {
+                    Label(t("GPS 天空图", "GPS sky"), systemImage: "antenna.radiowaves.left.and.right")
+                        .frame(maxWidth: .infinity, minHeight: 34)
+                }.accessibilityIdentifier("toolbox.location.gpsSky")
+                Button { sky = .clouds } label: {
+                    Label(t("卫星云图", "Clouds"), systemImage: "cloud.fill")
+                        .frame(maxWidth: .infinity, minHeight: 34)
+                }.accessibilityIdentifier("toolbox.location.clouds")
+            }.buttonStyle(.bordered).font(.subheadline.weight(.medium))
+            #endif
             locationControls
             if phase == .denied || phase == .disabled { permissionHelp }
             if let fix {

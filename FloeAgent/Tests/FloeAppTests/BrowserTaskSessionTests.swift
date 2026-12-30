@@ -2813,6 +2813,69 @@ struct BrowserTaskSessionTests {
         #expect(session.modelControl == second)
     }
 
+    @Test("Registry dispatch keeps each delegated browser on its own tab until child settlement")
+    func parallelDelegatedTabsAndSettlement() async throws {
+        let center = makeCenter()
+        let owner = UUID(), parent = UUID()
+        center.bind(to: owner)
+        let registry = makeRegistry(center)
+        let main = context(for: owner, runID: parent)
+        let a = childContext(for: owner, parentRunID: parent)
+        let b = childContext(for: owner, parentRunID: parent)
+        let first = try #require(a.childExecution?.identity)
+        let second = try #require(b.childExecution?.identity)
+        let lifecycle = ChildExecutionLifecycleNotifier.shared
+        defer { lifecycle.finish(first); lifecycle.finish(second) }
+
+        let mainResult = try await run(registry, "browser.tabs", "{}", as: main)
+        let mainControl = try controlID(in: mainResult)
+        let session = try #require(center.session(for: owner))
+        let original = try #require(session.activeTabID)
+        let listA = try await run(registry, "browser.tabs", "{}", as: a)
+        let listB = try await run(registry, "browser.tabs", "{}", as: b)
+        let tabA = try #require(session.childLanes[first.childID]?.tabID)
+        let tabB = try #require(session.childLanes[second.childID]?.tabID)
+        #expect(Set([original, tabA, tabB]).count == 3)
+        #expect(session.activeTabID == original)
+        for (result, own, foreign) in [(listA, tabA, tabB), (listB, tabB, tabA)] {
+            let tabs = try #require(try page(result)["tabs"] as? [[String: Any]])
+            #expect(tabs.count == 1)
+            #expect(result.localizedCaseInsensitiveContains(own.uuidString))
+            #expect(!result.localizedCaseInsensitiveContains(foreign.uuidString))
+            #expect(!result.localizedCaseInsensitiveContains(original.uuidString))
+        }
+        await #expect(throws: (any Error).self) {
+            _ = try await run(registry, "browser.observe", #"{"tabID":"\#(tabB)"}"#, as: a)
+        }
+        await #expect(throws: (any Error).self) {
+            _ = try await run(registry, "browser.observe", #"{"tabID":"\#(tabB)"}"#, as: main)
+        }
+        await #expect(throws: (any Error).self) {
+            _ = try await run(registry, "browser.panel", #"{"action":"hide"}"#, as: a)
+        }
+        let releaseA = #"{"controlID":"\#(try controlID(in: listA))"}"#
+        _ = try? await run(registry, "browser.release", releaseA, as: b)
+        _ = try? await run(registry, "browser.release", releaseA, as: main)
+        _ = try? await run(registry, "browser.release", #"{"controlID":"\#(mainControl)"}"#, as: a)
+        #expect(session.modelControl?.id.uuidString == mainControl)
+        let before = try controlID(in: listA)
+        #expect(session.childLanes[first.childID]?.lease?.id.uuidString == before)
+        _ = try await run(registry, "browser.release", releaseA, as: a)
+        #expect(session.childLanes[first.childID]?.lease == nil)
+        let reacquired = try await run(registry, "browser.tabs", "{}", as: a)
+        #expect(try controlID(in: reacquired) != before)
+        #expect(session.childLanes[first.childID]?.tabID == tabA)
+        lifecycle.finish(first)
+        lifecycle.finish(first)
+        #expect(session.childLanes[first.childID] == nil)
+        #expect(session.childLanes[second.childID]?.tabID == tabB)
+        #expect(session.tabs.count == 2)
+        lifecycle.finish(second)
+        #expect(session.tabs.count == 1)
+        #expect(session.activeTabID == original)
+        #expect(session.modelControl?.id.uuidString == mainControl)
+    }
+
     // MARK: - Original-run handoff attribution (repair)
 
     @Test("A delegated child's handoff stays on the original parent run, never the newest run")

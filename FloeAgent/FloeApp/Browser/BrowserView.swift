@@ -712,13 +712,17 @@ private struct BrowserSurface: View {
     }
 }
 
+private extension BrowserTaskSession {
+    var selectableTabs: [Tab] { tabs.filter { !isLaneTab($0.id) } }
+}
+
 /// Presentation-only tab selection keeps the model's default target stable.
 private struct BrowserConcurrentTabStrip: View {
     @ObservedObject var session: BrowserTaskSession
     var body: some View {
         ScrollView(.horizontal) {
             HStack(spacing: 4) {
-                ForEach(session.tabs) { tab in
+                ForEach(session.selectableTabs) { tab in
                     let isModelTab = tab.id == session.fixedViewportTab?.id || tab.id == session.activeTabID
                     let selected = isModelTab ? session.humanBrowsingTabID == nil : session.humanBrowsingTabID == tab.id
                     HStack(spacing: 0) {
@@ -735,7 +739,7 @@ private struct BrowserConcurrentTabStrip: View {
                                         Array(session.tabs.dropFirst(i + 1)) + Array(session.tabs.prefix(i).reversed())
                                     } ?? []
                                     let next = candidates.first {
-                                        $0.id != session.fixedViewportTab?.id && $0.id != session.activeTabID
+                                        !session.isLaneTab($0.id) && $0.id != session.fixedViewportTab?.id && $0.id != session.activeTabID
                                     }?.id
                                     session.closeHumanBrowsingTab(tab.id)
                                     if !session.tabs.contains(where: { $0.id == tab.id }), let next {
@@ -1013,7 +1017,7 @@ private struct BrowserTabStrip: View {
     @ObservedObject var session: BrowserTaskSession
 
     var body: some View {
-        FloeBrowserTabStrip(tabs: session.tabs.map { tab in
+        FloeBrowserTabStrip(tabs: session.selectableTabs.map { tab in
             let title = tab.webView.title?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             return .init(id: tab.id, title: title.isEmpty ? (tab.webView.url?.host ?? "") : title,
                          active: tab.id == session.activeTabID)
@@ -1038,7 +1042,7 @@ private struct BrowserTabOverview: View {
         NavigationStack {
             List {
                 Section {
-                    ForEach(session.tabs) { tab in
+                    ForEach(session.selectableTabs) { tab in
                         Button {
                             session.registerUserInput(reason: "You switched tabs")
                             session.activate(tab.id)
@@ -1067,6 +1071,34 @@ private struct BrowserTabOverview: View {
                         }
                     }
                 }
+                let background = session.tabs.filter { session.isLaneTab($0.id) }
+                if !background.isEmpty {
+                    Section {
+                        ForEach(background) { tab in
+                            HStack {
+                                Label(tabTitle(tab), systemImage: "rectangle.stack")
+                                    .lineLimit(1)
+                                Spacer()
+                                Button(role: .destructive) {
+                                    guard session.isLaneTab(tab.id) else { return }
+                                    session.close(tab.id)
+                                } label: {
+                                    Image(systemName: "xmark").frame(width: 44, height: 44)
+                                }
+                                .buttonStyle(.borderless)
+                                .accessibilityLabel(IDELanguageRunText.t("关闭子代理标签页", "Close subagent tab"))
+                                .accessibilityValue(tabTitle(tab))
+                            }
+                        }
+                    } header: {
+                        Text(IDELanguageRunText.t("子代理后台标签页", "Subagent tabs"))
+                    } footer: {
+                        Text(IDELanguageRunText.t(
+                            "关闭后，该子代理将无法继续浏览。其他标签页不受影响。",
+                            "Closing a tab ends browsing for that subagent. Other tabs stay open."
+                        ))
+                    }
+                }
                 Section {
                     Button {
                         session.registerUserInput(reason: "You opened a tab")
@@ -1075,6 +1107,7 @@ private struct BrowserTabOverview: View {
                     } label: {
                         Label(IDELanguageRunText.t("新建标签页", "New tab"), systemImage: "plus")
                     }
+                    .disabled(session.tabs.count >= BrowserTaskPageSnapshot.maximumTabs)
                 } footer: {
                     Text(IDELanguageRunText.t(
                         "最多 6 个标签页。关闭最后一个标签页会留下空白页。",
@@ -1268,7 +1301,7 @@ private struct BrowserAddressBar: View {
             }
             Section {
                 Button(IDELanguageRunText.t("标签页概览", "Tab overview"), systemImage: "square.on.square", action: showTabs)
-                ForEach(session.tabs) { tab in
+                ForEach(session.selectableTabs) { tab in
                     Button(tabTitle(tab)) {
                         session.registerUserInput(reason: "You switched tabs")
                         session.activate(tab.id)
