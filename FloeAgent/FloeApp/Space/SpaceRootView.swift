@@ -101,6 +101,7 @@ struct SpaceRootView: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @SceneStorage("floe.windowSceneIdentity") private var sceneID = UUID().uuidString
     @State private var section: SpaceSection = .overview
+    @State private var transfer: LANTransferView.Start?
     @State private var records: [PersonalContentRecord] = []
     @State private var notes: [NoteDocument] = []
     @State private var noteVisits: [NoteDocumentVisit] = []
@@ -228,7 +229,7 @@ struct SpaceRootView: View {
         }
     }
 
-    var body: some View {
+    private var spaceSections: some View {
         VStack(spacing: 0) {
             HStack(spacing: 8) {
                 if openPhoneSidebar != nil {
@@ -247,10 +248,16 @@ struct SpaceRootView: View {
             }
             .padding(.horizontal).padding(.vertical, isPhone ? 6 : 10)
             Divider()
+        }
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            if section != .toolbox { spaceSections }
             if section == .notes {
                 NotesRootView()
             } else if section == .toolbox {
-                ToolboxRootView(center: environment.toolboxCenter, usesPhoneLayout: isPhone)
+                ToolboxRootView(center: environment.toolboxCenter, usesPhoneLayout: isPhone) { spaceSections }
             } else {
                 NavigationStack {
                     SpaceLibraryOpenBoundary(requestID: pendingLibraryOpen?.id, onReady: finishLibraryOpen) {
@@ -268,6 +275,7 @@ struct SpaceRootView: View {
             }
         }
         .spaceRefresh(libraryRefresh) { await refresh() }
+        .sheet(item: $transfer) { LANTransferView(start: $0) }
 #if DEBUG
         .onChange(of: nativeInputObservationFlags, initial: true) { _, flags in
             SpaceNativeInputObservation.setLibraryFlags(flags)
@@ -750,6 +758,31 @@ struct SpaceRootView: View {
         .background(Color(uiColor: .secondarySystemGroupedBackground), in: .rect(cornerRadius: 12))
     }
 
+    private var transferButton: some View {
+        Button {
+            searchFocused = false
+            transfer = .init()
+        } label: {
+            HStack(spacing: 12) {
+                Image(systemName: "arrow.left.arrow.right.circle.fill")
+                    .font(.title2).foregroundStyle(.tint).accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(IDELanguageRunText.t("局域网传输", "Local Network Transfer")).font(.headline)
+                    Text(IDELanguageRunText.t("与附近设备收发文件", "Send and receive files with nearby devices"))
+                        .font(.subheadline).foregroundStyle(.secondary)
+                }
+                .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 0)
+                Image(systemName: "chevron.right").font(.caption).foregroundStyle(.tertiary).accessibilityHidden(true)
+            }
+            .frame(maxWidth: .infinity, minHeight: 48, alignment: .leading)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("space.lan")
+        .disabled(busy)
+    }
+
     private func overview(wide: Bool) -> some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 28) {
@@ -764,6 +797,7 @@ struct SpaceRootView: View {
                         }
                     }.accessibilityIdentifier("space.quickEntries")
                 }
+                if query.isEmpty { transferButton }
                 let pinned = matchingRecords.filter(\.isPinned)
                 let favoriteNotes = notes.filter {
                     $0.isFavorite && (query.isEmpty || $0.title.localizedStandardContains(query))
@@ -824,6 +858,7 @@ struct SpaceRootView: View {
     private func filesList(wide: Bool) -> some View {
         List {
             if busy { ProgressView(IDELanguageRunText.t("正在保存", "Saving")) }
+            transferButton
             folderPath
             if query.isEmpty && fileKind == .all && !childFolders.isEmpty {
                 Section(IDELanguageRunText.t("文件夹", "Folders")) {

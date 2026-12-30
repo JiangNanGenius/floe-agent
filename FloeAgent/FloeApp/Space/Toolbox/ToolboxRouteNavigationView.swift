@@ -29,6 +29,13 @@ enum ToolboxNavigationViewMode: Equatable {
         return min(370, max(280, width * 0.44))
     }
 
+    static func plannerWidth(width: CGFloat, compactHeight: Bool, tablet: Bool) -> CGFloat? {
+        if tablet { return width >= 780 ? 350 : nil }
+        // Keep the search field mounted when the keyboard changes the map height.
+        guard compactHeight, width >= 500 else { return nil }
+        return min(368, max(280, width * 0.48))
+    }
+
     static func compactMapActions(width: CGFloat, height: CGFloat) -> Bool {
         width < 440 || height < 220
     }
@@ -59,6 +66,7 @@ struct ToolboxRouteNavigationView: View {
     @State private var planner = UUID()
     @State private var recordedLayout = false
     @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
     @State private var query = ""
     @State private var camera = MapCameraPosition.automatic
     @State private var viewMode = ToolboxNavigationViewMode.following
@@ -89,7 +97,9 @@ struct ToolboxRouteNavigationView: View {
         GeometryReader { geometry in
             if turnByTurn {
                 cockpit(size: geometry.size)
-            } else if UIDevice.current.userInterfaceIdiom == .pad && geometry.size.width >= 780 {
+            } else if let panelWidth = ToolboxNavigationViewMode.plannerWidth(
+                width: geometry.size.width, compactHeight: verticalSizeClass == .compact,
+                tablet: UIDevice.current.userInterfaceIdiom == .pad) {
                 HStack(spacing: 0) {
                     map
                     Divider()
@@ -98,7 +108,7 @@ struct ToolboxRouteNavigationView: View {
                         ScrollView { panel().padding(12) }
                             .scrollDismissesKeyboard(.interactively)
                     }
-                        .frame(width: 350)
+                        .frame(width: panelWidth)
                         .background(.background)
                 }
             } else {

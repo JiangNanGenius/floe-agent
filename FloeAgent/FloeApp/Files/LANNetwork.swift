@@ -70,3 +70,24 @@ struct LANNearby: Sendable, Identifiable, Equatable {
         return NWListener.Service(name: name, type: Self.type, domain: nil, txtRecord: record.data)
     }
 }
+
+/// Parse only the address displayed by a receiver. Connecting and validating
+/// the current interface and peer still require explicit user actions.
+struct LANAddressInput: Equatable, Sendable {
+    let host: String
+    let port: Int
+
+    init?(_ value: String, fallbackPort: String) {
+        guard value.utf8.count <= 64 else { return nil }
+        let parts = value.trimmingCharacters(in: .whitespacesAndNewlines)
+            .split(separator: ":", omittingEmptySubsequences: false)
+        guard parts.count == 1 || parts.count == 2 else { return nil }
+        let ip = String(parts[0])
+        let number = parts.count == 2 ? String(parts[1]) : fallbackPort
+        guard LANInterface.number(ip) != nil, (1...5).contains(number.utf8.count),
+              number.utf8.allSatisfy({ (48...57).contains($0) }),
+              let port = Int(number), (1...65535).contains(port) else { return nil }
+        self.host = ip
+        self.port = port
+    }
+}

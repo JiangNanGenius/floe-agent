@@ -136,6 +136,24 @@ struct PhoneShellCompactTests {
 
 @Suite("Adaptive phone shell — unfolded inner display")
 struct PhoneShellExpandedTests {
+    @Test("landscape phone keeps full content width and an operable drawer")
+    func compactHeightLandscape() {
+        for width in [568.0, 667, 734, 812, 867, 932] {
+            for open in [false, true] {
+                let p = PhoneShellLayoutEngine.plan(
+                    containerWidth: width, containerHeight: 350,
+                    preferredSidebarWidth: 280, drawerOpen: open, drawerTranslation: 0,
+                    expandedSidebarVisible: true, previouslyExpanded: true, compactHeight: true)
+                #expect(p.mode == .compactDrawer)
+                #expect(p.primaryFrame.width == width && p.primaryFrame.x == 0)
+                #expect(p.sidebarIsVisible == open && p.showsScrim == open)
+                #expect(p.primarySlot == .primary && p.sidebarSlot == .sidebar)
+            }
+        }
+        // A keyboard can shorten the inner screen without changing its size class.
+        #expect(plan(.init(width: 867, height: 350)).mode == .expandedSidebar)
+    }
+
     @Test("expanded landscape gets a persistent readable sidebar")
     func expandedLandscape() {
         #expect(PhoneShellLayoutEngine.mode(containerWidth: expandedSafe.width,

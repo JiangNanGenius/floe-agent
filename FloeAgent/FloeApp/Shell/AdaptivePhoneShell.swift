@@ -31,6 +31,7 @@ struct AdaptivePhoneShell<Primary: View, Sidebar: View>: View {
     private let primary: Primary
     private let sidebar: Sidebar
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
 
     @State private var isExpanded = false
     @State private var expandedSidebarVisible = true
@@ -62,7 +63,8 @@ struct AdaptivePhoneShell<Primary: View, Sidebar: View>: View {
                 drawerOpen: isDrawerOpen,
                 drawerTranslation: isExpanded ? 0 : Double(drawerTranslation),
                 expandedSidebarVisible: expandedSidebarVisible,
-                previouslyExpanded: isExpanded)
+                previouslyExpanded: isExpanded,
+                compactHeight: verticalSizeClass == .compact)
 
             AdaptivePhoneShellLayout(plan: plan) {
                 primary
@@ -142,6 +144,9 @@ struct AdaptivePhoneShell<Primary: View, Sidebar: View>: View {
                     .ignoresSafeArea()
             }
         }
+        // A closed drawer can still fall inside the display's leading safe
+        // inset. Hide just that column, never clip the main navigation bar.
+        .opacity(plan.sidebarIsVisible ? 1 : 0)
         .accessibilityHidden(!plan.sidebarIsVisible)
         .allowsHitTesting(plan.sidebarIsVisible)
         .accessibilityElement(children: .contain)
@@ -155,7 +160,8 @@ struct AdaptivePhoneShell<Primary: View, Sidebar: View>: View {
     /// starts on the persistent sidebar collapses it (the iPad split's
     /// existing collapse habit), so the two layouts share one control.
     private func shellGesture(plan: PhoneShellPlan) -> some Gesture {
-        DragGesture(minimumDistance: 12, coordinateSpace: .global)
+        // Edge distances belong to this safe content frame, after the sensor inset.
+        DragGesture(minimumDistance: 12, coordinateSpace: .local)
             .updating($drawerTranslation) { value, state, _ in
                 guard plan.mode == .compactDrawer, !blocksDrawerGesture else { return }
                 guard abs(value.translation.width) > abs(value.translation.height) else { return }

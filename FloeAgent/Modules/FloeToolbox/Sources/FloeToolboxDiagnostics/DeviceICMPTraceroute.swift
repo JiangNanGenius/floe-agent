@@ -191,8 +191,7 @@ enum DeviceICMPTraceroute {
                 throw DiagnosticError.system("ICMP traceroute TTL setup failed (errno \(errno))")
             }
 
-            var rtts: [Double] = []
-            var hopStatus: DeviceTracerouteReport.HopStatus?
+            var replies = HopReplies()
             for _ in 0..<probesPerHop {
                 try cancellation.throwIfCancelled()
                 let sequence = nextSequence
@@ -217,7 +216,7 @@ enum DeviceICMPTraceroute {
                         guard sendError == EHOSTUNREACH || sendError == ENETUNREACH || sendError == EHOSTDOWN else {
                             throw DiagnosticError.system("ICMP traceroute send failed (errno \(sendError))")
                         }
-                        hopStatus = .unreachable("sendErrno=\(sendError)")
+                        replies.record(.unreachable(reason: "sendErrno=\(sendError)"))
                         continue
                     }
                     outcome = try receiveProbe(
@@ -231,29 +230,14 @@ enum DeviceICMPTraceroute {
                         cancellation: cancellation
                     )
                 }
-                switch outcome {
-                case .echoReply(let rttMs):
-                    rtts.append(rttMs)
-                    hopStatus = .reached(rtts: rtts)
-                case .timeExceeded(let address, let rttMs):
-                    rtts.append(rttMs)
-                    if case .reached = hopStatus {} else {
-                        hopStatus = .timeExceeded(address: address, rtts: rtts)
-                    }
-                case .timeout:
-                    if hopStatus == nil { hopStatus = .timeout }
-                case .unreachable(let reason):
-                    hopStatus = .unreachable(reason)
-                }
-                if case .reached = hopStatus { break }
-                if case .unreachable = hopStatus { break }
+                replies.record(outcome)
+                if replies.terminal { break }
             }
-            let hop = DeviceTracerouteReport.Hop(ttl: ttl, status: hopStatus ?? .timeout)
+            let hop = DeviceTracerouteReport.Hop(ttl: ttl, status: replies.status)
             hops.append(hop)
             try cancellation.throwIfCancelled()
             try onHop(hop)
-            if case .reached = hopStatus { break }
-            if case .unreachable = hopStatus { break }
+            if replies.terminal { break }
         }
         return DeviceTracerouteReport(
             target: target,
@@ -263,11 +247,60 @@ enum DeviceICMPTraceroute {
         )
     }
 
-    enum ProbeOutcome {
+    enum ProbeOutcome: Equatable {
         case echoReply(rttMs: Double)
         case timeExceeded(address: String, rttMs: Double)
         case unreachable(reason: String)
         case timeout
+    }
+
+    /// The report has one address per TTL. Never transfer a router's timing
+    /// to a different responder, especially the destination.
+    struct HopReplies {
+        private(set) var status: ICMPTracerouteReport.HopStatus = .timeout
+        var terminal: Bool {
+            switch status {
+            case .reached, .unreachable: true
+            case .timeExceeded, .timeout: false
+            }
+        }
+
+        mutating func record(_ outcome: ProbeOutcome) {
+            switch outcome {
+            case .echoReply(let rtt):
+                status = .reached(rtts: [rtt])
+            case .timeExceeded(let address, let rtt):
+                if case let .timeExceeded(first, times) = status {
+                    if first == address { status = .timeExceeded(address: first, rtts: times + [rtt]) }
+                } else {
+                    status = .timeExceeded(address: address, rtts: [rtt])
+                }
+            case .timeout: break
+            case .unreachable(let reason): status = .unreachable(reason)
+            }
+        }
+    }
+
+    /// Nil keeps waiting within the original deadline. A reflected payload
+    /// alone does not establish that the resolved destination replied.
+    static func classify(_ message: Data, source: UInt32, destination: UInt32, identifier: UInt16,
+                         sequence: UInt16, token: Data, rttMs: Double) -> ProbeOutcome? {
+        if let reply = DeviceICMPPacket.parseEchoReply(message) {
+            guard source == destination, reply.sequence == sequence, reply.payload == token else { return nil }
+            return .echoReply(rttMs: rttMs)
+        }
+        guard let error = DeviceICMPPacket.parseEmbeddedError(message),
+              error.matches(identifier: identifier, sequence: sequence, destination: destination, token: token) else { return nil }
+        let address = HostResolver.presentation(source)
+        switch error.type {
+        case DeviceICMPPacket.timeExceededType:
+            // Fragment reassembly expiry is neither a transit hop nor an unreachable destination.
+            guard error.code == 0 else { return nil }
+            return .timeExceeded(address: address, rttMs: rttMs)
+        case DeviceICMPPacket.destinationUnreachableType:
+            return .unreachable(reason: "address=\(address) icmpType=\(error.type) code=\(error.code)")
+        default: return nil
+        }
     }
 
     /// Waits up to `timeoutSeconds` for a reply to this probe, ignoring
@@ -299,18 +332,9 @@ enum DeviceICMPTraceroute {
             }
             if received > 0 {
                 let message = Data(buffer.prefix(received))
-                if let reply = DeviceICMPPacket.parseEchoReply(message),
-                   reply.sequence == sequence, reply.payload == token {
-                    return .echoReply(rttMs: (monotonicSeconds() - sentAt) * 1000)
-                }
-                if let embedded = DeviceICMPPacket.parseEmbeddedError(message),
-                   embedded.matches(identifier:identifier,sequence:sequence,destination:destination,token:token) {
-                    let address = HostResolver.presentation(source.sin_addr.s_addr)
-                    if embedded.type == DeviceICMPPacket.timeExceededType && embedded.code == 0 {
-                        return .timeExceeded(address:address,rttMs:(monotonicSeconds()-sentAt)*1000)
-                    }
-                    return .unreachable(reason:"address=\(address) icmpType=\(embedded.type) code=\(embedded.code)")
-                }
+                if let outcome = classify(message, source: source.sin_addr.s_addr, destination: destination,
+                                          identifier: identifier, sequence: sequence, token: token,
+                                          rttMs: (monotonicSeconds() - sentAt) * 1000) { return outcome }
                 continue
             }
             switch errno {

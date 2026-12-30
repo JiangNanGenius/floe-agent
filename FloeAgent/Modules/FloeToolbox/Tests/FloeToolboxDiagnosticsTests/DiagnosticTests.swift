@@ -89,6 +89,54 @@ struct DarwinICMPErrorTests {
         var data = wire; data.swapAt(10, 11); return data
     }
 
+    private func traceReply(_ packet: Data, from address: UInt32) -> DeviceICMPTraceroute.ProbeOutcome? {
+        DeviceICMPTraceroute.classify(packet, source: address, destination: destination,
+                                      identifier: identifier, sequence: sequence, token: token, rttMs: 4)
+    }
+
+    @Test func traceOnlyTheResolvedAddressCanConfirmArrival() throws {
+        var echo = DeviceICMPPacket.buildEchoRequest(identifier: identifier, sequence: sequence, payload: token)
+        echo[0] = DeviceICMPPacket.echoReplyType
+        echo = sealed(echo)
+        #expect(traceReply(echo, from: destination ^ 1) == nil)
+        #expect(traceReply(echo, from: destination) == .echoReply(rttMs: 4))
+        var outer = Data(count: 20); outer[0] = 0x45; outer[9] = 1
+        #expect(traceReply(outer + echo, from: destination ^ 1) == nil)
+        echo[7] ^= 1
+        #expect(traceReply(sealed(echo), from: destination) == nil)
+        echo[7] ^= 1; echo[8] ^= 1
+        #expect(traceReply(sealed(echo), from: destination) == nil)
+    }
+
+    @Test func traceReassemblyExpiryAndTimeoutDoNotEndTheTrace() throws {
+        var expiry = wireError(); expiry[1] = 1
+        #expect(traceReply(darwinDelivered(sealed(expiry)), from: destination) == nil)
+        var hop = DeviceICMPTraceroute.HopReplies()
+        hop.record(.timeout); hop.record(.timeout)
+        #expect(hop.status == .timeout && !hop.terminal)
+        var next = DeviceICMPTraceroute.HopReplies()
+        let transit = try #require(traceReply(darwinDelivered(wireError()), from: destination))
+        next.record(transit); next.record(.timeout)
+        #expect(next.status == .timeExceeded(address: "203.0.113.8", rtts: [4]) && !next.terminal)
+        let unreachable = try #require(traceReply(wireError(type: 3), from: destination))
+        var end = DeviceICMPTraceroute.HopReplies()
+        end.record(unreachable)
+        #expect(end.terminal)
+        guard case .unreachable = end.status else { Issue.record("Expected explicit unreachable"); return }
+    }
+
+    @Test func traceRoundTripTimesBelongOnlyToTheDisplayedAddress() {
+        var pair = DeviceICMPTraceroute.HopReplies()
+        pair.record(.timeExceeded(address: "192.0.2.1", rttMs: 1))
+        var mixed = pair, arrival = pair
+        pair.record(.timeExceeded(address: "192.0.2.1", rttMs: 2))
+        mixed.record(.timeExceeded(address: "192.0.2.2", rttMs: 3))
+        arrival.record(.echoReply(rttMs: 4))
+        #expect(pair.status == .timeExceeded(address: "192.0.2.1", rtts: [1, 2]))
+        #expect(mixed.status == .timeExceeded(address: "192.0.2.1", rtts: [1]) && !mixed.terminal)
+        #expect(arrival.status == .reached(rtts: [4]) && arrival.terminal)
+    }
+
     @Test func hostOrderQuotedLengthRestoresWireChecksumWithoutRelaxingIdentity() throws {
         let wire = wireError(), delivered = darwinDelivered(wire)
         #expect(DeviceICMPPacket.checksum(wire) == 0)

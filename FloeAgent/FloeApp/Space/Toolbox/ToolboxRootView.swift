@@ -11,7 +11,8 @@ import FloeToolboxUtilities
 import FloeToolboxWorkbenches
 import FloeToolboxDiagnostics
 
-struct ToolboxRootView: View {
+struct ToolboxRootView<SpaceSections: View>: View {
+    private let spaceSections: SpaceSections
     @EnvironmentObject private var environment: AppEnvironment
     @Environment(\.locale) private var locale
     @Environment(\.verticalSizeClass) private var verticalSizeClass
@@ -24,6 +25,7 @@ struct ToolboxRootView: View {
     @State private var exportFailed = false
     @State private var diagnosticOpenFailed = false
     @State private var showingCaptures = false
+    @State private var transfer: LANTransferView.Start?
     @State private var toolSearch = ""
     @State private var showingSearch = false
     @FocusState private var searchFocused: Bool
@@ -32,7 +34,8 @@ struct ToolboxRootView: View {
     @State private var selectedGroup: ToolboxGroup?
     @State private var opensLevelAfterPop = false
 
-    init(center: ToolboxCenter, usesPhoneLayout: Bool) {
+    init(center: ToolboxCenter, usesPhoneLayout: Bool, @ViewBuilder spaceSections: () -> SpaceSections) {
+        self.spaceSections = spaceSections()
         self.center = center
         self.usesPhoneLayout = usesPhoneLayout
         files = center.files
@@ -52,6 +55,15 @@ struct ToolboxRootView: View {
         return values
     }
     var body: some View {
+        // Only the directory needs Space navigation. Keep the stack mounted
+        // through tool changes, interactive Back, rotation and modal sheets.
+        VStack(spacing: 0) {
+            if selection == nil { spaceSections }
+            toolNavigation
+        }
+    }
+
+    private var toolNavigation: some View {
         NavigationStack {
             VStack(spacing: 0) {
                 if usesPhoneLayout {
@@ -63,6 +75,9 @@ struct ToolboxRootView: View {
                                 groupFilter: phoneGroupFilter, onOpenNavigation: {
                                     searchFocused = false
                                     openNavigation()
+                                }, onOpenTransfer: {
+                                    searchFocused = false
+                                    transfer = .init()
                                 }, onOpen: openTool)
             }
             .accessibilityIdentifier("toolbox.home")
@@ -104,6 +119,7 @@ struct ToolboxRootView: View {
             }
         }
         .sheet(isPresented: $showingCaptures) { ToolboxCaptureBrowser() }
+        .sheet(item: $transfer) { LANTransferView(start: $0) }
         .onDisappear {
             // A full-screen presentation hides this source too. The cover
             // owns cleanup through its onDisappear and the host's onDismiss.

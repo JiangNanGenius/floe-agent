@@ -268,11 +268,12 @@ public struct ToolboxHomeView: View {
     private let showsFeaturedTools: Bool
     private let groupFilter: Binding<ToolboxGroup?>?
     private let onOpenNavigation: (() -> Void)?
+    private let onOpenTransfer: (() -> Void)?
     private let onOpen: (ToolboxTool) -> Void
     public init(availability: [ToolboxTool: ToolboxAvailability], showsAssistantAvailability: Bool = true,
                 search: Binding<String>? = nil, featuredTools: [ToolboxTool] = [.location, .level, .measure, .calculator, .roaming, .http],
                 showsFeaturedTools: Bool = true, groupFilter: Binding<ToolboxGroup?>? = nil,
-                onOpenNavigation: (() -> Void)? = nil,
+                onOpenNavigation: (() -> Void)? = nil, onOpenTransfer: (() -> Void)? = nil,
                 onOpen: @escaping (ToolboxTool) -> Void) {
         self.availability = availability
         self.showsAssistantAvailability = showsAssistantAvailability
@@ -281,6 +282,7 @@ public struct ToolboxHomeView: View {
         self.showsFeaturedTools = showsFeaturedTools
         self.groupFilter = groupFilter
         self.onOpenNavigation = onOpenNavigation
+        self.onOpenTransfer = onOpenTransfer
         self.onOpen = onOpen
     }
 
@@ -300,6 +302,7 @@ public struct ToolboxHomeView: View {
             let wide = geometry.size.width >= 700 && !dynamicTypeSize.isAccessibilitySize
             let tools = matchingTools
             let navigation = showsNavigationLink
+            let transfer = showsTransferLink
             let searching = !search.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             ScrollViewReader { proxy in
                 ScrollView {
@@ -313,14 +316,15 @@ public struct ToolboxHomeView: View {
                                     .font(groupFilter == nil ? .title2.bold() : .headline)
                                     .accessibilityAddTraits(.isHeader)
                             }
-                            if tools.isEmpty && !navigation {
+                            if tools.isEmpty && !navigation && !transfer {
                                 ContentUnavailableView.search(text: search)
                             }
                             ForEach(ToolboxGroup.allCases, id: \.self) { group in
                                 let members = tools.filter { $0.group == group }
                                 let showRoute = group == .instruments && navigation
-                                if !members.isEmpty || showRoute {
-                                    directoryGroup(group, tools: members, showRoute: showRoute, wide: wide)
+                                let showTransfer = group == .communication && transfer
+                                if !members.isEmpty || showRoute || showTransfer {
+                                    directoryGroup(group, tools: members, showRoute: showRoute, showTransfer: showTransfer, wide: wide)
                                 }
                             }
                         }
@@ -342,7 +346,7 @@ public struct ToolboxHomeView: View {
         }
     }
 
-    private func directoryGroup(_ group: ToolboxGroup, tools: [ToolboxTool], showRoute: Bool, wide: Bool) -> some View {
+    private func directoryGroup(_ group: ToolboxGroup, tools: [ToolboxTool], showRoute: Bool, showTransfer: Bool, wide: Bool) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             if groupFilter?.wrappedValue == nil {
                 Text(group.title(in: toolboxLocale))
@@ -351,7 +355,18 @@ public struct ToolboxHomeView: View {
             }
             LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 24), count: wide ? 2 : 1),
                       alignment: .leading, spacing: 0) {
-                if showRoute, let onOpenNavigation { navigationRow(action: onOpenNavigation) }
+                if showRoute, let onOpenNavigation {
+                    shortcutRow(icon: "point.topleft.down.to.point.bottomright.curvepath",
+                                title: text("路线导航", "Directions"),
+                                detail: text("规划驾车、步行和骑行路线", "Plan driving, walking and cycling routes"),
+                                identifier: "toolbox.tool.navigation", action: onOpenNavigation)
+                }
+                if showTransfer, let onOpenTransfer {
+                    shortcutRow(icon: "arrow.left.arrow.right.circle",
+                                title: text("局域网传输", "Local Network Transfer"),
+                                detail: text("与附近设备收发文件", "Send and receive files with nearby devices"),
+                                identifier: "toolbox.tool.lan", action: onOpenTransfer)
+                }
                 ForEach(tools) { tool in directoryRow(tool) }
             }
         }
@@ -370,15 +385,24 @@ public struct ToolboxHomeView: View {
             .localizedStandardContains(query)
     }
 
-    private func navigationRow(action: @escaping () -> Void) -> some View {
+    private var showsTransferLink: Bool {
+        guard onOpenTransfer != nil,
+              groupFilter?.wrappedValue == nil || groupFilter?.wrappedValue == .communication else { return false }
+        let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
+        return query.isEmpty || "局域网传输 本地传输 文件传输 传文件 发送 接收 附近设备 互传 LocalSend LAN Local Network Transfer Send Receive Files"
+            .localizedStandardContains(query)
+    }
+
+    private func shortcutRow(icon: String, title: String, detail: String, identifier: String,
+                             action: @escaping () -> Void) -> some View {
         VStack(spacing: 0) {
             Button(action: action) {
                 HStack(spacing: 12) {
-                    Image(systemName: "point.topleft.down.to.point.bottomright.curvepath")
+                    Image(systemName: icon)
                         .foregroundStyle(.tint).frame(width: 28).accessibilityHidden(true)
                     VStack(alignment: .leading, spacing: 3) {
-                        Text(text("路线导航", "Directions")).font(.body).foregroundStyle(.primary)
-                        Text(text("规划驾车、步行和骑行路线", "Plan driving, walking and cycling routes"))
+                        Text(title).font(.body).foregroundStyle(.primary)
+                        Text(detail)
                             .font(.caption).foregroundStyle(.secondary)
                             .fixedSize(horizontal: false, vertical: true)
                     }
@@ -389,7 +413,7 @@ public struct ToolboxHomeView: View {
                 .padding(.vertical, 6).contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .accessibilityIdentifier("toolbox.tool.navigation")
+            .accessibilityIdentifier(identifier)
             Divider()
         }
     }

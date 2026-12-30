@@ -4,7 +4,7 @@ import Combine
 import Testing
 import FloeToolboxCore
 import FloeToolboxDiagnostics
-import FloeToolboxWorkbenches
+@testable import FloeToolboxWorkbenches
 
 private actor HeldWorkbenchTrace: DiagnosticWorkbenchService {
     private var observers: [Int: TracerouteObserver] = [:]
@@ -72,6 +72,62 @@ private actor WorkbenchInformationGate {
 
 @Suite("Real traceroute workbench model", .serialized)
 @MainActor struct TracerouteWorkbenchTests {
+    @Test(.timeLimit(.minutes(1)))
+    func firstHopNoteRequiresACompletedTargetReplyAndSurvivesReopening() async throws {
+        let service = HeldWorkbenchTrace(), model = try DiagnosticWorkbenchModel(tool: .traceroute, service: service)
+        let zh = Locale(identifier: "zh-Hans"), en = Locale(identifier: "en")
+        model.target = "fixture.example"
+        let run = try #require(model.run()); await service.wait(1)
+        await service.emit(1, ttl: 1, address: "192.0.2.9", status: .reached)
+        #expect(model.traceSummary?.visibilityNote(hidingTimeouts: false, locale: zh) == nil)
+        await service.finish(1); await run.value
+        let summary = try #require(model.traceSummary)
+        #expect(summary.outcome == .reached && summary.count == 1 && summary.destinationTimes == [1])
+        #expect(summary.headline(locale: zh).contains("第 1 跳"))
+        #expect(summary.headline(locale: en).contains("hop 1"))
+        #expect(summary.visibilityNote(hidingTimeouts: false, locale: zh)?.contains("VPN、代理") == true)
+        #expect(summary.visibilityNote(hidingTimeouts: false, locale: en)?.contains("VPN or proxy") == true)
+        await model.close()
+        let retained = try #require(model.retainedTraceroute)
+        let reopened = try DiagnosticWorkbenchModel(tool: .traceroute, service: service)
+        reopened.restoreTraceroute(retained)
+        #expect(reopened.traceSummary == summary)
+        #expect(reopened.rows.map(\.title) == ["1 · 192.0.2.9"])
+        #expect(await service.invocationCount == 1)
+        await reopened.close()
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func hidingTimeoutsDoesNotTurnALaterReplyIntoASingleHopTrace() async throws {
+        let service = HeldWorkbenchTrace(), model = try DiagnosticWorkbenchModel(tool: .traceroute, service: service)
+        model.target = "fixture.example"
+        let run = try #require(model.run()); await service.wait(1)
+        await service.emit(1, ttl: 1, address: nil, status: .timeout)
+        await service.emit(1, ttl: 2, address: nil, status: .timeout)
+        await service.emit(1, ttl: 3, address: "192.0.2.9", status: .reached)
+        await service.finish(1); await run.value
+        let summary = try #require(model.traceSummary)
+        #expect(summary.count == 3 && summary.timeouts == 2 && summary.outcome == .reached)
+        #expect(model.displayRows(hidingTimeouts: true).map(\.title) == ["3 · 192.0.2.9"])
+        #expect(summary.visibilityNote(hidingTimeouts: true, locale: Locale(identifier: "en"))?.contains("hidden") == true)
+        #expect(summary.visibilityNote(hidingTimeouts: false, locale: Locale(identifier: "zh-Hans"))?.contains("VPN") == false)
+        #expect(model.displayRows(hidingTimeouts: false).count == 3)
+        await model.close()
+    }
+
+    @Test func onePartialRowIsNotAConfirmedFirstHopReply() {
+        let intermediate = TraceHop(ttl: 1, address: "192.0.2.1", milliseconds: [1], status: .intermediate)
+        let unavailable = TraceHop(ttl: 1, address: nil, milliseconds: [], status: .unreachable)
+        for value in [
+            TracerouteSummary(hops: [intermediate], running: false, cancelled: false, failed: false),
+            TracerouteSummary(hops: [intermediate], running: false, cancelled: true, failed: false),
+            TracerouteSummary(hops: [intermediate], running: false, cancelled: false, failed: true),
+            TracerouteSummary(hops: [unavailable], running: false, cancelled: false, failed: false)
+        ] {
+            #expect(value.visibilityNote(hidingTimeouts: false, locale: Locale(identifier: "en")) == nil)
+        }
+    }
+
     @Test(.timeLimit(.minutes(1)))
     func publishedFirstHopIsVisibleBeforeFinalResultAndKeepsItsIdentity() async throws {
         let service = HeldWorkbenchTrace(), model = try DiagnosticWorkbenchModel(tool: .traceroute, service: service)

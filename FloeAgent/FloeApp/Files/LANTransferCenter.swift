@@ -35,6 +35,14 @@ final class LANTransferCenter: ObservableObject {
     @Published var notice: String?
     @Published var pin = ""
 
+    private var receipts: LANSendReceipts?
+    private var firstByteAt: TimeInterval?
+
+    func batchProgress() -> LANBatchProgress {
+        LANBatchProgress(files: sending ? selection.map(\.file) : receiving, progress: progress,
+                         completed: completed, elapsed: firstByteAt.map { ProcessInfo.processInfo.systemUptime - $0 })
+    }
+
     private let queue = DispatchQueue(label: "floe.lan.control", qos: .userInitiated)
     private var browser: NWBrowser?
     private var listener: NWListener?
@@ -177,9 +185,14 @@ final class LANTransferCenter: ObservableObject {
     func connect(host: String, port: String, expected: String? = nil) {
         guard !busy else { return }
         stop()
-        let ip = host.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let address = LANAddressInput(host, fallbackPort: port) else {
+            notice = t("请输入 IPv4 地址，可带端口，例如 192.168.1.2:53317。",
+                       "Enter an IPv4 address, optionally with a port, such as 192.168.1.2:53317.")
+            return
+        }
+        let ip = address.host, port = address.port
         guard let network = LANInterface.current() else { notice = networkError; return }
-        guard network.accepts(ip), let port = Int(port), (1...65535).contains(port) else {
+        guard network.accepts(ip) else {
             notice = t("请输入同一局域网内另一台设备的 IPv4 地址和端口。",
                        "Enter the IPv4 address and port of another device on this local network.")
             return
@@ -221,29 +234,40 @@ final class LANTransferCenter: ObservableObject {
         let code = pinNeeded ? pin : nil
         pin = ""
         notice = nil
+        let ledger = LANSendReceipts()
+        receipts = ledger
+        firstByteAt = nil
+        let forward = report(for: token)
         sending = true
         progress = [:]
         completed = []
         work = Task {
             do {
-                try await client.send(items, to: target.peer, pin: code, report: report(for: token))
+                try await client.send(items, to: target.peer, pin: code) { event in
+                    ledger.record(event)
+                    forward(event)
+                }
                 guard epoch == token else { return }
                 stop()
                 discardStaging()
                 notice = t("接收方已确认收到全部文件。", "The receiver confirmed all files.")
             } catch {
                 guard epoch == token else { return }
-                sending = false
                 if error as? LANSenderError == .pinRequired {
+                    sending = false
+                    receipts = nil
                     pinNeeded = true
                     notice = t("请核对接收端显示的 PIN。", "Check the PIN shown on the receiving device.")
                 } else {
                     stop()
-                    notice = explanation(error) + " " + t("重试前请先核对对方已收到的文件。",
-                                                              "Check what arrived before retrying.")
+                    notice = explanation(error) + " " + (notice ?? retryHint)
                 }
             }
         }
+    }
+
+    private var retryHint: String {
+        t("请先核对对方已收文件，再决定是否重发。", "Check what arrived before sending again.")
     }
 
     private func explanation(_ error: Error) -> String {
@@ -343,11 +367,13 @@ final class LANTransferCenter: ObservableObject {
     private func consume(_ event: LANEvent) {
         switch event {
         case let .offered(id, host, alias, files):
+            firstByteAt = nil
             progress = [:]
             completed = []
             notice = nil
             offer = Offer(id: id, host: host, alias: alias, files: files)
         case .progress(let update):
+            if firstByteAt == nil, update.bytes > 0 { firstByteAt = ProcessInfo.processInfo.systemUptime }
             if progress[update.file.id] == nil || update.bytes == update.file.size ||
                 update.bytes - (progress[update.file.id] ?? 0) >= max(262144, update.file.size / 200) {
                 progress[update.file.id] = update.bytes
@@ -390,6 +416,18 @@ final class LANTransferCenter: ObservableObject {
         inbound = nil
         outbound?.cancel()
         outbound = nil
+        let wasSending = sending
+        let oldCount = selection.count
+        if let receipts {
+            let pending = receipts.remaining(selection)
+            let ids = Set(pending.map(\.id))
+            for item in selection where !ids.contains(item.id) {
+                try? FileManager.default.removeItem(at: item.url)
+            }
+            selection = pending
+            self.receipts = nil
+        }
+        firstByteAt = nil
         destination = nil
         receiverAddress = nil
         connecting = false
@@ -398,6 +436,14 @@ final class LANTransferCenter: ObservableObject {
         pinNeeded = false
         pin = ""
         notice = nil
+        if wasSending {
+            let confirmed = oldCount - selection.count
+            if confirmed == oldCount {
+                notice = t("对方已确认全部文件。", "All files were confirmed.")
+            } else if confirmed > 0 {
+                notice = t("对方已确认 \(confirmed) 个文件，列表只保留未确认项。", "\(confirmed) files confirmed. Only unconfirmed files remain.") + " " + retryHint
+            } else { notice = retryHint }
+        }
         offer = nil
         receiving = []
         progress = [:]

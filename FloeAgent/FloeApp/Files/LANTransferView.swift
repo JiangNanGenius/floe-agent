@@ -43,6 +43,7 @@ struct LANTransferView: View {
                     Label(notice, systemImage: "info.circle").font(.callout)
                         .accessibilityIdentifier("lan.notice")
                 }
+                if model.sending || !model.receiving.isEmpty { batchStatus }
                 if receive {
                     incoming
                     inbox
@@ -50,6 +51,7 @@ struct LANTransferView: View {
                     outgoing
                 }
             }
+            .scrollDismissesKeyboard(.immediately)
             .navigationTitle(t("局域网传输", "Local Network Transfer"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -88,7 +90,7 @@ struct LANTransferView: View {
         .onChange(of: phase) { _, state in
             if state == .background, model.waiting || model.connecting || model.sending || model.discovering || model.destination != nil {
                 model.stop()
-                model.notice = t("已停止连接。请核对已收文件后再继续。", "Connection stopped. Check received files before continuing.")
+                model.notice = model.notice ?? t("已停止连接。请核对已收文件后再继续。", "Connection stopped. Check received files before continuing.")
             }
             if state == .active { model.reload() }
         }
@@ -128,9 +130,7 @@ struct LANTransferView: View {
                 if model.pinNeeded {
                     SecureField("PIN", text: $model.pin).keyboardType(.numberPad).disabled(model.sending)
                 }
-                if model.sending {
-                    ProgressView(t("等待接收确认或正在发送…", "Waiting for approval or sending…"))
-                } else {
+                if !model.sending {
                     Button { model.send() } label: {
                         Label(t("确认发送", "Confirm and Send"), systemImage: "paperplane.fill")
                     }
@@ -164,15 +164,23 @@ struct LANTransferView: View {
 
             Section {
                 LabeledContent("IPv4") {
-                    TextField("192.168.1.2", text: $host).keyboardType(.decimalPad).multilineTextAlignment(.trailing)
+                    TextField("192.168.1.2:53317", text: $host)
+                        .keyboardType(.numbersAndPunctuation)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .multilineTextAlignment(.trailing)
+                        .accessibilityLabel(t("接收地址", "Receiver address"))
                 }
-                LabeledContent(t("端口", "Port")) {
-                    TextField("53317", text: $port).keyboardType(.numberPad).multilineTextAlignment(.trailing)
+                if !host.contains(":") {
+                    LabeledContent(t("端口", "Port")) {
+                        TextField("53317", text: $port).keyboardType(.numberPad).multilineTextAlignment(.trailing)
+                    }
                 }
-                Button(t("连接设备", "Connect")) { model.connect(host: host, port: port) }.disabled(host.isEmpty || port.isEmpty)
+                Button(t("连接设备", "Connect")) { model.connect(host: host, port: port) }
+                    .disabled(host.isEmpty || (!host.contains(":") && port.isEmpty))
             } header: { Text(t("手动连接 · Floe 或 LocalSend", "Manual Connection · Floe or LocalSend")) }
             footer: {
-                Text(t("输入接收方的地址和端口。使用 LocalSend 时请开启加密。",
+                Text(t("可直接粘贴“地址:端口”。使用 LocalSend 时请开启加密。",
                        "Enter the receiver’s address and port. Enable encryption when using LocalSend."))
             }.disabled(model.busy)
         }
@@ -197,6 +205,14 @@ struct LANTransferView: View {
         Section {
             if let device = model.receiverAddress {
                 identity(device, alias: device.name)
+                Button {
+                    guard model.receiverAddress == device else { return }
+                    UIPasteboard.general.setItems([[UTType.utf8PlainText.identifier: device.id]],
+                                                  options: [.expirationDate: Date().addingTimeInterval(300)])
+                    model.notice = t("已复制地址和端口。", "Address and port copied.")
+                } label: {
+                    Label(t("复制接收地址", "Copy Receiver Address"), systemImage: "doc.on.doc")
+                }
             } else if model.waiting {
                 ProgressView(t("正在开启…", "Starting…"))
             }
@@ -210,6 +226,40 @@ struct LANTransferView: View {
         } footer: {
             Text(t("保持此页打开，每次接收都需要确认。LocalSend 请开启加密，手动输入这里的地址和端口。",
                    "Keep this page open. Approve each transfer. In LocalSend, enable encryption and enter the address and port shown here."))
+        }
+    }
+
+    private var batchStatus: some View {
+        Section {
+            TimelineView(.periodic(from: .now, by: 1)) { _ in
+                let batch = model.batchProgress()
+                VStack(alignment: .leading, spacing: 8) {
+                    if batch.transferred == 0 && batch.acknowledged == 0 {
+                        Label(model.sending ? t("等待对方接收或开始传输", "Waiting for acceptance or transfer")
+                              : t("等待文件传入", "Waiting for files"), systemImage: "hourglass")
+                    } else if batch.transferred == batch.total && batch.acknowledged < batch.count {
+                        Label(t("正在确认文件", "Confirming files"), systemImage: "checkmark.circle")
+                    } else {
+                        Text(model.sending ? t("正在发送", "Sending") : t("正在接收", "Receiving")).font(.headline)
+                    }
+                    ProgressView(value: batch.fraction)
+                        .accessibilityLabel(t("整批进度", "Overall progress"))
+                    Text(size(batch.transferred) + " / " + size(batch.total))
+                        .font(.subheadline.monospacedDigit())
+                    ViewThatFits(in: .horizontal) {
+                        HStack { counters(batch) }.fixedSize(horizontal: true, vertical: false)
+                        VStack(alignment: .leading, spacing: 4) { counters(batch) }
+                    }
+                    .font(.footnote.monospacedDigit()).foregroundStyle(.secondary)
+                }.padding(.vertical, 4)
+            }
+        }
+    }
+
+    @ViewBuilder private func counters(_ batch: LANBatchProgress) -> some View {
+        Text(t("已确认 \(batch.acknowledged)/\(batch.count) 个文件", "\(batch.acknowledged)/\(batch.count) files confirmed"))
+        if let rate = batch.rate {
+            Text(t("平均 ", "Avg. ") + size(Int64(rate)) + "/s")
         }
     }
 

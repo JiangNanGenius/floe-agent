@@ -568,7 +568,9 @@ import UIKit
         let roaming = app.buttons["toolbox.featured.roaming"].firstMatch
         XCTAssertTrue(roaming.exists); roaming.tap()
         let target = app.textFields["toolbox.roaming.target"].firstMatch
-        XCTAssertTrue(target.waitForExistence(timeout: 15)); target.tap()
+        XCTAssertTrue(target.waitForExistence(timeout: 15))
+        XCTAssertTrue(app.segmentedControls["space.sections"].waitForNonExistence(timeout: 5))
+        target.tap()
         target.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: (target.value as? String ?? "").count))
         target.typeText("127.0.0.1")
         app.buttons["toolbox.roaming.start"].tap()

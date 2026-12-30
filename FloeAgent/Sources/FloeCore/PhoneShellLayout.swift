@@ -5,7 +5,7 @@
 // The ordinary phone navigation shell has always been ONE full-width content
 // column plus an off-canvas drawer. Hinge hardware whose first mount resolved
 // as ordinary (a verified real-iPhone-Duo case: capability foldable /
-// fullyOpen / latchedFoldableMount false) — and any sufficiently wide phone
+// fullyOpen / latchedFoldableMount false) — and any sufficiently wide regular-height phone
 // window — still needs a readable persistent sidebar inside that SAME shell.
 // The outer iPhoneRoot/iPadRoot choice stays frozen; the phone shell keeps
 // exactly two identity-bearing children (primary content, sidebar) and only
@@ -113,20 +113,22 @@ public enum PhoneShellLayoutEngine {
         value.isFinite ? value : fallback
     }
 
-    /// Width-only decision. Idle/unknown capability never enters this input:
-    /// an ordinary phone window and an ordinary-latched Duo both use the same
-    /// rule, so the opened inner screen reaches the persistent sidebar even
-    /// when the scene latch stayed ordinary.
+    /// A landscape phone needs the whole width. Use the size class instead
+    /// of the keyboard-reduced height to keep an unfolded window stable.
     public static func mode(containerWidth: Double,
-                            previouslyExpanded: Bool) -> PhoneShellPresentationMode {
+                            previouslyExpanded: Bool,
+                            compactHeight: Bool = false) -> PhoneShellPresentationMode {
+        guard !compactHeight else { return .compactDrawer }
         let width = max(0, sanitized(containerWidth))
         let threshold = previouslyExpanded ? expandedExitWidth : expandedEnterWidth
         return width >= threshold ? .expandedSidebar : .compactDrawer
     }
 
     public static func resolvesExpanded(containerWidth: Double,
-                                        previouslyExpanded: Bool) -> Bool {
-        mode(containerWidth: containerWidth, previouslyExpanded: previouslyExpanded) == .expandedSidebar
+                                        previouslyExpanded: Bool,
+                                        compactHeight: Bool = false) -> Bool {
+        mode(containerWidth: containerWidth, previouslyExpanded: previouslyExpanded,
+             compactHeight: compactHeight) == .expandedSidebar
     }
 
     /// Clamped persistent-sidebar width. Never takes room the content column
@@ -181,11 +183,13 @@ public enum PhoneShellLayoutEngine {
                             drawerOpen: Bool,
                             drawerTranslation: Double,
                             expandedSidebarVisible: Bool,
-                            previouslyExpanded: Bool) -> PhoneShellPlan {
+                            previouslyExpanded: Bool,
+                            compactHeight: Bool = false) -> PhoneShellPlan {
         let width = max(0, sanitized(containerWidth))
         let height = max(0, sanitized(containerHeight))
         let container = FoldableSize(width: width, height: height)
-        let mode = mode(containerWidth: width, previouslyExpanded: previouslyExpanded)
+        let mode = mode(containerWidth: width, previouslyExpanded: previouslyExpanded,
+                        compactHeight: compactHeight)
         switch mode {
         case .expandedSidebar:
             let sidebar = sidebarWidth(containerWidth: width,

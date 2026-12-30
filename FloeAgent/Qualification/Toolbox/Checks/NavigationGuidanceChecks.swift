@@ -16,6 +16,11 @@ enum NavigationGuidanceChecks {
         }
 
         check(ViewMode.sidebar(width: 375, height: 770) == nil, "portrait phone")
+        check(ViewMode.plannerWidth(width: 390, compactHeight: false, tablet: false) == nil, "portrait planner")
+        check(ViewMode.plannerWidth(width: 480, compactHeight: true, tablet: false) == nil, "narrow planner")
+        check(ViewMode.plannerWidth(width: 568, compactHeight: true, tablet: false) == 280, "small landscape planner")
+        check(ViewMode.plannerWidth(width: 812, compactHeight: true, tablet: false) == 368, "wide landscape planner")
+        check(ViewMode.plannerWidth(width: 812, compactHeight: false, tablet: true) == 350, "tablet planner")
         check(ViewMode.sidebar(width: 500, height: 800) == nil, "narrow split view")
         check(ViewMode.sidebar(width: 650, height: 295) == 286, "landscape phone")
         check(ViewMode.sidebar(width: 1024, height: 768) == 370, "tablet")

@@ -351,12 +351,28 @@ public struct TracerouteSummary: Equatable, Sendable {
 
     public var canHideTimeouts: Bool { timeouts > 0 && timeouts < count }
     var finished: Bool { outcome == .reached || outcome == .unreachable || outcome == .unconfirmed }
+    private var firstHopReply: Bool { outcome == .reached && count == 1 }
+
+    func visibilityNote(hidingTimeouts: Bool, locale: Locale) -> String? {
+        if firstHopReply {
+            return workbenchText("直连或使用 VPN、代理时，可能只看到一跳。不能仅凭跳数判断网络是否异常。",
+                                 "A direct connection, VPN or proxy can show just one hop. Hop count alone doesn’t indicate a problem.", locale)
+        }
+        guard timeouts > 0 else { return nil }
+        if hidingTimeouts && canHideTimeouts {
+            return workbenchText("已隐藏超时节点，跳号保留原顺序。关闭下方开关可查看全部记录。",
+                                 "Timed-out hops are hidden. The original hop numbers are shown. Turn off the filter to see all records.", locale)
+        }
+        return workbenchText("部分节点可能不回应，超时不一定表示网络中断。",
+                             "Some hops do not reply. A timeout alone does not mean the connection failed.", locale)
+    }
 
     func headline(locale: Locale) -> String {
         switch outcome {
         case .running: workbenchText("正在追踪…", "Tracing…", locale)
         case .stopped: workbenchText("本次检测已停止。", "This check was stopped.", locale)
         case .failed: workbenchText("追踪中断", "Trace interrupted", locale)
+        case .reached where firstHopReply: workbenchText("目标地址在第 1 跳回应", "Target address replied at hop 1", locale)
         case .reached: workbenchText("已到达目标", "Destination reached", locale)
         case .unreachable: workbenchText("本次未能到达目标", "Couldn’t reach the destination", locale)
         case .unconfirmed: workbenchText("追踪结束，未确认到达", "Trace ended without confirming arrival", locale)
@@ -939,10 +955,10 @@ public struct DiagnosticWorkbenchView: View {
                 Text(workbenchText("目标往返时间 \(times)", "Destination round trip: \(times)", locale))
                     .font(.subheadline.monospacedDigit())
             }
-            if summary.timeouts > 0 {
-                Text(workbenchText("部分节点可能不回应，超时不一定表示网络中断。",
-                                   "Some hops do not reply. A timeout alone does not mean the connection failed.", locale))
+            if let note = summary.visibilityNote(hidingTimeouts: hideTimeouts, locale: locale) {
+                Text(note)
                     .font(.footnote).foregroundStyle(.secondary)
+                    .accessibilityIdentifier("toolbox.traceroute.visibilityNote")
             }
         }
         .padding(.vertical, 4)

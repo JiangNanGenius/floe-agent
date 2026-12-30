@@ -1144,6 +1144,41 @@ struct LocationServicesCenterTests {
 struct ToolboxSpeedometerTests {
     private let now = Date(timeIntervalSince1970: 1_800_000_000)
 
+    @Test func speedDashboardFollowsAvailableSpaceRatherThanDeviceClass() {
+        func plan(_ width: CGFloat, _ height: CGFloat) -> SpeedDashboardPlan {
+            .init(size: .init(width: width, height: height), textScale: 1, accessible: false)
+        }
+        let phone = plan(390, 636)
+        #expect(!phone.split && phone.columns == 2)
+        #expect(phone.gaugeWidth(remainingHeight: 300) > phone.gaugeWidth(remainingHeight: 240))
+        let landscape = plan(724, 245)
+        #expect(landscape.split && landscape.tight && landscape.columns == 3 && landscape.inlineCourse)
+        #expect(plan(568, 192).split)
+        #expect(!plan(507, 852).split && !plan(834, 996).split)
+        let pad = plan(1366, 864)
+        #expect(pad.split && pad.spacious && pad.dialWidth > 570 && pad.panelWidth > 460)
+        #expect(pad.compassDiameter > phone.compassDiameter)
+    }
+
+    @Test func speedDashboardMakesRoomForAccessibleTextAndWindowResizing() {
+        for width in [CGFloat(280), 320, 375, 500, 600, 744, 820, 1024, 1366] {
+            for height in [CGFloat(165), 250, 475, 748, 1150] {
+                for scale in [CGFloat(1), 1.35, 1.9, 3] {
+                    let plan = SpeedDashboardPlan(size: .init(width: width, height: height),
+                                                  textScale: scale, accessible: scale >= 1.9)
+                    let content = plan.dialWidth + (plan.split ? plan.gap + plan.panelWidth : 0)
+                    #expect(content + 2 * plan.inset <= width + 0.001)
+                    #expect(plan.compassDiameter + 2 * plan.inset <= plan.panelWidth)
+                    #expect(plan.gaugeWidth(remainingHeight: 1200) <= plan.dialWidth)
+                    #expect(plan.gaugeWidth(remainingHeight: -50) >= 150)
+                    if width < 500 && scale >= 1.9 {
+                        #expect(plan.columns == 1 && plan.stackedCompass)
+                    }
+                }
+            }
+        }
+    }
+
     private func reading(_ speed: Double?, age: Double = 0, live: Bool = true, precise: Bool = true,
                          accuracy: Double = 6, unit: ToolboxSpeedUnit = .metric,
                          altitude: Double? = nil, vertical: Double? = nil, course: Double? = nil) -> ToolboxSpeedReading {
