@@ -447,7 +447,7 @@ struct ThreadDetailView: View {
 
     private func observedContent(_ proxy: GeometryProxy) -> some View {
         threadContent(proxy)
-            .background(FloeTheme.readingSurface)
+            .floePageSurface(base: FloeTheme.readingSurface)
             // Hardware-keyboard find. The menu row carries the visible
             // shortcut too; this zero-size button makes ⌘F work while the
             // thread has focus without adding another permanent control.

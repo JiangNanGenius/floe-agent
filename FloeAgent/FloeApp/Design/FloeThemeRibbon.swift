@@ -249,6 +249,9 @@ private struct FloeSidebarWash: ViewModifier {
     func body(content: Content) -> some View {
         content
             .scrollContentBackground(style == nil ? .automatic : .hidden)
+            #if os(iOS)
+            .floePageSurface()
+            #else
             .background {
                 if let style {
                     LinearGradient(colors: [style.primary.color.opacity(Double(style.wash) / 92),
@@ -257,5 +260,151 @@ private struct FloeSidebarWash: ViewModifier {
                         .accessibilityHidden(true).allowsHitTesting(false)
                 }
             }
+            #endif
+    }
+}
+
+#if os(iOS)
+extension View {
+    func floePageSurface(base: Color = .clear, prominent: Bool = false) -> some View {
+        modifier(FloePageSurface(base: base, prominent: prominent))
+    }
+}
+
+/// Paint from inside the navigation destination. Only the artwork extends
+/// through the status bar and home indicator, never controls or the keyboard.
+private struct FloePageSurface: ViewModifier {
+    let base: Color
+    let prominent: Bool
+    @Environment(\.floeHolidayTheme) private var theme
+    @Environment(\.floeHolidayStart) private var start
+    func body(content: Content) -> some View {
+        content
+            .background {
+                if let theme {
+                    FloePageBackdrop(style: theme, prominent: prominent, start: start)
+                } else {
+                    base.ignoresSafeArea(.container)
+                }
+            }
+            .scrollEdgeEffectStyle(theme == nil ? nil : .soft, for: .top)
+            .toolbarBackground(theme == nil ? Visibility.automatic : .hidden, for: .navigationBar)
+    }
+}
+
+struct FloePageBackdrop: View {
+    let style: FloeThemeStyle
+    var prominent = false
+    var start: Date?
+    @Environment(\.colorSchemeContrast) private var contrast
+
+    var body: some View {
+        ZStack {
+            Color(uiColor: .systemBackground)
+            FloeThemeLandscape(style: style, start: prominent ? start : nil)
+                .opacity(contrast == .increased ? 0.26 : (prominent ? 1 : 0.48))
+        }
+        .ignoresSafeArea(.container)
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+}
+#endif
+
+/// A single stationary sky and horizon, independent of motion and replay.
+/// The same scene is used for theme samples and the full-size workbench.
+struct FloeThemeLandscape: View {
+    let style: FloeThemeStyle
+    let start: Date?
+    @Environment(\.colorScheme) private var scheme
+
+    var body: some View {
+        let primary = style.primary.color
+        let secondary = style.secondary.color
+        let dark = scheme == .dark
+        let strength = min(0.45, 0.18 + Double(style.wash) * 0.018)
+        ZStack {
+            (dark ? Color(red: 0.035, green: 0.048, blue: 0.077) : Color.white)
+            LinearGradient(stops: [
+                .init(color: primary.opacity(strength), location: 0),
+                .init(color: primary.opacity(0.07), location: 0.4),
+                .init(color: secondary.opacity(dark ? 0.09 : 0.19), location: 0.65),
+                .init(color: primary.opacity(0.23), location: 1)
+            ], startPoint: .topLeading, endPoint: .bottomTrailing)
+            if let texture = style.texture {
+                Image(decorative: texture, scale: 2).resizable(resizingMode: .tile).opacity(0.055)
+            }
+            Canvas { context, size in
+                drawHorizon(&context, size: size, dark: dark)
+            }
+            if style.ribbon != nil || !style.layers.isEmpty || style.holiday {
+                GeometryReader { proxy in
+                    let w = min(proxy.size.width * 0.94, proxy.size.height * 2.6)
+                    FloeThemeFrames(style: style, start: start) { progress in
+                        FloeRibbonArtwork(style: style, progress: progress)
+                    }
+                    .frame(width: w, height: w * 0.15)
+                    .position(x: proxy.size.width / 2, y: proxy.size.height * 0.245)
+                    .opacity(dark ? 0.55 : 0.72)
+                }
+            }
+        }
+        .clipped()
+        .accessibilityHidden(true)
+        .allowsHitTesting(false)
+    }
+
+    private func drawHorizon(_ g: inout GraphicsContext, size: CGSize, dark: Bool) {
+        let w = size.width, h = size.height
+        guard min(w, h) > 0 else { return }
+        let water = style.id == "ocean" || style.id == "dragon_boat"
+        let forest = style.id == "pine" || style.ambient == .snow
+        let ink = style.primary.color
+        let light = style.secondary.color
+        let sun = CGPoint(x: w * 0.76, y: h * 0.61)
+        let r = min(w, h) * 0.072
+        let sky = Path(CGRect(origin: .zero, size: size))
+        g.fill(sky, with: .radialGradient(Gradient(colors: [light.opacity(dark ? 0.24 : 0.48), .clear]),
+                                         center: sun, startRadius: 0, endRadius: r * 4.8))
+        g.fill(Path(ellipseIn: CGRect(x: sun.x - r, y: sun.y - r, width: r * 2, height: r * 2)),
+               with: .color(.white.opacity(dark ? 0.42 : 0.76)))
+        let count = min(480, max(80, Int(w / 3)))
+        for i in 0..<4 {
+            let phase = Double(i) * 2.28
+            func altitude(_ x: CGFloat) -> CGFloat {
+                let valley = sin(x * 4.4 + phase) * (water ? 0.025 : 0.065)
+                let ripple = cos(x * 12 + phase) * 0.014
+                let ridge = water ? 0.0 : sin(x * 31 + phase) * 0.007 + sin(x * 92) * 0.002
+                return h * (0.65 + Double(i) * 0.071 + valley + ripple + ridge)
+            }
+            var ridge = Path()
+            ridge.move(to: CGPoint(x: 0, y: altitude(0)))
+            for j in 1...count {
+                let x = Double(j) / Double(count)
+                ridge.addLine(to: CGPoint(x: x * w, y: altitude(x)))
+            }
+            if water {
+                g.stroke(ridge, with: .color(.white.opacity(0.46)), lineWidth: 1.3)
+            }
+            ridge.addLine(to: CGPoint(x: w, y: h))
+            ridge.addLine(to: CGPoint(x: 0, y: h))
+            ridge.closeSubpath()
+            let color = i == 0 ? light : ink
+            g.fill(ridge, with: .linearGradient(Gradient(colors: [color.opacity(dark ? 0.16 : 0.24), color.opacity(0.03)]),
+                                               startPoint: .init(x: 0, y: h * 0.65), endPoint: .init(x: 0, y: h)))
+            if forest && i == 2 {
+                var trees = Path()
+                for j in 0..<100 {
+                    let x = Double(j) / 99
+                    let y = altitude(x)
+                    let height = min(w, h) * (0.01 + 0.037 * abs(sin(Double(j) * 1.72)))
+                    trees.move(to: .init(x: w * x - height / 5, y: y))
+                    trees.addLine(to: .init(x: w * x, y: y - height))
+                    trees.addLine(to: .init(x: w * x + height / 5, y: y))
+                    trees.closeSubpath()
+                }
+                g.fill(trees, with: .color(ink.opacity(0.21)))
+            }
+        }
     }
 }

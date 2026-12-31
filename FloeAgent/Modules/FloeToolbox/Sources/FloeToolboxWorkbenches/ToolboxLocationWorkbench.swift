@@ -23,7 +23,7 @@ public struct ToolboxLocationWorkbench: View {
     @State private var satellite = false
     #if os(iOS)
     private enum Sky: Int, Identifiable {
-        case gps, clouds
+        case gps, active, clouds
         var id: Int { rawValue }
     }
     @State private var sky: Sky?
@@ -83,6 +83,7 @@ public struct ToolboxLocationWorkbench: View {
         .sheet(item: $sky) { selection in
             switch selection {
             case .gps: GPSSkyView(fix: phase == .live ? fix : nil, start: start)
+            case .active: GPSSkyView(fix: phase == .live ? fix : nil, showAll: true, start: start)
             case .clouds: SatelliteCloudView(fix: phase == .live ? fix : nil)
             }
         }
@@ -110,14 +111,24 @@ public struct ToolboxLocationWorkbench: View {
 
     private var mapPanel: some View {
         VStack(spacing: 0) {
-            HStack(spacing: 16) {
+            HStack(spacing: 8) {
                 Picker(t("地图样式", "Map style"), selection: $satellite) {
                     Text(t("地图", "Map")).tag(false)
-                    Text(t("卫星", "Satellite")).tag(true)
+                    Text(t("影像", "Imagery")).tag(true)
                 }
                 .pickerStyle(.segmented)
                 .frame(maxWidth: 240)
                 .accessibilityIdentifier("toolbox.location.mapStyle")
+                #if os(iOS)
+                Button { sky = .active } label: {
+                    Text(t("天空图", "Sky")).font(.subheadline.weight(.semibold))
+                        .lineLimit(1).minimumScaleFactor(0.8)
+                        .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+                }
+                .layoutPriority(1)
+                .accessibilityLabel(t("查看上空全部卫星", "All satellites overhead"))
+                .accessibilityIdentifier("toolbox.location.activeSky")
+                #endif
                 Spacer(minLength: 0)
                 Button {
                     following = true
@@ -169,7 +180,7 @@ public struct ToolboxLocationWorkbench: View {
                         .frame(maxWidth: .infinity, minHeight: 34)
                 }.accessibilityIdentifier("toolbox.location.gpsSky")
                 Button { sky = .clouds } label: {
-                    Label(t("卫星云图", "Clouds"), systemImage: "cloud.fill")
+                    Label(t("天气云图", "Clouds"), systemImage: "cloud.fill")
                         .frame(maxWidth: .infinity, minHeight: 34)
                 }.accessibilityIdentifier("toolbox.location.clouds")
             }.buttonStyle(.bordered).font(.subheadline.weight(.medium))

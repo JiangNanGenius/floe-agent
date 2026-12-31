@@ -555,6 +555,38 @@ import UIKit
         XCUIDevice.shared.orientation = .landscapeLeft
         openAndCheckFilesAndTextDocument()
     }
+    func testLocationSkyAndSpaceSwitcherBelongToDifferentScreens() {
+        openFiles()
+        let sections = app.segmentedControls["space.sections"]
+        sections.buttons["工具箱"].tap()
+        let directory = app.scrollViews.containing(.any, identifier: "toolbox.directory").firstMatch
+        XCTAssertTrue(directory.waitForExistence(timeout: 15))
+        let location = app.buttons["toolbox.tool.location"].firstMatch
+        for _ in 0..<10 {
+            if location.isHittable { break }
+            directory.swipeUp()
+        }
+        XCTAssertTrue(location.isHittable)
+        location.tap()
+        let sky = app.buttons["toolbox.location.activeSky"].firstMatch
+        XCTAssertTrue(sky.waitForExistence(timeout: 10))
+        XCTAssertTrue(sections.waitForNonExistence(timeout: 5))
+        sky.tap()
+        let scope = app.segmentedControls["toolbox.gpsSky.scope"]
+        XCTAssertTrue(scope.waitForExistence(timeout: 8))
+        XCTAssertTrue(scope.buttons["全部在轨卫星"].isSelected)
+        scope.buttons["GPS"].tap()
+        XCTAssertTrue(scope.buttons["GPS"].isSelected)
+        app.buttons["toolbox.gpsSky.close"].tap()
+        XCTAssertTrue(scope.waitForNonExistence(timeout: 5))
+        XCTAssertFalse(sections.exists)
+        let back = app.navigationBars["定位与地图"].buttons.firstMatch
+        XCTAssertTrue(back.waitForExistence(timeout: 5))
+        back.tap()
+        XCTAssertTrue(sections.waitForExistence(timeout: 5))
+        XCTAssertTrue(sections.buttons["工具箱"].isSelected)
+    }
+
     func testToolboxCarouselRoamingAndExportAreUsable() {
         XCUIDevice.shared.orientation = .landscapeLeft
         openFiles()

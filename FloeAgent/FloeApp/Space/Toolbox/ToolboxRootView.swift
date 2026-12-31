@@ -55,17 +55,19 @@ struct ToolboxRootView<SpaceSections: View>: View {
         return values
     }
     var body: some View {
-        // Only the directory needs Space navigation. Keep the stack mounted
-        // through tool changes, interactive Back, rotation and modal sheets.
-        VStack(spacing: 0) {
-            if selection == nil { spaceSections }
-            toolNavigation
-        }
-    }
-
-    private var toolNavigation: some View {
+        // Space is part of the directory, never a sibling of the navigation stack.
+        // Pushing a tool, including interactive Back, moves the entire directory.
         NavigationStack {
             VStack(spacing: 0) {
+                if !showingPhoneLevel && !opensLevelAfterPop && transfer == nil && !showingCaptures {
+                    HStack(spacing: 0) {
+                        spaceSections
+                        if !usesPhoneLayout {
+                            capturesButton.labelStyle(.iconOnly)
+                                .frame(minWidth: 44, minHeight: 44).padding(.trailing, 8)
+                        }
+                    }
+                }
                 if usesPhoneLayout {
                     phoneDirectoryActions
                     if !showingSearch && verticalSizeClass != .compact { phoneGroupChips }
@@ -81,18 +83,16 @@ struct ToolboxRootView<SpaceSections: View>: View {
                                 }, onOpen: openTool)
             }
             .accessibilityIdentifier("toolbox.home")
+            .floeThemeSidebarSurface()
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar(usesPhoneLayout ? .hidden : .automatic, for: .navigationBar)
-            .toolbar {
-                if !usesPhoneLayout { ToolbarItem(placement: .topBarTrailing) { capturesButton } }
-            }
+            .toolbar(.hidden, for: .navigationBar)
             .task { await center.purgeStaleAssistantsIfNeeded() }
             .navigationDestination(item: $selection) { tool in
                 destination(tool)
                     .id(tool)
                     .navigationTitle(tool.title(in: locale))
                     .navigationBarTitleDisplayMode(.inline)
-                    .toolbar(usesPhoneLayout ? .visible : .automatic, for: .navigationBar)
+                    .toolbar(.visible, for: .navigationBar)
                     .toolbar {
                         if usesPhoneLayout {
                             ToolbarItem(placement: .topBarTrailing) { phoneToolSwitcher(current: tool) }
@@ -100,6 +100,8 @@ struct ToolboxRootView<SpaceSections: View>: View {
                     }
             }
         }
+        .preference(key: FloeToolSurfaceKey.self,
+                    value: selection != nil || showingPhoneLevel || opensLevelAfterPop || transfer != nil || showingCaptures)
         .background {
             if usesPhoneLayout { phoneLevel.sourceWindowAnchor }
         }

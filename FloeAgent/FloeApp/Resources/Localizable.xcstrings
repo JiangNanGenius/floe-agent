@@ -1299,6 +1299,65 @@
         }
       }
     },
+    "settings.licenses.document.sgp4.title": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "SGP4 — satellite orbit prediction"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "SGP4 — 卫星轨道预测"
+          }
+        },
+        "zh-Hant": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "SGP4 — 衛星軌道預測"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "SGP4 — 衛星軌道予測"
+          }
+        },
+        "ko": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "SGP4 — 위성 궤도 예측"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "SGP4 — prévision des orbites de satellites"
+          }
+        },
+        "de": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "SGP4 — Vorhersage von Satellitenbahnen"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "SGP4 — predicción de órbitas de satélites"
+          }
+        },
+        "pt-BR": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "SGP4 — previsão de órbitas de satélites"
+          }
+        }
+      }
+    },
     "settings.licenses.document.libmaxminddb.title": {
       "extractionState": "manual",
       "localizations": {

@@ -145,8 +145,8 @@ struct SettingsRootView: View {
                             .accessibilityIdentifier("settings.section.updates")
                     }
                 }
-                .floeThemeSidebarSurface()
                 .accessibilityIdentifier("settings.sections")
+                .floeThemeSidebarSurface()
                 .navigationTitle(FloeL10n.l("settings.title"))
                 .modifier(PhoneRootNavigationToolbar())
                 .toolbar {
@@ -163,11 +163,11 @@ struct SettingsRootView: View {
                 // push. Without this the links are silently dropped on iPad.
                 NavigationStack(path: $detailPath) {
                     detailView(for: selection ?? .general)
+                        .floeThemeSidebarSurface()
                         .navigationDestination(for: HelpSettingsNestedPage.self) { page in
                             nestedHelpSettingsPage(page)
                         }
                 }
-                .modifier(FloeShellRibbon())
             }
         } else {
             // The settings sheet has no outer navigation container. Own the
@@ -190,10 +190,12 @@ struct SettingsRootView: View {
                     }
                 }
                 .accessibilityIdentifier("settings.sections")
+                .floeThemeSidebarSurface()
                 .navigationTitle(FloeL10n.l("settings.title"))
                 .modifier(PhoneRootNavigationToolbar())
                 .navigationDestination(for: SettingsSection.self) { section in
                     detailView(for: section)
+                        .floeThemeSidebarSurface()
                 }
                 .navigationDestination(for: HelpSettingsNestedPage.self) { page in
                     nestedHelpSettingsPage(page)
@@ -204,7 +206,6 @@ struct SettingsRootView: View {
                     }
                 }
             }
-            .modifier(FloeShellRibbon())
         }
         }
         #if DEBUG && targetEnvironment(simulator)

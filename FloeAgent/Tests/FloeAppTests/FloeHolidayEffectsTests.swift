@@ -92,7 +92,12 @@ struct FloeThemeLibraryTests {
         let regular = try #require(catalog.resolve(day: 20261224, automatic: false, key: "iris", installed: []))
         #expect(regular.id == "iris")
         #expect(Effect.resolve("snow", style: regular) == .snow)
+        #if os(iOS)
+        #expect(catalog.daily.map { Effect.resolve("automatic", style: $0) } == [.meteors, .fireflies, .leaves, .petals])
+        #expect(catalog.daily.allSatisfy { Effect.resolve("none", style: $0) == .none })
+        #else
         #expect(Effect.resolve("automatic", style: regular) == .none)
+        #endif
         #expect(catalog.resolve(day: 20261223, automatic: true, key: eve.id, installed: []) == nil)
         #expect(catalog.resolve(day: 20261226, automatic: true, key: "iris", installed: [])?.id == "iris")
         #expect(catalog.resolve(day: 20261223, automatic: true, key: "user:missing.theme", installed: []) == nil)

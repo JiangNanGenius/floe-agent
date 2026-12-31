@@ -120,6 +120,7 @@ struct FloeThemeSettingsView: View {
             }
         }
         .formStyle(.grouped)
+        .floeThemeSidebarSurface()
         .navigationTitle(FloeThemeCopy.title.key)
         .toolbar {
             ToolbarItem(placement: .confirmationAction) {
@@ -184,7 +185,7 @@ struct FloeThemeSettingsView: View {
                 Text(style?.title(locale) ?? "Floe").lineLimit(2).layoutPriority(1)
                 Spacer(minLength: 0)
                 if let style {
-                    FloeThemeRibbon(style: style, start: nil)
+                    FloeThemeLandscape(style: style, start: nil)
                         .frame(minWidth: 36, maxWidth: 150, minHeight: 34, maxHeight: 34)
                         .clipShape(RoundedRectangle(cornerRadius: style.compact ? 6 : 14))
                 }
@@ -258,7 +259,7 @@ private struct ThemeImportPreview: View {
                     Text(verbatim: source).font(.footnote).foregroundStyle(.secondary)
                 }
                 Section {
-                    FloeThemeRibbon(style: style, start: animates ? start : nil).frame(height: 96)
+                    FloeThemeLandscape(style: style, start: animates ? start : nil).frame(height: 224)
                         .overlay {
                             if !reduced && !reduceMotion && style.ambient != .none {
                                 FloeThemeAtmosphere(effect: style.ambient.rawValue, density: style.density, speed: style.speed,

@@ -95,6 +95,7 @@ extension View {
 /// One personal library above the existing Notes editor. Visiting another
 /// location never changes the selected task's workspace or execution route.
 struct SpaceRootView: View {
+    @Environment(\.floeHolidayTheme) private var theme
     @Environment(\.phoneSidebarAction) private var openPhoneSidebar
     @EnvironmentObject private var environment: AppEnvironment
     @EnvironmentObject private var router: AppRouter
@@ -263,6 +264,10 @@ struct SpaceRootView: View {
                     SpaceLibraryOpenBoundary(requestID: pendingLibraryOpen?.id, onReady: finishLibraryOpen) {
                         libraryList
                     }
+                        .scrollContentBackground(theme == nil ? .automatic : .hidden)
+                        .containerBackground(theme == nil ? Color(uiColor: .systemBackground) : .clear, for: .navigation)
+                        .scrollEdgeEffectStyle(theme == nil ? nil : .soft, for: .top)
+                        .toolbarBackground(theme == nil ? Visibility.automatic : .hidden, for: .navigationBar)
                         .navigationTitle(section == .overview
                             ? IDELanguageRunText.t("空间", "Space")
                             : (folders.last ?? IDELanguageRunText.t("我的文件", "My files")))
@@ -272,6 +277,13 @@ struct SpaceRootView: View {
                         .searchFocused($searchFocused)
                         .toolbar { libraryToolbar }
                 }
+            }
+        }
+        .background {
+            // The section control lives above this stack. Share one continuous
+            // backdrop with the library, without changing editors or tools.
+            if let theme, section == .overview || section == .files {
+                FloePageBackdrop(style: theme)
             }
         }
         .spaceRefresh(libraryRefresh) { await refresh() }

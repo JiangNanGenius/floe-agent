@@ -172,6 +172,19 @@
       "noteKey": null
     },
     {
+      "id": "sgp4",
+      "repositoryPath": "FloeApp/Resources/Licenses/SGP4-UNLICENSE.txt",
+      "bundlePath": "Licenses/SGP4-UNLICENSE.txt",
+      "titleKey": "settings.licenses.document.sgp4.title",
+      "titleFallback": "SGP4 — satellite orbit prediction",
+      "titleArgument": null,
+      "license": "Unlicense",
+      "kindKey": "settings.licenses.kind.full_text",
+      "required": true,
+      "section": "engines",
+      "noteKey": null
+    },
+    {
       "id": "libmaxminddb",
       "repositoryPath": "FloeApp/Resources/Licenses/libmaxminddb-LICENSES.txt",
       "bundlePath": "Licenses/libmaxminddb-LICENSES.txt",
@@ -1369,6 +1382,15 @@
       "section": "engines",
       "noteKey": null,
       "evidence": null
+    },
+    {
+      "name": "SGP4 (satellite orbit prediction)",
+      "version": "552cb1489a52",
+      "license": "Unlicense",
+      "source": "https://github.com/aholinch/sgp4/tree/552cb1489a52c3023ae70cb6c7e239e84c5950fe/src/c",
+      "section": "engines",
+      "noteKey": null,
+      "evidence": "Modules/FloeToolbox/ThirdParty/SGP4/README.md records the aholinch/sgp4 commit and C source hashes. The upstream Unlicense ships in FloeApp/Resources/Licenses/SGP4-UNLICENSE.txt."
     },
     {
       "name": "libmaxminddb (offline IP database reader)",
@@ -3263,8 +3285,8 @@
     }
   ],
   "counts": {
-    "components": 244,
-    "documents": 71,
+    "components": 245,
+    "documents": 72,
     "pins": 41
   }
 }

@@ -12,7 +12,7 @@ struct FloeThemeAtmosphere: View {
     let effect: String
     let density, speed, wind: Int
     let theme: FloeThemeStyle?
-    let dark, active, preview, openSpace: Bool
+    let dark, active, preview, openSpace, immersive: Bool
 
     @Environment(\.accessibilityReduceMotion) private var reduced
     @AppStorage("floe.settings.reduceMotion") private var reducedInApp = false
@@ -27,7 +27,8 @@ struct FloeThemeAtmosphere: View {
     #endif
 
     init(effect: String, density: Int = 2, speed: Int = 100, wind: Int = 15,
-         theme: FloeThemeStyle? = nil, dark: Bool, active: Bool = true, preview: Bool = false, openSpace: Bool = false) {
+         theme: FloeThemeStyle? = nil, dark: Bool, active: Bool = true, preview: Bool = false, openSpace: Bool = false,
+         immersive: Bool = false) {
         self.effect = effect
         self.density = min(3, max(1, density))
         self.speed = min(150, max(50, speed))
@@ -37,6 +38,7 @@ struct FloeThemeAtmosphere: View {
         self.active = active
         self.preview = preview
         self.openSpace = openSpace
+        self.immersive = immersive
     }
 
     var body: some View {
@@ -45,11 +47,15 @@ struct FloeThemeAtmosphere: View {
             if visible, active, isActive, !reduced, !reducedInApp,
                theme?.id != "qingming", let kind = FloeAmbientScene.Kind(rawValue: effect) {
                 let scene = FloeAmbientScene(kind: kind, density: density, speed: speed, wind: wind,
-                                             accent: theme?.secondary.color, dark: dark, preview: preview, openSpace: openSpace)
+                                             accent: theme?.secondary.color, dark: dark, preview: preview, openSpace: openSpace,
+                                             immersive: immersive)
                 TimelineView(.animation(minimumInterval: 1.0 / 24.0)) { _ in
                     let elapsed = ProcessInfo.processInfo.systemUptime
                     Canvas { context, size in
                         scene.draw(in: &context, size: size, elapsed: elapsed)
+                        if immersive, openSpace, theme?.holiday == true, let ornament = theme?.badge {
+                            scene.drawOrnaments(ornament, in: &context, size: size, elapsed: elapsed)
+                        }
                     }
                 }
             }
@@ -85,6 +91,7 @@ nonisolated struct FloeAmbientScene: Sendable {
     let density, speed, wind: Int
     let accent: Color?
     let dark, preview, openSpace: Bool
+    var immersive = false
 
     private func sample(_ i: Int, _ channel: Int) -> Double {
         var value = UInt32(truncatingIfNeeded: i &* 65537 &+ channel &* 347 &+ 71)
@@ -100,6 +107,32 @@ nonisolated struct FloeAmbientScene: Sendable {
 
     private func cycle(_ x: Double) -> Double { x - floor(x) }
     private func unit(_ x: Double) -> Double { min(1, max(0, x)) }
+
+    // Independent lanes prevent the entire field disappearing between bursts.
+    func burstLanes(in size: CGSize) -> Int {
+        guard immersive else { return density + 2 }
+        let extra = openSpace && size.width >= 700 ? 3 : 0
+        return 6 + 2 * density + extra
+    }
+
+    func drawOrnaments(_ image: CGImage, in context: inout GraphicsContext, size: CGSize, elapsed: Double) {
+        guard size.width >= 160, size.height >= 140 else { return }
+        let tile = context.resolve(Image(decorative: image, scale: 1))
+        let lanes = (size.width >= 700 ? 6 : 4) + density
+        for i in 0..<lanes {
+            let t = elapsed * Double(speed) / 100
+            let phase = cycle(t / (14 + 8 * sample(i, 1)) + Double(i) / Double(lanes))
+            let lift = kind == .hearts || kind == .fireflies || kind == .fireworks
+            let y = (lift ? 1 - phase : phase) * size.height * 0.85
+            let side = 14 + 12 * sample(i, 2)
+            let inset = size.width * (0.08 + 0.18 * sample(i, 3)) + sin(0.65 * t + Double(i)) * 12
+            var g = context
+            g.translateBy(x: i.isMultiple(of: 2) ? inset : size.width - inset, y: y)
+            g.rotate(by: .radians(0.26 * cos(t * 0.58 + Double(i))))
+            g.opacity = 0.52 * smooth(phase * 7) * smooth((1 - phase) * 7)
+            g.draw(tile, in: CGRect(x: -side / 2, y: -side / 2, width: side, height: side))
+        }
+    }
 
     func draw(in context: inout GraphicsContext, size: CGSize, elapsed: Double) {
         guard size.width >= 8, size.height >= 8, elapsed.isFinite else { return }
@@ -127,7 +160,9 @@ nonisolated struct FloeAmbientScene: Sendable {
             let drift = Double(wind) * 0.004 * length * (fraction - 0.5)
             let side = i.isMultiple(of: 2)
             let edgeLane = !preview && (openSpace ? i % 7 == 0 : i % 5 < 3)
-            let inset = min(size.width * 0.09, 35) * sample(i, 3)
+            let inset = immersive && edgeLane
+                ? 7 + min(60, size.width * 0.09) * sample(i, 3)
+                : min(size.width * 0.09, 35) * sample(i, 3)
             let x: Double
             if edgeLane {
                 let delta = oscillation * 0.62 + drift * 0.06
@@ -153,7 +188,7 @@ nonisolated struct FloeAmbientScene: Sendable {
                 let bottom = smooth((size.height - y - min(115, size.height * 0.2)) / 76)
                 coverage = max(0.84 * smooth(sideWeight), bottom * (0.12 + 0.86 * clearing))
             } else {
-                coverage = max(smooth(sideWeight), smooth(topWeight))
+                coverage = immersive ? 1 : max(smooth(sideWeight), smooth(topWeight))
             }
             guard coverage > 0.02, x > -12, x < size.width + 12 else { continue }
             var c = context
@@ -243,17 +278,22 @@ nonisolated struct FloeAmbientScene: Sendable {
         let red = Color(red: 1, green: 0.27, blue: 0.19)
         let duration = meteor ? 4.6 : 6.8
         let scale = min(1, min(size.width / 280, size.height / 130))
-        for i in 0..<(density + 2) {
-            let u = t / duration + (Double(i) + 0.28 * sample(i, 2)) / Double(density + 2)
+        let lanes = burstLanes(in: size)
+        for i in 0..<lanes {
+            let u = t / duration + (Double(i) + 0.28 * sample(i, 2)) / Double(lanes)
             let index = Int(u) &* 13 &+ i
             let p = cycle(u) * (meteor ? 3.6 : 2.86)
             guard p < 1 else { continue }
-            let left = index.isMultiple(of: 2)
-            let x = (preview ? 0.24 : 0.13) + 0.13 * sample(index, 0)
-            let y = (preview ? size.height * 0.48 : openSpace ? size.height * (0.12 + 0.46 * sample(index, 7)) : min(52, size.height * 0.24)) + scale * (sample(index, 1) - 0.5) * 16
+            let left = (immersive ? i : index).isMultiple(of: 2)
+            let rim = immersive && !openSpace
+            let x = rim ? min(0.07, 19 / size.width) : (preview ? 0.24 : 0.13) + 0.13 * sample(index, 0)
+            let level = immersive ? 0.11 + 0.57 * sample(index, 7) : 0.12 + 0.46 * sample(index, 7)
+            let origin = preview ? size.height * 0.48 : (openSpace || rim) ? size.height * level : min(52, size.height * 0.24)
+            let y = origin + scale * (sample(index, 1) - 0.5) * 16
             var group = c
             group.translateBy(x: size.width * (left ? x : 1 - x), y: y)
-            group.scaleBy(x: scale, y: scale)
+            let span = rim ? scale * (meteor ? 0.27 : 0.63) : scale
+            group.scaleBy(x: span, y: rim ? scale * 0.72 : scale)
             group.opacity = unit(p * 10) * unit((1 - p) * 2.6) * 0.82
             if meteor {
                 let color = dark ? Color.cyan : Color(red: 0.24, green: 0.46, blue: 0.89)

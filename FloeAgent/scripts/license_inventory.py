@@ -597,6 +597,11 @@ STATIC_COMPONENTS = (
         "engines", None,
     ),
     (
+        "SGP4 (satellite orbit prediction)", "552cb1489a52", "Unlicense",
+        "https://github.com/aholinch/sgp4/tree/552cb1489a52c3023ae70cb6c7e239e84c5950fe/src/c",
+        "engines", None,
+    ),
+    (
         "libmaxminddb (offline IP database reader)", "1.14.1",
         "Apache-2.0; BSD-2-Clause; BSD-3-Clause",
         "https://github.com/maxmind/libmaxminddb/tree/4a3d17a621c0ebcb81498fd34d313f67fd940ab5",
@@ -1109,6 +1114,11 @@ DOCUMENTS = (
         "iroh-ffi-apache", "FloeApp/Resources/Licenses/Iroh-FFI-APACHE.txt",
         "Licenses/Iroh-FFI-APACHE.txt", "settings.licenses.document.iroh_ffi_apache.title",
         "Iroh FFI (Apache-2.0)", None, "Apache-2.0", "full_text", True, "swift",
+    ),
+    (
+        "sgp4", "FloeApp/Resources/Licenses/SGP4-UNLICENSE.txt",
+        "Licenses/SGP4-UNLICENSE.txt", "settings.licenses.document.sgp4.title",
+        "SGP4 — satellite orbit prediction", None, "Unlicense", "full_text", True, "engines",
     ),
     (
         "libmaxminddb", "FloeApp/Resources/Licenses/libmaxminddb-LICENSES.txt",
@@ -2340,6 +2350,7 @@ DOCUMENT_NOTES = {
 # evidence is preferred; upstream fetches are named by the pinned tag so a
 # reviewer can repeat the read.
 STATIC_EVIDENCE = {
+    "SGP4 (satellite orbit prediction)": "Modules/FloeToolbox/ThirdParty/SGP4/README.md records the aholinch/sgp4 commit and C source hashes. The upstream Unlicense ships in FloeApp/Resources/Licenses/SGP4-UNLICENSE.txt.",
     "libmaxminddb (offline IP database reader)": "Modules/FloeToolbox/ThirdParty/IPInformation/PROVENANCE.json pins libmaxminddb 1.14.1 at 4a3d17a621c0ebcb81498fd34d313f67fd940ab5 and the retained source hashes. Complete Apache-2.0 LICENSE, upstream NOTICE and the embedded BSD-2-Clause/BSD-3-Clause copyright notices from upstream/src/maxminddb-compat-util.h ship in FloeApp/Resources/Licenses/libmaxminddb-LICENSES.txt.",
     "FloeGPU (Venus renderer and MoltenVK)": "Vendor/FloeGPU/PROVENANCE.json binds the renderer commit, Floe patch, official MoltenVK archive, embedded dependency notice revisions and all delivered static archives/headers. Full notices ship in FloeApp/Resources/Licenses/FloeGPU-LICENSES.txt.",
     'FloeTeXNativeXDV (XeTeX/BibTeX and Apple PDF)': 'Modules/FloeLaTeXKit/Native/tectonic.source.json; patches/production-xdv-{source-manifest,local-sources}.json; licenses/native-xdv-selected-licenses.json; Production/Vendor/FloeTeXNativeXDV.manifest.json and NOTICES.json bind the original source, complete patch, selected license branches and actual Cargo/object closure.',

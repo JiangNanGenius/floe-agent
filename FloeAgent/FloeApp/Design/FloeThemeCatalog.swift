@@ -105,6 +105,16 @@ nonisolated struct FloeThemeCatalog: Sendable {
                 }
                 festivals[slot] = style
             } else {
+                #if os(iOS)
+                // Built-in themes have no animated artwork of their own.
+                switch style.id {
+                case "ocean": style.ambient = .meteors
+                case "pine": style.ambient = .fireflies
+                case "amber": style.ambient = .leaves
+                case "iris": style.ambient = .petals
+                default: break
+                }
+                #endif
                 regular.append(style)
             }
         }

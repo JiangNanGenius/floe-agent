@@ -1,0 +1,4 @@
+{
+  "zh-Hans": "切换主题和浅色、深色模式，滚动首页并打开工具。请检查时间和电量附近的背景是否连贯、文字是否清楚，横屏时工具顶部是否还占一行。返回工具箱后应能切换空间。\n在“定位与地图”中打开卫星天空图，切换 GPS 和“全部在轨卫星”。按名称或 NORAD 编号搜索，点选卫星，核对图中高亮和列表的方位、仰角。试试星链和高仰角筛选，再单独查看天气云图。卫星位置为预测值。",
+  "en-US": "Switch themes and try light and dark mode. Scroll the home screen and open a tool in landscape. Look for seams around the clock and battery, check text contrast and confirm the Space switcher only returns when you go back to the toolbox directory.\nIn Location and maps, open Satellite sky. Switch between GPS and All active. Search by name or NORAD number and select a satellite. Compare its highlighted position with the bearing and elevation in the list. Try the Starlink and high elevation filters, then open weather imagery separately. Satellite positions are predictions."
+}

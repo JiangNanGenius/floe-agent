@@ -372,6 +372,7 @@ struct HomeOverviewView: View {
             }
         }
         .listStyle(.insetGrouped)
+        .floeThemeSidebarSurface()
         .disabled(selection.busy)
         .navigationTitle("tab.workbench")
         .searchable(text: $searchText, prompt: "home.home_overview_view.search_tasks")

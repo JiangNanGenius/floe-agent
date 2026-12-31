@@ -2090,12 +2090,10 @@ struct RootView: View {
         let destination = router.sidebarSelection ?? .workbench(router.workbenchSelection)
         return destinationContent(destination)
             .floeRouteFade(destination)
-            .modifier(FloeShellRibbon())
-            .overlay {
-                if ordinaryBrowserPreviewVisible && !isPhoneSidebarOpen && presentableInspectorRoute?.content != .browser {
-                    FloeShellAtmosphere(openSurface: isOpenWelcome(destination))
-                }
-            }
+            .modifier(FloeShellDecoration(
+                openSurface: isOpenWelcome(destination),
+                showsEffects: ordinaryBrowserPreviewVisible && !isPhoneSidebarOpen && presentableInspectorRoute?.content != .browser
+            ))
     }
 
     private func isOpenWelcome(_ destination: SidebarSelection) -> Bool {
@@ -2668,21 +2666,24 @@ private struct FloeSidebarSelection: ViewModifier {
     }
 }
 
-struct FloeShellRibbon: ViewModifier {
-    @Environment(\.floeHolidayTheme) private var theme
-    @Environment(\.floeHolidayStart) private var start
-    @Environment(\.verticalSizeClass) private var verticalSize
+struct FloeToolSurfaceKey: PreferenceKey {
+    static let defaultValue = false
+    static func reduce(value: inout Bool, nextValue: () -> Bool) {
+        value = value || nextValue()
+    }
+}
+
+private struct FloeShellDecoration: ViewModifier {
+    let openSurface: Bool
+    let showsEffects: Bool
+    @State private var insideTool = false
 
     func body(content: Content) -> some View {
-        let height: CGFloat = theme == nil ? 0 : (verticalSize == .compact ? 16 : 30)
-        content.padding(.top, height)
-            .overlay(alignment: .top) {
-                if let theme {
-                    FloeThemeRibbon(style: theme, start: start, chrome: true)
-                        .frame(height: height)
-                        .clipped()
-                        .accessibilityHidden(true)
-                        .allowsHitTesting(false)
+        content
+            .onPreferenceChange(FloeToolSurfaceKey.self) { insideTool = $0 }
+            .overlay {
+                if showsEffects && !insideTool {
+                    FloeShellAtmosphere(openSurface: openSurface)
                 }
             }
     }
@@ -2692,47 +2693,38 @@ struct FloeShellRibbon: ViewModifier {
 /// editors own their surfaces and never inherit this overlay.
 private struct FloeShellAtmosphere: View {
     let openSurface: Bool
-    @Environment(\.verticalSizeClass) private var verticalSize
     @Environment(\.floeAmbientEffect) private var effect
     @Environment(\.floeAmbientActive) private var active
     @Environment(\.floeHolidayTheme) private var theme
     @Environment(\.colorScheme) private var scheme
 
     var body: some View {
-        if active && !openSurface && theme != nil && (effect == "fireworks" || effect == "meteors") {
-            // These trajectories originate away from the margins. In split view
-            // the reading-column mask would completely hide them. Restrict them
-            // to the reserved header strip, including while the keyboard is up.
-            let strip: CGFloat = verticalSize == .compact ? 16 : 30
-            FloeThemeAtmosphere(effect: effect, density: theme?.density ?? 2, speed: theme?.speed ?? 100,
-                                wind: theme?.wind ?? 15, theme: theme, dark: scheme == .dark)
-                .frame(height: strip * 2)
-                .frame(height: strip, alignment: .top)
-                .clipped()
-                .frame(maxHeight: .infinity, alignment: .top)
-                .allowsHitTesting(false)
-                .accessibilityHidden(true)
-        } else if active {
+        if active {
             FloeThemeAtmosphere(effect: effect, density: theme?.density ?? 2, speed: theme?.speed ?? 100,
                                 wind: theme?.wind ?? 15, theme: theme, dark: scheme == .dark,
-                                openSpace: openSurface)
+                                openSpace: openSurface, immersive: true)
                 .mask {
                     GeometryReader { proxy in
-                        if openSurface {
-                            // The scene protects the logo. Fade out over the input controls.
-                            LinearGradient(stops: [
-                                .init(color: .black, location: 0.7),
-                                .init(color: .clear, location: 0.86)
-                            ], startPoint: .top, endPoint: .bottom)
-                        } else {
-                            let margin = max(12, (proxy.size.width - 740) * 0.5)
-                            let fade = min(0.26, margin / max(1, proxy.size.width))
-                            LinearGradient(stops: [
-                                .init(color: .black, location: 0), .init(color: .black.opacity(0.8), location: fade * 0.5),
-                                .init(color: .clear, location: fade), .init(color: .clear, location: 1 - fade),
-                                .init(color: .black.opacity(0.8), location: 1 - fade * 0.5), .init(color: .black, location: 1)
-                            ], startPoint: .leading, endPoint: .trailing)
+                        let width = max(1, proxy.size.width)
+                        let edge = min(0.22, max(48, (width - 700) / 2) / width)
+                        ZStack {
+                            if openSurface {
+                                Color.black
+                            } else {
+                                LinearGradient(stops: [
+                                    .init(color: .black, location: 0),
+                                    .init(color: .black.opacity(0.7), location: edge * 0.44),
+                                    .init(color: .clear, location: edge),
+                                    .init(color: .clear, location: 1 - edge),
+                                    .init(color: .black.opacity(0.7), location: 1 - edge * 0.44),
+                                    .init(color: .black, location: 1)
+                                ], startPoint: .leading, endPoint: .trailing)
+                            }
                         }
+                        .mask(LinearGradient(stops: [
+                            .init(color: .black, location: 0.72),
+                            .init(color: .clear, location: 0.9)
+                        ], startPoint: .top, endPoint: .bottom))
                     }
                 }
                 .allowsHitTesting(false)

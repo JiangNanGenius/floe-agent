@@ -45,14 +45,15 @@ struct PhoneSidebarButton: View {
 /// layout owns Back/Cancel, title truncation and trailing actions; no
 /// floating control or extra safe-area row competes with those items.
 struct PhoneRootNavigationToolbar: ViewModifier {
+    @Environment(\.floeHolidayTheme) private var theme
     @Environment(\.phoneSidebarAction) private var openSidebar
     @ViewBuilder func body(content: Content) -> some View {
         if openSidebar != nil {
             content
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar(.visible, for: .navigationBar)
-                .toolbarBackground(FloeTheme.readingSurface, for: .navigationBar)
-                .toolbarBackground(.visible, for: .navigationBar)
+                .toolbarBackground(theme == nil ? FloeTheme.readingSurface : Color.clear, for: .navigationBar)
+                .toolbarBackground(theme == nil ? Visibility.visible : .hidden, for: .navigationBar)
                 .toolbar {
                     ToolbarItem(placement: .topBarLeading) { PhoneSidebarButton() }
                 }

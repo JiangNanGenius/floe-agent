@@ -4,9 +4,43 @@ import Foundation
 /// Local, geometric GPS sky prediction. No receiver, antenna or signal measurements.
 public struct GPSSky: Sendable {
     public struct Satellite: Identifiable, Equatable, Sendable {
-        public let id: Int // GPS PRN
+        public let id: Int // GPS PRN in the YUMA view, NORAD number in the active catalogue
+        public let name: String?
         public let azimuth: Double // degrees clockwise from true north
         public let elevation: Double
+
+        public var isStarlink: Bool { name?.hasPrefix("STARLINK-") == true }
+
+        /// Octants, clockwise from true north.
+        public var octant: Int { Int((azimuth + 22.5) / 45) % 8 }
+
+        init(id: Int, name: String? = nil, azimuth: Double, elevation: Double) {
+            self.id = id
+            self.name = name
+            self.azimuth = azimuth
+            self.elevation = elevation
+        }
+    }
+
+    public enum Filter: CaseIterable, Sendable {
+        case all, high, starlink, other
+
+        /// Filter only the current above-horizon prediction. Do not reinterpret
+        /// the catalogue as receiver locks or optical visibility.
+        public func matches(_ items: [Satellite], query: String) -> [Satellite] {
+            let key = query.trimmingCharacters(in: .whitespacesAndNewlines)
+            if self == .all && key.isEmpty { return items }
+            return items.filter { satellite in
+                switch self {
+                case .all: break
+                case .high: guard satellite.elevation >= 45 else { return false }
+                case .starlink: guard satellite.isStarlink else { return false }
+                case .other: guard !satellite.isStarlink else { return false }
+                }
+                return key.isEmpty || String(satellite.id).contains(key)
+                    || satellite.name?.localizedCaseInsensitiveContains(key) == true
+            }
+        }
     }
 
     public enum Issue: Error, Equatable, Sendable {
@@ -169,36 +203,41 @@ public actor GPSSkyStore {
         return value
     }
 
-    static func permits(_ url: URL?) -> Bool {
+    static func permits(_ url: URL?, for source: URL = GPSSkyStore.source) -> Bool {
         guard let url, url.scheme == "https", let host = url.host,
               ["celestrak.org", "www.celestrak.org"].contains(host),
-              url.user == nil, url.password == nil, url.port == nil, url.query == nil,
+              url.user == nil, url.password == nil, url.port == nil, url.query == source.query,
               url.fragment == nil, url.path == source.path else { return false }
         return true
     }
 
     private final class Redirects: NSObject, URLSessionTaskDelegate {
+        let source: URL
+        init(source: URL) { self.source = source }
+
         func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
                         newRequest request: URLRequest, completionHandler: @escaping @Sendable (URLRequest?) -> Void) {
-            completionHandler(GPSSkyStore.permits(request.url) ? request : nil)
+            completionHandler(GPSSkyStore.permits(request.url, for: source) ? request : nil)
         }
     }
 
-    private static func fetch() async throws -> Data {
+    static func fetch(activeCatalogue: Bool = false) async throws -> Data {
+        let source = activeCatalogue ? ActiveSky.source : Self.source
+        let limit = activeCatalogue ? ActiveSky.maximumBytes : GPSSky.maximumBytes
         let configuration = URLSessionConfiguration.ephemeral
         configuration.httpShouldSetCookies = false
         configuration.urlCredentialStorage = nil
         configuration.timeoutIntervalForRequest = 12
         configuration.timeoutIntervalForResource = 20
-        let session = URLSession(configuration: configuration, delegate: Redirects(), delegateQueue: nil)
+        let session = URLSession(configuration: configuration, delegate: Redirects(source: source), delegateQueue: nil)
         defer { session.invalidateAndCancel() }
         let (bytes, response) = try await session.bytes(from: source)
         guard let http = response as? HTTPURLResponse, http.statusCode == 200,
-              permits(http.url), http.expectedContentLength <= GPSSky.maximumBytes
+              permits(http.url, for: source), http.expectedContentLength <= limit
         else { throw GPSSky.Issue.unavailable }
         var data = Data()
         for try await byte in bytes {
-            guard data.count < GPSSky.maximumBytes else { throw GPSSky.Issue.invalidAlmanac }
+            guard data.count < limit else { throw GPSSky.Issue.invalidAlmanac }
             data.append(byte)
         }
         return data

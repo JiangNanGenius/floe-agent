@@ -21,6 +21,7 @@ import FloePersistence
 
 /// The Home root: start-work launchpad.
 struct HomeLaunchpadView: View {
+    @Environment(\.floeHolidayTheme) private var theme
     @ObservedObject private var center: ConversationCenter
     @StateObject private var viewModel: HomeLaunchpadViewModel
     @EnvironmentObject private var router: AppRouter
@@ -72,13 +73,13 @@ struct HomeLaunchpadView: View {
                 .padding(.bottom, 8)
                 .frame(maxWidth: 720)
                 .frame(maxWidth: .infinity)
-                .background(FloeTheme.readingSurface.opacity(0.98))
+                .background(theme == nil ? FloeTheme.readingSurface.opacity(0.98) : Color.clear)
             }
-            .background(FloeTheme.readingSurface)
             // The composer input caps at one third of the actually
             // available height (rotation, split, dynamic type).
             .environment(\.composerHeightBudget, proxy.size.height)
         }
+        .floePageSurface(base: FloeTheme.readingSurface, prominent: true)
         .navigationTitle(LocalizedStringKey(launchTitleKey))
         .navigationBarTitleDisplayMode(.inline)
         .task {
