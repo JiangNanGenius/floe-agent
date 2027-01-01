@@ -82,4 +82,36 @@ final class VolcengineDraftSearchTests: XCTestCase {
             requestB.httpBody.map { Array($0) }
         )
     }
+
+    func testOverlongQueryThroughSavedDraftUsesTheDirectQueryLimit() throws {
+        // The exact entry the chat tool and the editor's Test Search use:
+        // draft -> saved configuration -> makeRequest. A model query beyond
+        // the direct gateway's documented 100-character limit used to fail
+        // the whole call; it must now clamp to the vendor limit so the
+        // Agent Plan / Doubao Search interfaces keep answering.
+        var draft = try VolcengineSettingsDraft(configuration: WebSearchProviderConfiguration(
+            kind: .volcengine,
+            displayName: "Agent Plan",
+            credentialAccount: "web-search.volcengine.\(UUID().uuidString.lowercased()).agentPlan",
+            enabled: true,
+            options: [
+                VolcengineSearchOptions.Key.interface: VolcengineSearchInterface.agentPlan.rawValue
+            ]
+        ))
+        draft.mode = .agentPlan
+        let saved = try draft.configuration()
+        let overlong = String(repeating: "联网查询", count: 30) // 120 characters
+        let request = try WebSearchService.makeRequest(
+            saved,
+            credential: WebSearchCredential(values: ["apiKey": "agent-plan-key"]),
+            query: WebSearchQuery(text: overlong, mode: .balanced, maxResults: 5)
+        )
+        XCTAssertEqual(request.url?.absoluteString, Self.directEndpoint)
+        let body = try XCTUnwrap(
+            try JSONSerialization.jsonObject(with: XCTUnwrap(request.httpBody)) as? [String: Any]
+        )
+        let sentQuery = try XCTUnwrap(body["Query"] as? String)
+        XCTAssertEqual(sentQuery.count, 100)
+        XCTAssertEqual(sentQuery, String(overlong.prefix(100)))
+    }
 }

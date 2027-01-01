@@ -184,6 +184,42 @@ struct VolcengineDirectGatewayEnvelopeTests {
         #expect(output.results[0].url.absoluteString == "https://example.com/huge")
     }
 
+    @Test("Overlong query is clamped to the vendor limit")
+    func overlongQueryClampsInsteadOfFailing() throws {
+        // Entry point: the model may submit a query far beyond the direct
+        // gateway's documented 100-character limit (the tool accepts up to
+        // 2000 UTF-8 bytes). The vendor truncates overlong queries, so the
+        // adapter clamps to the same limit and the search proceeds instead of
+        // failing the whole call.
+        let configuration = WebSearchProviderConfiguration(
+            kind: .volcengine,
+            displayName: "Volcengine",
+            credentialAccount: "web-search.volcengine.test",
+            enabled: true,
+            options: [VolcengineSearchOptions.Key.interface: VolcengineSearchInterface.agentPlan.rawValue]
+        )
+        let overlong = String(repeating: "火山引擎联网查询", count: 20) // 160 characters
+        let request = try WebSearchService.makeRequest(
+            configuration,
+            credential: WebSearchCredential(values: ["apiKey": "k"]),
+            query: WebSearchQuery(text: overlong, maxResults: 5)
+        )
+        let data = try #require(request.httpBody)
+        let body = try #require(
+            try JSONSerialization.jsonObject(with: data) as? [String: Any]
+        )
+        let sentQuery = try #require(body["Query"] as? String)
+        #expect(sentQuery.count == 100)
+        #expect(sentQuery == String(overlong.prefix(100)))
+
+        // The clamped request still parses a real gateway envelope: the fix
+        // must not change any response handling.
+        let output = try WebSearchService.parseOutput(
+            Self.liveShapedBody, provider: .volcengine, limit: 5
+        )
+        #expect(output.results.count == 2)
+    }
+
     @Test("Gateway Content field never leaks into the snippet")
     func contentFieldNotUsedAsSnippet() throws {
         let item: [[String: Any]] = [[

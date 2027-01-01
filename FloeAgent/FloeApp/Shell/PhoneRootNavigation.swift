@@ -35,6 +35,7 @@ struct PhoneSidebarButton: View {
                     .labelStyle(.iconOnly)
             }
             .frame(minWidth: FloeTheme.minimumTarget, minHeight: FloeTheme.minimumTarget)
+            .foregroundStyle(.tint)
             .accessibilityLabel(actionLabel)
             .accessibilityIdentifier("phone.sidebar.open")
         }

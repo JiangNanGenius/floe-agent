@@ -123,6 +123,16 @@ struct BuildingFurnitureSelection: Identifiable {
                          y: pose.planYMM + (center[1] - frame.center.y), yaw: yaw)
     }
 
+    func adjusted(x: Double, y: Double, turn: Double) throws -> BuildingFurnitureMove {
+        let angle = (item.placementInput.pose.yawDegrees + turn).truncatingRemainder(dividingBy: 360)
+        guard let frame = BuildingFurnitureFootprint(item),
+              let move = planMove(center: [frame.center.x + x, frame.center.y + y],
+                                  yaw: angle < 0 ? angle + 360 : angle) else {
+            throw BuildingFurnitureMove.Problem.unsupported
+        }
+        return move
+    }
+
     /// Keep the floor's menu order and instance numbers, even for identical assets.
     static func hits(at point: [Double], on floor: UUID?, in placements: [Self]) -> [Self] {
         placements.filter { $0.floor == floor && BuildingFurnitureFootprint($0.item)?.contains(point) == true }

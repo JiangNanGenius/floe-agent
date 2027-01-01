@@ -222,7 +222,7 @@ struct VolcengineSearchContractTests {
     }
 
     @Test("Direct API rejects unbounded or unsupported request values")
-    func directLimits() {
+    func directLimits() throws {
         let configuration = volcengineConfiguration(.agentPlan)
         #expect(throws: (any Error).self) {
             _ = try WebSearchService.makeRequest(
@@ -248,16 +248,19 @@ struct VolcengineSearchContractTests {
             _ = try WebSearchService.makeRequest(
                 configuration,
                 credential: WebSearchCredential(values: ["apiKey": "k"]),
-                query: WebSearchQuery(text: String(repeating: "q", count: 101))
-            )
-        }
-        #expect(throws: (any Error).self) {
-            _ = try WebSearchService.makeRequest(
-                configuration,
-                credential: WebSearchCredential(values: ["apiKey": "k"]),
                 query: WebSearchQuery(text: "q", domains: ["bad|domain"])
             )
         }
+        // The vendor truncates overlong queries server-side, so the request
+        // clamps a long query to the documented 100-character limit instead
+        // of failing the search outright.
+        let longRequest = try WebSearchService.makeRequest(
+            configuration,
+            credential: WebSearchCredential(values: ["apiKey": "k"]),
+            query: WebSearchQuery(text: String(repeating: "q", count: 101))
+        )
+        let longBody = try requestJSONBody(longRequest)
+        #expect(longBody["Query"] as? String == String(repeating: "q", count: 100))
     }
 
     @Test("Ark Responses request is standalone and uses only web_search")

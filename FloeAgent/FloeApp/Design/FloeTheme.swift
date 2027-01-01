@@ -336,6 +336,57 @@ struct FloeThreadComposerChrome: ViewModifier {
     }
 }
 
+#if os(iOS)
+extension EnvironmentValues {
+    @Entry var floePhoneControls = false
+}
+
+/// Keep the original control and its focus alive while changing skins.
+private struct PhoneControlSurface: ViewModifier {
+    @Environment(\.floeHolidayTheme) private var theme
+    @Environment(\.floePhoneControls) private var phone
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.isEnabled) private var enabled
+    let selected: Bool
+    let fallback: Color
+    let radius: CGFloat
+
+    func body(content: Content) -> some View {
+        let style = phone ? theme : nil
+        let shape = RoundedRectangle(cornerRadius: style?.compact == true ? 9 : radius, style: .continuous)
+        content.background {
+            if let style {
+                let ink = style.accent(scheme)
+                let edge = contrast == .increased || style.outline
+                shape.fill(Color(uiColor: .secondarySystemGroupedBackground))
+                    .overlay {
+                        shape.fill(LinearGradient(colors: [
+                            ink.opacity(selected ? 0.17 : style.outline ? 0 : 0.07),
+                            style.secondary.color.opacity(style.outline ? 0 : selected ? 0.14 : 0.045)
+                        ], startPoint: .topLeading, endPoint: .bottomTrailing))
+                    }
+                    .overlay {
+                        shape.strokeBorder(ink.opacity(selected ? 0.85 : edge ? 0.60 : 0.18),
+                                           lineWidth: selected || edge ? 1.25 : 0.6)
+                    }
+                    .opacity(enabled ? 1 : 0.5)
+                    .accessibilityHidden(true).allowsHitTesting(false)
+            } else {
+                shape.fill(fallback).allowsHitTesting(false)
+            }
+        }
+    }
+}
+
+extension View {
+    func floePhoneControl(selected: Bool = false, fallback: Color = .clear,
+                          radius: CGFloat = 22) -> some View {
+        modifier(PhoneControlSurface(selected: selected, fallback: fallback, radius: radius))
+    }
+}
+#endif
+
 struct FloeThreadComposerChip: View {
     let title: Text
     let systemImage: String
@@ -366,7 +417,11 @@ struct FloeThreadComposerChip: View {
         .accessibilityLabel(betaBadge ? Text("\(title) \(Text("localmodels.beta_badge"))") : title)
         .padding(.horizontal, 10)
         .padding(.vertical, 5)
+        #if os(iOS)
+        .floePhoneControl(fallback: FloeTheme.groupedSurface, radius: 100)
+        #else
         .background(FloeTheme.groupedSurface, in: Capsule())
+        #endif
         #if os(iOS)
         .frame(minWidth: 44, minHeight: 44)
         .contentShape(Rectangle())
@@ -466,7 +521,11 @@ struct FloeComposerAttachmentChip: View {
         .font(FloeTheme.Typography.metadata)
         .foregroundStyle(.secondary)
         .padding(.leading, 10)
+        #if os(iOS)
+        .floePhoneControl(fallback: FloeTheme.groupedSurface, radius: 100)
+        #else
         .background(FloeTheme.groupedSurface, in: Capsule())
+        #endif
     }
 }
 

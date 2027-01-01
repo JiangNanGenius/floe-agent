@@ -1155,6 +1155,18 @@ final class BuildingDraftingProjectIntegrationTests: XCTestCase {
         XCTAssertEqual(builds, 3)
         state = nil // cancellation must also discard a failed construction
         let draft = try sample(.zero, third, pending)
+        let pose = third.item.placementInput.pose
+        let shifted = try third.adjusted(x: 10, y: -1, turn: 0).resolve(third)
+        XCTAssertEqual(shifted.planXMM, pose.planXMM + 10, accuracy: 0.001)
+        XCTAssertEqual(shifted.planYMM, pose.planYMM - 1, accuracy: 0.001)
+        let turned = try third.adjusted(x: 0, y: 0, turn: -15).resolve(third)
+        XCTAssertEqual(turned.yawDegrees, 345, accuracy: 0.001)
+        let rotated = try third.item.repositioned(x: turned.planXMM, y: turned.planYMM, yaw: turned.yawDegrees)
+        let beforeCentre = try XCTUnwrap(BuildingFurnitureFootprint(third.item)).center
+        let afterCentre = try XCTUnwrap(BuildingFurnitureFootprint(rotated)).center
+        XCTAssertEqual(beforeCentre.x, afterCentre.x, accuracy: 0.001)
+        XCTAssertEqual(beforeCentre.y, afterCentre.y, accuracy: 0.001)
+        XCTAssertThrowsError(try third.adjusted(x: .infinity, y: 0, turn: 0))
         let raw = try XCTUnwrap(third.planMove(center: [3165, 1500], yaw: 0))
         let precise = try draft.value(for: pending, in: p, on: floor, snapshot: third.snapshot).resolve(raw, for: third)
         XCTAssertEqual(precise.placementInput.pose.planXMM, 3165, accuracy: 0.001)

@@ -5,6 +5,91 @@ import FloeCAD
 import FloeBuildingCAD
 import FloeInteriorCore
 
+/// Keep all actions in reach on a phone, even in an iPad split view.
+struct BuildingActionLabel: LabelStyle {
+    let compact: Bool
+
+    func makeBody(configuration: Configuration) -> some View {
+        if compact {
+            VStack(spacing: 3) {
+                configuration.icon
+                configuration.title.font(.caption2).lineLimit(1).minimumScaleFactor(0.75)
+            }
+            .frame(width: 48, height: 46)
+            .contentShape(Rectangle())
+        } else {
+            HStack(spacing: 5) { configuration.icon; configuration.title }
+                .frame(minHeight: 44).padding(.horizontal, 8)
+                .contentShape(Rectangle())
+        }
+    }
+}
+
+/// Both canvases use plan axes. Changing the camera never changes the meaning of X and Y.
+@MainActor
+struct BuildingFineControls: View {
+    let chinese: Bool
+    let apply: (Double, Double, Double) -> Void
+    let close: () -> Void
+    @State private var millimetres = 10
+    @State private var degrees = 15
+
+    private func control(_ title: String, _ icon: String, _ id: String,
+                         _ action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            VStack(spacing: 2) {
+                Image(systemName: icon)
+                Text(title).font(.caption2.monospacedDigit())
+            }.frame(minWidth: 44, minHeight: 44)
+        }
+        .accessibilityIdentifier("building.adjust." + id)
+    }
+
+    var body: some View {
+        HStack(spacing: 0) {
+            Button(action: close) {
+                Image(systemName: "chevron.backward").frame(width: 44, height: 44)
+            }.accessibilityLabel(chinese ? "返回家具操作" : "Back to furniture")
+            Menu {
+                Button { apply(0, 0, Double(degrees)) } label: {
+                    Label(chinese ? "逆时针 \(degrees)°" : "Counterclockwise \(degrees)°", systemImage: "rotate.left")
+                }
+                Button { apply(0, 0, -Double(degrees)) } label: {
+                    Label(chinese ? "顺时针 \(degrees)°" : "Clockwise \(degrees)°", systemImage: "rotate.right")
+                }
+                Divider()
+                Picker(chinese ? "移动距离" : "Distance", selection: $millimetres) {
+                    ForEach([1, 10, 50, 100], id: \.self) { Text("\($0) mm").tag($0) }
+                }
+                Picker(chinese ? "旋转角度" : "Rotation", selection: $degrees) {
+                    ForEach([1, 5, 15, 45, 90], id: \.self) { Text("\($0)°").tag($0) }
+                }
+            } label: {
+                VStack {
+                    Text("\(millimetres) mm")
+                    Text("\(degrees)° ▾")
+                }.font(.caption.monospacedDigit()).frame(minWidth: 52, minHeight: 44)
+            }
+            .accessibilityLabel(chinese ? "移动距离与角度" : "Distance and angle")
+            .accessibilityValue("\(millimetres) mm, \(degrees)°")
+            GeometryReader { space in
+                ScrollView(.horizontal) {
+                    HStack(spacing: 4) {
+                        control("−X", "arrow.left", "left") { apply(-Double(millimetres), 0, 0) }
+                        control("+X", "arrow.right", "right") { apply(Double(millimetres), 0, 0) }
+                        control("+Y", "arrow.up", "up") { apply(0, Double(millimetres), 0) }
+                        control("−Y", "arrow.down", "down") { apply(0, -Double(millimetres), 0) }
+                        if space.size.width >= 284 {
+                            control("+\(degrees)°", "rotate.left", "ccw") { apply(0, 0, Double(degrees)) }
+                            control("−\(degrees)°", "rotate.right", "cw") { apply(0, 0, -Double(degrees)) }
+                        }
+                    }
+                }
+            }.frame(height: 46)
+        }.buttonStyle(.borderless).padding(.horizontal, 4)
+    }
+}
+
 @MainActor struct BuildingRoomView: View {
     @Bindable var project: BuildingEditorProjectSession
     @Binding var storeyID: UUID?
@@ -16,6 +101,7 @@ import FloeInteriorCore
     @Environment(\.scenePhase) private var phase
     @State private var scene: RoomState?
     @State private var message: String?
+    @State private var adjusting = false
     @State private var introducedMove = false
     @State private var placedCopyID: UUID?
     @State private var reset = 0
@@ -176,15 +262,17 @@ import FloeInteriorCore
         return nil
     }
 
-    private func rotate(_ item: BuildingFurnitureSelection) {
+    private func adjust(_ item: BuildingFurnitureSelection, x: Double, y: Double, turn: Double) {
         guard let scene, current(scene), item.id == selectedID, copying == nil,
               item.isCurrent(in: project, on: storeyID) else { return }
         placedCopyID = nil
-        guard let frame = BuildingFurnitureFootprint(item.item),
-              let edit = item.planMove(center: [frame.center.x, frame.center.y],
-                yaw: (item.item.placementInput.pose.yawDegrees + 90).truncatingRemainder(dividingBy: 360))
-        else { report(BuildingFurnitureMove.Problem.unsupported); return }
-        do { try project.applyFurnitureMove(edit, selection: item); message = nil; refresh() }
+        guard !cameraOnly, inspector == nil, !confirmingRemoval, !advanced else { return }
+        do {
+            let edit = try item.adjusted(x: x, y: y, turn: turn)
+            try project.applyFurnitureMove(edit, selection: item)
+            refresh()
+            message = nil
+        }
         catch { report(error) }
     }
 
@@ -289,6 +377,10 @@ import FloeInteriorCore
                                     try? await Task.sleep(for: .seconds(5))
                                     if !Task.isCancelled, placedCopyID == id { placedCopyID = nil }
                                 }
+                        } else if active, adjusting, let item = selected, !overview, !cameraOnly, copying == nil {
+                            let pose = item.item.placementInput.pose
+                            notice(t("按平面坐标", "Plan axes") + String(format: " · X %.1f  Y %.1f mm  %.1f°",
+                                      pose.planXMM, pose.planYMM, pose.yawDegrees))
                         } else if active, !overview, !cameraOnly, !introducedMove, copying == nil, !scene.picks.isEmpty,
                                   !project.nativeDocument.isReadOnly,
                                   !busy, inspector == nil, !advanced, !confirmingRemoval,
@@ -318,6 +410,7 @@ import FloeInteriorCore
         }
         .onChange(of: project.nativeDocument.buildingChangeCount) { _,_ in refresh() }
         .onChange(of: selectedID) { _, id in
+            adjusting = false
             if deletion?.selection.id != id { deletion = nil; confirmingRemoval = false }
             if inspector?.selection.id != id { inspector = nil }
             if placedCopyID != id { placedCopyID = nil }
@@ -665,19 +758,38 @@ import FloeInteriorCore
                 }
             }.padding(.horizontal, 8)
         } else if let item = selected {
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 12) {
-                    Button { selectedID = nil; message = nil } label: { Image(systemName: "xmark").frame(width: 44,height: 44) }
-                        .accessibilityLabel(t("取消选中", "Deselect"))
-                    Text("#\(item.number)").monospacedDigit()
-                    Button { rotate(item) } label: { Label("90°", systemImage: "rotate.left") }
-                    Button { placedCopyID = nil; inspector = .init(selection: item) } label: { Label(t("贴墙与定位","Wall & position"), systemImage: "ruler") }
-                    Button { placedCopyID = nil; copying = item; target = nil; message = nil } label: {
-                        Label(t("复制","Copy"), systemImage: "plus.square.on.square")
-                    }.accessibilityIdentifier("building.room.copy")
-                    Button(role: .destructive) { placedCopyID = nil; deletion = .init(selection: item); confirmingRemoval = true } label: { Label(t("移除","Remove"), systemImage: "trash") }
-                }.buttonStyle(.bordered).padding(.horizontal,8)
-            }.disabled(busy || project.nativeDocument.isReadOnly)
+            if adjusting {
+                BuildingFineControls(chinese: zh, apply: { x, y, angle in
+                    adjust(item, x: x, y: y, turn: angle)
+                }, close: { adjusting = false; message = nil })
+                .disabled(busy || project.nativeDocument.isReadOnly)
+            } else {
+                GeometryReader { geometry in
+                    let compact = geometry.size.width < 680
+                    ScrollView(.horizontal) {
+                        HStack(spacing: compact ? 1 : 8) {
+                            Button { selectedID = nil; message = nil } label: { VStack(spacing: 3) {
+                                    Image(systemName: "xmark")
+                                    Text("#\(item.number)").monospacedDigit().font(.caption2)
+                                }.frame(minWidth: 44, minHeight: 44) }
+                                .accessibilityLabel(t("取消选中", "Deselect"))
+                            Button { adjusting = true; message = nil; placedCopyID = nil } label: {
+                                Label(t("微调", "Nudge"), systemImage: "move.3d")
+                            }.accessibilityIdentifier("building.room.adjust")
+                            Button { adjust(item, x: 0, y: 0, turn: 90) } label: { Label("90°", systemImage: "rotate.left") }
+                            Button { placedCopyID = nil; inspector = .init(selection: item) } label: { Label(compact ? t("定位", "Place") : t("贴墙与定位","Wall & position"), systemImage: "ruler") }
+                                .accessibilityLabel(t("贴墙与定位", "Wall & position"))
+                            Button { placedCopyID = nil; copying = item; target = nil; message = nil } label: {
+                                Label(t("复制","Copy"), systemImage: "plus.square.on.square")
+                            }.accessibilityIdentifier("building.room.copy")
+                            Button(role: .destructive) { placedCopyID = nil; deletion = .init(selection: item); confirmingRemoval = true } label: { Label(t("移除","Remove"), systemImage: "trash") }
+                        }
+                        .labelStyle(BuildingActionLabel(compact: compact))
+                        .buttonStyle(.borderless)
+                        .frame(minWidth: geometry.size.width, minHeight: 54)
+                    }
+                }.disabled(busy || project.nativeDocument.isReadOnly)
+            }
         } else if message == nil, !busy, let scene {
             let hasTip = !introducedMove && !project.nativeDocument.isReadOnly && !scene.picks.isEmpty
             Text(hasTip ? t("双指平移或缩放。", "Use two fingers to pan or zoom.")

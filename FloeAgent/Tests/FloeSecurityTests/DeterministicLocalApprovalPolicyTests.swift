@@ -771,6 +771,26 @@ struct DeterministicLocalApprovalPolicyTests {
         )
     }
 
+    @Test("Guest searches and summaries allow only read-only pipelines")
+    func inspectionPipelines() throws {
+        let tree = try makeTree()
+        defer { tree.cleanup() }
+        for line in ["rg -n TODO Sources", "rg --files | wc -l", "diff -u a.txt b.txt",
+                     "cat list.txt | sort | uniq -c | sort -rn | head -n 10",
+                     "grep -i 错误 app.log | tail -n 20", "sort -u items", "uniq -c input"] {
+            for scope: ApprovalEnvironmentClass in [.localLinuxVM, .localNative, .remote, .unknown] {
+                let proposal = try shell(line, environment: scope, workspace: tree.root.path)
+                #expect(DeterministicLocalApprovalPolicy.isExempt(proposal) == (scope == .localLinuxVM))
+            }
+        }
+        for line in ["rg --pre cat token", "rg -n word sub/../../out", "diff -u a /tmp/b",
+                     "sort -oout file", "uniq input output", "cat file | uniq out", "rg --files || ls",
+                     "rg --files | tee out", "ls | sh", "ls | wc -l > log", "rg --files | sort -o out"] {
+            let proposal = try shell(line, environment: .localLinuxVM, workspace: tree.root.path)
+            #expect(!DeterministicLocalApprovalPolicy.isExempt(proposal))
+        }
+    }
+
     @Test("Strictly read-only guest commands run without review; ambiguous verbs do not")
     func localGuestReadOnlyBoundaries() async throws {
         let tree = try makeTree()

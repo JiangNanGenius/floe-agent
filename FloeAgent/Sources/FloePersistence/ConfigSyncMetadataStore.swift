@@ -106,6 +106,137 @@ public actor ConfigSyncMetadataStore {
         }
     }
 
+    #if canImport(CloudKit)
+    public enum DeletionResult: Sendable {
+        case unchanged, changed, restage
+    }
+
+    /// CloudKit deletions have no modification clock. Never infer that a
+    /// pending edit is older from the time at which this device saw a delete.
+    /// A nil result means that the identity is outside the supported scope.
+    public func commitRemoteDeletion(
+        recordType type: String, recordID id: String,
+        configuration: ModelConfigurationStore, hosts: RemoteHostStore?, credentials: CredentialStore?,
+        resetPreferences: @escaping @Sendable (ModelSelectionPreferences) -> ModelSelectionPreferences
+    ) async throws -> DeletionResult? {
+        guard configuration.usesDatabase(database),
+              type != "RemoteHostProfile" || hosts?.usesDatabase(database) == true,
+              type != "CredentialDescriptor" || credentials?.usesDatabase(database) == true,
+              (type == "Preference" ? id == "default" : UUID(uuidString: id)?.uuidString == id)
+        else { return nil }
+
+        return try await database.writer { db -> DeletionResult? in
+            try Task.checkCancellation()
+            func read(_ kind: String, _ key: String) throws -> ConfigSyncMetadata? {
+                try Row.fetchOne(db, sql: """
+                    SELECT * FROM config_sync_metadata WHERE record_type = ? AND record_id = ?
+                    """, arguments: [kind, key]).map(Self.decode)
+            }
+            let previous = try read(type, id)
+            if previous?.pendingAction == .delete || previous?.deletedAt != nil {
+                // Includes a withdrawn descriptor retained locally. Only the
+                // outgoing delete acknowledgment may retire its queued delete.
+                return .unchanged
+            }
+
+            var dependentModels: [String] = []
+            var hold = previous?.pendingAction == .save
+            switch type {
+            case "ProviderProfile":
+                guard id != ProviderProfile.onDeviceProviderID.uuidString,
+                      try String.fetchOne(db, sql: "SELECT kind FROM providers WHERE id = ?",
+                                          arguments: [id]) != ProviderKind.local.rawValue else { return nil }
+                dependentModels = try String.fetchAll(db, sql: "SELECT id FROM models WHERE provider_id = ?",
+                                                      arguments: [id])
+                for key in dependentModels where try read("ModelProfile", key)?.pendingAction == .save {
+                    hold = true
+                }
+            case "ModelProfile":
+                guard !ProviderProfile.onDeviceModelIDs.contains(where: { $0.uuidString == id }),
+                      try String.fetchOne(db, sql: "SELECT provider_id FROM models WHERE id = ?",
+                                          arguments: [id]) != ProviderProfile.onDeviceProviderID.uuidString
+                else { return nil }
+                dependentModels = [id]
+            case "RemoteHostProfile":
+                if try Bool.fetchOne(db, sql: """
+                    SELECT EXISTS(SELECT 1 FROM credential_records c JOIN config_sync_metadata m
+                      ON m.record_type = 'CredentialDescriptor' AND m.record_id = c.id
+                      WHERE c.host_id = ? AND m.pending_action = 'save')
+                    """, arguments: [id]) == true { hold = true }
+            case "CredentialDescriptor":
+                if let row = try Row.fetchOne(db, sql: """
+                    SELECT owner_kind, synchronizable, device_bound FROM credential_records WHERE id = ?
+                    """, arguments: [id]) {
+                    let owner: String = row["owner_kind"]
+                    let synced: Bool = row["synchronizable"]
+                    let deviceBound: Bool = row["device_bound"]
+                    guard owner == "vault", synced, !deviceBound else { return nil }
+                }
+            case "Preference": break
+            default: return nil
+            }
+
+            // Foreign keys may clear a pending selection even if the model
+            // itself has no outstanding write.
+            if !dependentModels.isEmpty, try read("Preference", "default")?.pendingAction == .save,
+               let row = try Row.fetchOne(db, sql: "SELECT * FROM model_preferences WHERE id = 'default'") {
+                let references = Set(dependentModels)
+                for column in row.columnNames where column.hasSuffix("_model_id") {
+                    if let key: String = row[column], references.contains(key) { hold = true }
+                }
+            }
+            let now = Date()
+            if hold {
+                // Keep the live row and its clocks. Never use the deleted
+                // server record's change tag, deferred bytes or system fields.
+                var held = previous ?? ConfigSyncMetadata(recordType: type, recordID: id)
+                held.pendingAction = .save
+                held.deletedAt = nil
+                held.cloudChangeTag = nil
+                held.cloudSystemFields = nil
+                held.deferredRemotePayload = nil
+                try Self.write(held, to: db)
+                return .restage
+            }
+
+            let changed: Bool
+            switch type {
+            case "ProviderProfile":
+                try db.execute(sql: "DELETE FROM providers WHERE id = ?", arguments: [id])
+                changed = db.changesCount > 0
+                // Do not let an old deferred payload recreate a cascaded model.
+                for key in dependentModels {
+                    let child = try read("ModelProfile", key)
+                    if child?.pendingAction == .delete || child?.deletedAt != nil { continue }
+                    try Self.write(.init(recordType: "ModelProfile", recordID: key,
+                                         deletedAt: now, updatedAt: now), to: db)
+                }
+            case "ModelProfile":
+                try db.execute(sql: "DELETE FROM models WHERE id = ?", arguments: [id])
+                changed = db.changesCount > 0
+            case "RemoteHostProfile":
+                try db.execute(sql: "DELETE FROM hosts WHERE id = ?", arguments: [id])
+                changed = db.changesCount > 0
+            case "CredentialDescriptor":
+                try db.execute(sql: "DELETE FROM credential_records WHERE id = ?", arguments: [id])
+                changed = db.changesCount > 0
+            case "Preference":
+                if let row = try Row.fetchOne(db, sql: "SELECT * FROM model_preferences WHERE id = 'default'") {
+                    let old = try ConfigurationCodec.preferences(from: row)
+                    let reset = resetPreferences(old)
+                    changed = old != reset
+                    if changed { try ModelConfigurationStore.writePreferences(reset, in: db) }
+                } else {
+                    changed = false
+                }
+            default: return nil
+            }
+            try Self.write(.init(recordType: type, recordID: id, deletedAt: now, updatedAt: now), to: db)
+            return changed ? .changed : .unchanged
+        }
+    }
+    #endif
+
     public func pending(limit: Int = 200) async throws -> [ConfigSyncMetadata] {
         try await database.reader { db in
             try Row.fetchAll(

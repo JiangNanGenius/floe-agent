@@ -15,12 +15,14 @@ public struct GPSSkyView: View {
     @State private var refreshID = 0
     @State private var forceGPS = false
     @State private var selected: Int?
-    @State private var showAll: Bool
+    private var showAll: Bool { filter != .gps }
+    private let compass: @MainActor (Date) -> (degrees: Int, accuracy: Int)?
+    @State private var highOnly = false
     @State private var catalogue: ActiveSky?
     @State private var prediction: Prediction?
     @State private var query = ""
     @State private var limit = 40
-    @State private var filter = GPSSky.Filter.all
+    @State private var filter: GPSSky.Filter
     @FocusState private var searching: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     private static let gold = Color(red: 1, green: 0.79, blue: 0.4)
@@ -50,9 +52,12 @@ public struct GPSSkyView: View {
                     longitude: Int(fix.longitude * 100), source: catalogue.fetchedAt)
     }
 
-    public init(fix: ToolboxLocationFix?, showAll: Bool = false, start: @escaping @MainActor () -> Void) {
+    public init(fix: ToolboxLocationFix?, showAll: Bool = false,
+                compass: @escaping @MainActor (Date) -> (degrees: Int, accuracy: Int)? = { _ in nil },
+                start: @escaping @MainActor () -> Void) {
         self.fix = fix
-        _showAll = State(initialValue: showAll)
+        _filter = State(initialValue: showAll ? .all : .gps)
+        self.compass = compass
         self.start = start
     }
 
@@ -80,13 +85,7 @@ public struct GPSSkyView: View {
                     .ignoresSafeArea()
             }
             .safeAreaInset(edge: .top, spacing: 0) {
-                Picker(t("卫星范围", "Satellites"), selection: $showAll) {
-                    Text("GPS").tag(false)
-                    Text(t("全部在轨卫星", "All active")).tag(true)
-                }
-                .pickerStyle(.segmented)
-                .accessibilityIdentifier("toolbox.gpsSky.scope")
-                .frame(maxWidth: 510).padding(.horizontal).padding(.vertical, 4)
+                scopes
             }
             .navigationTitle(t("卫星天空图", "Satellite sky"))
             #if os(iOS)
@@ -107,13 +106,14 @@ public struct GPSSkyView: View {
                     .accessibilityIdentifier("toolbox.gpsSky.refresh")
                 }
             }
-            .onChange(of: showAll) { _, _ in
-                searching = false
-                filter = .all
-                forceGPS = false
+            .onChange(of: filter) { _, _ in
                 selected = nil
                 query = ""
                 limit = 40
+                searching = false
+            }
+            .onChange(of: showAll) { _, _ in
+                forceGPS = false
                 prediction = nil
                 failure = nil
                 refreshID += 1
@@ -130,9 +130,9 @@ public struct GPSSkyView: View {
 
     @ViewBuilder private func content(at now: Date, size: CGSize) -> some View {
         if let satellites = visibleItems(at: now) {
-            let matches = filter.matches(satellites, query: query)
-            let focus = matches.first { $0.id == selected } ?? matches.first
-            let wide = size.width >= 580 && size.width > size.height && !typeSize.isAccessibilitySize
+            let matches = filter.matches(satellites, query: query, highOnly: highOnly)
+            let focus = selected == nil ? matches.first : matches.first { $0.id == selected }
+            let wide = (size.width >= 700 || (size.width >= 550 && size.width > size.height)) && !typeSize.isAccessibilitySize
             ScrollViewReader { reader in
                 HStack(spacing: 0) {
                     if wide {
@@ -142,19 +142,26 @@ public struct GPSSkyView: View {
                     }
                     ScrollView {
                         VStack(alignment: .leading, spacing: 12) {
-                            heading(matches.count, total: satellites.count)
+                            heading(matches.count)
                                 .id("sky.summary")
+                            if let focus { detail(focus, at: now) }
+                            else if let selected {
+                                Button(t("目标 \(selected) 已不在当前范围，重新选择", "Target \(selected) out of range · Select another")) {
+                                    self.selected = nil
+                                }.frame(minHeight: 44)
+                            }
                             if !wide {
                                 chart(matches, focus: focus, reader: reader)
-                                    .frame(maxWidth: min(530, max(270, size.height * 0.54)))
+                                    .frame(maxWidth: min(540, max(235, size.height * 0.49)))
                                     .frame(maxWidth: .infinity)
                             }
-                            if let focus { detail(focus) }
-                            if showAll { filters }
+                            filters
                             if matches.isEmpty {
                                 Text(t("没有匹配的卫星", "No matching satellites"))
                                     .foregroundStyle(.secondary).padding(.vertical)
                             }
+                            Text(t("图心为天顶，外圈为地平线。轨道推算，非接收信号。", "Centre overhead, rim at horizon. Predicted positions, not signal locks."))
+                                .font(.footnote).foregroundStyle(.secondary)
                             rows(matches, focus: focus) { select($0, reader: reader) }
                             source(at: now)
                         }
@@ -163,7 +170,9 @@ public struct GPSSkyView: View {
                         .frame(maxWidth: .infinity)
                     }
                     .scrollDismissesKeyboard(.interactively)
-                    .frame(width: wide ? min(420, size.width * 0.48) : nil)
+                    .frame(width: wide ? min(430, size.width * 0.47) : nil)
+                    .onChange(of: filter) { _, _ in reader.scrollTo("sky.summary", anchor: .top) }
+                    .onChange(of: highOnly) { _, _ in reader.scrollTo("sky.summary", anchor: .top) }
                 }
             }
         } else {
@@ -200,10 +209,10 @@ public struct GPSSkyView: View {
         return try? sky?.aboveHorizon(for: fix, at: now)
     }
 
-    private func heading(_ count: Int, total: Int) -> some View {
-        let countText = count == total ? "\(total)" : "\(count) / \(total)"
+    private func heading(_ count: Int) -> some View {
+        let countText = String(count) + (highOnly ? " (≥45°)" : "")
         return HStack(alignment: .firstTextBaseline) {
-            Text(t("地平线上方 · 预计 \(countText) 颗", "\(countText) predicted above horizon"))
+            Text(t("\(label(filter)) · 预计 \(countText)", "\(label(filter)) · \(countText) predicted"))
                 .font(.headline).monospacedDigit()
                 .accessibilityIdentifier("toolbox.gpsSky.count")
             Spacer(minLength: 4)
@@ -216,38 +225,84 @@ public struct GPSSkyView: View {
 
     private func label(_ kind: GPSSky.Filter) -> String {
         switch kind {
+        case .gps: "GPS"
+        case .glonass: "GLONASS"
+        case .beidou: t("北斗", "BeiDou")
+        case .galileo: "Galileo"
+        case .oneWeb: "OneWeb"
+        case .stations: t("空间站", "Stations")
+        case .regional: "QZSS / NavIC"
         case .all: t("全部", "All")
         case .high: t("仰角 ≥45°", "Elevation ≥45°")
         case .starlink: t("星链", "Starlink")
-        case .other: t("非星链", "Other")
+        case .other: t("非星链", "Non-Starlink")
         }
+    }
+
+    private var scopes: some View {
+        HStack(spacing: 4) {
+            ScrollViewReader { proxy in
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 6) {
+                        ForEach([GPSSky.Filter.gps, .glonass, .beidou, .starlink, .galileo,
+                                 .all, .other, .oneWeb, .stations, .regional], id: \.self) { kind in
+                            Button { filter = kind } label: {
+                                Text(label(kind)).font(.subheadline.weight(.semibold))
+                                    .foregroundStyle(filter == kind ? Color.black : Self.ice)
+                                    .padding(.horizontal, 12).padding(.vertical, 8)
+                                    .background(filter == kind ? Self.ice : Color.white.opacity(0.08), in: Capsule())
+                                    .frame(minHeight: 44).contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityAddTraits(filter == kind ? .isSelected : [])
+                            .accessibilityIdentifier("toolbox.gpsSky.group.\(kind)")
+                            .id(kind)
+                        }
+                    }
+                }
+                .onChange(of: filter, initial: true) { _, value in
+                    proxy.scrollTo(value, anchor: value == .gps ? .leading : .center)
+                }
+                .accessibilityIdentifier("toolbox.gpsSky.scope")
+            }
+            Menu {
+                Picker(t("卫星系统", "Constellation"), selection: $filter) {
+                    ForEach(GPSSky.Filter.allCases.filter { $0 != .high }, id: \.self) { kind in
+                        Text(label(kind)).tag(kind)
+                    }
+                }
+                Toggle(label(.high), isOn: $highOnly)
+            } label: {
+                Image(systemName: highOnly ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease.circle")
+                    .font(.title2).frame(width: 44, height: 44)
+            }
+            .accessibilityLabel(t("筛选卫星", "Filter satellites"))
+            .accessibilityIdentifier("toolbox.gpsSky.filter")
+        }
+        .onChange(of: highOnly) { _, _ in limit = 40; selected = nil }
+        .padding(.leading, 12).padding(.trailing, 4)
     }
 
     private var filters: some View {
         HStack(spacing: 6) {
             Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
-            TextField(t("卫星名称或编号", "Name or NORAD number"), text: $query)
+            TextField(showAll ? t("卫星名称或编号", "Name or NORAD number") : t("搜索 GPS 编号", "Search GPS PRN"), text: $query)
                 .textFieldStyle(.plain).focused($searching)
                 .autocorrectionDisabled()
-                .onChange(of: query) { _, _ in limit = 40 }
+                .onChange(of: query) { _, _ in limit = 40; selected = nil }
                 .accessibilityIdentifier("toolbox.gpsSky.find")
             if !query.isEmpty {
                 Button(t("清空", "Clear"), systemImage: "xmark.circle.fill") { query = "" }
                     .labelStyle(.iconOnly).buttonStyle(.borderless).frame(minWidth: 44, minHeight: 44)
             }
-            Menu {
-                Picker(t("筛选", "Filter"), selection: $filter) {
-                    ForEach(GPSSky.Filter.allCases, id: \.self) { kind in
-                        Text(label(kind)).tag(kind)
-                    }
-                }
-            } label: {
-                Label(label(filter), systemImage: "line.3.horizontal.decrease.circle")
-                    .font(.subheadline).fixedSize(horizontal: false, vertical: true)
+            Button { highOnly.toggle() } label: {
+                Text("≥45°").font(.subheadline.weight(.semibold)).monospacedDigit()
+                    .padding(.horizontal, 10).padding(.vertical, 6)
+                    .background(highOnly ? Self.ice.opacity(0.2) : .clear, in: Capsule())
                     .frame(minHeight: 44)
             }
-            .onChange(of: filter) { _, _ in limit = 40 }
-            .accessibilityIdentifier("toolbox.gpsSky.filter")
+            .accessibilityLabel(label(.high))
+            .accessibilityAddTraits(highOnly ? .isSelected : [])
         }
         .padding(.horizontal, 12).frame(minHeight: 46)
         .background(.white.opacity(0.07), in: RoundedRectangle(cornerRadius: 14))
@@ -275,14 +330,16 @@ public struct GPSSkyView: View {
         return t("方位 \(az)°   仰角 \(el)°", "Azimuth \(az)°   Elevation \(el)°")
     }
 
-    private func detail(_ item: GPSSky.Satellite) -> some View {
+    private func detail(_ item: GPSSky.Satellite, at now: Date) -> some View {
         let direction = ["北","东北","东","东南","南","西南","西","西北"]
         let compass = ["N","NE","E","SE","S","SW","W","NW"]
         let bearing = t(direction[item.octant], compass[item.octant])
-        return VStack(alignment: .leading, spacing: 8) {
+        let heading = self.compass(now)
+        let turn = heading.map { item.turn(from: $0.degrees) }
+        return VStack(alignment: .leading, spacing: 7) {
             HStack(spacing: 10) {
                 Image(systemName: "location.north.fill")
-                    .rotationEffect(.degrees(item.azimuth))
+                    .rotationEffect(.degrees(turn.map(Double.init) ?? item.azimuth))
                     .foregroundStyle(Self.gold)
                     .frame(width: 34, height: 34)
                     .background(Self.gold.opacity(0.12), in: Circle())
@@ -296,9 +353,15 @@ public struct GPSSkyView: View {
             }
             Text(bearing + "   " + angles(item)).font(.title3.bold()).monospacedDigit()
                 .foregroundStyle(Self.gold)
-            Text(t("真北朝上，中心为天顶，外圈为地平线。位置由轨道推算，非手机实测，未考虑建筑和地形遮挡。",
-                   "True north up. Centre overhead, rim at the horizon. Predicted orbits, not receiver measurements. Terrain and buildings may block your view."))
-                .font(.footnote).foregroundStyle(.secondary)
+            if let heading, let turn {
+                let hint = abs(turn) <= max(3, heading.accuracy) ? t("方向接近", "Near target") :
+                    (turn < 0 ? t("向左转 \(-turn)°", "Turn left \(-turn)°") : t("向右转 \(turn)°", "Turn right \(turn)°"))
+                Text(t("平放 · \(hint) · 精度 ±\(heading.accuracy)°", "Hold flat · \(hint) · ±\(heading.accuracy)°"))
+                    .font(.subheadline.weight(.medium)).foregroundStyle(Self.ice)
+            } else {
+                Text(t("真北朝上 · 平放设备，按方位角对星", "North up · Hold flat and use the azimuth"))
+                    .font(.footnote).foregroundStyle(.secondary)
+            }
         }
         .padding(14).frame(maxWidth: .infinity, alignment: .leading)
         .background(.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 18))

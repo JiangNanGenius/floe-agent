@@ -19,6 +19,8 @@ public struct ApplicationSettingDatabaseSnapshot: Sendable, Equatable {
 public actor ModelConfigurationStore {
     private let database: DatabaseManager
 
+    nonisolated func usesDatabase(_ manager: DatabaseManager) -> Bool { database === manager }
+
     public init(database: DatabaseManager) {
         self.database = database
     }
@@ -442,56 +444,60 @@ public actor ModelConfigurationStore {
 
     public func savePreferences(_ preferences: ModelSelectionPreferences) async throws {
         try await database.writer { db in
-            try ConfigurationCodec.validate(preferences, in: db)
-            try db.execute(
-                sql: """
-                    INSERT INTO model_preferences (
-                        id, onboarding_status, default_agent_model_id, general_auxiliary_llm_model_id,
-                        canvas_agent_model_id, vision_model_id, canvas_vision_model_id,
-                        approval_model_id, package_review_model_id,
-                        auxiliary_image_mode, shared_image_model_id,
-                        image_generation_model_id, image_editing_model_id,
-                        default_video_model_id, autonomous_image_routing,
-                        updated_at, sync_revision
-                    ) VALUES ('default', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                    ON CONFLICT(id) DO UPDATE SET
-                        onboarding_status = excluded.onboarding_status,
-                        default_agent_model_id = excluded.default_agent_model_id,
-                        general_auxiliary_llm_model_id = excluded.general_auxiliary_llm_model_id,
-                        canvas_agent_model_id = excluded.canvas_agent_model_id,
-                        vision_model_id = excluded.vision_model_id,
-                        canvas_vision_model_id = excluded.canvas_vision_model_id,
-                        approval_model_id = excluded.approval_model_id,
-                        package_review_model_id = excluded.package_review_model_id,
-                        auxiliary_image_mode = excluded.auxiliary_image_mode,
-                        shared_image_model_id = excluded.shared_image_model_id,
-                        image_generation_model_id = excluded.image_generation_model_id,
-                        image_editing_model_id = excluded.image_editing_model_id,
-                        default_video_model_id = excluded.default_video_model_id,
-                        autonomous_image_routing = excluded.autonomous_image_routing,
-                        updated_at = excluded.updated_at,
-                        sync_revision = excluded.sync_revision
-                    """,
-                arguments: [
-                    preferences.onboardingStatus.rawValue,
-                    preferences.defaultAgentModelID?.uuidString,
-                    preferences.generalAuxiliaryLLMModelID?.uuidString,
-                    preferences.canvasAgentModelID?.uuidString,
-                    preferences.visionModelID?.uuidString,
-                    preferences.canvasVisionModelID?.uuidString,
-                    preferences.approvalModelID?.uuidString,
-                    preferences.packageReviewModelID?.uuidString,
-                    preferences.auxiliaryImageMode.rawValue,
-                    preferences.sharedImageModelID?.uuidString,
-                    preferences.imageGenerationModelID?.uuidString,
-                    preferences.imageEditingModelID?.uuidString,
-                    preferences.defaultVideoModelID?.uuidString,
-                    preferences.autonomousImageRouting,
-                    ConfigurationCodec.encode(preferences.updatedAt),
-                    preferences.syncRevision
-                ]
-            )
+            try Self.writePreferences(preferences, in: db)
         }
+    }
+
+    static func writePreferences(_ preferences: ModelSelectionPreferences, in db: Database) throws {
+        try ConfigurationCodec.validate(preferences, in: db)
+        try db.execute(
+            sql: """
+                INSERT INTO model_preferences (
+                    id, onboarding_status, default_agent_model_id, general_auxiliary_llm_model_id,
+                    canvas_agent_model_id, vision_model_id, canvas_vision_model_id,
+                    approval_model_id, package_review_model_id,
+                    auxiliary_image_mode, shared_image_model_id,
+                    image_generation_model_id, image_editing_model_id,
+                    default_video_model_id, autonomous_image_routing,
+                    updated_at, sync_revision
+                ) VALUES ('default', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(id) DO UPDATE SET
+                    onboarding_status = excluded.onboarding_status,
+                    default_agent_model_id = excluded.default_agent_model_id,
+                    general_auxiliary_llm_model_id = excluded.general_auxiliary_llm_model_id,
+                    canvas_agent_model_id = excluded.canvas_agent_model_id,
+                    vision_model_id = excluded.vision_model_id,
+                    canvas_vision_model_id = excluded.canvas_vision_model_id,
+                    approval_model_id = excluded.approval_model_id,
+                    package_review_model_id = excluded.package_review_model_id,
+                    auxiliary_image_mode = excluded.auxiliary_image_mode,
+                    shared_image_model_id = excluded.shared_image_model_id,
+                    image_generation_model_id = excluded.image_generation_model_id,
+                    image_editing_model_id = excluded.image_editing_model_id,
+                    default_video_model_id = excluded.default_video_model_id,
+                    autonomous_image_routing = excluded.autonomous_image_routing,
+                    updated_at = excluded.updated_at,
+                    sync_revision = excluded.sync_revision
+                """,
+            arguments: [
+                preferences.onboardingStatus.rawValue,
+                preferences.defaultAgentModelID?.uuidString,
+                preferences.generalAuxiliaryLLMModelID?.uuidString,
+                preferences.canvasAgentModelID?.uuidString,
+                preferences.visionModelID?.uuidString,
+                preferences.canvasVisionModelID?.uuidString,
+                preferences.approvalModelID?.uuidString,
+                preferences.packageReviewModelID?.uuidString,
+                preferences.auxiliaryImageMode.rawValue,
+                preferences.sharedImageModelID?.uuidString,
+                preferences.imageGenerationModelID?.uuidString,
+                preferences.imageEditingModelID?.uuidString,
+                preferences.defaultVideoModelID?.uuidString,
+                preferences.autonomousImageRouting,
+                ConfigurationCodec.encode(preferences.updatedAt),
+                preferences.syncRevision
+            ]
+        )
     }
 }
 

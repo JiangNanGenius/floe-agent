@@ -236,7 +236,7 @@ struct SpaceRootView: View {
                 if openPhoneSidebar != nil {
                     PhoneSidebarButton()
                 }
-                if isPhone && dynamicTypeSize.isAccessibilitySize {
+                if isPhone && (dynamicTypeSize.isAccessibilitySize || theme != nil) {
                     scrollingSections
                 } else {
                     Picker(IDELanguageRunText.t("空间", "Space"), selection: $section) {
@@ -527,7 +527,7 @@ struct SpaceRootView: View {
                                 .fixedSize()
                                 .padding(.horizontal, 12)
                                 .frame(minHeight: FloeTheme.minimumTarget)
-                                .background(section == value ? Color.accentColor.opacity(0.14) : .clear, in: Capsule())
+                                .floePhoneControl(selected: section == value, fallback: section == value ? Color.accentColor.opacity(0.14) : .clear)
                         }
                         .buttonStyle(.plain)
                         .accessibilityAddTraits(section == value ? .isSelected : [])
@@ -746,7 +746,7 @@ struct SpaceRootView: View {
             VStack(spacing: 6) {
                 Image(systemName: entry.systemImage).font(.title2).foregroundStyle(.tint)
                     .frame(width: 52, height: 52)
-                    .background(Color(uiColor: .secondarySystemGroupedBackground), in: .rect(cornerRadius: 12))
+                    .floePhoneControl(fallback: Color(uiColor: .secondarySystemGroupedBackground), radius: 12)
                 Text(entry.title).font(.caption).foregroundStyle(.primary).lineLimit(1)
             }.frame(width: 76)
         }.buttonStyle(.plain)
@@ -767,32 +767,7 @@ struct SpaceRootView: View {
                 .accessibilityIdentifier("space.group." + group.id + "." + entry.id)
             }
         }.padding(14)
-        .background(Color(uiColor: .secondarySystemGroupedBackground), in: .rect(cornerRadius: 12))
-    }
-
-    private var transferButton: some View {
-        Button {
-            searchFocused = false
-            transfer = .init()
-        } label: {
-            HStack(spacing: 12) {
-                Image(systemName: "arrow.left.arrow.right.circle.fill")
-                    .font(.title2).foregroundStyle(.tint).accessibilityHidden(true)
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(IDELanguageRunText.t("局域网传输", "Local Network Transfer")).font(.headline)
-                    Text(IDELanguageRunText.t("与附近设备收发文件", "Send and receive files with nearby devices"))
-                        .font(.subheadline).foregroundStyle(.secondary)
-                }
-                .fixedSize(horizontal: false, vertical: true)
-                Spacer(minLength: 0)
-                Image(systemName: "chevron.right").font(.caption).foregroundStyle(.tertiary).accessibilityHidden(true)
-            }
-            .frame(maxWidth: .infinity, minHeight: 48, alignment: .leading)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityIdentifier("space.lan")
-        .disabled(busy)
+        .floePhoneControl(fallback: Color(uiColor: .secondarySystemGroupedBackground), radius: 12)
     }
 
     private func overview(wide: Bool) -> some View {
@@ -809,7 +784,6 @@ struct SpaceRootView: View {
                         }
                     }.accessibilityIdentifier("space.quickEntries")
                 }
-                if query.isEmpty { transferButton }
                 let pinned = matchingRecords.filter(\.isPinned)
                 let favoriteNotes = notes.filter {
                     $0.isFavorite && (query.isEmpty || $0.title.localizedStandardContains(query))
@@ -870,7 +844,6 @@ struct SpaceRootView: View {
     private func filesList(wide: Bool) -> some View {
         List {
             if busy { ProgressView(IDELanguageRunText.t("正在保存", "Saving")) }
-            transferButton
             folderPath
             if query.isEmpty && fileKind == .all && !childFolders.isEmpty {
                 Section(IDELanguageRunText.t("文件夹", "Folders")) {
@@ -1074,6 +1047,15 @@ struct SpaceRootView: View {
                 .accessibilityIdentifier("space.results.open")
             }
             Menu {
+                if section == .files {
+                    Button(IDELanguageRunText.t("局域网传输", "Local Network Transfer"),
+                           systemImage: "arrow.left.arrow.right.circle") {
+                        searchFocused = false
+                        transfer = .init()
+                    }
+                    .disabled(busy)
+                    .accessibilityIdentifier("space.lan")
+                }
                 // Import lives here (not as a standalone arrow) and keeps the
                 // existing flow: one original copied into the current folder.
                 Button(IDELanguageRunText.t("导入…", "Import…"), systemImage: "square.and.arrow.down") { importingGeography=false;importingLaTeX=false;importing = true }

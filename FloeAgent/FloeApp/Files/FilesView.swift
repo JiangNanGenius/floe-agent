@@ -39,7 +39,6 @@ struct FilesView: View {
                         Button("files.files_view.generate_image") { imageCreation = .init() }
                     }
                     .buttonStyle(.borderedProminent)
-                    lanButton.buttonStyle(.bordered)
                 }
             } else {
                 recentList
@@ -48,14 +47,12 @@ struct FilesView: View {
         .background(FloeTheme.readingSurface)
         .navigationTitle("tab.files")
         .toolbar {
-            ToolbarItem(placement: .topBarTrailing) {
-                lanButton
-            }
             ToolbarItem(placement: .primaryAction) {
                 Menu {
                     Button("files.open", systemImage: "doc.badge.plus") {
                         viewModel.showingPicker = true
                     }
+                    lanButton
                     Button("files.files_view.generate_image", systemImage: "wand.and.stars") {
                         imageCreation = .init()
                     }
@@ -65,7 +62,7 @@ struct FilesView: View {
                 } label: {
                     Image(systemName: "plus.circle")
                 }
-                .accessibilityLabel("files.open")
+                .accessibilityLabel(WorkbenchText.t("文件操作", "File actions"))
                 .frame(minWidth: FloeTheme.minimumTarget, minHeight: FloeTheme.minimumTarget)
             }
         }

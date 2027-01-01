@@ -23,7 +23,7 @@ public struct ToolboxLocationWorkbench: View {
     @State private var satellite = false
     #if os(iOS)
     private enum Sky: Int, Identifiable {
-        case gps, active, clouds
+        case gps, clouds
         var id: Int { rawValue }
     }
     @State private var sky: Sky?
@@ -35,6 +35,8 @@ public struct ToolboxLocationWorkbench: View {
     @State private var savedNote = false
     private let fix: ToolboxLocationFix?
     private let phase: ToolboxLocationPhase
+    private let skyVisibility: @MainActor (Bool) -> Void
+    private let skyCompass: @MainActor (Date) -> (degrees: Int, accuracy: Int)?
     private let precise: Bool
     private let places: [ToolboxSavedLocation]
     private let start: @MainActor () -> Void
@@ -49,7 +51,10 @@ public struct ToolboxLocationWorkbench: View {
                 pause: @escaping @MainActor () -> Void, refresh: @escaping @MainActor () -> Void,
                 savePlace: @escaping @MainActor (String, ToolboxLocationFix) async throws -> Void,
                 removePlace: @escaping @MainActor (UUID) async throws -> Void,
+                skyVisibility: @escaping @MainActor (Bool) -> Void = { _ in },
+                skyCompass: @escaping @MainActor (Date) -> (degrees: Int, accuracy: Int)? = { _ in nil },
                 saveNote: (@MainActor (ToolboxLocationFix) async throws -> Void)? = nil) {
+        self.skyVisibility = skyVisibility; self.skyCompass = skyCompass
         self.fix = fix?.isValid == true ? fix : nil; self.phase = phase; self.precise = precise
         self.places = places; self.start = start; self.pause = pause; self.refresh = refresh
         self.savePlace = savePlace; self.removePlace = removePlace; self.saveNote = saveNote
@@ -82,8 +87,11 @@ public struct ToolboxLocationWorkbench: View {
         #if os(iOS)
         .sheet(item: $sky) { selection in
             switch selection {
-            case .gps: GPSSkyView(fix: phase == .live ? fix : nil, start: start)
-            case .active: GPSSkyView(fix: phase == .live ? fix : nil, showAll: true, start: start)
+            case .gps:
+                GPSSkyView(fix: phase == .live ? fix : nil, compass: skyCompass, start: start)
+                    .onAppear { skyVisibility(true) }
+                    .onDisappear { skyVisibility(false) }
+                    .presentationSizing(.page)
             case .clouds: SatelliteCloudView(fix: phase == .live ? fix : nil)
             }
         }
@@ -120,13 +128,13 @@ public struct ToolboxLocationWorkbench: View {
                 .frame(maxWidth: 240)
                 .accessibilityIdentifier("toolbox.location.mapStyle")
                 #if os(iOS)
-                Button { sky = .active } label: {
+                Button { sky = .gps } label: {
                     Text(t("天空图", "Sky")).font(.subheadline.weight(.semibold))
                         .lineLimit(1).minimumScaleFactor(0.8)
                         .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
                 }
                 .layoutPriority(1)
-                .accessibilityLabel(t("查看上空全部卫星", "All satellites overhead"))
+                .accessibilityLabel(t("卫星天空图与对星", "Satellite sky and pointing"))
                 .accessibilityIdentifier("toolbox.location.activeSky")
                 #endif
                 Spacer(minLength: 0)

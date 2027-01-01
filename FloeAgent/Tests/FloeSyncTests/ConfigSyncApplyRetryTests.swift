@@ -107,6 +107,285 @@ struct ConfigSyncApplyFanOutTests {
         )
     }
 
+
+    // QA-only addition to ConfigSyncApplyFanOutTests. Never configure CKContainer.
+    private struct DeletionStores {
+        let db: DatabaseManager
+        let config: ModelConfigurationStore
+        let metadata: ConfigSyncMetadataStore
+        let engine: ConfigSyncEngine
+        let hosts: RemoteHostStore
+        let credentials: CredentialStore
+
+        init(file: URL? = nil) async throws {
+            let db: DatabaseManager
+            if let file { db = try DatabaseManager(path: file) }
+            else { db = try DatabaseManager.inMemory() }
+            try await db.migrate()
+            self.db = db
+            config = ModelConfigurationStore(database: db)
+            metadata = ConfigSyncMetadataStore(database: db)
+            hosts = RemoteHostStore(database: db)
+            credentials = CredentialStore(database: db)
+            engine = ConfigSyncEngine(configurationStore: config, metadataStore: metadata,
+                remoteHostStore: hosts, credentialStore: credentials, automaticallySync: false,
+                zoneName: "RQ37ApplyRetryZone", checksSynchronizedSecrets: false)
+        }
+
+        func id(_ name: String) -> CKRecord.ID {
+            .init(recordName: name, zoneID: .init(zoneName: "RQ37ApplyRetryZone", ownerName: CKCurrentUserDefaultName))
+        }
+
+        @discardableResult
+        func remove(_ type: ConfigSyncRecordType, _ name: String) async throws -> Bool {
+            try await engine.finishFetchBatch(modifications: [],
+                deletions: [(recordType: type.rawValue, recordID: id(name))], generation: 0)
+        }
+
+        func meta(_ type: ConfigSyncRecordType, _ key: String) async throws -> ConfigSyncMetadata? {
+            try await metadata.metadata(recordType: type.rawValue, recordID: key)
+        }
+    }
+
+    private func deletionModel(_ parent: ProviderProfile) -> ModelProfile {
+        ModelProfile(providerID: parent.id, remoteModelID: "offline-delete", displayName: "Model B",
+                     limits: ModelLimits(contextTokens: 4096, maxOutputTokens: 512), capabilities: [.text])
+    }
+
+    @Test("31.1 A queued provider edit survives repeated deletion and SQLite reopen")
+    func tombstone31PendingReopen() async throws {
+        let fm = FileManager.default
+        let base = fm.temporaryDirectory
+        let root = base.appendingPathComponent("Floe-Deletion-" + UUID().uuidString, isDirectory: true)
+        try fm.createDirectory(at: root, withIntermediateDirectories: false)
+        let file = root.appendingPathComponent("fixture.sqlite")
+        let f = try await DeletionStores(file: file)
+        var p = provider("Stored")
+        let key = p.id.uuidString
+        try await f.config.saveProvider(p)
+        p.displayName = "Edited locally"
+        try await f.engine.saveProvider(p, changedFields: ["displayName"])
+        let initial = try #require(try await f.meta(.providerProfile, key))
+        try #require(initial.pendingAction == .save)
+        let outgoing = await f.engine.recordToSave(f.id(key))
+        try #require(outgoing != nil)
+        let count = await f.engine.remoteConfigurationAppliedCount
+        for _ in 0..<2 {
+            let changed = try await f.remove(.providerProfile, key)
+            #expect(!changed)
+            #expect(try await f.config.provider(id: p.id)?.displayName == "Edited locally")
+            let m = try #require(try await f.meta(.providerProfile, key))
+            #expect(m.pendingAction == .save)
+            #expect(m.fieldTimestamps == initial.fieldTimestamps)
+        }
+        #expect(await f.engine.remoteConfigurationAppliedCount == count)
+        try await f.db.close()
+        let next = try await DeletionStores(file: file)
+        #expect(try await next.config.provider(id: p.id)?.displayName == "Edited locally")
+        let pending = try await next.metadata.pending()
+        let retained = pending.contains { $0.recordType == "ProviderProfile" && $0.recordID == key && $0.pendingAction == .save }
+        #expect(retained)
+        try await next.db.close()
+        try fm.removeItem(at: root)
+    }
+
+    @Test("31.2 A clean parent must not cascade away the only pending child")
+    func tombstone31DependentModel() async throws {
+        let f = try await DeletionStores()
+        let p = provider("Parent"), m = deletionModel(p)
+        try await f.config.saveProvider(p)
+        try await f.engine.saveModel(m)
+        try await f.remove(.providerProfile, p.id.uuidString)
+        #expect(try await f.config.provider(id: p.id) != nil)
+        #expect(try await f.config.model(id: m.id)?.displayName == m.displayName)
+        #expect(try await f.meta(.modelProfile, m.id.uuidString)?.pendingAction == .save)
+    }
+
+    @Test("31.3 Direct model and default preference edits survive matching deletions")
+    func tombstone31ModelPreference() async throws {
+        let f = try await DeletionStores()
+        let p = provider("Parent"), m = deletionModel(p)
+        try await f.config.saveProvider(p)
+        try await f.engine.saveModel(m)
+        try await f.engine.savePreferences(.init(defaultAgentModelID: m.id))
+        try await f.remove(.preference, "default")
+        #expect(try await f.config.preferences().defaultAgentModelID == m.id)
+        #expect(try await f.meta(.preference, "default")?.pendingAction == .save)
+        try await f.remove(.modelProfile, m.id.uuidString)
+        #expect(try await f.config.model(id: m.id) != nil)
+        #expect(try await f.meta(.modelProfile, m.id.uuidString)?.pendingAction == .save)
+    }
+
+    @Test("31.4 Host and vault descriptor are local metadata only")
+    func tombstone31HostAndDescriptor() async throws {
+        let f = try await DeletionStores()
+        let host = RemoteHostStore.StoredHost(id: UUID(), displayName: "Offline host", address: "host.invalid",
+            port: 22, user: "fixture", authJSON: "{}", jumpChainJSON: "[]", hostKeyPolicy: "strict",
+            allowsLegacyAlgorithms: false, vncEndpointJSON: nil)
+        let item = CredentialRecord(kind: .websitePassword, owner: .vault,
+            origin: "https://fixture.invalid", label: "Offline", synchronizable: true)
+        try await f.engine.saveRemoteHost(host)
+        try await f.engine.saveCredentialDescriptor(item)
+        try await f.remove(.remoteHostProfile, host.id.uuidString)
+        try await f.remove(.credentialDescriptor, item.id.uuidString)
+        #expect(try await f.hosts.host(id: host.id)?.displayName == host.displayName)
+        #expect(try await f.credentials.record(id: item.id)?.label == item.label)
+        #expect(try await f.meta(.remoteHostProfile, host.id.uuidString)?.pendingAction == .save)
+        #expect(try await f.meta(.credentialDescriptor, item.id.uuidString)?.pendingAction == .save)
+        #expect(try await f.credentials.pendingDeletions().isEmpty)
+    }
+
+    @Test("31.5 Clean remote deletion cascades, duplicate keeps the tombstone stable")
+    func tombstone31CleanReplay() async throws {
+        let f = try await DeletionStores()
+        let p = provider("Clean"), m = deletionModel(p)
+        let key = p.id.uuidString
+        try await f.config.saveProvider(p)
+        try await f.config.saveModel(m)
+        let applied = try await f.remove(.providerProfile, key)
+        #expect(applied)
+        #expect(try await f.config.provider(id: p.id) == nil)
+        #expect(try await f.config.model(id: m.id) == nil)
+        let first = try #require(try await f.meta(.providerProfile, key))
+        #expect(first.deletedAt != nil)
+        #expect(first.pendingAction == nil)
+        let count = await f.engine.remoteConfigurationAppliedCount
+        let duplicate = try await f.remove(.providerProfile, key)
+        #expect(!duplicate)
+        #expect(await f.engine.remoteConfigurationAppliedCount == count)
+        #expect(try await f.meta(.providerProfile, key)?.deletedAt == first.deletedAt)
+        #expect(await f.engine.recordToSave(f.id(key)) == nil)
+    }
+
+    @Test("31.7 Explicit withdrawal of a descriptor must preserve the local vault item")
+    func tombstone31Unpublish() async throws {
+        let f = try await DeletionStores()
+        let item = CredentialRecord(kind: .websitePassword, owner: .vault,
+            origin: "https://fixture.invalid", label: "Keep local", synchronizable: true)
+        try await f.engine.saveCredentialDescriptor(item)
+        try await f.engine.unpublishCredentialDescriptor(id: item.id)
+        try await f.remove(.credentialDescriptor, item.id.uuidString)
+        #expect(try await f.credentials.record(id: item.id) != nil)
+        #expect(try await f.credentials.pendingDeletions().isEmpty)
+        #expect(await f.engine.recordToSave(f.id(item.id.uuidString)) == nil)
+    }
+
+    private func invalidForDeletion(_ p: ProviderProfile) throws -> CKRecord {
+        var invalid = p
+        invalid.displayName = "bad\nname"
+        return try remoteRecord(type: .providerProfile, id: p.id.uuidString,
+            payload: isoEncode(invalid), timestamps: ["displayName": Date()])
+    }
+
+    @Test("30.1 Deleting a rejected ID resolves only that ID, even in a mixed batch")
+    func tombstone30OnlyMatchingID() async throws {
+        let f = try await DeletionStores()
+        let a = provider("A"), b = provider("B"), c = provider("C")
+        let type = ConfigSyncRecordType.providerProfile.rawValue
+        _ = try await f.engine.applyRemote(invalidForDeletion(a))
+        let initial = await f.engine.rejectedRemoteRecordIDs
+        try #require(initial == [a.id.uuidString])
+        let valid = try remoteRecord(type: .providerProfile, id: c.id.uuidString, payload: isoEncode(c),
+                                     timestamps: ["displayName": Date()])
+        _ = try await f.engine.finishFetchBatch(modifications: [(type, try invalidForDeletion(b)), (type, valid)],
+            deletions: [(type, f.id(a.id.uuidString))], generation: 0)
+        let left = await f.engine.rejectedRemoteRecordIDs
+        #expect(left == [b.id.uuidString])
+        #expect(try await f.config.provider(id: c.id) != nil)
+        let partial = await f.engine.configurationSnapshot()
+        guard case .error = partial.status else { Issue.record("Other rejected ID was masked"); return }
+        try await f.remove(.providerProfile, b.id.uuidString)
+        _ = try await f.engine.finishFetchBatch(modifications: [], deletions: [], generation: 0)
+        #expect(await f.engine.rejectedRemoteRecordIDs.isEmpty)
+        #expect(await f.engine.batchCompletionStatus() == .synced)
+    }
+
+    @Test("30.2 SQLite tombstone failure must not clear the rejection or lose the row")
+    func tombstone30Rollback() async throws {
+        let f = try await DeletionStores()
+        let p = provider("Preserve")
+        let key = p.id.uuidString
+        try await f.config.saveProvider(p)
+        _ = try await f.engine.applyRemote(invalidForDeletion(p))
+        try #require(await f.engine.rejectedRemoteRecordIDs.contains(key))
+        let count = await f.engine.remoteConfigurationAppliedCount
+        try await f.db.writer { db in
+            try db.execute(sql: """
+                CREATE TRIGGER reject_fixture_delete BEFORE INSERT ON config_sync_metadata
+                WHEN NEW.record_type = 'ProviderProfile' AND NEW.deleted_at IS NOT NULL
+                BEGIN SELECT RAISE(ABORT, 'fixture tombstone write refused'); END;
+                """)
+        }
+        do {
+            try await f.remove(.providerProfile, key)
+            Issue.record("Metadata failure was not surfaced")
+        } catch {
+            #expect(String(describing: error).contains("fixture tombstone write refused"))
+        }
+        #expect(await f.engine.rejectedRemoteRecordIDs.contains(key))
+        #expect(try await f.config.provider(id: p.id)?.displayName == "Preserve")
+        #expect(await f.engine.remoteConfigurationAppliedCount == count)
+        #expect(try await f.meta(.providerProfile, key) == nil)
+        try await f.db.writer { db in try db.execute(sql: "DROP TRIGGER reject_fixture_delete") }
+        try await f.remove(.providerProfile, key)
+        #expect(await f.engine.rejectedRemoteRecordIDs.isEmpty)
+        #expect(try await f.config.provider(id: p.id) == nil)
+        #expect(try await f.meta(.providerProfile, key)?.deletedAt != nil)
+    }
+
+    @Test("30.3 Rejected update and subsequent delete cannot erase a later pending edit")
+    func tombstone30PendingConflict() async throws {
+        let f = try await DeletionStores()
+        var p = provider("Previous")
+        try await f.config.saveProvider(p)
+        _ = try await f.engine.applyRemote(invalidForDeletion(p))
+        let key = p.id.uuidString
+        try #require(await f.engine.rejectedRemoteRecordIDs.contains(key))
+        p.displayName = "Keep this edit"
+        try await f.engine.saveProvider(p, changedFields: ["displayName"])
+        try await f.remove(.providerProfile, key)
+        #expect(try await f.config.provider(id: p.id)?.displayName == "Keep this edit")
+        #expect(try await f.meta(.providerProfile, key)?.pendingAction == .save)
+        #expect(await f.engine.rejectedRemoteRecordIDs.isEmpty)
+        #expect(await f.engine.recordToSave(f.id(key)) != nil)
+    }
+
+    @Test("31.9 A device-only vault item is outside remote descriptor deletion")
+    func tombstone31IsolatedVault() async throws {
+        let f = try await DeletionStores()
+        let item = CredentialRecord(kind: .websitePassword, owner: .vault,
+            origin: "https://fixture.invalid", label: "Private", synchronizable: false)
+        try await f.credentials.save(item)
+        let changed = try await f.remove(.credentialDescriptor, item.id.uuidString)
+        #expect(!changed)
+        #expect(try await f.credentials.record(id: item.id)?.label == "Private")
+        #expect(try await f.credentials.pendingDeletions().isEmpty)
+        #expect(try await f.meta(.credentialDescriptor, item.id.uuidString) == nil)
+    }
+
+    @Test("30.4 A wrong type, zone or generation cannot clear a rejection")
+    func tombstone30Scope() async throws {
+        let f = try await DeletionStores()
+        let p = provider("Scope")
+        let key = p.id.uuidString
+        _ = try await f.engine.applyRemote(invalidForDeletion(p))
+        try #require(await f.engine.rejectedRemoteRecordIDs.contains(key))
+        let foreign = CKRecord.ID(recordName: key, zoneID: .init(zoneName: "Other", ownerName: CKCurrentUserDefaultName))
+        _ = try await f.engine.finishFetchBatch(modifications: [], deletions: [("ProviderProfile", foreign)], generation: 0)
+        #expect(await f.engine.rejectedRemoteRecordIDs.contains(key))
+        try await f.remove(.modelProfile, key)
+        #expect(await f.engine.rejectedRemoteRecordIDs.contains(key))
+        do {
+            _ = try await f.engine.finishFetchBatch(modifications: [],
+                deletions: [("ProviderProfile", f.id(key))], generation: 1)
+            Issue.record("Obsolete generation accepted")
+        } catch is CancellationError {}
+        #expect(await f.engine.rejectedRemoteRecordIDs.contains(key))
+        #expect(try await f.meta(.providerProfile, key) == nil)
+        try await f.remove(.providerProfile, key)
+        #expect(await f.engine.rejectedRemoteRecordIDs.isEmpty)
+    }
+
     @Test("An applied remote provider signals exactly one inbound-apply reload; rejection and deferral signal nothing")
     func appliedRejectedAndDeferredAreDistinguishable() async throws {
         let (engine, configuration, metadata) = try await makeStores()

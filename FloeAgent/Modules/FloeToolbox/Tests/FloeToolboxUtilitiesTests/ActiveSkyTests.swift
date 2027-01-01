@@ -4,6 +4,27 @@ import Testing
 @testable import FloeToolboxUtilities
 
 struct ActiveSkyTests {
+    @Test func constellationsAndPointing() {
+        let names = ["NAVSTAR 43 (USA 132)", "COSMOS 2433 [GLONASS-M]", "BEIDOU-2 G1",
+                     "GSAT0101 (GALILEO-PFM)", "Starlink-1", "ONEWEB-0001", "CSS (TIANHE)",
+                     "ISS (ZARYA)", "QZS-1R", "IRNSS-1E", "GSAT-16", "ISS OBJECT YP", "COSMOS 1234"]
+        let stars = names.enumerated().map { index, name in
+            GPSSky.Satellite(id: index, name: name, azimuth: 1, elevation: index == 4 ? 44 : 45)
+        }
+        for (index, group) in [GPSSky.Filter.gps, .glonass, .beidou, .galileo, .starlink, .oneWeb].enumerated() {
+            #expect(group.matches(stars, query: "") == [stars[index]])
+        }
+        #expect(GPSSky.Filter.stations.matches(stars, query: "") == Array(stars[6...7]))
+        #expect(GPSSky.Filter.regional.matches(stars, query: "") == Array(stars[8...9]))
+        #expect(GPSSky.Filter.starlink.matches(stars, query: "1", highOnly: true).isEmpty)
+        #expect(GPSSky.Filter.glonass.matches(stars, query: "2433", highOnly: true) == [stars[1]])
+        #expect(stars[0].turn(from: 359) == 2)
+        #expect(stars[0].turn(from: 3) == -2)
+        let prn = GPSSky.Satellite(id: 4, azimuth: 359.7, elevation: 65)
+        #expect(prn.turn(from: 0) == 0)
+        #expect(GPSSky.Filter.gps.matches([prn], query: "4") == [prn])
+    }
+
     @Test func skyPlotAndListFilters() {
         let first = GPSSky.Satellite(id: 101, name: "STARLINK-94", azimuth: 337.5, elevation: 66)
         let second = GPSSky.Satellite(id: 102, name: "ISS (ZARYA)", azimuth: 22.5, elevation: 45)

@@ -55,8 +55,25 @@ public actor ConfigSyncEngine {
     /// persisted nor acknowledged (its local copy stays authoritative and the
     /// record is redelivered until a corrected payload passes). The set is
     /// never persisted and never causes a remote write; a later successful
-    /// apply of the same record removes it.
-    public private(set) var rejectedRemoteRecordIDs: Set<String> = []
+    /// apply or committed deletion removes only the corresponding rejection.
+    public var rejectedRemoteRecordIDs: Set<String> {
+        #if canImport(CloudKit)
+        return Set(rejectedRecords.keys.map { $0.id.recordName })
+        #else
+        return []
+        #endif
+    }
+
+    #if canImport(CloudKit)
+    private struct RejectedRecord: Hashable {
+        let type: ConfigSyncRecordType
+        let id: CKRecord.ID
+    }
+
+    // A delete that suspended for a database write cannot clear a newer
+    // rejection of the same identity. No payload is retained here.
+    private var rejectedRecords: [RejectedRecord: UUID] = [:]
+    #endif
 
     private let configurationStore: ModelConfigurationStore?
     private let metadataStore: ConfigSyncMetadataStore?
@@ -861,7 +878,7 @@ public actor ConfigSyncEngine {
         for field in ["value", "updatedAt", "schemaVersion", "key"] { metadata.fieldTimestamps[field] = value.updatedAt }
         metadata.pendingAction = .save; metadata.deletedAt = nil; metadata.updatedAt = value.updatedAt
         try await configurationStore.commitApplicationSetting(value, metadata: metadata, expecting: before)
-        stageApplicationSettingSave(value.recordID)
+        stagePendingSave(value.recordID)
     }
 
     public func applicationSettings() async throws -> [ApplicationSettingRecord] {
@@ -883,7 +900,7 @@ public actor ConfigSyncEngine {
         status = .error(ConfigSyncFailure.Reason.localSettingsUnavailable.rawValue)
     }
 
-    private func stageApplicationSettingSave(_ id: String) {
+    private func stagePendingSave(_ id: String) {
         capturePendingConfigurationChange(id: id, action: .save)
         guard synchronizationEnabled, let syncEngine, let zoneID else {
             if lastFailure == nil { status = .paused }
@@ -909,7 +926,7 @@ public actor ConfigSyncEngine {
             value = try JSONDecoder().decode(ApplicationSettingRecord.self, from: merged)
                 .validated(recordID: record.recordID.recordName)
         } catch {
-            rejectedRemoteRecordIDs.insert(record.recordID.recordName)
+            rejectedRecords[.init(type: .applicationSetting, id: record.recordID)] = UUID()
             status = .error(rejectionMessage)
             FloeLogger(category: .sync).warning("applicationSettingsRejected code=invalid_payload")
             return false
@@ -924,8 +941,8 @@ public actor ConfigSyncEngine {
             cloudSystemFields: Self.archiveSystemFields(record), pendingAction: retainsLocal ? .save : nil,
             updatedAt: record.modificationDate ?? Date())
         try await configurationStore.commitApplicationSetting(value, metadata: metadata, expecting: before)
-        rejectedRemoteRecordIDs.remove(record.recordID.recordName)
-        if retainsLocal { stageApplicationSettingSave(value.recordID) }
+        rejectedRecords[.init(type: .applicationSetting, id: record.recordID)] = nil
+        if retainsLocal { stagePendingSave(value.recordID) }
         let changed = before.record?.value != value.value || before.record == nil
         if changed { signalRemoteConfigurationApplied() }
         return changed
@@ -938,8 +955,8 @@ public actor ConfigSyncEngine {
         catch ModelConfigurationStore.SettingRowError.unreadable { return false }
         // A user edit committed while the delete was in flight remains queued.
         if before.metadata?.pendingAction == .save {
-            rejectedRemoteRecordIDs.remove(id.recordName)
-            stageApplicationSettingSave(id.recordName)
+            rejectedRecords[.init(type: .applicationSetting, id: id)] = nil
+            stagePendingSave(id.recordName)
             return false
         }
         let now = Date(), value = ApplicationSettingRecord(key: key, value: nil)
@@ -947,7 +964,7 @@ public actor ConfigSyncEngine {
             recordID: id.recordName, fieldTimestamps: ["value": now, "updatedAt": now],
             deletedAt: now, updatedAt: now)
         try await configurationStore.commitApplicationSetting(value, metadata: metadata, expecting: before)
-        rejectedRemoteRecordIDs.remove(id.recordName)
+        rejectedRecords[.init(type: .applicationSetting, id: id)] = nil
         let changed = before.record?.value != nil
         if changed { signalRemoteConfigurationApplied() }
         return changed
@@ -968,7 +985,7 @@ public actor ConfigSyncEngine {
         metadata.cloudSystemFields = Self.archiveSystemFields(record)
         metadata.pendingAction = newer ? .save : nil
         try await configurationStore.commitApplicationSetting(value, metadata: metadata, expecting: before)
-        if newer { stageApplicationSettingSave(value.recordID) }
+        if newer { stagePendingSave(value.recordID) }
     }
 
     public func deleteProvider(id: UUID) async throws {
@@ -1302,13 +1319,16 @@ public actor ConfigSyncEngine {
         }
         var applied = false
         for modification in sorted {
+            try requireCurrentConfiguration(generation)
             applied = (try await applyRemote(modification.record)) || applied
         }
         for deletion in deletions {
+            try requireCurrentConfiguration(generation)
             applied = (try await applyRemoteDeletion(
-                recordID: deletion.recordID, recordType: deletion.recordType
+                recordID: deletion.recordID, recordType: deletion.recordType, generation: generation
             )) || applied
         }
+        try requireCurrentConfiguration(generation)
         if try await retryDeferredRecords() {
             // A durable deferred payload just became this device's
             // configuration outside any single record's apply path.
@@ -1344,6 +1364,7 @@ public actor ConfigSyncEngine {
                 configurationAccountDidChange()
 
             case .fetchedRecordZoneChanges(let changes):
+                guard let current = self.syncEngine, current === syncEngine else { return }
                 _ = try await finishFetchBatch(
                     modifications: changes.modifications.map {
                         (recordType: $0.record.recordType, record: $0.record)
@@ -1534,7 +1555,7 @@ public actor ConfigSyncEngine {
         if type == .applicationSetting {
             guard ApplicationSettingRecord.key(recordID: record.recordID.recordName) != nil else { return false }
             guard let dates = try? JSONDecoder().decode([String: Date].self, from: timestampsData) else {
-                rejectedRemoteRecordIDs.insert(record.recordID.recordName)
+                rejectedRecords[.init(type: .applicationSetting, id: record.recordID)] = UUID()
                 status = .error(rejectionMessage)
                 return false
             }
@@ -1568,7 +1589,7 @@ public actor ConfigSyncEngine {
                     id: record.recordID.recordName,
                     reason: error.localizedDescription
                 )
-                rejectedRemoteRecordIDs.insert(record.recordID.recordName)
+                rejectedRecords[.init(type: .providerProfile, id: record.recordID)] = UUID()
                 status = .error(rejectionMessage)
                 return false
             }
@@ -1591,7 +1612,7 @@ public actor ConfigSyncEngine {
                 FloeLogger(category: .sync).warning(
                     "rejected remote model profile \(record.recordID.recordName): \(error.localizedDescription)"
                 )
-                rejectedRemoteRecordIDs.insert(record.recordID.recordName)
+                rejectedRecords[.init(type: .modelProfile, id: record.recordID)] = UUID()
                 status = .error(rejectionMessage)
                 return false
             }
@@ -1667,7 +1688,7 @@ public actor ConfigSyncEngine {
         try await metadataStore.save(metadata)
         // A previously rejected record that now applies cleanly is no longer
         // part of the honest partial-failure state.
-        rejectedRemoteRecordIDs.remove(record.recordID.recordName)
+        rejectedRecords[.init(type: type, id: record.recordID)] = nil
         if retainsLocalChanges {
             syncEngine?.state.add(pendingRecordZoneChanges: [.saveRecord(record.recordID)])
         }
@@ -1860,8 +1881,12 @@ public actor ConfigSyncEngine {
     /// observable configuration actually changed; a deletion of an
     /// unknown-type record only tombstones metadata and returns FALSE.
     @discardableResult
-    private func applyRemoteDeletion(recordID: CKRecord.ID, recordType: String) async throws -> Bool {
+    private func applyRemoteDeletion(
+        recordID: CKRecord.ID, recordType: String, generation: UInt64
+    ) async throws -> Bool {
         guard automaticallySync || recordID.zoneID.zoneName == configuredZoneName,
+              zoneID == nil || recordID.zoneID == zoneID,
+              recordID.zoneID.ownerName == CKCurrentUserDefaultName,
               let type = ConfigSyncRecordType(rawValue: recordType), recordTypes.contains(type),
               let configurationStore,
               let metadataStore
@@ -1869,46 +1894,25 @@ public actor ConfigSyncEngine {
         if type == .applicationSetting {
             return try await applyRemoteApplicationSettingDeletion(recordID)
         }
-        var didStore = false
-        defer { if didStore { signalRemoteConfigurationApplied() } }
-        switch type {
-        case .applicationSetting: return false // handled atomically above
-        case .providerProfile:
-            if let uuid = UUID(uuidString: recordID.recordName) {
-                try await configurationStore.deleteProvider(id: uuid)
-                didStore = true
-            }
-        case .modelProfile:
-            if let uuid = UUID(uuidString: recordID.recordName) {
-                try await configurationStore.deleteModel(id: uuid)
-                didStore = true
-            }
-        case .preference:
-            let local = try await configurationStore.preferences()
-            try await configurationStore.savePreferences(
-                Self.restoringDeviceLocalModels(ModelSelectionPreferences(), from: local)
-            )
-            didStore = true
-        case .remoteHostProfile:
-            if let uuid = UUID(uuidString: recordID.recordName), let remoteHostStore {
-                try await remoteHostStore.deleteHost(id: uuid)
-                didStore = true
-            }
-        case .credentialDescriptor:
-            if let uuid = UUID(uuidString: recordID.recordName), let credentialStore {
-                try await credentialStore.delete(id: uuid)
-                didStore = true
-            }
+        let key = RejectedRecord(type: type, id: recordID)
+        let rejection = rejectedRecords[key]
+        guard let outcome = try await metadataStore.commitRemoteDeletion(
+            recordType: recordType, recordID: recordID.recordName,
+            configuration: configurationStore, hosts: remoteHostStore, credentials: credentialStore,
+            resetPreferences: { Self.restoringDeviceLocalModels(ModelSelectionPreferences(), from: $0) }
+        ) else { return false }
+        try requireCurrentConfiguration(generation)
+        if rejectedRecords[key] == rejection { rejectedRecords[key] = nil }
+        switch outcome {
+        case .restage:
+            stagePendingSave(recordID.recordName)
+            return false
+        case .unchanged:
+            return false
+        case .changed:
+            signalRemoteConfigurationApplied()
+            return true
         }
-        let now = Date()
-        try await metadataStore.save(ConfigSyncMetadata(
-            recordType: type.rawValue,
-            recordID: recordID.recordName,
-            pendingAction: nil,
-            deletedAt: now,
-            updatedAt: now
-        ))
-        return didStore
     }
 
     private func acknowledge(_ record: CKRecord) async throws {

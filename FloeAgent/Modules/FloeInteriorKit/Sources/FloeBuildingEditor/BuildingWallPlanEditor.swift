@@ -75,6 +75,7 @@ struct BuildingWallPlanEditor: View {
     @State private var picked: BuildingFurnitureSelection?
     @State private var confirmingRemoval = false
     @State private var showingWallProperties = false
+    @State private var adjusting = false
     @State private var rectangleMode = false
     @State private var rectangleStart: [Double]?
     @State private var chainOrigin: [Double]?
@@ -292,6 +293,7 @@ struct BuildingWallPlanEditor: View {
             selectedFurniture = picked?.id
         }
         .onChange(of: picked?.id) { _, id in
+            adjusting = false
             if removalPrompt?.selection.id != id { confirmingRemoval = false; removalPrompt = nil }
             selectedFurniture = id
         }
@@ -1344,38 +1346,40 @@ struct BuildingWallPlanEditor: View {
                 Label(copy("取消选中", "Deselect"), systemImage: "xmark").labelStyle(.iconOnly)
                     .frame(width: 44, height: 44)
             }
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 14) {
-                    Button {
-                        guard selection.isCurrent(in: project, on: storeyID) else { return }
-                        beginDrop(item)
-                        drop?.moving = selection
-                    } label: { Label(copy("移动", "Move"), systemImage: "arrow.up.and.down.and.arrow.left.and.right") }
-                    .accessibilityIdentifier("building.pick.move")
-                    Button {
-                        let pose = input.pose
-                        let yaw = (pose.yawDegrees + 90).truncatingRemainder(dividingBy: 360)
-                        changeFurniture(selection) {
-                            guard let frame = BuildingFurnitureFootprint(selection.item),
-                                  let turn = selection.planMove(center: [frame.center.x, frame.center.y], yaw: yaw)
-                            else { throw BuildingFurnitureMove.Problem.unsupported }
-                            try project.applyFurnitureMove(turn, selection: selection)
-                        }
-                    } label: { Label("90°", systemImage: "rotate.left") }
-                    .accessibilityIdentifier("building.pick.rotate")
-                    Button { beginDrop(item) } label: {
-                        Label(copy("复制", "Copy"), systemImage: "plus.square.on.square")
-                    }.accessibilityIdentifier("building.pick.copy")
-                    Button { inspectFurniture(selection) } label: {
-                        Label(copy("精确定位", "Position"), systemImage: "ruler")
-                    }.accessibilityIdentifier("building.pick.details")
-                    Button(role: .destructive) { removalPrompt = .init(selection: selection); confirmingRemoval = true } label: {
-                        Label(copy("移除", "Remove"), systemImage: "trash")
-                    }.accessibilityIdentifier("building.pick.remove")
+            GeometryReader { geometry in
+                let compact = geometry.size.width < 670
+                ScrollView(.horizontal) {
+                    HStack(spacing: compact ? 1 : 8) {
+                        Button {
+                            guard selection.isCurrent(in: project, on: storeyID) else { return }
+                            beginDrop(item)
+                            drop?.moving = selection
+                        } label: { Label(copy("移动", "Move"), systemImage: "arrow.up.and.down.and.arrow.left.and.right") }
+                        .accessibilityIdentifier("building.pick.move")
+                        Button { adjusting = true } label: {
+                            Label(copy("微调", "Nudge"), systemImage: "move.3d")
+                        }.accessibilityIdentifier("building.pick.adjust")
+                        Button {
+                            changeFurniture(selection) {
+                                try project.applyFurnitureMove(selection.adjusted(x: 0, y: 0, turn: 90), selection: selection)
+                            }
+                        } label: { Label("90°", systemImage: "rotate.left") }
+                        .accessibilityIdentifier("building.pick.rotate")
+                        Button { beginDrop(item) } label: {
+                            Label(copy("复制", "Copy"), systemImage: "plus.square.on.square")
+                        }.accessibilityIdentifier("building.pick.copy")
+                        Button { inspectFurniture(selection) } label: {
+                            Label(copy("精确定位", "Position"), systemImage: "ruler")
+                        }.accessibilityIdentifier("building.pick.details")
+                        Button(role: .destructive) { removalPrompt = .init(selection: selection); confirmingRemoval = true } label: {
+                            Label(copy("移除", "Remove"), systemImage: "trash")
+                        }.accessibilityIdentifier("building.pick.remove")
+                    }
+                    .labelStyle(BuildingActionLabel(compact: compact))
+                    .buttonStyle(.borderless)
+                    .frame(minHeight: 50)
                 }
-                .buttonStyle(.bordered)
-                .frame(minHeight: 50)
-            }
+            }.frame(height: 52)
         }
         .padding(.horizontal, 8)
     }
@@ -1638,7 +1642,16 @@ struct BuildingWallPlanEditor: View {
                         .padding(.horizontal, 12)
                         .accessibilityIdentifier("building.pick.fixedShelves")
                 }
-                pickedBar(picked)
+                if adjusting {
+                    BuildingFineControls(chinese: chinese, apply: { x, y, angle in
+                        guard self.picked?.id == picked.id, !confirmingRemoval, furnitureSelection == nil else { return }
+                        changeFurniture(picked) {
+                            try project.applyFurnitureMove(picked.adjusted(x: x, y: y, turn: angle), selection: picked)
+                        }
+                    }, close: { adjusting = false; failure = nil })
+                } else {
+                    pickedBar(picked)
+                }
             } else if let wall = selectedWall {
                 wallInspector(wall)
             } else if let room = selectedRoom, let snapshot {
@@ -2789,6 +2802,25 @@ private struct QuickRoomForm: View {
         }
     }
 
+    private func roomSize(_ name: String, _ w: String, _ d: String) -> some View {
+        let selected = width == w && depth == d
+        return Button {
+            width = w
+            depth = d
+        } label: {
+            VStack(spacing: 4) {
+                HStack {
+                    Text(name).font(.subheadline)
+                    if selected { Image(systemName: "checkmark.circle.fill") }
+                }
+                Text(w + " × " + d).font(.caption.monospacedDigit())
+            }.frame(maxWidth: .infinity, minHeight: 44)
+        }
+        .buttonStyle(.bordered)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+        .accessibilityIdentifier("building.preset." + w)
+    }
+
     private var preset: BuildingRoomPreset? {
         let input = [width, depth, height, thickness].compactMap {
             Double($0.trimmingCharacters(in: .whitespaces).replacingOccurrences(of: ",", with: "."))
@@ -2803,11 +2835,21 @@ private struct QuickRoomForm: View {
         NavigationStack {
             Form {
                 Section(tr("房间净尺寸（毫米）", "Inside dimensions (mm)")) {
-                    HStack {
-                        Button("4000 × 3000") { width = "4000"; depth = "3000" }
-                        Button("4200 × 3600") { width = "4200"; depth = "3600" }
-                            .accessibilityIdentifier("building.preset.4200")
-                    }.buttonStyle(.bordered)
+                    if rectangle == nil {
+                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 126))], spacing: 8) {
+                            roomSize(tr("卧室", "Bedroom"), "4000", "3000")
+                            roomSize(tr("主卧", "Main bedroom"), "4200", "3600")
+                            roomSize(tr("客厅", "Living room"), "5400", "4200")
+                            roomSize(tr("书房", "Study"), "3000", "2700")
+                        }
+                    }
+                    Button {
+                        let old = width
+                        width = depth
+                        depth = old
+                    } label: {
+                        Label(tr("交换宽深", "Swap width and depth"), systemImage: "arrow.left.arrow.right")
+                    }.accessibilityIdentifier("building.preset.swap")
                     TextField(tr("房间名称", "Room name"), text: $title)
                     field(tr("净宽", "Width"), $width, "width")
                     field(tr("净深", "Depth"), $depth, "depth")

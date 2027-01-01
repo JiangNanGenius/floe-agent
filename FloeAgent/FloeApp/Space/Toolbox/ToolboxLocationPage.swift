@@ -40,13 +40,21 @@ struct ToolboxLocationPage: View {
     @State private var requested = false
     @State private var showingSpeed = false
     @State private var pageVisible = false
+    @State private var skyVisible = false
+    @State private var skyOwner = UUID()
+    @State private var skyWindow = SpeedCompassWindow()
     private func t(_ zh: String, _ en: String) -> String { locale.language.languageCode?.identifier == "zh" ? zh : en }
 
     var body: some View {
         ToolboxLocationWorkbench(fix: showingSpeed ? nil : location.toolboxFix, phase: phase, precise: location.foregroundPrecise, places: saved.places,
             start: start, pause: pause, refresh: refresh,
             savePlace: { try await saved.save($0, $1) }, removePlace: { try await saved.remove($0) },
-            saveNote: saveNote)
+            skyVisibility: { skyVisible = $0 }, skyCompass: skyHeading, saveNote: saveNote)
+            .background { SpeedWindowProbe(reference: skyWindow).frame(width: 0, height: 0) }
+            .onChange(of: skyVisible && requested && pageVisible && scenePhase == .active && !showingSpeed) { _, active in
+                if active { location.beginForegroundObservation(owner: skyOwner, includeCompass: true) }
+                else { location.endForegroundObservation(owner: skyOwner) }
+            }
             .toolbar {
                 ToolbarItemGroup(placement: .primaryAction) {
                     Button(t("速度表", "Speedometer"), systemImage: "speedometer") { showingSpeed = true }
@@ -65,6 +73,7 @@ struct ToolboxLocationPage: View {
             .onChange(of: showingSpeed) { _, _ in reconcilePage() }
             .onDisappear {
                 pageVisible = false
+                location.endForegroundObservation(owner: skyOwner)
                 location.endForegroundObservation(owner: owner)
             }
             .safeAreaInset(edge: .bottom) {
@@ -76,6 +85,14 @@ struct ToolboxLocationPage: View {
                     }.font(.subheadline).padding().background(.bar)
                 }
             }
+    }
+
+    private func skyHeading(_ time: Date) -> (degrees: Int, accuracy: Int)? {
+        guard pageVisible, skyVisible, requested, scenePhase == .active,
+              let reading = ToolboxCompassReading(location.foregroundHeading, edge: skyWindow.topEdge,
+                  allowTrueNorth: location.foregroundPrecise, now: time),
+              reading.trueNorth, reading.accuracy <= 15 else { return nil }
+        return (reading.degrees, reading.accuracy)
     }
 
     private func reconcilePage() {

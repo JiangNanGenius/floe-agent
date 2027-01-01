@@ -703,14 +703,9 @@ public actor WebSearchService {
         guard !trimmedQuery.isEmpty else {
             throw WebRetrievalError.invalidResponse("Volcengine search query is empty")
         }
-        // The vendor's documented limit is 1...100 characters. A longer query
-        // is rejected rather than silently truncated (which would change the
-        // user's search).
-        guard trimmedQuery.count <= 100 else {
-            throw WebRetrievalError.invalidResponse(
-                "Volcengine Doubao Search accepts queries up to 100 characters; shorten the query"
-            )
-        }
+        // Both direct gateways limit Query to 100 characters. Bound only
+        // this field so the original query and separate filters stay intact.
+        let boundedQuery = String(trimmedQuery.prefix(100))
 
         var filter: [String: Any] = [
             "AuthInfoLevel": options.authoritativeOnly ? 1 : 0,
@@ -733,7 +728,7 @@ public actor WebSearchService {
         }
 
         var body: [String: Any] = [
-            "Query": trimmedQuery,
+            "Query": boundedQuery,
             "SearchType": "web",
             "Count": min(max(1, count), 50),
             "Filter": filter,

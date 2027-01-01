@@ -128,6 +128,7 @@ extension View {
 }
 
 private struct FloeHolidayHost: ViewModifier {
+    @Environment(\.colorScheme) private var themeScheme
     let ready: Bool
     @AppStorage private var ambient: String
     @AppStorage(FloeHolidayEffects.enabledKey) private var automatic = true
@@ -192,6 +193,10 @@ private struct FloeHolidayHost: ViewModifier {
         let entry = Entry(day: day, theme: animate ? style?.id : nil, revision: library.revision)
         let replay: @MainActor @Sendable () -> Void = { start = Date.now }
         content
+            #if os(iOS)
+            .tint(UIDevice.current.userInterfaceIdiom == .phone ? style?.accent(themeScheme) : nil)
+            .environment(\.floePhoneControls, UIDevice.current.userInterfaceIdiom == .phone)
+            #endif
             .environment(\.floeAmbientEffect, effect.rawValue)
             .environment(\.floeAmbientActive, canAnimate && day != 0 && effect != .none)
             .environment(\.floeThemeLibrary, library)

@@ -203,7 +203,7 @@ struct ToolboxRootView<SpaceSections: View>: View {
                     }
                 }
                 .padding(.leading, 12)
-                .background(.quaternary, in: RoundedRectangle(cornerRadius: 12))
+                .floePhoneControl(selected: searchFocused, fallback: Color(uiColor: .quaternarySystemFill), radius: 14)
                 Button(IDELanguageRunText.t("关闭搜索", "Close search"), systemImage: "xmark") {
                     searchFocused = false
                     toolSearch = ""
@@ -224,10 +224,11 @@ struct ToolboxRootView<SpaceSections: View>: View {
                     showingSearch = true
                 }
                 .frame(minWidth: 44, minHeight: 44)
+                .floePhoneControl()
                 .accessibilityIdentifier("toolbox.search.open")
             }
             if !showingSearch {
-                capturesButton.frame(minWidth: 44, minHeight: 44)
+                capturesButton.frame(minWidth: 44, minHeight: 44).floePhoneControl()
             }
         }
         .labelStyle(.iconOnly)
@@ -262,10 +263,10 @@ struct ToolboxRootView<SpaceSections: View>: View {
             Text(title)
                 .font(.subheadline.weight(selected ? .semibold : .regular))
                 .lineLimit(1)
-                .foregroundStyle(selected ? Color.accentColor : Color.primary)
+                .foregroundStyle(selected ? AnyShapeStyle(.tint) : AnyShapeStyle(.primary))
                 .padding(.horizontal, 14)
                 .padding(.vertical, 8)
-                .background(selected ? Color.accentColor.opacity(0.16) : Color.secondary.opacity(0.10), in: Capsule())
+                .floePhoneControl(selected: selected, fallback: selected ? Color.accentColor.opacity(0.16) : Color.secondary.opacity(0.10))
                 .frame(minHeight: 44)
                 .contentShape(Rectangle())
         }

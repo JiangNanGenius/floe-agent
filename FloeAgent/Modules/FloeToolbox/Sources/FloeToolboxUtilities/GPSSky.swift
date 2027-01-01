@@ -9,7 +9,13 @@ public struct GPSSky: Sendable {
         public let azimuth: Double // degrees clockwise from true north
         public let elevation: Double
 
-        public var isStarlink: Bool { name?.hasPrefix("STARLINK-") == true }
+        public var isStarlink: Bool { group == .starlink }
+        public let group: Filter
+
+        /// Signed shortest turn from the top of a level screen (true north).
+        public func turn(from heading: Int) -> Int {
+            (Int(azimuth.rounded()) - heading + 540) % 360 - 180
+        }
 
         /// Octants, clockwise from true north.
         public var octant: Int { Int((azimuth + 22.5) / 45) % 8 }
@@ -17,25 +23,43 @@ public struct GPSSky: Sendable {
         init(id: Int, name: String? = nil, azimuth: Double, elevation: Double) {
             self.id = id
             self.name = name
+            self.group = Filter.classify(name)
             self.azimuth = azimuth
             self.elevation = elevation
         }
     }
 
     public enum Filter: CaseIterable, Sendable {
-        case all, high, starlink, other
+        case gps, glonass, beidou, galileo, starlink, oneWeb, stations, regional, other, all, high
+
+        // GP Active has names, not a guaranteed constellation field. Match
+        // recognizable catalogue names only. An unnamed YUMA entry is a GPS PRN.
+        fileprivate static func classify(_ name: String?) -> Self {
+            guard let name else { return .gps }
+            let value = name.uppercased()
+            if value.hasPrefix("STARLINK-") { return .starlink }
+            if value.hasPrefix("ONEWEB-") { return .oneWeb }
+            if value.hasPrefix("NAVSTAR ") || value.hasPrefix("GPS ") { return .gps }
+            if value.contains("GLONASS") { return .glonass }
+            if value.hasPrefix("BEIDOU-") || value.hasPrefix("BEIDOU ") { return .beidou }
+            if value.contains("GALILEO") { return .galileo }
+            if value.hasPrefix("ISS (") || value.hasPrefix("CSS (") { return .stations }
+            if value.hasPrefix("QZS-") || value.hasPrefix("IRNSS-") { return .regional }
+            return .all
+        }
 
         /// Filter only the current above-horizon prediction. Do not reinterpret
         /// the catalogue as receiver locks or optical visibility.
-        public func matches(_ items: [Satellite], query: String) -> [Satellite] {
+        public func matches(_ items: [Satellite], query: String, highOnly: Bool = false) -> [Satellite] {
             let key = query.trimmingCharacters(in: .whitespacesAndNewlines)
-            if self == .all && key.isEmpty { return items }
+            if self == .all && !highOnly && key.isEmpty { return items }
             return items.filter { satellite in
+                if highOnly && satellite.elevation < 45 { return false }
                 switch self {
                 case .all: break
                 case .high: guard satellite.elevation >= 45 else { return false }
-                case .starlink: guard satellite.isStarlink else { return false }
                 case .other: guard !satellite.isStarlink else { return false }
+                default: guard satellite.group == self else { return false }
                 }
                 return key.isEmpty || String(satellite.id).contains(key)
                     || satellite.name?.localizedCaseInsensitiveContains(key) == true
