@@ -7,6 +7,18 @@ import FloeToolboxUI
 @Suite("Toolbox discovery")
 struct ToolboxDiscoveryTests {
     @Test(arguments: ["zh_CN", "en_US"])
+    func findToolsByTaskAcrossLanguages(_ identifier: String) {
+        let targets: [(String, ToolboxTool)] = [("天空图", .location), ("速度表", .location),
+            ("Starlink", .location), ("星链", .location), ("局域网扫描", .lan), ("单位换算", .calculator),
+            ("扫码", .qr), ("URL", .encoding), ("SHA256", .hash)]
+        for (name, tool) in targets {
+            let found = ToolboxDirectoryFilter.tools(availability: [tool: .available], group: .connections,
+                query: name, locale: Locale(identifier: identifier))
+            #expect(found == [tool])
+        }
+    }
+
+    @Test(arguments: ["zh_CN", "en_US"])
     func tracerouteIsDiscoverableAcrossLanguages(_ identifier: String) {
         for query in ["路由追踪", "路由跟踪", "tracerout", "Trace Route", "tracert"] {
             let matches = ToolboxDirectoryFilter.tools(

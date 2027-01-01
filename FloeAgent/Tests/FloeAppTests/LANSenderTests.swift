@@ -10,6 +10,17 @@ import os
 
 @Suite(.serialized)
 struct LANSenderTests {
+    @Test func stoppedResultsKeepNamesButNotExpiredOrChangedDevices() {
+        let shown = LANDiscovery.Device(host: "192.0.2.7", port: 53317, name: "Tablet", bonjourPin: "a")
+        let changed = LANDiscovery.Device(host: shown.host, port: shown.port, name: shown.name, bonjourPin: "b")
+        let stopped = LANDiscovery.StoppedResults(rows: [shown], now: 10)
+        #expect(stopped.current([shown], now: 99) == [shown])
+        #expect(stopped.current([changed], now: 11).isEmpty)
+        #expect(stopped.current([], now: 12).isEmpty)
+        #expect(stopped.current([shown], now: 100).isEmpty)
+        #expect(stopped.rows == [shown])
+    }
+
     private let local = LANPeer(alias: "Sender", version: "2.0", fingerprint: String(repeating: "a", count: 64),
                                 port: 53317, deviceModel: nil, deviceType: "mobile", protocol: "https")
 

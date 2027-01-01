@@ -145,14 +145,13 @@ struct LANTransferView: View {
             Button(t("取消", "Cancel"), role: .cancel) { model.stop() }
         } else {
             Section {
-                ForEach(model.nearby) { device in
-                    Button { model.connect(device) } label: {
-                        Label {
-                            VStack(alignment: .leading) {
-                                Text(verbatim: device.name).lineLimit(2)
-                                Text(verbatim: device.id).font(.caption.monospacedDigit())
-                            }
-                        } icon: { Image(systemName: "iphone.and.ipad") }
+                if let kept = model.stoppedResults {
+                    HStack {
+                        Label(t("已停止 · 保留 \(kept.rows.count) 项", "Stopped · \(kept.rows.count) results kept"),
+                              systemImage: "stop.circle").foregroundStyle(.secondary)
+                        Spacer()
+                        Button(t("清空", "Clear")) { model.clearDirectory() }
+                            .buttonStyle(.borderless).frame(minHeight: 44)
                     }
                 }
                 if model.discovering {
@@ -165,12 +164,29 @@ struct LANTransferView: View {
                     }
                     HStack {
                         if !model.discoveryAccessDenied { ProgressView() }
-                        Button(t("停止搜索", "Stop Searching")) { model.endBrowse() }
+                        Button(t("停止搜索", "Stop Searching")) { model.stopSearching() }
+                            .buttonStyle(.bordered)
                     }
                 } else {
                     Button { model.browse() } label: {
-                        Label(t("搜索 Floe 和 LocalSend", "Find Floe and LocalSend Devices"), systemImage: "dot.radiowaves.left.and.right")
-                    }
+                        Label(model.stoppedResults == nil ? t("搜索 Floe 和 LocalSend", "Find Floe and LocalSend Devices") : t("重新搜索", "Search again"),
+                              systemImage: model.stoppedResults == nil ? "dot.radiowaves.left.and.right" : "arrow.clockwise")
+                            .frame(maxWidth: .infinity, minHeight: 32)
+                    }.buttonStyle(.borderedProminent)
+                }
+                ForEach(model.stoppedResults?.rows ?? model.nearby) { device in
+                    let current = model.stoppedResults == nil || model.nearby.contains(device)
+                    Button { model.connect(device) } label: {
+                        Label {
+                            VStack(alignment: .leading) {
+                                Text(verbatim: device.name).lineLimit(2)
+                                Text(verbatim: device.id).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                                if !current {
+                                    Text(t("已过期，请重新搜索", "Expired. Search again.")).font(.caption)
+                                }
+                            }
+                        } icon: { Image(systemName: "iphone.and.ipad") }
+                    }.disabled(!current)
                 }
             } header: {
                 Text(t("附近设备", "Nearby Devices"))

@@ -33,11 +33,13 @@ import VisionKit
     @State private var showDocumentCamera = false
     @State private var documentCaptureToken: UUID?
 
+    private var surface: OpticsScannerModel.Surface {
+        model.surface(authorization: service.authorization, issue: service.issue, running: service.running)
+    }
+
     public var body: some View {
         Group {
-            switch model.surface(authorization: service.authorization,
-                                 issue: service.issue,
-                                 running: service.running) {
+            switch surface {
             case .idle: idlePanel
             case .starting: startingPanel
             case .denied: deniedPanel
@@ -63,6 +65,7 @@ import VisionKit
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
             controlBar
+                .frame(maxWidth: .infinity)
                 .padding(.horizontal, 16).padding(.vertical, 10)
                 .background(.bar)
         }
@@ -88,8 +91,8 @@ import VisionKit
             VStack(spacing: 24) {
                 OpticsMessagePanel(
                     systemImage: "qrcode.viewfinder",
-                    title: workbenchText("扫描与识别", "Scanner", locale),
-                    message: workbenchText("对准条码或二维码开始识别，也可以识别图片中的文字与二维码，或扫描多页文档。", "Point at a barcode or QR code to recognize it, recognize text and codes in an image, or scan multi-page documents.", locale),
+                    title: workbenchText("扫描条码或二维码", "Scan a barcode or QR code", locale),
+                    message: workbenchText("开始后对准图码。也可以从下方选图识别文字。", "Start the camera and point it at a code. To read text, choose an image below.", locale),
                     actionTitle: workbenchText("开始扫描", "Start Scanning", locale),
                     actionIdentifier: "toolbox.scanner.start",
                     note: model.busyNotice
@@ -322,9 +325,23 @@ import VisionKit
             }
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: 12) { controlsRow }
-                HStack(spacing: 6) { controlsRow }.labelStyle(.iconOnly)
-                ScrollView(.horizontal) { HStack(spacing: 6) { controlsRow } }
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) { controlsRow }
+                        .labelStyle(CompactActionLabel())
+                        .padding(.vertical, 2)
+                }
+                .defaultScrollAnchor(.center, for: .alignment)
             }
+        }
+    }
+
+    private struct CompactActionLabel: LabelStyle {
+        func makeBody(configuration: Configuration) -> some View {
+            VStack(spacing: 4) {
+                configuration.icon
+                configuration.title.font(.caption.weight(.medium))
+            }
+            .fixedSize(horizontal: true, vertical: false)
         }
     }
 
@@ -336,7 +353,7 @@ import VisionKit
                     systemImage: "stop.fill",
                     identifier: "toolbox.scanner.stop"
                 ) { model.stop() }
-            } else {
+            } else if surface == .idle && (!model.results.isEmpty || !model.document.pages.isEmpty) {
                 OpticsBarButton(
                     title: workbenchText("开始扫描", "Start", locale),
                     systemImage: "play.fill",
@@ -358,35 +375,39 @@ import VisionKit
                 ) { beginDocumentScan() }
                 .disabled(model.busy)
             }
-            Menu {
-                if model.canExportPDF {
-                    Button { exportPDF() } label: {
-                        Label(workbenchText("导出 PDF", "Export PDF", locale), systemImage: "doc.fill")
-                    }
-                }
-                if model.canExportPNG {
-                    Button { exportPNG() } label: {
-                        Label(workbenchText("导出图片", "Export Image", locale), systemImage: "photo")
-                    }
-                }
-                if model.canExportTXT {
-                    Button { exportTXT() } label: {
-                        Label(workbenchText("导出文字", "Export Text", locale), systemImage: "doc.text")
-                    }
-                }
-                if !model.canExportPDF && !model.canExportPNG && !model.canExportTXT {
-                    Text(workbenchText("暂无可导出的内容", "Nothing to export yet", locale))
-                }
-            } label: {
-                Label(workbenchText("导出", "Export", locale), systemImage: "square.and.arrow.up")
-                    .font(.body)
-                    .frame(minHeight: 44)
-                    .padding(.horizontal, 14)
-            }
-            .buttonStyle(.bordered)
-            .disabled(model.busy)
-            .accessibilityIdentifier("toolbox.scanner.export")
+            if !model.results.isEmpty || !model.document.pages.isEmpty { exportMenu }
         }
+    }
+
+    private var exportMenu: some View {
+        Menu {
+            if model.canExportPDF {
+                Button { exportPDF() } label: {
+                    Label(workbenchText("导出 PDF", "Export PDF", locale), systemImage: "doc.fill")
+                }
+            }
+            if model.canExportPNG {
+                Button { exportPNG() } label: {
+                    Label(workbenchText("导出图片", "Export Image", locale), systemImage: "photo")
+                }
+            }
+            if model.canExportTXT {
+                Button { exportTXT() } label: {
+                    Label(workbenchText("导出文字", "Export Text", locale), systemImage: "doc.text")
+                }
+            }
+            if !model.canExportPDF && !model.canExportPNG && !model.canExportTXT {
+                Text(workbenchText("暂无可导出的内容", "Nothing to export yet", locale))
+            }
+        } label: {
+            Label(workbenchText("导出", "Export", locale), systemImage: "square.and.arrow.up")
+                .font(.body)
+                .frame(minHeight: 44)
+                .padding(.horizontal, 14)
+        }
+        .buttonStyle(.bordered)
+        .disabled(model.busy)
+        .accessibilityIdentifier("toolbox.scanner.export")
     }
 
     // MARK: - Actions

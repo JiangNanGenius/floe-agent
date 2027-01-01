@@ -205,7 +205,12 @@ public enum ToolboxDirectoryFilter {
 
     public static func aliases(for tool: ToolboxTool) -> String {
         return switch tool {
-        case .location: "GPS GNSS 经纬度 定位 地图"
+        case .location: "GPS GNSS 经纬度 定位 地图 速度表 海拔 天空图 北斗 格洛纳斯 伽利略 星链 对星 卫星 云图 speedometer altitude sky satellites BeiDou GLONASS Starlink"
+        case .lan: "局域网扫描 局域网发现 附近设备 查找设备 Bonjour LAN discovery"
+        case .calculator: "单位换算 计算 换算器 科学计算 calculator converter units"
+        case .qr: "扫码 识别 生成 二维码 QR code scan"
+        case .encoding: "Base64 URL 编码 解码 encode decode"
+        case .hash: "文件校验 校验值 对比 checksum SHA256 SHA-256"
         case .traceroute: "路由跟踪 路由追踪 路径跟踪 路径追踪 逐跳 tracert trace route traceroute"
         case .level: "水平 倾斜 角度 校准 归零 inclinometer tilt angle"
         case .ruler: "尺子 量角器 长度 角度 protractor"
@@ -260,6 +265,8 @@ public struct ToolboxHomeView: View {
     @Environment(\.locale) private var toolboxLocale
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var localSearch = ""
+    @AppStorage("toolbox.pinnedTools.v1") private var savedPins = ""
+    @State private var editingPins = false
     private func text(_ zh: String,_ en: String) -> String { toolboxLocale.language.languageCode?.identifier == "zh" ? zh : en }
     private let availability: [ToolboxTool: ToolboxAvailability]
     private let showsAssistantAvailability: Bool
@@ -307,14 +314,26 @@ public struct ToolboxHomeView: View {
             ScrollViewReader { proxy in
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 24) {
-                        if showsFeaturedTools && !featured.isEmpty && !searching {
+                        if !searching && groupFilter?.wrappedValue == nil && !pins.isEmpty {
+                            pinnedShelf
+                        } else if showsFeaturedTools && !featured.isEmpty && !searching {
                             featuredShelf(wide: wide, width: geometry.size.width)
                         }
                         VStack(alignment: .leading, spacing: 16) {
-                            if groupFilter == nil || searching {
-                                Text(searching ? text("搜索结果", "Results") : text("全部工具", "All tools"))
-                                    .font(groupFilter == nil ? .title2.bold() : .headline)
-                                    .accessibilityAddTraits(.isHeader)
+                            if groupFilter == nil || searching || groupFilter?.wrappedValue == nil {
+                                HStack {
+                                    Text(searching ? text("搜索结果", "Results") : text("全部工具", "All tools"))
+                                        .font(.headline)
+                                        .accessibilityAddTraits(.isHeader)
+                                    Spacer()
+                                    if !searching {
+                                        Button { editingPins = true } label: {
+                                            Label(text("编辑常用", "Edit favorites"), systemImage: "pin")
+                                                .font(.subheadline).frame(minHeight: 44)
+                                        }
+                                        .accessibilityIdentifier("toolbox.pins.edit")
+                                    }
+                                }
                             }
                             if tools.isEmpty && !navigation && !transfer {
                                 ContentUnavailableView.search(text: search)
@@ -341,6 +360,7 @@ public struct ToolboxHomeView: View {
                 .scrollDismissesKeyboard(.interactively)
                 #endif
                 .onChange(of: groupFilter?.wrappedValue) { _, _ in proxy.scrollTo("directoryTop", anchor: .top) }
+                .sheet(isPresented: $editingPins) { pinEditor }
                 .onChange(of: search) { _, _ in proxy.scrollTo("directoryTop", anchor: .top) }
             }
         }
@@ -365,9 +385,103 @@ public struct ToolboxHomeView: View {
                     shortcutRow(icon: "arrow.left.arrow.right.circle",
                                 title: text("局域网传输", "Local Network Transfer"),
                                 detail: text("与附近设备收发文件", "Send and receive files with nearby devices"),
-                                identifier: "toolbox.tool.lan", action: onOpenTransfer)
+                                identifier: "toolbox.tool.transfer", action: onOpenTransfer)
                 }
                 ForEach(tools) { tool in directoryRow(tool) }
+            }
+        }
+    }
+
+    private func toolBadge<Icon: View>(@ViewBuilder icon: () -> Icon) -> some View {
+        icon().font(.title3.weight(.medium)).foregroundStyle(.tint)
+            .frame(width: 40, height: 40)
+            .background(.tint.opacity(0.11), in: RoundedRectangle(cornerRadius: 12))
+            .accessibilityHidden(true)
+    }
+
+    private var pinChoices: [String] {
+        var keys: [String] = []
+        if onOpenTransfer != nil { keys.append("transfer") }
+        if onOpenNavigation != nil { keys.append("navigation") }
+        keys += ToolboxTool.allCases.filter { availability[$0] != nil && !isUnsupported($0) }.map(\.rawValue)
+        return keys
+    }
+
+    private var pins: [String] {
+        let allowed = Set(pinChoices)
+        var seen = Set<String>()
+        return savedPins.split(separator: ",").map(String.init).filter { allowed.contains($0) && seen.insert($0).inserted }
+    }
+
+    private func pinTitle(_ key: String) -> String {
+        if let tool = ToolboxTool(rawValue: key) { return tool.title(in: toolboxLocale) }
+        return key == "transfer" ? text("局域网传输", "Local Network Transfer") : text("路线导航", "Directions")
+    }
+
+    @ViewBuilder private func pinIcon(_ key: String) -> some View {
+        if let tool = ToolboxTool(rawValue: key) { ToolboxToolIcon(tool: tool) }
+        else { Image(systemName: key == "transfer" ? "arrow.left.arrow.right.circle" : "location.fill") }
+    }
+
+    private func changePin(_ key: String) {
+        var keys = savedPins.split(separator: ",").map(String.init)
+        if keys.contains(key) { keys.removeAll { $0 == key } }
+        else if pinChoices.contains(key) { keys.append(key) }
+        savedPins = keys.joined(separator: ",")
+    }
+
+    private func pinAction(_ key: String) -> some View {
+        let selected = pins.contains(key)
+        return Button(selected ? text("从常用移除", "Remove from favorites") : text("添加到常用", "Add to favorites"),
+                      systemImage: selected ? "pin.slash" : "pin") { changePin(key) }
+    }
+
+    private var pinnedShelf: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(text("常用工具", "Favorites")).font(.headline).accessibilityAddTraits(.isHeader)
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 10) {
+                    ForEach(pins, id: \.self) { key in
+                        Button {
+                            if key == "transfer" { onOpenTransfer?() }
+                            else if key == "navigation" { onOpenNavigation?() }
+                            else if let tool = ToolboxTool(rawValue: key) { onOpen(tool) }
+                        } label: {
+                            HStack(spacing: 8) {
+                                pinIcon(key).foregroundStyle(.tint).accessibilityHidden(true)
+                                Text(pinTitle(key)).font(.subheadline.weight(.medium)).foregroundStyle(.primary)
+                            }
+                            .padding(.horizontal, 14).frame(minHeight: 48)
+                            .background(.tint.opacity(0.1), in: RoundedRectangle(cornerRadius: 15))
+                        }
+                        .buttonStyle(.plain)
+                        .contextMenu { pinAction(key) }
+                        .accessibilityIdentifier("toolbox.pinned.\(key)")
+                    }
+                }
+            }
+        }
+    }
+
+    private var pinEditor: some View {
+        NavigationStack {
+            List(pinChoices, id: \.self) { key in
+                let selected = pins.contains(key)
+                Button { changePin(key) } label: {
+                    HStack(spacing: 12) {
+                        pinIcon(key).frame(width: 28).accessibilityHidden(true)
+                        Text(pinTitle(key)).foregroundStyle(.primary)
+                        Spacer()
+                        Image(systemName: selected ? "checkmark.circle.fill" : "circle")
+                            .foregroundStyle(selected ? AnyShapeStyle(.tint) : AnyShapeStyle(.tertiary))
+                    }.frame(minHeight: 44).contentShape(Rectangle())
+                }.accessibilityAddTraits(selected ? .isSelected : [])
+            }
+            .navigationTitle(text("常用工具", "Favorites"))
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button(text("完成", "Done")) { editingPins = false }
+                }
             }
         }
     }
@@ -398,10 +512,9 @@ public struct ToolboxHomeView: View {
         VStack(spacing: 0) {
             Button(action: action) {
                 HStack(spacing: 12) {
-                    Image(systemName: icon)
-                        .foregroundStyle(.tint).frame(width: 28).accessibilityHidden(true)
+                    toolBadge { Image(systemName: icon) }
                     VStack(alignment: .leading, spacing: 3) {
-                        Text(title).font(.body).foregroundStyle(.primary)
+                        Text(title).font(.body.weight(.medium)).foregroundStyle(.primary)
                         Text(detail)
                             .font(.caption).foregroundStyle(.secondary)
                             .fixedSize(horizontal: false, vertical: true)
@@ -413,6 +526,7 @@ public struct ToolboxHomeView: View {
                 .padding(.vertical, 6).contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .contextMenu { pinAction(identifier == "toolbox.tool.transfer" ? "transfer" : "navigation") }
             .accessibilityIdentifier(identifier)
             Divider()
         }
@@ -421,6 +535,8 @@ public struct ToolboxHomeView: View {
     private var featured: [ToolboxTool] {
         featuredTools.filter { availability[$0] != nil && !isUnsupported($0) }
     }
+
+    @ScaledMetric(relativeTo: .title) private var featuredIconHeight: CGFloat = 36
 
     private func featuredShelf(wide: Bool, width: CGFloat) -> some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -432,10 +548,12 @@ public struct ToolboxHomeView: View {
                             VStack(alignment: .leading, spacing: 12) {
                                 ToolboxToolIcon(tool:tool)
                                     .font(featuredIconFont).foregroundStyle(.tint)
+                                    .frame(height: featuredIconHeight)
                                     .accessibilityHidden(true)
                                 Text(tool.title(in: toolboxLocale))
                                     .font(featuredTitleFont).foregroundStyle(.primary)
                                 Text(summary(tool)).font(featuredDetailFont).foregroundStyle(.secondary)
+                                    .lineLimit(2...)
                                     .fixedSize(horizontal: false, vertical: true)
                                 Label(text("打开", "Open"), systemImage: "arrow.right")
                                     .font(featuredDetailFont.weight(.semibold)).foregroundStyle(.tint)
@@ -473,19 +591,18 @@ public struct ToolboxHomeView: View {
     private var featuredIconFont: Font { .title }
     private var featuredTitleFont: Font { .title3.weight(.semibold) }
     private var featuredDetailFont: Font { .subheadline }
-    private let featuredMinHeight: CGFloat = 150
+    private let featuredMinHeight: CGFloat = 116
     private let featuredPadding: CGFloat = 16
-    private func featuredCardWidth(wide: Bool, width: CGFloat) -> CGFloat { wide ? 300 : max(220, width - 68) }
+    private func featuredCardWidth(wide: Bool, width: CGFloat) -> CGFloat { wide ? min(270, (width - 60) / 3) : min(255, max(200, width - 68)) }
     #endif
 
     private func directoryRow(_ tool: ToolboxTool) -> some View {
         VStack(spacing: 0) {
             Button { onOpen(tool) } label: {
                 HStack(spacing: 12) {
-                    ToolboxToolIcon(tool:tool).foregroundStyle(.tint).frame(width: 28)
-                        .fixedSize().accessibilityHidden(true)
+                    toolBadge { ToolboxToolIcon(tool: tool) }
                     VStack(alignment: .leading, spacing: 3) {
-                        Text(tool.title(in: toolboxLocale)).font(.body).foregroundStyle(.primary)
+                        Text(tool.title(in: toolboxLocale)).font(.body.weight(.medium)).foregroundStyle(.primary)
                             .fixedSize(horizontal: false, vertical: true)
                         Text(statusOrSummary(tool)).font(.caption).foregroundStyle(.secondary)
                             .fixedSize(horizontal: false, vertical: true)
@@ -506,6 +623,7 @@ public struct ToolboxHomeView: View {
             }
             .buttonStyle(.plain)
             .disabled(isUnsupported(tool))
+            .contextMenu { pinAction(tool.rawValue) }
             .accessibilityIdentifier("toolbox.tool.\(tool.rawValue)")
             Divider()
         }

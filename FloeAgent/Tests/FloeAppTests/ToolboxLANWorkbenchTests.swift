@@ -76,6 +76,36 @@ private actor LANUIControlledService: DiagnosticWorkbenchService {
         #expect(!model.running && !model.failed && recorder.states.count == 2)
         await model.close()
     }
+    @Test func stopFreezesVisibleResultsWithoutReportingSuccess() async throws {
+        let service = LANUIControlledService(), recorder = LANRequestRecorder()
+        let model = try DiagnosticWorkbenchModel(tool: .lan, service: service,
+            onRequestState: { _, state in recorder.states.append(state) })
+        let work = try #require(model.run())
+        await service.wait(1)
+        let first = LANDiscoveredService(name: "shown", serviceType: "_http._tcp", domain: "local.")
+        let late = LANDiscoveredService(name: "late", serviceType: "_http._tcp", domain: "local.")
+        await service.emit(1, .serviceFound(first))
+        for _ in 0..<100 where model.lanServices.isEmpty { await Task.yield() }
+        #expect(model.lanServices.map(\.name) == ["shown"])
+        model.cancel()
+        await service.emit(1, .serviceFound(late))
+        await service.finish(1, report(.foundDevices, [late]))
+        await work.value
+        #expect(model.cancelled && !model.running && model.lanReport == nil)
+        #expect(model.lanServices.map(\.name) == ["shown"])
+        #expect(recorder.states.count == 2)
+        if case .cancelled = recorder.states.last {} else { Issue.record("Expected a cancelled request") }
+
+        let next = try #require(model.run())
+        #expect(model.lanServices.isEmpty && !model.cancelled)
+        await service.wait(2)
+        await service.finish(2, report(.foundDevices, [late]))
+        await next.value
+        #expect(model.lanServices.map(\.name) == ["late"])
+        model.clearLANResults()
+        #expect(model.lanServices.isEmpty && model.request == nil && model.lanReport == nil)
+        await model.close()
+    }
     @Test func cancelledLateEventsAndReportCannotOverwriteANewerResult() async throws {
         let service = LANUIControlledService(), recorder = LANRequestRecorder()
         let model = try DiagnosticWorkbenchModel(tool:.lan,service:service,onRequestState:{ _, state in recorder.states.append(state) })

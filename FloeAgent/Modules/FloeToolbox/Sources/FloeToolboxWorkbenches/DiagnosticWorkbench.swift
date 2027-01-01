@@ -548,7 +548,9 @@ public struct TracerouteSummary: Equatable, Sendable {
         previous?.cancel(); operation = nil; running = false
         if wasRunning {
             if tool != .traceroute { rows = [] }
-            lanServices = []; lanReport = nil; failure = nil; failed = false; cancelled = true
+            // A user stop freezes the rows already on screen. The invalidated
+            // generation fences queued updates; there is no completed report.
+            lanReport = nil; failure = nil; failed = false; cancelled = true
             if let request { onRequestState?(request, .cancelled) }
         }
         if tool == .traceroute, let previous, stopDrain == nil {
@@ -764,7 +766,23 @@ public struct TracerouteSummary: Equatable, Sendable {
         if let index = lanServices.firstIndex(where: { $0.key == service.key }) { lanServices[index] = service }
         else if lanServices.count < 256 { lanServices.append(service) }
     }
-    public func close() async { closed = true; cancel(); await service.stop(); await waitUntilStopped() }
+    public func clearLANResults() {
+        guard tool == .lan, !running else { return }
+        lanServices = []
+        lanReport = nil
+        request = nil
+        cancelled = false
+        failure = nil
+        failed = false
+    }
+
+    public func close() async {
+        closed = true
+        cancel()
+        clearLANResults()
+        await service.stop()
+        await waitUntilStopped()
+    }
 }
 public struct DiagnosticWorkbenchView: View {
     @ObservedObject private var model: DiagnosticWorkbenchModel
@@ -818,11 +836,7 @@ public struct DiagnosticWorkbenchView: View {
                     }
                     if model.tool == .port { TextField(workbenchText("端口，以逗号分隔","Comma-separated ports",locale),text:$model.ports).disabled(model.running) }
                     if model.tool == .dns { Picker(workbenchText("记录类型","Record type",locale),selection:$model.recordType) { ForEach(DNSRecordType.allCases,id:\.rawValue) { Text(String(describing:$0).uppercased()).tag($0) } }.disabled(model.running) }
-                    HStack {
-                        Button(workbenchText("开始","Start",locale)) { model.run() }.disabled(model.running || model.stopping)
-                        if model.running { ProgressView().controlSize(.small); Button(workbenchText("停止","Stop",locale)) { model.cancel() } }
-                        if model.stopping { ProgressView().controlSize(.small); Text(workbenchText("正在停止…", "Stopping…", locale)).foregroundStyle(.secondary) }
-                    }
+                    checkControls
                 }
             }
             if let error = model.failure {
@@ -833,7 +847,7 @@ public struct DiagnosticWorkbenchView: View {
                     }
                 }
             }
-            if model.tool != .lan {
+            if model.tool != .lan && (model.request != nil || model.tool == .traceroute) {
             Section(workbenchText("结果","Results",locale)) {
                 if let request = model.request {
                     LabeledContent(workbenchText("本次检测","This check",locale),value:request.description)
@@ -848,7 +862,18 @@ public struct DiagnosticWorkbenchView: View {
                         if model.tool == .traceroute {
                             traceRow(row)
                         } else {
-                            LabeledContent(row.title) { Text(display(row)).textSelection(.enabled) }
+                            ViewThatFits(in: .horizontal) {
+                                HStack(spacing: 12) {
+                                    Text(row.title).foregroundStyle(.secondary).fixedSize()
+                                    Spacer(minLength: 8)
+                                    Text(display(row)).monospacedDigit().fixedSize().textSelection(.enabled)
+                                }
+                                VStack(alignment: .leading, spacing: 5) {
+                                    Text(row.title).font(.caption).foregroundStyle(.secondary)
+                                    Text(display(row)).monospacedDigit().textSelection(.enabled)
+                                }
+                            }
+                            .padding(.vertical, 3)
                         }
                         if let information = row.ipInformation {
                             TracerouteIPInformationSummary(information: information) {
@@ -891,6 +916,26 @@ public struct DiagnosticWorkbenchView: View {
     }
     private var emptyTarget: Bool { model.target.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
     private var hideTimeouts: Bool { hidingTimeoutsFor != nil && hidingTimeoutsFor == model.request?.id }
+
+    @ViewBuilder private var checkControls: some View {
+        if model.stopping {
+            ProgressView(workbenchText("正在停止…", "Stopping…", locale))
+        } else if model.running {
+            Button { model.cancel() } label: {
+                HStack(spacing: 10) {
+                    ProgressView().controlSize(.small)
+                    Text(workbenchText("停止", "Stop", locale))
+                }.frame(maxWidth: .infinity, minHeight: 32)
+            }.buttonStyle(.bordered)
+        } else {
+            Button { model.run() } label: {
+                let first = model.request == nil
+                Label(first ? workbenchText("开始", "Start", locale) : workbenchText("重新检测", "Run again", locale),
+                      systemImage: first ? "play.fill" : "arrow.clockwise")
+                    .frame(maxWidth: .infinity, minHeight: 32)
+            }.buttonStyle(.borderedProminent)
+        }
+    }
 
     private var traceActions: some View {
         HStack(spacing: 12) {

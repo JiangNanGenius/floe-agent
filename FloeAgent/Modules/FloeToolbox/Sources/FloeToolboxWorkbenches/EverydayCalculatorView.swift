@@ -163,6 +163,8 @@ public struct ToolboxCalculatorView: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var panel: Panel = .calculator
     @State private var copiedResult = false
+    @State private var showsFunctions = false
+    @FocusState private var editing: Bool
     @State private var converterInput = "1"
 
     public init() {}
@@ -198,7 +200,7 @@ public struct ToolboxCalculatorView: View {
     @ViewBuilder private func calculatorLayout(wide: Bool) -> some View {
         if wide {
             HStack(alignment: .top, spacing: 0) {
-                calculatorPanel.frame(maxWidth: .infinity, maxHeight: .infinity)
+                ScrollView { calculatorPanel }.frame(maxWidth: .infinity, maxHeight: .infinity)
                 Divider()
                 historyPanel.frame(width: 300)
             }
@@ -207,7 +209,7 @@ public struct ToolboxCalculatorView: View {
                 VStack(spacing: 16) {
                     calculatorPanel
                     historyPanel
-                }.padding(.horizontal, 16).padding(.bottom, 16)
+                }.padding(.bottom, 16)
             }
         }
     }
@@ -215,16 +217,47 @@ public struct ToolboxCalculatorView: View {
     private var calculatorPanel: some View {
         VStack(spacing: 12) {
             display
-            Picker(workbenchText("角度单位", "Angle unit", locale), selection: $model.angleMode) {
-                Text("DEG").tag(EverydayCalculator.AngleMode.degrees)
-                Text("RAD").tag(EverydayCalculator.AngleMode.radians)
+            ViewThatFits(in: .horizontal) {
+                HStack { functionToggle; Spacer(); anglePicker }
+                VStack(alignment: .leading) { functionToggle; anglePicker }
             }
-            .pickerStyle(.segmented)
-            .frame(width: 180)
+            if showsFunctions {
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 48), spacing: 8)], spacing: 8) {
+                    ForEach(functionKeys, id: \.self) { key in padButton(key) }
+                }
+            }
             pad
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 12)
+    }
+
+    private var functionKeys: [EverydayPadKey] {
+        [.function("sin(", "sin"), .function("cos(", "cos"), .function("tan(", "tan"),
+         .function("sqrt(", "√"), .constant("pi", "π"), .function("ln(", "ln"),
+         .function("log(", "log"), .suffix("^2", "x²"), .constant("e", "e"), .symbol("^")]
+    }
+
+    private var functionToggle: some View {
+        Button {
+            editing = false
+            showsFunctions.toggle()
+        } label: {
+            Label(workbenchText("科学", "Scientific", locale),
+                  systemImage: showsFunctions ? "chevron.up" : "chevron.down")
+                .frame(minHeight: 44)
+        }
+        .accessibilityValue(showsFunctions ? workbenchText("已展开", "Expanded", locale) : workbenchText("已折叠", "Collapsed", locale))
+        .accessibilityIdentifier("toolbox.calculator.scientific")
+    }
+
+    private var anglePicker: some View {
+        Picker(workbenchText("角度单位", "Angle unit", locale), selection: $model.angleMode) {
+            Text("DEG").tag(EverydayCalculator.AngleMode.degrees)
+            Text("RAD").tag(EverydayCalculator.AngleMode.radians)
+        }
+        .pickerStyle(.segmented)
+        .frame(width: 138)
     }
 
     private var display: some View {
@@ -239,6 +272,8 @@ public struct ToolboxCalculatorView: View {
                     .keyboardType(.numbersAndPunctuation)
                     .textInputAutocapitalization(.never)
                     #endif
+                    .focused($editing)
+                    .lineLimit(1...4)
                     .accessibilityIdentifier("toolbox.calculator.expression")
             }
             HStack(spacing: 8) {
@@ -279,18 +314,17 @@ public struct ToolboxCalculatorView: View {
             }
         }
         .padding(12)
-        .background(Color.secondary.opacity(0.07), in: RoundedRectangle(cornerRadius: 12))
+        .background(.tint.opacity(0.07), in: RoundedRectangle(cornerRadius: 18))
         .onChange(of: model.result) { _, _ in copiedResult = false }
     }
 
     private var pad: some View {
         let rows: [[EverydayPadKey]] = [
-            [.clear, .delete, .symbol("("), .symbol(")"), .symbol("^")],
-            [.function("sin(", "sin"), .function("cos(", "cos"), .function("tan(", "tan"), .function("sqrt(", "√"), .constant("pi", "π")],
-            [.function("ln(", "ln"), .function("log(", "log"), .suffix("^2", "x²"), .constant("e", "e"), .toggleSign],
-            [.digit("7"), .digit("8"), .digit("9"), .symbol("\u{00F7}"), .symbol("\u{00D7}")],
-            [.digit("4"), .digit("5"), .digit("6"), .symbol("+"), .symbol("\u{2212}")],
-            [.digit("1"), .digit("2"), .digit("3"), .digit("0"), .symbol(".")],
+            [.clear, .symbol("("), .symbol(")"), .symbol("÷")],
+            [.digit("7"), .digit("8"), .digit("9"), .symbol("×")],
+            [.digit("4"), .digit("5"), .digit("6"), .symbol("−")],
+            [.digit("1"), .digit("2"), .digit("3"), .symbol("+")],
+            [.toggleSign, .digit("0"), .symbol("."), .delete],
         ]
         return VStack(spacing: 8) {
             ForEach(rows, id: \.self) { row in
@@ -299,6 +333,7 @@ public struct ToolboxCalculatorView: View {
                 }
             }
             Button {
+                editing = false
                 model.evaluate()
             } label: {
                 Label(workbenchText("计算", "Calculate", locale), systemImage: "equal")
@@ -311,6 +346,7 @@ public struct ToolboxCalculatorView: View {
 
     private func padButton(_ key: EverydayPadKey) -> some View {
         Button {
+            editing = false
             switch key {
             case .clear: model.clear()
             case .delete: model.deleteLast()
@@ -320,11 +356,12 @@ public struct ToolboxCalculatorView: View {
             }
         } label: {
             Text(key.label)
-                .font(.title3).frame(maxWidth: .infinity, minHeight: 48)
+                .font(.title3.weight(.medium)).lineLimit(1).minimumScaleFactor(0.65)
+                .frame(maxWidth: .infinity, minHeight: 48)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .background(key.tint.opacity(0.14), in: RoundedRectangle(cornerRadius: 10))
+        .background(key.tint.opacity(0.09), in: RoundedRectangle(cornerRadius: 16))
         .foregroundStyle(key.tint)
         .accessibilityLabel(key.accessibilityLabel(locale))
         .accessibilityIdentifier("toolbox.calculator.key.\(key.identifier)")
@@ -432,7 +469,7 @@ private enum EverydayPadKey: Hashable {
     var tint: Color {
         switch self {
         case .digit, .constant: return .primary
-        case .symbol, .function, .suffix, .toggleSign: return .blue
+        case .symbol, .function, .suffix, .toggleSign: return .accentColor
         case .clear, .delete: return .red
         }
     }

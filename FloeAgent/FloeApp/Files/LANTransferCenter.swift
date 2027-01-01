@@ -21,6 +21,7 @@ final class LANTransferCenter: ObservableObject {
     @Published private(set) var selection: [LANOutgoing] = []
     @Published private(set) var inbox: [LANStoredFile] = []
     @Published private(set) var nearby: [LANDiscovery.Device] = []
+    @Published private(set) var stoppedResults: LANDiscovery.StoppedResults?
     @Published private(set) var discoveryAddress: String?
     @Published private(set) var announced = false
     @Published private(set) var receiverAddress: LANNearby?
@@ -197,7 +198,10 @@ final class LANTransferCenter: ObservableObject {
     }
 
     private func beginDirectory(on network: LANInterface) {
-        if directory?.network != network { directory = LANDiscovery(network: network) }
+        if stoppedResults != nil || directory?.network != network {
+            stoppedResults = nil
+            directory = LANDiscovery(network: network)
+        }
         nearby = directory?.devices(now: ProcessInfo.processInfo.systemUptime) ?? []
         expiry?.cancel()
         expiry = Task { [weak self] in
@@ -205,7 +209,7 @@ final class LANTransferCenter: ObservableObject {
                 do { try await Task.sleep(for: .seconds(2)) } catch { return }
                 guard let self, self.directory != nil else { return }
                 self.refreshDirectory()
-                if !self.discovering && !self.waiting && self.nearby.isEmpty { return }
+                if !self.discovering && !self.waiting && self.nearby.isEmpty && self.stoppedResults == nil { return }
             }
         }
     }
@@ -217,7 +221,9 @@ final class LANTransferCenter: ObservableObject {
             if discovering { endBrowse(); notice = networkError }
             return
         }
-        let devices = directory?.devices(now: ProcessInfo.processInfo.systemUptime) ?? []
+        let now = ProcessInfo.processInfo.systemUptime
+        let live = directory?.devices(now: now) ?? []
+        let devices = stoppedResults?.current(live, now: now) ?? live
         if nearby != devices { nearby = devices }
     }
 
@@ -225,6 +231,7 @@ final class LANTransferCenter: ObservableObject {
         expiry?.cancel()
         expiry = nil
         directory = nil
+        stoppedResults = nil
         nearby = []
     }
 
@@ -234,7 +241,13 @@ final class LANTransferCenter: ObservableObject {
         refreshDirectory()
     }
 
-    func endBrowse() {
+    func stopSearching() {
+        guard discovering else { return }
+        let keep = !discoveryAccessDenied && !nearby.isEmpty && directory?.network == LANInterface.current()
+        endBrowse(retainVisibleResults: keep)
+    }
+
+    private func endBrowse(retainVisibleResults: Bool = false) {
         guard discovering else { return }
         browseID = UUID()
         browser?.cancel()
@@ -249,7 +262,12 @@ final class LANTransferCenter: ObservableObject {
         work?.cancel()
         work = nil
         discovering = false
-        clearDirectory()
+        if retainVisibleResults {
+            stoppedResults = .init(rows: nearby, now: ProcessInfo.processInfo.systemUptime)
+            refreshDirectory()
+        } else {
+            clearDirectory()
+        }
     }
 
     func connect(_ device: LANDiscovery.Device) {
@@ -592,6 +610,7 @@ final class LANTransferCenter: ObservableObject {
         work?.cancel()
         work = nil
         endBrowse()
+        if stoppedResults != nil { clearDirectory() }
         listener?.cancel()
         listener = nil
         inbound?.stop()

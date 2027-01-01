@@ -49,11 +49,11 @@ import UIKit
     public var body: some View {
         Group {
             switch surface {
-            case .idle: idlePanel
+            case .idle: messageSurface { idlePanel }
             case .starting: startingPanel
-            case .denied: deniedPanel
-            case .busy: busyPanel
-            case .interrupted: interruptedPanel
+            case .denied: messageSurface { deniedPanel }
+            case .busy: messageSurface { busyPanel }
+            case .interrupted: messageSurface { interruptedPanel }
             case .running: runningSurface
             case .frozen: frozenSurface
             }
@@ -78,12 +78,19 @@ import UIKit
 
     // MARK: - Surfaces
 
+    private func messageSurface<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
+        ViewThatFits(in: .vertical) {
+            content()
+            ScrollView { content() }
+        }
+    }
+
     private var idlePanel: some View {
         OpticsMessagePanel(
             systemImage: "camera.viewfinder",
-            title: workbenchText("放大镜", "Magnifier", locale),
-            message: workbenchText("使用相机实时放大画面，支持对焦、冻结和照明。", "Use the camera to magnify live view with focus, freeze, and lighting.", locale),
-            actionTitle: workbenchText("开始", "Start", locale),
+            title: workbenchText("放大细节", "See details up close", locale),
+            message: workbenchText("拖动滑块变焦，点冻结仔细查看。", "Drag the slider to zoom and tap Freeze for a closer look.", locale),
+            actionTitle: workbenchText("打开相机", "Open camera", locale),
             actionIdentifier: "toolbox.magnifier.start",
             note: busyNotice ? workbenchText("相机正被其他工具使用，请稍后再试。", "The camera is in use by another tool. Try again shortly.", locale) : nil
         ) {
@@ -184,12 +191,21 @@ import UIKit
 
     private var controlBar: some View {
         ViewThatFits(in: .horizontal) {
-            HStack(spacing: 16) { controlsRow }
-            VStack(spacing: 10) { controlsRow }
+            HStack(spacing: 16) {
+                captureActions
+                zoomControl.frame(minWidth: 210)
+            }
+            VStack(spacing: 6) {
+                zoomControl
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 12) { captureActions }
+                    HStack(spacing: 12) { captureActions }.labelStyle(.iconOnly)
+                }
+            }
         }
     }
 
-    private var controlsRow: some View {
+    private var captureActions: some View {
         Group {
             if frozenImage == nil {
                 freezeButton
@@ -197,7 +213,6 @@ import UIKit
                 resumeButton
             }
             torchButton
-            zoomControl
         }
     }
 
@@ -380,11 +395,14 @@ struct OpticsMessagePanel: View {
     let action: () -> Void
 
     var body: some View {
-        VStack(spacing: 20) {
+        VStack(spacing: 14) {
             Image(systemName: systemImage)
-                .font(.system(size: 44))
-                .foregroundStyle(.secondary)
-            Text(title).font(.title2.weight(.semibold))
+                .font(.system(size: 36, weight: .medium))
+                .foregroundStyle(.tint)
+                .frame(width: 76, height: 76)
+                .background(.tint.opacity(0.12), in: Circle())
+                .accessibilityHidden(true)
+            Text(title).font(.title2.weight(.semibold)).multilineTextAlignment(.center)
             Text(message)
                 .font(.callout)
                 .foregroundStyle(.secondary)
@@ -392,10 +410,9 @@ struct OpticsMessagePanel: View {
                 .frame(maxWidth: 460)
             if let actionTitle {
                 Button(action: action) {
-                    Label(actionTitle, systemImage: "play.fill")
-                        .font(.body)
-                        .frame(minHeight: 44)
-                        .padding(.horizontal, 18)
+                    Label(actionTitle, systemImage: "camera.fill")
+                        .font(.headline)
+                        .frame(maxWidth: 260, minHeight: 44)
                 }
                 .buttonStyle(.borderedProminent)
                 .accessibilityIdentifier(actionIdentifier ?? "")
@@ -409,7 +426,7 @@ struct OpticsMessagePanel: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .padding(32)
+        .padding(20)
     }
 }
 

@@ -100,6 +100,24 @@ struct LANDiscovery {
         }
     }
 
+    /// Manual stop retains the displayed rows for this sheet, not a new
+    /// trust decision. A stopped Bonjour observation also needs an expiry.
+    struct StoppedResults: Sendable {
+        let rows: [Device]
+        private let deadline: TimeInterval
+
+        init(rows: [Device], now: TimeInterval) {
+            self.rows = rows
+            deadline = now + 90
+        }
+
+        func current(_ devices: [Device], now: TimeInterval) -> [Device] {
+            guard now < deadline else { return [] }
+            let entries = Dictionary(devices.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+            return rows.filter { entries[$0.id] == $0 }
+        }
+    }
+
     let network: LANInterface
     var bonjour: [LANNearby] = []
     private var registrations: [String: (Device, TimeInterval)] = [:]

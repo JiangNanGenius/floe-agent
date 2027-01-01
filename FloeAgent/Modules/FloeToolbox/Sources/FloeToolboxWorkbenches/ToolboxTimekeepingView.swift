@@ -127,7 +127,7 @@ import FloeToolboxUtilities
     private func timeReading(_ value: Double, hundredths: Bool = false, style: Font.TextStyle) -> some View {
         let text = ToolboxTimeText.duration(value, hundredths: hundredths)
         return ViewThatFits(in: .horizontal) {
-            Text(text).font(.system(style, design: .rounded).monospacedDigit().weight(.medium))
+            Text(text).font(.system(style, design: .rounded).monospacedDigit().weight(.semibold))
             Text(text).font(.body.monospacedDigit())
         }
     }
@@ -188,8 +188,10 @@ import FloeToolboxUtilities
                 }
             }
             if service.state.timers.isEmpty {
-                ContentUnavailableView(t("还没有倒计时", "No timers yet"), systemImage: "timer",
-                    description: Text(t("选一个常用时长，或添加自定义倒计时。", "Choose a preset or add your own timer.")))
+                Label(t("点时长立即开始，或点添加自定义时长。", "Tap a preset to start, or tap Add for a custom duration."),
+                      systemImage: "timer")
+                    .font(.subheadline).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
             LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 12, alignment: .top), count: wide ? 2 : 1), spacing: 12) {
                 ForEach(service.state.timers) { timer in timerCard(timer, now: now) }
@@ -260,7 +262,10 @@ import FloeToolboxUtilities
                     }
                 }
             }
-            Divider()
+            ProgressView(value: min(1, max(0, remaining / max(1, timer.duration))))
+                .progressViewStyle(.linear)
+                .tint(timer.phase == .running ? Color.accentColor : Color.secondary)
+                .accessibilityHidden(true)
             Toggle(t("到时响铃", "Ring when finished"), isOn: Binding(get: { timer.reminder }, set: { service.setReminder($0, for: timer.id) }))
                 .font(.subheadline).frame(minHeight: 44)
                 .disabled(reminders == nil || service.reminderStatus[timer.id] == .working)

@@ -163,7 +163,11 @@ public struct ToolboxTextUtilityView: View {
             } else {
                 Form {
                     Section(workbenchText("输入","Input",locale)) { inputEditor.frame(minHeight:160,maxHeight:240) }
-                    Section(workbenchText("结果","Result",locale)) { resultContent.frame(minHeight:180) }
+                    if model.busy || model.failed || model.lastAction != nil {
+                        Section(workbenchText("结果","Result",locale)) {
+                            resultContent.frame(minHeight: model.lastAction == nil ? 64 : 220)
+                        }
+                    }
                 }
             }
         }
@@ -225,8 +229,9 @@ public struct ToolboxTextUtilityView: View {
         Button {
             inputFocused = false; model.start(action)
         } label: {
-            Label(model.failed ? workbenchText("重试转换","Retry conversion",locale):title(action),systemImage:"arrow.left.arrow.right")
-                .frame(minHeight:44)
+            Label(model.failed ? workbenchText("重试","Retry",locale) : workbenchText("转换","Convert",locale),
+                  systemImage:"arrow.right")
+                .frame(minHeight:32)
         }.buttonStyle(.borderedProminent).disabled(model.input.isEmpty || model.busy)
             .accessibilityIdentifier("toolbox.utility.convert")
     }
@@ -241,7 +246,12 @@ public struct ToolboxTextUtilityView: View {
             }
         } else if let lastAction=model.lastAction {
             VStack(alignment:.leading,spacing:12) {
-                Text(title(lastAction)).font(.subheadline).foregroundStyle(.secondary)
+                HStack {
+                    Text(title(lastAction)).font(.subheadline.weight(.medium))
+                    Spacer()
+                    Text(ByteCountFormatter.string(fromByteCount: Int64(model.output.utf8.count), countStyle: .file))
+                        .monospacedDigit().font(.caption).foregroundStyle(.secondary)
+                }
                 if model.output.isEmpty {
                     ContentUnavailableView(workbenchText("结果为空","Empty result",locale),systemImage:"text.alignleft",description:Text(workbenchText("转换已完成，输出为空。","Conversion completed with empty output.",locale)))
                 } else {
@@ -253,7 +263,7 @@ public struct ToolboxTextUtilityView: View {
                     ViewThatFits(in:.horizontal) {
                         HStack(spacing:12) { resultActions }
                         VStack(alignment:.leading,spacing:8) { resultActions }
-                    }
+                    }.buttonStyle(.bordered)
                 }
             }
         } else {
@@ -299,10 +309,13 @@ public struct ToolboxQRView: View {
                 TextField(workbenchText("文本或网址","Text or URL",locale),text:$generator.input,axis:.vertical)
                     .autocorrectionDisabled().focused($editingInput).accessibilityIdentifier("toolbox.qr.input")
                 ToolboxQRSettings(generator)
-                Button(workbenchText("生成二维码", "Generate QR code", locale), systemImage: "qrcode") {
+                Button {
                     editingInput = false
                     generator.start()
-                }.disabled(generator.input.isEmpty || generator.busy).accessibilityIdentifier("toolbox.qr.generate")
+                } label: {
+                    Label(workbenchText("生成二维码", "Generate QR code", locale), systemImage: "qrcode")
+                        .frame(maxWidth: .infinity, minHeight: 32)
+                }.buttonStyle(.borderedProminent).disabled(generator.input.isEmpty || generator.busy).accessibilityIdentifier("toolbox.qr.generate")
                 if generator.busy { ProgressView() }
                 if generator.failed {
                     Label(workbenchText("未能生成，请检查内容长度后重试。","Unable to generate. Check the text length and retry.",locale),systemImage:"exclamationmark.triangle").foregroundStyle(.secondary)
@@ -310,7 +323,7 @@ public struct ToolboxQRView: View {
             }
             if let png = generator.png {
                 Section {
-                    qrImage(png).interpolation(.none).resizable().scaledToFit().frame(maxWidth:320,maxHeight:320).accessibilityLabel(workbenchText("生成的二维码","Generated QR code",locale))
+                    qrImage(png).interpolation(.none).resizable().scaledToFit().frame(maxWidth:320,maxHeight:320).frame(maxWidth: .infinity).accessibilityLabel(workbenchText("生成的二维码","Generated QR code",locale))
                     Button(workbenchText("导出图片","Export image",locale),systemImage:"square.and.arrow.up") { if let current = generator.png { exportImage(current) } }
                         .accessibilityIdentifier("toolbox.qr.export")
                 }
@@ -501,7 +514,12 @@ public struct ChecksumWorkbenchView: View {
                 Picker(workbenchText("算法","Algorithm",locale),selection:$model.algorithm) {
                     ForEach(ToolboxChecksumAlgorithm.allCases,id:\.self) {Text($0.rawValue.uppercased()).tag($0)}
                 }.disabled(model.busy).accessibilityIdentifier("toolbox.checksum.algorithm")
-                Button(model.failed ? workbenchText("重新选择文件并计算","Choose a file and retry",locale):workbenchText("选择文件并计算","Choose file and calculate",locale),systemImage:"doc.badge.plus") {model.selectAndCalculate()}
+                Button { model.selectAndCalculate() } label: {
+                    Label(model.failed ? workbenchText("重新选择文件","Choose another file",locale)
+                                       : workbenchText("选择文件并计算","Choose file and calculate",locale),
+                          systemImage:"doc.badge.plus")
+                        .frame(maxWidth: .infinity, minHeight: 32)
+                }.buttonStyle(.borderedProminent)
                     .disabled(model.busy).accessibilityIdentifier("toolbox.checksum.choose")
                 if !model.title.isEmpty {
                     LabeledContent(workbenchText("文件","File",locale)) {Text(model.title).lineLimit(3).textSelection(.enabled)}
@@ -539,7 +557,10 @@ public struct ChecksumWorkbenchView: View {
             } else if model.cancelled {
                 Section {Label(workbenchText("校验已停止","Checksum stopped",locale),systemImage:"stop.circle");Text(workbenchText("可以重新选择文件继续。","Choose a file to start again.",locale)).foregroundStyle(.secondary)}
             } else if !model.busy {
-                Section {ContentUnavailableView(workbenchText("尚无校验结果","No checksum yet",locale),systemImage:"doc.text.magnifyingglass",description:Text(workbenchText("选择文件后计算摘要，并可与来源提供的校验值比较。","Choose a file to calculate its checksum and compare it with the value supplied by the source.",locale)))}
+                Section {
+                    Label(workbenchText("计算完成后可粘贴原校验值进行比较。", "After calculating, paste the expected checksum to compare.", locale),
+                          systemImage: "equal.circle").font(.subheadline).foregroundStyle(.secondary)
+                }
             }
         }.navigationTitle(workbenchText("文件校验","File checksum",locale))
             .onChange(of:model.result) {_,_ in copied=false}

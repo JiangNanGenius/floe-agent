@@ -118,32 +118,57 @@ struct LANDiscoveryWorkbenchSections: View {
                     Text(workbenchText("\(String(format:"%g",seconds)) 秒", "\(String(format:"%g",seconds)) seconds", locale)).tag(seconds)
                 }
             }.disabled(model.running).accessibilityIdentifier("toolbox.lan.seconds")
-            HStack {
-                if model.running {
-                    ProgressView().controlSize(.small)
-                    Text(workbenchText("正在发现…", "Discovering…", locale)).foregroundStyle(.secondary)
-                    Spacer()
-                    Button(workbenchText("停止", "Stop", locale), role: .cancel) { model.cancel() }
-                        .accessibilityIdentifier("toolbox.lan.cancel")
-                } else {
-                    Button(model.request == nil ? workbenchText("开始发现", "Find devices", locale) : workbenchText("重新发现", "Scan again", locale), systemImage: "magnifyingglass") { model.run() }
-                        .disabled(!model.lanConfiguration.isValid)
-                        .accessibilityIdentifier("toolbox.lan.start")
+            if model.running {
+                Button { model.cancel() } label: {
+                    Label(workbenchText("停止", "Stop", locale), systemImage: "stop.fill")
+                        .frame(maxWidth: .infinity, minHeight: 32)
                 }
+                .buttonStyle(.bordered)
+                .accessibilityIdentifier("toolbox.lan.cancel")
+            } else {
+                Button { model.run() } label: {
+                    Label(model.request == nil ? workbenchText("开始发现", "Find devices", locale)
+                                               : workbenchText("重新发现", "Scan again", locale),
+                          systemImage: model.request == nil ? "magnifyingglass" : "arrow.clockwise")
+                        .frame(maxWidth: .infinity, minHeight: 32)
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(!model.lanConfiguration.isValid)
+                .accessibilityIdentifier("toolbox.lan.start")
             }
         } footer: {
-            Text(workbenchText("查找同一局域网中主动广播的设备。未出现的设备也可直接输入地址检测。", "Find devices advertising on the same local network. You can also check a device by entering its address.", locale))
-        }
-        Section(workbenchText("发现结果", "Discovered", locale)) {
-            if let scope = model.request?.lanConfiguration {
-                Text(scope.summary(in:locale)).font(.caption).foregroundStyle(.secondary)
+            if model.request == nil {
+                Text(workbenchText("显示同一局域网内主动广播的设备。", "Shows devices advertising on this local network.", locale))
             }
-            status
+        }
+        Section {
+            HStack(spacing: 12) {
+                if model.running { ProgressView().controlSize(.small) }
+                VStack(alignment: .leading, spacing: 4) {
+                    status
+                    if let scope = model.request?.lanConfiguration {
+                        Text(scope.summary(in: locale)).font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+                Spacer(minLength: 0)
+                if !model.running && !model.lanServices.isEmpty {
+                    Button(workbenchText("清空", "Clear", locale)) { model.clearLANResults() }
+                        .buttonStyle(.borderless)
+                        .frame(minWidth: 44, minHeight: 44)
+                        .accessibilityLabel(workbenchText("清空发现结果", "Clear discovery results", locale))
+                        .accessibilityIdentifier("toolbox.lan.clear")
+                }
+            }
             ForEach(model.lanServices, id: \.key) { service in
                 HStack(spacing: 12) {
-                    Image(systemName: icon(service.serviceType)).foregroundStyle(.secondary).frame(width: 24)
+                    Image(systemName: icon(service.serviceType)).foregroundStyle(.tint)
+                        .frame(width: 38, height: 38)
+                        .background(.tint.opacity(0.11), in: RoundedRectangle(cornerRadius: 11))
+                        .accessibilityHidden(true)
                     VStack(alignment: .leading, spacing: 4) {
-                        Text(service.name).lineLimit(2)
+                        Text(service.name).font(.headline).lineLimit(2)
+                        Text(LANWorkbenchConfiguration.serviceTitle(service.serviceType, in: locale))
+                            .font(.caption).foregroundStyle(.secondary)
                         if let endpoint = endpoint(service) {
                             Text(endpointLabel(endpoint.0, endpoint.1)).font(.callout).foregroundStyle(.secondary).textSelection(.enabled)
                         } else {
@@ -173,6 +198,8 @@ struct LANDiscoveryWorkbenchSections: View {
                     }
                 }
             }
+        } header: {
+            Text(workbenchText("发现结果", "Discovered", locale))
         }.accessibilityElement(children: .contain)
         Section(workbenchText("直接检测", "Check an address", locale)) {
             TextField(workbenchText("IP 地址或主机名", "IP address or hostname", locale), text: $model.target)
@@ -192,7 +219,11 @@ struct LANDiscoveryWorkbenchSections: View {
     }
     @ViewBuilder private var status: some View {
         if model.cancelled {
-            Text(workbenchText("本次发现已停止。", "Discovery stopped.", locale)).foregroundStyle(.secondary)
+            let count = model.lanServices.count
+            Label(count == 0 ? workbenchText("本次发现已停止。", "Discovery stopped.", locale)
+                             : workbenchText("已停止 · 保留 \(count) 项", "Stopped · \(count) results kept", locale),
+                  systemImage: "stop.circle")
+                .font(.subheadline.weight(.medium))
                 .accessibilityIdentifier("toolbox.lan.status")
         } else if let report = model.lanReport {
             switch report.status {
@@ -217,7 +248,7 @@ struct LANDiscoveryWorkbenchSections: View {
                 Button(workbenchText("使用全部设备", "Use all devices", locale)) { model.lanConfiguration.preset = .all }
             }
         } else if model.running {
-            Text(workbenchText("已发现 \(model.lanServices.count) 项，正在继续查找与解析地址。", "Found \(model.lanServices.count) results. Still discovering and resolving addresses.", locale))
+            Text(workbenchText("正在发现 · \(model.lanServices.count) 项", "Discovering · \(model.lanServices.count) results", locale))
                 .foregroundStyle(.secondary).accessibilityIdentifier("toolbox.lan.status")
         } else if model.failure == nil {
             Text(workbenchText("选择范围后开始发现。", "Choose a scope, then find devices.", locale)).foregroundStyle(.secondary)
