@@ -207,7 +207,8 @@ public actor ProviderRunEngine {
             }
             let window = config.model.limits.contextTokens
             let reserve = config.model.limits.configuredMaxOutputTokens ?? min(16_384, window / 4)
-            func remaining(_ messages: [ProviderMessage], _ pairs: [ReplayedToolPair]) -> Int {
+            func remaining(_ messages: [ProviderMessage], _ pairs: [ReplayedToolPair],
+                           _ schemas: [ToolSchemaDescriptor]) -> Int {
                 ProviderRequestSizer.measure(
                     messages: messages, schemas: schemas, replayedToolPairs: pairs,
                     contextWindowTokens: window, reservedOutputTokens: reserve,
@@ -215,12 +216,12 @@ public actor ProviderRunEngine {
             }
             // Keep the original conversation and newest whole tool pairs. The
             // model window bounds replay, never the number of actions in a run.
-            if trimmed || (replay.pairs.count > 1 && remaining(messages, replay.pairs) == 0) {
+            if trimmed || (replay.pairs.count > 1 && remaining(messages, replay.pairs, schemas) == 0) {
                 messages.append(ProviderMessage(role: "system", text:
                     "Older tool exchanges were omitted to fit context. Preserve completed work. Verify current state before repeating any action."))
                 trimmed = true
-                if remaining(messages, replay.pairs) == 0 {
-                    var budget = remaining(messages, [])
+                if remaining(messages, replay.pairs, schemas) == 0 {
+                    var budget = remaining(messages, [], schemas)
                     var keep = 0
                     for pair in replay.pairs.reversed() {
                         let cost = ProviderRequestSizer.measure(messages: [], schemas: [], replayedToolPairs: [pair],
@@ -242,7 +243,7 @@ public actor ProviderRunEngine {
                     }
                 }
             }
-            guard remaining(messages, replay.pairs) > 0 else {
+            guard remaining(messages, replay.pairs, schemas) > 0 else {
                 emit(.error(FloeL10n.isChinese ? "上下文已满，请缩短输入或调整模型的上下文和最大输出。" :
                     "Context full. Shorten the input or adjust the model’s context and output limits."))
                 return
