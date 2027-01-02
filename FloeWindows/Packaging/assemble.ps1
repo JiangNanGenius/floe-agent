@@ -29,6 +29,15 @@ Copy-Item "$root\..\LICENSE" "$Output\LICENSE.txt"
 Copy-Item "$root\NOTICE.md" $Output
 $licenses = New-Item -ItemType Directory "$Output\Licenses"
 Copy-Item "$root\Core\Licenses\ZXing-Cpp.txt" $licenses
+Copy-Item "$PSScriptRoot\Floe-Portable-Setup.cmd" $Output
+$fonts = New-Item -ItemType Directory "$Output\Fonts"
+$fontSource = 'https://raw.githubusercontent.com/notofonts/noto-cjk/f8d157532fbfaeda587e826d4cd5b21a49186f7c/Sans'
+function Get-FloeFontInput([string]$resource, [string]$target, [string]$digest) {
+    Invoke-WebRequest -Uri "$fontSource/$resource" -OutFile $target -MaximumRetryCount 3 -RetryIntervalSec 4
+    if ((Get-FileHash -LiteralPath $target -Algorithm SHA256).Hash -ne $digest) { throw "Font input mismatch $resource" }
+}
+Get-FloeFontInput 'Mono/NotoSansMonoCJKsc-Regular.otf' "$fonts\NotoSansMonoCJKsc-Regular.otf" 'ec04cc376b34887cedbdf84074e2e226ed2761eeabdcb9173fc1dd7bfd153ef7'
+Get-FloeFontInput 'LICENSE' "$licenses\NotoSansMonoCJKsc-OFL.txt" '6a73f9541c2de74158c0e7cf6b0a58ef774f5a780bf191f2d7ec9cc53efe2bf2'
 foreach ($name in 'LICENSE.txt','NOTICE.txt') {
     Copy-Item "$root\..\FloeAgent\ThirdParty\swift-crypto\$name" "$licenses\swift-crypto-$name"
 }

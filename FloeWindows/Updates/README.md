@@ -1,7 +1,7 @@
 # Floe.Windows.Updates
 
 Signed self-update system and NSIS setup for the **Floe Agent Windows**
-(1.0.6, build 15, Windows 11 x64, user-level, no elevation, no
+(1.0.7, build 16, Windows 11 x64, user-level, no elevation, no
 Authenticode).
 
 Trust model: one fixed public feed serves a **single signed envelope**
@@ -89,3 +89,10 @@ only current + previous versions and only touches well-formed
 Use the [Windows workflow](../../.github/workflows/windows-preview.yml) for packaging and the [release instructions](../README.md) for publication. The installer and update ZIP come from the same self-contained application.
 
 Run `python FloeWindows/Qualification/ota.py` from the repository with .NET 10, Python and cryptography installed. This creates a disposable copy of the library with its own temporary test pin. It tests signed feeds, wrong-key and wrong-channel refusal, and a modified payload. On Windows it also checks redirect handling, two successive application upgrades, version pruning, failed-start rollback and data retention. The installed desktop app is checked separately by `Packaging/package.ps1`.
+
+## Portable ZIP
+
+A flat extraction uses its own manifest. The root executable resolves the active version in
+`.floe-portable/versions` through a relative version pointer. The signed download, recheck,
+health signal and rollback are shared with Setup. The original files remain the first rollback target.
+The optional registration script is independent of checking for or applying an update.

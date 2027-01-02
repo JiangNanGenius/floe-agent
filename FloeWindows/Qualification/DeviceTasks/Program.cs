@@ -5,6 +5,35 @@ using System.Security.Cryptography;
 using Floe.Windows;
 using Floe.Windows.Link;
 
+#if WINDOWS
+if (args is ["--portable-setup-check", "--smoke-test"])
+{
+    if (Environment.GetEnvironmentVariable("GITHUB_ACTIONS") != "true" ||
+        Environment.GetEnvironmentVariable("RUNNER_ENVIRONMENT") != "github-hosted")
+        throw new InvalidOperationException("Disposable Windows runner required");
+    var root = AppContext.BaseDirectory;
+    const string key = @"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\FloePortable.exe";
+    const string fonts = @"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Fonts";
+    const string name = "Noto Sans Mono CJK SC Regular (OpenType)";
+    foreach (var machine in new[] { false, true })
+    {
+        var hive = machine ? Microsoft.Win32.Registry.LocalMachine : Microsoft.Win32.Registry.CurrentUser;
+        using var existing = hive.OpenSubKey(key);
+        using var prior = hive.OpenSubKey(fonts);
+        if (existing != null || prior?.GetValue(name) != null) throw new InvalidDataException("Unexpected portable registration");
+        PortableSetup.Apply(root, machine);
+        PortableSetup.Apply(root, machine);
+        using var alias = hive.OpenSubKey(key);
+        using var registered = hive.OpenSubKey(fonts);
+        if (!Equals(alias?.GetValue(""), Path.Combine(root, "FloeAgent.exe")) ||
+            registered?.GetValue(name) is not string location ||
+            !File.Exists(machine ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Fonts),location) : location))
+            throw new InvalidDataException("Portable registration failed");
+        Console.WriteLine("PASS portable setup and repeat " + (machine ? "all users" : "current user"));
+    }
+    return;
+}
+#endif
 if (args is ["--windows-access", "--smoke-test"])
 {
     await WindowsAccessTests.Verify();

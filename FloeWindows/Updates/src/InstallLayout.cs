@@ -11,7 +11,7 @@ namespace Floe.Windows.Updates;
 ///   InstallRoot\current                     junction -&gt; active version dir
 ///   InstallRoot\updates\                    downloads, staged state, logs
 /// </summary>
-public sealed class InstallLayout
+public sealed partial class InstallLayout
 {
     public const string VersionsDirectoryName = "versions";
     public const string CurrentLinkName = "current";
@@ -20,14 +20,15 @@ public sealed class InstallLayout
     public const string DownloadDirectoryName = "download";
     public const string StagingDirectoryName = "staging";
 
-    public InstallLayout(string installRoot)
+    public InstallLayout(string installRoot, bool portable = false)
     {
         if (string.IsNullOrWhiteSpace(installRoot))
         {
             throw new ArgumentException("Install root must not be empty.", nameof(installRoot));
         }
 
-        InstallRoot = Path.GetFullPath(installRoot);
+        InstallRoot = Path.TrimEndingDirectorySeparator(Path.GetFullPath(installRoot));
+        Portable = portable;
     }
 
     // Shortcuts use current, while the update helper and post-update launch
@@ -46,9 +47,9 @@ public sealed class InstallLayout
 
     public string InstallRoot { get; }
 
-    public string VersionsDirectory => Path.Combine(InstallRoot, VersionsDirectoryName);
+    public string VersionsDirectory => Path.Combine(Container, VersionsDirectoryName);
     public string CurrentLinkPath => Path.Combine(InstallRoot, CurrentLinkName);
-    public string UpdatesDirectory => Path.Combine(InstallRoot, UpdatesDirectoryName);
+    public string UpdatesDirectory => Path.Combine(Container, UpdatesDirectoryName);
     public string StateFilePath => Path.Combine(UpdatesDirectory, StateFileName);
     public string DownloadDirectory => Path.Combine(UpdatesDirectory, DownloadDirectoryName);
     public string StagingDirectory => Path.Combine(UpdatesDirectory, StagingDirectoryName);
@@ -96,6 +97,20 @@ public sealed class InstallLayout
             throw new InstallLayoutException($"Installation root '{InstallRoot}' does not exist.");
         }
 
+        if (Portable)
+        {
+            CheckPortablePaths();
+            var original = ReadTarget(InstallRoot, original: true);
+            if (!File.Exists(PortablePointer)) return original;
+            if (new FileInfo(PortablePointer).Length > 128)
+                throw new InstallLayoutException("Invalid portable version pointer.");
+            var name = File.ReadAllText(PortablePointer);
+            if (name.Trim() != name) throw new InstallLayoutException("Invalid portable version pointer.");
+            var active = ReadTarget(VersionDirectoryPath(name));
+            if (active.Build <= original.Build || VersionComparer.CompareVersions(active.Version, original.Version) < 0)
+                throw new InstallLayoutException("Invalid portable version selection.");
+            return active;
+        }
         string? target = null;
         if (Directory.Exists(CurrentLinkPath))
         {
@@ -121,6 +136,11 @@ public sealed class InstallLayout
                 "The 'current' link is missing and no unique version directory exists.");
         }
 
+        return ReadTarget(target);
+    }
+
+    private InstalledInfo ReadTarget(string target, bool original = false)
+    {
         var manifestPath = Path.Combine(target, UpdateConstants.InstallManifestFileName);
         if (!File.Exists(manifestPath))
         {
@@ -138,12 +158,13 @@ public sealed class InstallLayout
         }
 
         if (manifest.EntryPoint != UpdateConstants.EntryPointFileName ||
-            !string.Equals(VersionDirectoryPath(VersionDirectoryName(manifest)), Path.GetFullPath(target),
-                StringComparison.OrdinalIgnoreCase) ||
+            !IsVersionDirectoryName(VersionDirectoryName(manifest)) ||
+            (!original && !string.Equals(VersionDirectoryPath(VersionDirectoryName(manifest)), Path.GetFullPath(target),
+                StringComparison.OrdinalIgnoreCase)) ||
             File.GetAttributes(target).HasFlag(FileAttributes.ReparsePoint))
             throw new InstallLayoutException("Unexpected installation target.");
         var entryPoint = Path.Combine(target, manifest.EntryPoint);
-        if (!File.Exists(entryPoint))
+        if (!File.Exists(entryPoint) || (Portable && File.GetAttributes(entryPoint).HasFlag(FileAttributes.ReparsePoint)))
         {
             throw new InstallLayoutException($"Entry point '{entryPoint}' is missing.");
         }
@@ -153,6 +174,11 @@ public sealed class InstallLayout
 
     public void EnsureUpdatesDirectories()
     {
+        if (Portable)
+        {
+            CheckPortablePaths();
+            Directory.CreateDirectory(VersionsDirectory);
+        }
         Directory.CreateDirectory(DownloadDirectory);
         Directory.CreateDirectory(StagingDirectory);
     }

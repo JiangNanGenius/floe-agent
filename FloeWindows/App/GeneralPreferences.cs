@@ -58,7 +58,7 @@ internal sealed record GeneralChange(string Mode, bool AutoCheck, bool Queue, bo
     }
 
     internal static bool ShouldCheck(Preferences saved, bool manual, long now, bool busy, bool visible)
-        => manual || (saved.AutoCheckUpdates && !busy && visible && now - saved.LastCheck >= 86_400_000);
+        => manual || (saved.AutoCheckUpdates && !busy && visible && now - (Floe.Windows.Updates.UpdateOptions.Default.Portable ? saved.PortableLastCheck : saved.LastCheck) >= 86_400_000);
 }
 
 internal sealed class LoginChanged : IOException;
@@ -73,9 +73,10 @@ internal interface ILoginEntry
 [SupportedOSPlatform("windows")]
 internal sealed class WindowsLoginEntry : ILoginEntry
 {
-    private const string Key = @"Software\Microsoft\Windows\CurrentVersion\Run", Name = "FloeAgent";
+    private const string Key = @"Software\Microsoft\Windows\CurrentVersion\Run";
+    private static string Name => Floe.Windows.Updates.UpdateOptions.Default.Portable ? "FloeAgentPortable" : "FloeAgent";
     public LoginCommand Command => new("\"" + Path.Combine(Floe.Windows.Updates.UpdateOptions.Default.InstallRoot,
-        "current", "FloeAgent.exe") + "\" --tray");
+        Floe.Windows.Updates.UpdateOptions.Default.Portable ? "" : "current", "FloeAgent.exe") + "\" --tray");
     public LoginCommand? Read()
     {
         using var key = Registry.CurrentUser.OpenSubKey(Key);

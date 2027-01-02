@@ -230,6 +230,19 @@ internal sealed partial class Workbench : Window
             if (Environment.GetCommandLineArgs().Contains("--tray") && prefs.Tray) Hide();
             try { if (prefs.Bridge) await app.Bridge(true); }
             catch (Exception e) { Notice(e.Message, true); }
+#if WINDOWS
+            var options = Floe.Windows.Updates.UpdateOptions.Default;
+            if (options.Portable && IsVisible && !Environment.GetCommandLineArgs().Contains("--floe-update-health")
+                && prefs.PortableSetupOffered != options.InstallRoot && File.Exists(Path.Combine(options.InstallRoot, "Floe-Portable-Setup.cmd")))
+            {
+                prefs.PortableSetupOffered = options.InstallRoot;
+                try { db.Save(prefs); } catch (Exception e) { Notice(e.Message, true); }
+                if (await Confirm(T("建议初始化绿色版", "Set up Floe portable?"),
+                    T("注册启动入口并安装中文等宽字体，可选择仅当前用户或所有用户。取消不影响基本功能和更新，以后可运行 Floe-Portable-Setup.cmd。",
+                      "Register a launch shortcut and install a Chinese monospace font for yourself or everyone. Skip to use Floe and updates now. You can run Floe-Portable-Setup.cmd later.")))
+                    PortableSetup.Launch(["--portable-setup"]);
+            }
+#endif
             StartSchedules();
             periodic.Start();
             await CheckUpdates(false);
@@ -380,7 +393,7 @@ internal sealed partial class Workbench : Window
         scroll = Place(body, new ScrollViewer { Content = transcript, IsVisible = selected != null }, 0, 1);
         greeting=null;
         if (selected == null) FirstRun(body);
-        console = new TextBox { IsReadOnly = true, Text = console.Text, TextWrapping = TextWrapping.Wrap, FontFamily = FontFamily.Parse("Cascadia Mono,Consolas,Menlo"), FontSize = 14, Height = 136 };
+        console = new TextBox { IsReadOnly = true, Text = console.Text, TextWrapping = TextWrapping.Wrap, FontFamily = FontFamily.Parse("Cascadia Mono,Consolas,Noto Sans Mono CJK SC,Menlo"), FontSize = 14, Height = 136 };
         terminal = Place(body, new Expander
         {
             Header = ActivityTitle,

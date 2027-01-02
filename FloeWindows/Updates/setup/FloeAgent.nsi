@@ -5,7 +5,7 @@
 ; the signed updater can switch versions atomically.
 ;
 ; Build (see tools/build_installer.ps1):
-;   makensis /DAPP_VERSION=1.0.6 /DAPP_BUILD=15 ^
+;   makensis /DAPP_VERSION=1.0.7 /DAPP_BUILD=16 ^
 ;            /DPUBLISH_DIR=<dotnet publish output> /DOUT_DIR=<output dir> ^
 ;            FloeAgent.nsi
 ;
@@ -14,10 +14,10 @@
 ; application files. The separate profile is never migrated or removed.
 
 !ifndef APP_VERSION
-  !define APP_VERSION "1.0.6"
+  !define APP_VERSION "1.0.7"
 !endif
 !ifndef APP_BUILD
-  !define APP_BUILD "15"
+  !define APP_BUILD "16"
 !endif
 !ifndef PUBLISH_DIR
   !define PUBLISH_DIR "publish"

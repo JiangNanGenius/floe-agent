@@ -38,11 +38,14 @@ internal sealed class Program : Application
             int apply = Array.IndexOf(args, "--floe-update-apply");
             if (apply >= 0)
             {
-                var allowed = new InstallLayout(UpdateOptions.Default.InstallRoot).StateFilePath;
+                var allowed = new InstallLayout(UpdateOptions.Default.InstallRoot, UpdateOptions.Default.Portable).StateFilePath;
                 if (args.Length != 2 || apply != 0 || !string.Equals(args[1], allowed, StringComparison.OrdinalIgnoreCase))
                     return 3;
                 return UpdateApplyMode.TryHandleApply(args, out var code) ? code : 3;
             }
+#if WINDOWS
+            if (PortableSetup.Launch(args) is int launched) return launched;
+#endif
             if (WindowsAccess.Prepare(args) is int result) return result;
             StartupHealth.RegisterPendingFromCommandLine(args);
         }

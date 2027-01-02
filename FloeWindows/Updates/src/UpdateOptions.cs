@@ -41,12 +41,22 @@ public sealed record UpdateOptions
     /// <summary>Optional real download progress (bytes received).</summary>
     public IProgress<long>? DownloadProgress { get; init; }
 
-    /// <summary>Production defaults for the running installation.</summary>
-    public static UpdateOptions Default => new()
+    public bool Portable { get; init; }
+
+    public static UpdateOptions Default => ForDirectory(AppContext.BaseDirectory);
+
+    public static UpdateOptions ForDirectory(string directory)
     {
-        FeedUrl = UpdateConstants.DefaultFeedUrl,
-        InstallRoot = InstallLayout.ApplicationRoot(AppContext.BaseDirectory) ?? Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-            UpdateConstants.AppName),
-    };
+        var installed = InstallLayout.ApplicationRoot(directory);
+        if (installed != null) return new() { FeedUrl = UpdateConstants.DefaultFeedUrl, InstallRoot = installed };
+        var app = new DirectoryInfo(Path.GetFullPath(directory));
+        // The root EXE stays the stable launcher. A running update lives two
+        // levels below the private container. Never search the installed copy.
+        var container = app.Parent?.Parent;
+        if (container?.Name == InstallLayout.PortableFolder &&
+            app.Parent?.Name == InstallLayout.VersionsDirectoryName &&
+            InstallLayout.IsVersionDirectoryName(app.Name) && container.Parent != null)
+            app = container.Parent;
+        return new() { FeedUrl = UpdateConstants.DefaultFeedUrl, InstallRoot = app.FullName, Portable = true };
+    }
 }

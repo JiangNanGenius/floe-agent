@@ -33,7 +33,7 @@ public sealed class Updater
     public Updater(UpdateOptions options)
     {
         _options = options;
-        _layout = new InstallLayout(options.InstallRoot);
+        _layout = new InstallLayout(options.InstallRoot, options.Portable);
         _downloader = new UpdateDownloader(options);
     }
 
@@ -97,7 +97,7 @@ public sealed class Updater
             Phase = "SwitchPending",
             Release = release,
             VersionDirectoryName = InstallLayout.VersionDirectoryName(release),
-            PreviousVersionDirectoryName = Path.GetFileName(installed.VersionDirectory),
+            PreviousVersionDirectoryName = InstallLayout.VersionDirectoryName(installed.Manifest),
             ParentPid = Environment.ProcessId,
             SwitchId = switchId,
             InstallRoot = _layout.InstallRoot,
@@ -115,6 +115,7 @@ public sealed class Updater
     public Task RunStartupRecoveryAsync(CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
+        _layout.CheckPortablePaths();
         var state = UpdateStateStore.Read(_layout.StateFilePath);
         if (state is null)
         {
@@ -126,7 +127,7 @@ public sealed class Updater
             !InstallLayout.IsVersionDirectoryName(state.PreviousVersionDirectoryName ?? "") ||
             state.PreviousVersionDirectoryName == state.VersionDirectoryName)
             throw new UpdateException("Invalid update recovery state.");
-        var active = Path.GetFileName(_layout.ResolveInstalled().VersionDirectory);
+        var active = InstallLayout.VersionDirectoryName(_layout.ResolveInstalled().Manifest);
         if (state.Phase == "Confirmed" && active != state.VersionDirectoryName ||
             state.Phase == "RolledBack" && active != state.PreviousVersionDirectoryName) return Task.CompletedTask;
         switch (state.Phase)
@@ -160,7 +161,9 @@ public sealed class Updater
         string? currentTarget = null;
         try
         {
-            currentTarget = Junction.ReadTarget(_layout.CurrentLinkPath);
+            currentTarget = _layout.Portable
+                ? InstallLayout.VersionDirectoryName(_layout.ResolveInstalled().Manifest)
+                : Junction.ReadTarget(_layout.CurrentLinkPath);
         }
         catch (Exception)
         {

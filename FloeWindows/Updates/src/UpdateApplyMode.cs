@@ -32,7 +32,7 @@ public static class UpdateApplyMode
             return false;
         }
 
-        var allowed = new InstallLayout(options.InstallRoot).StateFilePath;
+        var allowed = new InstallLayout(options.InstallRoot, options.Portable).StateFilePath;
         exitCode = index == 0 && args.Length == 2 && string.Equals(args[1], allowed, StringComparison.OrdinalIgnoreCase)
             ? RunApplyAsync(allowed, options).GetAwaiter().GetResult() : 3;
         return true;
@@ -55,7 +55,7 @@ public static class UpdateApplyMode
 
             ValidateState(state);
 
-            var layout = new InstallLayout(options.InstallRoot);
+            var layout = new InstallLayout(options.InstallRoot, options.Portable);
             var release = state.Release
                 ?? throw new UpdateException("SwitchPending state has no release.");
 
@@ -94,7 +94,7 @@ public static class UpdateApplyMode
             var installed = layout.ResolveInstalled();
             if (state.Schema != UpdateStateStore.Schema ||
                 !string.Equals(state.InstallRoot, layout.InstallRoot, StringComparison.OrdinalIgnoreCase) ||
-                state.PreviousVersionDirectoryName != Path.GetFileName(installed.VersionDirectory) ||
+                state.PreviousVersionDirectoryName != InstallLayout.VersionDirectoryName(installed.Manifest) ||
                 state.VersionDirectoryName != InstallLayout.VersionDirectoryName(release) ||
                 !VersionComparer.IsUpgrade(release, installed))
                 throw new UpdateException("Staged update no longer matches the installation.");
@@ -184,7 +184,7 @@ public static class UpdateApplyMode
                 FailureReason = healthy ? null : "New build did not signal health within the timeout.",
                 UpdatedAtUtc = DateTime.UtcNow,
             });
-            var previousDirectory = layout.VersionDirectoryPath(previousName!);
+            var previousDirectory = layout.ResolveInstalled().VersionDirectory;
             var previousEntryPoint = Path.Combine(previousDirectory, UpdateConstants.EntryPointFileName);
             if (File.Exists(previousEntryPoint))
             {
@@ -308,6 +308,11 @@ public static class UpdateApplyMode
     /// </summary>
     private static void SwitchCurrentLink(InstallLayout layout, string versionDirectoryName)
     {
+        if (layout.Portable)
+        {
+            layout.SelectPortableVersion(versionDirectoryName);
+            return;
+        }
         var newLink = layout.CurrentLinkPath + ".new-" + Guid.NewGuid().ToString("N");
         var oldLink = layout.CurrentLinkPath + ".old-" + Guid.NewGuid().ToString("N");
         Junction.Create(newLink, layout.VersionDirectoryPath(versionDirectoryName));

@@ -29,7 +29,13 @@ try
     {
         case "version":
             {
-                var installed = new InstallLayout(options.InstallRoot).ResolveInstalled();
+                var installed = new InstallLayout(options.InstallRoot, options.Portable).ResolveInstalled();
+                if (options.Portable)
+                {
+                    var chosen = InstallLayout.PortableLaunchTarget(options.InstallRoot) ?? Path.Combine(options.InstallRoot, "FloeAgent.exe");
+                    if (!string.Equals(chosen, installed.EntryPointPath, StringComparison.OrdinalIgnoreCase))
+                        throw new InvalidDataException("Portable redirect did not resolve the active version");
+                }
                 Console.WriteLine($"{installed.Version} {installed.Build}");
                 return 0;
             }
@@ -111,6 +117,7 @@ internal static class TestOptions
         return new UpdateOptions
         {
             InstallRoot = actual,
+            Portable = UpdateOptions.Default.Portable,
             FeedUrl = feedUrl,
             HealthTimeout = healthTimeout,
             AllowInsecureTransportForTesting = true,

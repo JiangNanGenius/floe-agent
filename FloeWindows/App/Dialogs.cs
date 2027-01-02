@@ -399,7 +399,7 @@ internal sealed partial class Workbench
             loginWarning, WebSettings(),
             Caption(T("更新", "Updates")),
             Group(Field(T("自动检查更新", "Automatically check for updates"), automatic),
-                Field("Floe Agent   1.0.6 (Build 15)", checkUpdate))
+                Field("Floe Agent   1.0.7 (Build 16)", checkUpdate))
         }};
         var web = SearchConfiguration(w,searchService);
         var skills = pluginEditor.Skills;
@@ -961,7 +961,9 @@ internal sealed partial class Workbench
             var offer = await app.Updates.CheckReleaseAsync(limit.Token);
             if (Exiting) return;
             if (!manual && !prefs.AutoCheckUpdates) return;
-            prefs.LastCheck = Store.Now; db.Save(prefs);
+            if (Floe.Windows.Updates.UpdateOptions.Default.Portable) prefs.PortableLastCheck = Store.Now;
+            else prefs.LastCheck = Store.Now;
+            db.Save(prefs);
             if (offer == null) { if (manual) Notice(T("已是最新版本。", "Up to date.")); return; }
             if (app.Active != null) { Notice(T("任务结束后可以更新。", "Update after the current task finishes.")); return; }
             if (!await ConfirmUpdate(app.Updates, offer, limit.Token, () => app.Active != null) ||

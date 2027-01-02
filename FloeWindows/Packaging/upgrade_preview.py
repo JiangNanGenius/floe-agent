@@ -15,6 +15,11 @@ from contextlib import closing
 
 # Source, run, size and digests come from the verified public release and its payload.
 BASELINES = {
+    "Floe-Agent-Setup-1.0.6-x64.exe": (
+        "1.0.6", 15, "03d9c55120d4ef6c7d64b204aa2da8cf9f0d1335", "53285516161", 94706561,
+        "23761ca10cc62714ef5d1489d00d31dae97434066ac7a3932ec6c05f5a422391",
+        "aa33ab56fd065c4ed999b2f7e0eb018f3895a412d770f0ae2f34fe6a7eef6b2d",
+        "4aea43f1aad6e963167bcdd4d36e74066f918cb0f955c1d92bb273691e20cf36"),
     "Floe-Agent-Setup-1.0.5-x64.exe": (
         "1.0.5", 14, "e0227fa1795a18811b769f65300dd0ad19baedac", "53278081890", 94664632,
         "81b8f1e9822fd59d9a722f25d533833042827deac27d5875097cbebd491ccbb4",
@@ -106,7 +111,7 @@ def main():
             os.getenv("RUNNER_ENVIRONMENT") == "github-hosted" and __debug__, "disposable runner required")
     prior, setup, payload, version, build, images = sys.argv[1:]
     prior, setup, payload, images = map(Path, (prior, setup, payload, images))
-    require(version == "1.0.6" and build == "15" and
+    require(version == "1.0.7" and build == "16" and
             setup.name == f"Floe-Agent-Setup-{version}-x64.exe", "candidate build")
     require(prior.name in BASELINES, "unknown baseline")
     old, number, source, run, size, checksum, dll, exe = BASELINES[prior.name]

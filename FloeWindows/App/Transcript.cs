@@ -421,7 +421,7 @@ internal sealed partial class Workbench
             {
                 var source = TranscriptText(code.Lines.ToString());
                 lines.Add(source);
-                var view = Plain(""); view.FontFamily = FontFamily.Parse("Cascadia Mono,Consolas,Menlo"); view.FontSize = 13;
+                var view = Plain(""); view.FontFamily = FontFamily.Parse("Cascadia Mono,Consolas,Noto Sans Mono CJK SC,Menlo"); view.FontSize = 13;
                 view.Inlines!.Clear();
                 int last = 0;
                 foreach (Match m in Regex.Matches(source, @"(?m)//[^\n]*|#[^\n]*|""[^""\n]*""|\b(if|else|return|for|while|func|let|var|const|class|import|using|def|async|await|public|private|void|true|false|null|new|static|function)\b",
@@ -513,7 +513,7 @@ internal sealed partial class Workbench
             if (link) run.Foreground = Muted;
             if (bold) run.FontWeight = FontWeight.Bold;
             if (italic) run.FontStyle = FontStyle.Italic;
-            if (code) { run.FontFamily = FontFamily.Parse("Cascadia Mono,Consolas,Menlo"); run.Background = Tint; }
+            if (code) { run.FontFamily = FontFamily.Parse("Cascadia Mono,Consolas,Noto Sans Mono CJK SC,Menlo"); run.Background = Tint; }
             text.Inlines!.Add(run);
             if (links && target != null) targets.Add(run,target);
         }

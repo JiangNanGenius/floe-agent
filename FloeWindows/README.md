@@ -1,13 +1,14 @@
 # Floe Agent for Windows
 
-Windows 11 x64 · 1.0.6 · Build 15
+Windows 11 x64 · 1.0.7 · Build 16
 
-[更新内容与安装说明 · Release notes and setup](RELEASE_1.0.6.md)
+[更新内容与安装说明 · Release notes and setup](RELEASE_1.0.7.md)
 
 [下一版桌面操作指南](../docs/DESKTOP_WORKFLOW.zh-CN.md) · [Desktop guide for the next release](../docs/DESKTOP_WORKFLOW.md)
 
 ## 安装、工作目录和审批
 
+- 绿色版请完整解压 ZIP，双击顶层 FloeAgent.exe。可跳过初始化并正常更新。需要启动入口和中文等宽字体时，运行 Floe-Portable-Setup.cmd，选择仅当前用户或所有用户。旧 ZIP 请手动换新目录一次。
 - 长任务可以连续处理超过 128 处修改。反复执行相同操作且没有新结果时，Floe 会先提醒模型换个方法。继续空转时，Floe 会要求模型总结进度和未完成事项。
 - 改进多显示器和高 DPI 缩放，增大文字与矢量图标，调整输入区间距和窄窗口布局。
 - 从侧栏或「更多操作」打开 Skill Hub，搜索并获取 8 项 Windows 技能，导入本地 SKILL.md，管理已安装技能与 MCP 服务器。iOS 专属目录仅供查阅。
@@ -24,6 +25,7 @@ Windows 11 x64 · 1.0.6 · Build 15
 
 ## Setup, work folder and approvals
 
+- Extract the portable ZIP to a new folder and open the top-level FloeAgent.exe. Updates work without registration. Run Floe-Portable-Setup.cmd for the optional launch alias and font. Choose the current user or all users. Older ZIP copies need a one-time manual upgrade.
 - Long tasks can continue beyond 128 edits. When identical attempts produce no new evidence, Floe prompts the model to change approach. If the loop persists, Floe asks for a summary of progress and unfinished work.
 - Improved per-monitor scaling, larger text and vector icons, better spacing and compact layouts.
 - Open Skill Hub from the sidebar or More actions. Find and enable eight Windows skills, import local SKILL.md files and manage installed skills and MCP servers. The iOS catalog is read-only.
@@ -69,7 +71,7 @@ Removing a project or changing Files stops its active web task and removes brows
 
 ## 安装与升级
 
-1. 在 [Windows 正式版](https://github.com/JiangNanGenius/floe-agent/releases/tag/floe-windows-v1.0.6) 下载 `Floe-Agent-Setup-1.0.6-x64.exe` 和同名的 `.sha256`。用 PowerShell 的 `Get-FileHash` 核对 SHA-256。安装包暂无 Authenticode 签名，Windows 可能提示未知发布者。请确认下载来源和摘要再安装。手动升级前从系统托盘退出 Floe Agent，无需卸载旧版。
+1. 在 [Windows 正式版](https://github.com/JiangNanGenius/floe-agent/releases/tag/floe-windows-v1.0.7) 下载 `Floe-Agent-Setup-1.0.7-x64.exe` 和同名的 `.sha256`。用 PowerShell 的 `Get-FileHash` 核对 SHA-256。安装包暂无 Authenticode 签名，Windows 可能提示未知发布者。请确认下载来源和摘要再安装。手动升级前从系统托盘退出 Floe Agent，无需卸载旧版。
 2. 在设置中添加模型，选择 OpenAI Chat Completions、OpenAI Responses 或 Anthropic Messages，填写服务地址、模型 ID 和服务要求的密钥。密钥由当前用户的 Windows DPAPI 保护。按模型实际能力开启图片输入、工具调用。「获取模型」只查列表。若列表不可用，可手动输入模型 ID，再选择「测试模型调用」发送一条可能计费的短消息。测试不发送聊天记录，也不调用工具。
 3. 新建会话，可选择已有的本机项目文件夹。聊天可读取文本和访问公开网页。计划支持调查、制定清单和提交计划。执行模式可编辑项目文件、运行命令和调用已配置的扩展。原生命令以你的账户运行，可能影响项目以外的文件。批准前请核对命令和工作目录。WSL 需要已安装的可用发行版。
 4. 设备连接默认关闭。分别在两端导入对方的配对文本，然后在 Windows 端单独允许远程控制。仅向可信设备授权。授权后可查看现有任务、审批、回答、补充指令和停止。从手机发起新任务还需要电脑端单独授权项目。撤销授权可保留配对，也可移除设备。
@@ -79,7 +81,7 @@ Removing a project or changing Files stops its active web task and removes brows
 
 ## Installation and upgrades
 
-1. Download `Floe-Agent-Setup-1.0.6-x64.exe` and its `.sha256` file from the [Windows release](https://github.com/JiangNanGenius/floe-agent/releases/tag/floe-windows-v1.0.6). Check the SHA-256 with PowerShell's `Get-FileHash`. The installer has no Authenticode signature. Windows may display an unknown publisher warning. Verify the source and digest before installing. Before upgrading, quit Floe Agent from the system tray. Leave the previous installation in place.
+1. Download `Floe-Agent-Setup-1.0.7-x64.exe` and its `.sha256` file from the [Windows release](https://github.com/JiangNanGenius/floe-agent/releases/tag/floe-windows-v1.0.7). Check the SHA-256 with PowerShell's `Get-FileHash`. The installer has no Authenticode signature. Windows may display an unknown publisher warning. Verify the source and digest before installing. Before upgrading, quit Floe Agent from the system tray. Leave the previous installation in place.
 2. In Settings, add a provider URL, model ID and an API key if required. Choose OpenAI Chat Completions, OpenAI Responses or Anthropic Messages. Windows DPAPI protects keys for your account. Enable images and tools according to the selected model. Fetch models only requests a list. If the list is unavailable, enter a model ID manually and choose Test model call to send a short message. The provider may charge for this test. It sends no chat history and uses no tools.
 3. Choose a local project folder when needed. Chat reads text and public web pages. Plan supports investigation and checklists. Agent can change files, run commands and call configured extensions. Review the command and working directory before approving. Native commands run as your user and may affect files outside the project. WSL requires a working distribution.
 4. Device Link is off by default. Exchange pairing text on both devices and separately enable remote control in Windows for a trusted peer. A peer can view, approve, answer, steer and stop existing tasks. Starting a task from a phone also requires a separate project grant on the PC. Revoke control or remove a peer at any time.

@@ -52,7 +52,7 @@ def check(work):
 
     # Synthetic signed migration, with the same channel before and after P8.
     def label(n):
-        return {9: "1.0.0", 10: "1.0.1", 11: "1.0.2", 12: "1.0.3", 13: "1.0.4", 14: "1.0.5", 15: "1.0.6", 16: "1.0.7"}.get(n, f"1.0.0-preview.{n}")
+        return {9: "1.0.0", 10: "1.0.1", 11: "1.0.2", 12: "1.0.3", 13: "1.0.4", 14: "1.0.5", 15: "1.0.6", 16: "1.0.7", 17: "1.0.8"}.get(n, f"1.0.0-preview.{n}")
 
     def build(n, broken=False):
         tree = work / f"fixture-{n}"
@@ -165,7 +165,7 @@ def check(work):
                 nine = build(9)[1]
                 ten = build(10)[1]
                 eleven = build(11)[1]
-                for n, archive in [(8, eight), (9, nine), (10, ten), (11, eleven), (12, build(12)[1]), (13, build(13)[1]), (14, build(14)[1]), (15, build(15)[1])]:
+                for n, archive in [(8, eight), (9, nine), (10, ten), (11, eleven), (12, build(12)[1]), (13, build(13)[1]), (14, build(14)[1]), (15, build(15)[1]), (16, build(16)[1])]:
                     publish(n, archive)
                     invoke("check", "UPDATE:" + label(n))
                     invoke("install", "INSTALL_STAGED")
@@ -182,14 +182,60 @@ def check(work):
                 invoke("check", "CURRENT")
                 publish(11, eleven)
                 invoke("check", "CURRENT")
-                publish(16, build(16, broken=True)[1])
-                invoke("check", "UPDATE:1.0.7")
+                broken = build(17, broken=True)[1]
+                publish(17, broken)
+                invoke("check", "UPDATE:1.0.8")
                 invoke("install", "INSTALL_STAGED")
                 wait_for(target, "RolledBack")
+                invoke("version", "1.0.7 16")
+                invoke("run", "READY")
+                require((current / "Core/data").read_text() == "build-16", "Recovery changed payload")
+                print("Verified signed preview-to-stable and stable-to-stable migration, downgrade refusal and rollback")
+                # Launch the raw archive with no Setup marker or registration.
+                # Keep the installed copy live alongside this independent root.
+                installed = current
+                current = work / "免安装 目录 %TEMP% !"
+                shutil.copytree(work / "fixture-15", current)
+                env["FLOE_TEST_INSTALL_ROOT"] = str(current)
+                side = current / ".floe-portable"
+                state, log = side / "updates/state.json", side / "updates/apply.log"
                 invoke("version", "1.0.6 15")
                 invoke("run", "READY")
-                require((current / "Core/data").read_text() == "build-15", "Recovery changed payload")
-                print("Verified signed preview-to-stable and stable-to-stable migration, downgrade refusal and rollback")
+                require(not side.exists(), "Basic launch wrote update files")
+                publish(17, broken)
+                invoke("install", "INSTALL_STAGED")
+                wait_for(current, "RolledBack")
+                invoke("run", "READY")
+                invoke("version", "1.0.6 15")
+                require(not (side / "active.txt").exists(), "First rollback did not restore root")
+                publish(16, archive)
+                invoke("check", "UPDATE:1.0.7")
+                invoke("install", "INSTALL_STAGED")
+                wait_for(current, "Confirmed")
+                invoke("version", "1.0.7 16")
+                invoke("run", "READY")
+                publish(17, broken)
+                invoke("install", "INSTALL_STAGED")
+                wait_for(current, "RolledBack")
+                invoke("version", "1.0.7 16")
+                invoke("run", "READY")
+                require((current / "Core/data").read_text() == "build-15" and
+                        (installed / "Core/data").read_text() == "build-16", "An unrelated tree changed")
+                moved = work / "迁移后 Portable"
+                for attempt in range(25):
+                    try:
+                        current.rename(moved)
+                        break
+                    except PermissionError:
+                        if attempt == 24:
+                            raise
+                        time.sleep(.2)
+                current = moved
+                env["FLOE_TEST_INSTALL_ROOT"] = str(current)
+                invoke("version", "1.0.7 16")
+                (current / ".floe-portable/active.txt").write_text("../outside")
+                invoke("check", "InstallLayoutException", 1)
+                print("Verified flat ZIP launch, first rollback, signed switch, later rollback, relocation and invalid pointer")
             require(sentinel.read_text() == "keep", "User data changed")
         finally:
             server.shutdown()
