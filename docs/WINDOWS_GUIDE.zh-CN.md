@@ -3,16 +3,16 @@
 
 <a id="windows-11-x64-公开预览版"></a>
 
-[English](WINDOWS_GUIDE.md) · [1.0.6 下载与说明](https://github.com/JiangNanGenius/floe-agent/releases/tag/floe-windows-v1.0.6) · [其他平台](PUBLIC_DOWNLOADS.zh-CN.md)
+[English](WINDOWS_GUIDE.md) · [1.0.7 下载与说明](https://github.com/JiangNanGenius/floe-agent/releases/tag/floe-windows-v1.0.7) · [其他平台](PUBLIC_DOWNLOADS.zh-CN.md)
 
 ## 1. 核对安装包
 
-1. 已安装旧版时，可在设置中检查更新，确认后才会安装。手动安装请下载 [Floe-Agent-Setup-1.0.6-x64.exe](https://github.com/JiangNanGenius/floe-agent/releases/download/floe-windows-v1.0.6/Floe-Agent-Setup-1.0.6-x64.exe) 和[对应的校验文件](https://github.com/JiangNanGenius/floe-agent/releases/download/floe-windows-v1.0.6/Floe-Agent-Setup-1.0.6-x64.exe.sha256)。ZIP 供更新器使用。
+1. 已安装旧版时，可在设置中检查更新，确认后才会安装。手动安装请下载 [Floe-Agent-Setup-1.0.7-x64.exe](https://github.com/JiangNanGenius/floe-agent/releases/download/floe-windows-v1.0.7/Floe-Agent-Setup-1.0.7-x64.exe) 和[对应的校验文件](https://github.com/JiangNanGenius/floe-agent/releases/download/floe-windows-v1.0.7/Floe-Agent-Setup-1.0.7-x64.exe.sha256)。
 2. 在下载文件夹打开 PowerShell，依次执行下列两行。第一行计算安装包摘要，第二行显示发布者提供的摘要。
 
 ```powershell
-Get-FileHash .\Floe-Agent-Setup-1.0.6-x64.exe -Algorithm SHA256
-Get-Content .\Floe-Agent-Setup-1.0.6-x64.exe.sha256
+Get-FileHash .\Floe-Agent-Setup-1.0.7-x64.exe -Algorithm SHA256
+Get-Content .\Floe-Agent-Setup-1.0.7-x64.exe.sha256
 ```
 
 3. 对比两行中的 64 位十六进制值，忽略大小写。不同就停止，回到发布页重新下载。安装程序没有 Authenticode 签名，Windows 可能显示未知发布者。摘要相符只能核对文件内容。无法确认来源时请勿运行。
@@ -21,6 +21,14 @@ Get-Content .\Floe-Agent-Setup-1.0.6-x64.exe.sha256
 安装器里可以选择本机磁盘上的空文件夹。改位置时，请让原安装保留到验证完成。安装位置只决定程序放在哪里。
 
 **工作目录可以另选磁盘。** 打开「设置 → 数据与存储 → 更改工作目录」，选择父目录。Floe 会创建 `Floe Data`，在你完全退出并重启后迁移会话数据库、已保存的附件、任务和缓存。请保留足够的空间，迁移完成前保持磁盘连接。原来单独选择的项目不搬动。应用启动的常用包管理工具会优先使用新目录中的缓存，项目本地依赖、WSL 和自行指定路径的工具另计。
+
+### 使用绿色版
+
+下载[绿色版 ZIP](https://github.com/JiangNanGenius/floe-agent/releases/download/floe-windows-v1.0.7/Floe-Agent-1.0.7-win-x64.zip) 和[校验文件](https://github.com/JiangNanGenius/floe-agent/releases/download/floe-windows-v1.0.7/Floe-Agent-1.0.7-win-x64.zip.sha256)。用上面的命令核对，文件名换成 Floe-Agent-1.0.7-win-x64.zip。请完整解压到独立可写目录，双击顶层 FloeAgent.exe。旧版 ZIP 用户先从托盘退出，手动解压到一个新目录一次。工作目录和已保存的会话沿用原设置。
+
+启动弹窗可直接选“安装到当前用户”或“为所有用户安装”。也可暂时跳过或勾选“不再提醒”，以后运行 Floe-Portable-Setup.cmd。不初始化也能正常使用和更新。脚本注册 Win + R 可用的 FloePortable.exe 并安装 Noto Sans Mono CJK SC 字体。两种安装范围都需要管理员权限，请在系统提示里确认。仅当前用户时请使用登录账号授权。为所有用户安装时，请确认其他用户能访问该目录。脚本不改登录启动设置。
+
+确认更新后，新版本放在 .floe-portable 子目录。启动检查失败时会回退。请始终从顶层打开，移动时保留整个文件夹。移动后如需重新注册，请从新位置运行脚本。
 
 ## 2. 用一个文件试跑
 
