@@ -580,53 +580,117 @@ extension EngineLoopTests {
 }
 
 extension EngineLoopTests {
-    func testLongToolRunReservesAnswerAndKeepsReasoningPrivate() async throws {
-        for count in [33,ProviderRunEngine.maximumToolCalls] {
-            let box = Box()
-            var scripts: [[AgentEvent]] = (0..<count).map { n in
-                [.reasoningSummary(.init(text:"private reasoning")),
-                 .toolRequest(makeCall(id:"step-\(n)",name:"exec.shell",arguments:"{}")),
-                 .completed(.init(stopReason:.toolUse))]
+    private func runBatches(_ batches: [[ToolCall]], output: (Int) -> String = { _ in "status 200" },
+                            failure: Bool = false) async throws -> (Int, [ProviderStreamRequest]) {
+        let box = Box()
+        var scripts: [[AgentEvent]] = batches.map { batch in
+            [.reasoningSummary(.init(text: "private reasoning"))] + batch.map { .toolRequest($0) }
+                + [.completed(.init(stopReason: .toolUse))]
+        }
+        scripts.append([.reasoningSummary(.init(text: "private final")),
+                        .textDelta(.init(text: "HTTP 200")), .completed(.init(stopReason: .endTurn))])
+        box.install(scripts: scripts, delayNanoseconds: 0)
+        var config = makeConfiguration(adapter: ScriptAdapter(box: box))
+        config.model.limits = ModelLimits(contextTokens: 4096, maxOutputTokens: 512)
+        config.toolSchemas.append(.init(name: "workspace.writeFile", description: "save", parametersJSON: "{}"))
+        config.allToolNames.append("workspace.writeFile")
+        let engine = ProviderRunEngine()
+        var text = "", calls = 0, done = 0
+        for try await event in await engine.run(config) {
+            switch event {
+            case .tool(let id, _, _):
+                calls += 1
+                await engine.submitToolResult(callID: id, text: output(calls), isError: failure)
+            case .delta(let value): text += value
+            case .done: done += 1
+            default: XCTFail("Unexpected terminal event \(event)")
             }
-            scripts.append([.reasoningSummary(.init(text:"private final")),
-                            .textDelta(.init(text:"HTTP 200")), .completed(.init(stopReason:.endTurn))])
-            box.install(scripts:scripts,delayNanoseconds:0)
-            let config = makeConfiguration(adapter:ScriptAdapter(box:box))
-            let engine = ProviderRunEngine()
-            var text = "", calls = 0, done = 0
-            for try await event in await engine.run(config) {
-                switch event {
-                case .tool(let id,_,_):
-                    calls += 1
-                    await engine.submitToolResult(callID:id,text:"status 200",isError:false)
-                case .delta(let value): text += value
-                case .done: done += 1
-                default: XCTFail("Unexpected terminal event \(event)")
-                }
-            }
-            XCTAssertEqual(text,"HTTP 200")
-            XCTAssertEqual(calls,count)
-            XCTAssertEqual(done,1)
-            let last = try XCTUnwrap(box.recordedRequests().last)
-            XCTAssertEqual(last.toolSchemas.isEmpty,count==ProviderRunEngine.maximumToolCalls)
-            XCTAssertEqual(last.allToolNames.isEmpty,last.toolSchemas.isEmpty)
-            XCTAssertEqual(last.replayedToolPairs.last?.result.outputSummary,"status 200")
-            XCTAssertEqual(last.replayedToolPairs.last?.assistantReasoning,"private reasoning")
+        }
+        XCTAssertEqual(text, "HTTP 200")
+        XCTAssertEqual(done, 1)
+        let requests = box.recordedRequests()
+        XCTAssertEqual(requests.count, batches.count + 1)
+        return (calls, requests)
+    }
+
+    func testProductiveLongTasksKeepToolsAndRecentEvidence() async throws {
+        let writes = (0..<150).map { i in
+            makeCall(id: "step-\(i)", name: "workspace.writeFile", arguments: #"{"path":"文件\#(i).txt","content":"ok"}"#)
+        }
+        for batches in [writes.map { [$0] }, [writes]] {
+            let (calls, requests) = try await runBatches(batches)
+            XCTAssertEqual(calls, 150)
+            let last = try XCTUnwrap(requests.last)
+            XCTAssertTrue(last.allToolNames.contains("workspace.writeFile"))
+            XCTAssertFalse(last.toolSchemas.isEmpty)
+            XCTAssertTrue(last.messages.contains { $0.0 == "user" && $0.1 == "hi" })
+            XCTAssertLessThan(last.replayedToolPairs.count, 150)
+            XCTAssertEqual(last.replayedToolPairs.last?.call.id, "step-149")
+            XCTAssertEqual(last.replayedToolPairs.last?.result.outputSummary, "status 200")
+            XCTAssertEqual(last.replayedToolPairs.last?.assistantReasoning, "private reasoning")
         }
     }
 
-    func testOversizedBatchCannotPartiallyRunOrBypassFinalAnswer() async throws {
-        let batch: [AgentEvent] = (0...ProviderRunEngine.maximumToolCalls).map { i in
-            .toolRequest(makeCall(id:"a\(i)",name:"exec.shell",arguments:"{}"))
+    func testRepeatedObservationsWarnThenSummarizeAndSkipExtraRetries() async throws {
+        let reads = (0..<6).map { i in
+            makeCall(id: "read-\(i)", name: "exec.shell", arguments: i.isMultiple(of: 2)
+                ? #"{"command":"ls","host":"cmd"}"# : #"{"host":"cmd", "command":"ls"}"#)
         }
-        let box = makeBox([batch+[.completed(.init(stopReason:.toolUse))], [batch[0]]])
-        let config = makeConfiguration(adapter:ScriptAdapter(box:box))
+        func shell(_ elapsed: Int, _ value: Int) -> String {
+            "stdoutBytes=12 stderrBytes=0 stdoutTruncated=false stderrTruncated=false\nhost=cmd cwd=. exit=0 durationMs=\(elapsed)\n[stdout]\ndurationMs=\(value)\n[stderr]\n"
+        }
+        let (count, stopped) = try await runBatches(reads.prefix(3).map { [$0] }, output: { shell($0, 1) })
+        XCTAssertEqual(count, 3)
+        XCTAssertTrue(stopped[2].messages.contains { $0.0 == "system" && $0.1.contains("Change approach") })
+        XCTAssertFalse(stopped[2].toolSchemas.isEmpty)
+        XCTAssertTrue(stopped.last!.toolSchemas.isEmpty)
+        XCTAssertTrue(stopped.last!.allToolNames.isEmpty)
+        let (changed, continued) = try await runBatches(reads.map { [$0] }, output: { shell(1, $0) })
+        XCTAssertEqual(changed, 6)
+        XCTAssertFalse(continued.last!.toolSchemas.isEmpty)
+        let (batched, _) = try await runBatches([reads])
+        XCTAssertEqual(batched, 3)
+        let (blocked, final) = try await runBatches(reads.prefix(3).map { [$0] },
+                                                   output: { _ in "retryable=false" }, failure: true)
+        XCTAssertEqual(blocked, 1)
+        XCTAssertTrue(final.last!.toolSchemas.isEmpty)
+    }
+
+    func testAlternatingStallsButSuccessfulEditsResetProgress() async throws {
+        let reads = (0..<6).map { i in
+            [makeCall(id: "read-\(i)", name: "exec.shell", arguments: #"{"command":"dir \#(i % 2)"}"#)]
+        }
+        let (count, requests) = try await runBatches(reads)
+        XCTAssertEqual(count, 6)
+        XCTAssertTrue(requests.last!.toolSchemas.isEmpty)
+        var productive = reads
+        productive.insert([makeCall(id: "edit", name: "workspace.writeFile", arguments: "{}")], at: 3)
+        let (_, continued) = try await runBatches(productive)
+        XCTAssertFalse(continued.last!.toolSchemas.isEmpty)
+    }
+
+    func testPagingBeyond32DistinctReads() async throws {
+        let asks = (0..<35).map { #"{"callID":"once","offset":\#($0 * 12),"length":12}"# }
+        let requests = try await exchange(String(repeating: "abcdef", count: 8000), asks: asks)
+        XCTAssertEqual(requests.last?.replayedToolPairs.last?.result.status, .ok)
+        XCTAssertTrue(requests.last!.allToolNames.contains("tools.readResult"))
+    }
+
+    func testDuplicateAtEndOfLargeBatchRejectsEntireBatch() async throws {
+        let batch: [AgentEvent] = (0..<150).map { i in
+            .toolRequest(makeCall(id: "a\(i)", name: "exec.shell", arguments: "{}"))
+        }
+        let box = makeBox([batch + [batch[0], .completed(.init(stopReason: .toolUse))]])
+        let config = makeConfiguration(adapter: ScriptAdapter(box: box))
         var errors = 0
-        for try await event in await ProviderRunEngine().run(config) {
-            if case .error = event { errors += 1 } else { XCTFail("Unexpected execution") }
+        let engine = ProviderRunEngine()
+        for try await event in await engine.run(config) {
+            if case .error = event { errors += 1 } else {
+                XCTFail("Unexpected execution")
+                await engine.cancel()
+            }
         }
-        XCTAssertEqual(errors,1)
-        XCTAssertEqual(box.recordedRequests().count,2)
-        XCTAssertTrue(box.recordedRequests().last!.toolSchemas.isEmpty)
+        XCTAssertEqual(errors, 1)
+        XCTAssertEqual(box.recordedRequests().count, 1)
     }
 }

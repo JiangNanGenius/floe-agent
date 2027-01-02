@@ -399,7 +399,7 @@ internal sealed partial class Workbench
             loginWarning, WebSettings(),
             Caption(T("更新", "Updates")),
             Group(Field(T("自动检查更新", "Automatically check for updates"), automatic),
-                Field("Floe Agent   1.0.5 (Build 14)", checkUpdate))
+                Field("Floe Agent   1.0.6 (Build 15)", checkUpdate))
         }};
         var web = SearchConfiguration(w,searchService);
         var skills = pluginEditor.Skills;

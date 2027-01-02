@@ -1,7 +1,7 @@
 # Floe.Windows.Updates
 
 Signed self-update system and NSIS setup for the **Floe Agent Windows**
-(1.0.5, build 14, Windows 11 x64, user-level, no elevation, no
+(1.0.6, build 15, Windows 11 x64, user-level, no elevation, no
 Authenticode).
 
 Trust model: one fixed public feed serves a **single signed envelope**

@@ -60,7 +60,7 @@ internal sealed class McpServerClient : IDisposable
             ["clientInfo"] = new JsonObject
             {
                 ["name"] = "FloeWindowsExtensions",
-                ["version"] = "1.0.5",
+                ["version"] = "1.0.6",
             },
         };
         var (body, _) = await PostAsync(id, "initialize", parameters, token).ConfigureAwait(false);

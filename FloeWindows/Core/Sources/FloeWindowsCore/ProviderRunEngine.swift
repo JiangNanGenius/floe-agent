@@ -18,11 +18,6 @@ import FloeDesktopResults
 
 public actor ProviderRunEngine {
 
-    /// Match the host's per-turn call budget. A final text response never
-    /// consumes a tool slot, even for a long sequence of single-call rounds.
-    public static let maximumToolCalls = 128
-    private static let maximumResultReads = 32
-
     public struct Configuration: Sendable {
         public var runID: String
         public var provider: ProviderProfile
@@ -149,7 +144,7 @@ public actor ProviderRunEngine {
         let results = DesktopToolResults(conversationID: config.conversationID)
         var receipts: [String: DesktopToolResults.Receipt] = [:]
         var seen = Set<String>()
-        var reads = 0
+        var progress = DesktopToolProgress()
         let paging = DesktopToolResults.schema
         guard !config.allToolNames.contains(paging.name),
               !config.toolSchemas.contains(where: { $0.name == paging.name }) else {
@@ -181,17 +176,17 @@ public actor ProviderRunEngine {
                 "Harness control: your previous reply was cut off. Continue that exact reply directly from the cut-off point without repeating earlier text, greetings or recaps. Finish in visible text only. Do not call tools."))
         }
 
-        var rounds = 0
-        var requestedSummary = false
-        var batchTooLarge = false
+        var started = false
+        var trimmed = false
         while !cancelRequested {
             // A manual recovery authorizes one text request, never a second round.
-            if config.answerRecovery != nil && (rounds != 0 || !steerQueue.isEmpty) {
+            if config.answerRecovery != nil && (started || !steerQueue.isEmpty) {
                 emit(.error("incomplete answer"))
                 return
             }
             // Steered text becomes ordinary user turns at the next boundary.
             if !steerQueue.isEmpty {
+                progress = DesktopToolProgress()
                 for text in steerQueue {
                     baseMessages.append(ProviderMessage(role: "user", text: text))
                     try? await history?.appendMessage(
@@ -200,42 +195,63 @@ public actor ProviderRunEngine {
                 steerQueue.removeAll()
             }
 
-            let finishOnly = seen.count >= Self.maximumToolCalls || rounds >= Self.maximumToolCalls || batchTooLarge
-            if finishOnly {
-                if requestedSummary {
-                    emit(.error(FloeL10n.isChinese ? "本轮工具调用已结束，请查看进度后继续。" :
-                        "Tool limit reached. Check progress before continuing."))
-                    return
-                }
-                requestedSummary = true
-                baseMessages.append(ProviderMessage(role: "system", text:
-                    "The tool budget for this turn is exhausted. No more actions are available. Respond in the user's language using the results already obtained. Distinguish verified results from unfinished work and say what remains. Do not call tools."))
-            }
-            rounds += 1
-            let replay = await results.replay(replayedPairs, receipts: receipts, config: config)
+            started = true
+            let finishOnly = progress.stalled
+            var replay = await results.replay(replayedPairs, receipts: receipts, config: config)
             guard !cancelRequested, !Task.isCancelled else { throw CancellationError() }
-            let canRead = !finishOnly && reads < Self.maximumResultReads && !replay.references.isEmpty
-            let schemas = finishOnly ? [] : config.toolSchemas + (canRead ? [paging] : [])
-            do {
-                let window = config.model.limits.contextTokens
-                // Small local models need room for the input even with the
-                // provider default output size. No silent history truncation.
-                let reserve = config.model.limits.configuredMaxOutputTokens ?? min(16_384, window / 4)
-                let size = ProviderRequestSizer.measure(
-                    messages: baseMessages, schemas: schemas, replayedToolPairs: replay.pairs,
+            var canRead = !finishOnly && !replay.references.isEmpty
+            var schemas = finishOnly ? [] : config.toolSchemas + (canRead ? [paging] : [])
+            var messages = baseMessages
+            if let guidance = progress.guidance {
+                messages.append(ProviderMessage(role: "system", text: guidance))
+            }
+            let window = config.model.limits.contextTokens
+            let reserve = config.model.limits.configuredMaxOutputTokens ?? min(16_384, window / 4)
+            func remaining(_ messages: [ProviderMessage], _ pairs: [ReplayedToolPair]) -> Int {
+                ProviderRequestSizer.measure(
+                    messages: messages, schemas: schemas, replayedToolPairs: pairs,
                     contextWindowTokens: window, reservedOutputTokens: reserve,
-                    safetyMarginTokens: min(256, window / 16))
-                guard !size.toolResultsCannotFit else {
-                    emit(.error(FloeL10n.isChinese ? "上下文已满，请缩短输入或调整模型的上下文和最大输出。" :
-                        "Context full. Shorten the input or adjust the model’s context and output limits."))
-                    return
+                    safetyMarginTokens: min(256, window / 16)).availableToolResultTokens
+            }
+            // Keep the original conversation and newest whole tool pairs. The
+            // model window bounds replay, never the number of actions in a run.
+            if trimmed || (replay.pairs.count > 1 && remaining(messages, replay.pairs) == 0) {
+                messages.append(ProviderMessage(role: "system", text:
+                    "Older tool exchanges were omitted to fit context. Preserve completed work. Verify current state before repeating any action."))
+                trimmed = true
+                if remaining(messages, replay.pairs) == 0 {
+                    var budget = remaining(messages, [])
+                    var keep = 0
+                    for pair in replay.pairs.reversed() {
+                        let cost = ProviderRequestSizer.measure(messages: [], schemas: [], replayedToolPairs: [pair],
+                            contextWindowTokens: window, reservedOutputTokens: 0).replayTokens
+                        guard cost < budget else { break }
+                        budget -= cost
+                        keep += 1
+                    }
+                    let drop = replay.pairs.count - max(1, keep)
+                    for pair in replay.pairs.prefix(drop) {
+                        receipts.removeValue(forKey: pair.call.id)
+                        replay.references.removeValue(forKey: pair.call.id)
+                    }
+                    replay.pairs.removeFirst(drop)
+                    replayedPairs.removeFirst(drop)
+                    if canRead && replay.references.isEmpty {
+                        canRead = false
+                        schemas = config.toolSchemas
+                    }
                 }
+            }
+            guard remaining(messages, replay.pairs) > 0 else {
+                emit(.error(FloeL10n.isChinese ? "上下文已满，请缩短输入或调整模型的上下文和最大输出。" :
+                    "Context full. Shorten the input or adjust the model’s context and output limits."))
+                return
             }
             var request = ProviderStreamRequest(
                 provider: config.provider,
                 model: config.model,
-                messages: baseMessages.map { ($0.role, Self.plainText(of: $0)) },
-                contentMessages: baseMessages,
+                messages: messages.map { ($0.role, Self.plainText(of: $0)) },
+                contentMessages: messages,
                 replayedToolPairs: replay.pairs,
                 toolSchemas: schemas,
                 allToolNames: finishOnly ? [] : config.allToolNames + (canRead ? [paging.name] : []),
@@ -251,7 +267,6 @@ public actor ProviderRunEngine {
             }
             let stream = adapter.stream(request: request, credentials: config.credentials)
             var roundCalls: [ToolCall] = []
-            var roundReads = 0
             var roundText = ""
             var roundReasoning = ""
             var providerError: String?
@@ -274,8 +289,8 @@ public actor ProviderRunEngine {
                         // Provider reasoning may be required for replay, never for visible answer text.
                     case .toolRequest(var call):
                         if finishOnly {
-                            emit(.error(FloeL10n.isChinese ? "本轮工具调用已结束，请查看进度后继续。" :
-                                "Tool limit reached. Check progress before continuing."))
+                            emit(.error(FloeL10n.isChinese ? "重复操作没有新进展，请查看结果后继续。" :
+                                "Repeated actions made no progress. Check results before continuing."))
                             return
                         }
                         guard config.answerRecovery == nil else {
@@ -294,13 +309,7 @@ public actor ProviderRunEngine {
                             emit(.error("unexpected or duplicate tool request"))
                             return
                         }
-                        if seen.count >= Self.maximumToolCalls ||
-                            (call.toolName == paging.name && reads + roundReads >= Self.maximumResultReads) {
-                            batchTooLarge = true
-                            break
-                        }
                         seen.insert(call.id)
-                        if call.toolName == paging.name { roundReads += 1 }
                         roundCalls.append(call)
                     case .error(let normalized):
                         providerError = normalized.providerMessage.isEmpty
@@ -343,8 +352,6 @@ public actor ProviderRunEngine {
             // As in AgentRuntime, an already assembled tool batch can hand
             // off to the host. A bare EOF never authorizes another request.
             if cancelRequested || Task.isCancelled { throw CancellationError() }
-            // Never dispatch a partial batch if it crosses the limit.
-            if batchTooLarge && !finishOnly { continue }
             guard !roundCalls.isEmpty else {
                 if !steerQueue.isEmpty { continue }
                 guard sawCompleted else {
@@ -363,13 +370,19 @@ public actor ProviderRunEngine {
                 return
             }
 
+            progress.beginBatch()
             for call in roundCalls {
                 guard !cancelRequested, !Task.isCancelled else { throw CancellationError() }
                 let result: ToolResult
                 let localRead = call.toolName == paging.name
+                if let blocked = progress.suppressed(call) {
+                    replayedPairs.append(ReplayedToolPair(call: call, result: blocked,
+                        assistantReasoning: roundReasoning.isEmpty ? nil : roundReasoning))
+                    continue
+                }
                 if localRead {
-                    reads += 1
                     result = try await results.read(call)
+                    progress.observe(call, result, raw: result)
                 } else {
                     let arguments = (try? JSONDecoder().decode(AnyJSON.self, from: call.argumentsJSON)) ?? .object([:])
                     let raw: ToolResult = await withCheckedContinuation { waiter in
@@ -378,6 +391,7 @@ public actor ProviderRunEngine {
                     }
                     guard !cancelRequested, !Task.isCancelled else { throw CancellationError() }
                     let settled = await results.settle(raw, call: call, config: config)
+                    progress.observe(call, settled.result, raw: raw)
                     result = settled.result
                     if let receipt = settled.receipt { receipts[call.id] = receipt }
                 }
@@ -397,6 +411,7 @@ public actor ProviderRunEngine {
                                                          secret: config.credentials.apiKey),
                     output: String(result.outputSummary.prefix(4096)))
             }
+            progress.endBatch()
         }
 
         if cancelRequested && !emittedTerminal {

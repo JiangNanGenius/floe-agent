@@ -14,6 +14,8 @@
 
 ## Selection policy
 
+The desktop result module also projects the pinned AgentRuntime ToolLoopGuard and its decision type. Only package visibility and a package initializer are added. DesktopToolProgress supplies Windows mutation classifications and removes the shell envelope’s elapsed time from the transient comparison digest.
+
 `tools/build_manifest.py` computes per-module reachability from the host
 entry authorities (provider adapters, shared models, run service, history)
 over distinctive declared symbols (≥5 chars, generic nested names excluded)

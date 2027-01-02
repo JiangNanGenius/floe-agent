@@ -96,6 +96,26 @@ def provenance(runtime: bytes) -> bytes:
             methods.replace(start, b"    public static func executionWasTruncated(", 1) + b"}\n")
 
 
+def tool_loop_guard(runtime: bytes) -> bytes:
+    """Project the iPad harness without bringing in the Apple runtime actor."""
+    start = b"struct ToolLoopGuardrailDecision {"
+    end = b"/// Dispatch-time budget for cross-turn tool-pair replay."
+    if runtime.count(start) != 1 or runtime.count(end) != 1 or runtime.index(start) >= runtime.index(end):
+        raise PrepareError("Review AgentRuntime tool loop anchors")
+    guard = runtime[runtime.index(start):runtime.index(end)]
+    # Only access levels change. Keep all state and decision logic upstream.
+    for member in [start, b"struct ToolLoopGuard {", b"var shouldStop: Bool",
+                   b"mutating func beginSettleBatch(", b"mutating func endSettleBatch(",
+                   b"mutating func record(", b"mutating func blockDecision(",
+                   b"static func canonicalRoute("]:
+        if guard.count(member) != 1:
+            raise PrepareError(f"Review shared tool loop member {member!r}")
+        guard = guard.replace(member, b"package " + member)
+    guard = guard.replace(b"package struct ToolLoopGuard {",
+                          b"package struct ToolLoopGuard {\n    package init() {}")
+    return b"import Foundation\nimport FloeCore\nimport FloeModels\n" + guard
+
+
 def main(argv: list[str]) -> int:
     check_only = "--check" in argv
     with open(MANIFEST, "r", encoding="utf-8") as fh:
@@ -160,6 +180,8 @@ def main(argv: list[str]) -> int:
                 continue
             try:
                 body += provenance(upstream[0])
+                plan.append((os.path.join(GENERATED, "Sources", "FloeDesktopResults", "ToolLoopGuard.swift"),
+                             tool_loop_guard(upstream[0]), "FloeDesktopResults: AgentRuntime.ToolLoopGuard"))
             except PrepareError as exc:
                 errors.append(str(exc))
                 continue

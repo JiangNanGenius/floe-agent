@@ -400,7 +400,7 @@ internal sealed partial class Runtime(Store store, Preferences settings) : IAsyn
                             if (Recovering) throw new InvalidDataException();
                             var name = (string)e["name"]!;
                             var call = (string)e["callId"]!;
-                            if (!calls.Add(call) || calls.Count > 128) throw new InvalidDataException("Repeated or excessive tool calls");
+                            if (!calls.Add(call)) throw new InvalidDataException("Duplicate tool call ID");
                             var args = e["arguments"]!.AsObject();
                             if (longSmoke && (calls.Count != 1 || call != "once" || !allowed.Contains(name) ||
                                 args.Count != 1 || (name == "jobs.result" ? (string?)args["jobID"] != "synthetic" :
