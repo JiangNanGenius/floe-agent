@@ -132,7 +132,17 @@ FunctionEnd
 
 ; Reject redirected ancestors too, including moves into current or versions.
 Function CheckDirectory
-  GetFullPathName $INSTDIR "$INSTDIR"
+  ; NSIS GetFullPathName can clear the result for a folder that does not
+  ; exist yet. Normalize the new path without requiring a directory entry.
+  StrCpy $0 $INSTDIR 2 1
+  StrCmp $0 ":\" 0 unsafe
+  System::Call 'kernel32::GetFullPathNameW(w "$INSTDIR", i ${NSIS_MAX_STRLEN}, w .r0, p 0)i.r1'
+  IntCmp $1 0 unsafe unsafe
+  IntCmp $1 ${NSIS_MAX_STRLEN} unsafe +1 unsafe
+  StrCpy $INSTDIR $0
+  StrCpy $0 $INSTDIR 1 -1
+  StrCmp $0 "\" 0 +2
+    StrCpy $INSTDIR $INSTDIR -1
   StrCpy $0 $INSTDIR 2 1
   StrCmp $0 ":\" 0 unsafe
   StrCpy $0 $INSTDIR 3
