@@ -51,7 +51,7 @@ internal sealed class Preferences
     public HashSet<string> ForwardPeers { get; set; } = [];
     public long LastCheck { get; set; }
     public long PortableLastCheck { get; set; }
-    public string? PortableSetupOffered { get; set; }
+    public string? PortableSetupDismissed { get; set; }
     public ModelProfile? Current() => Models.Find(m => m.Id == Selected && m.Primary);
     public string T(string zh, string en) => Chinese ? zh : en;
 }

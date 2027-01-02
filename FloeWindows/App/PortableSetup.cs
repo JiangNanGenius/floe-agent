@@ -3,6 +3,7 @@
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
+using System.Security.Principal;
 using Floe.Windows.Updates;
 using Microsoft.Win32;
 using Forms = System.Windows.Forms;
@@ -21,17 +22,68 @@ internal static class PortableSetup
     private static readonly bool Chinese = System.Globalization.CultureInfo.CurrentUICulture.TwoLetterISOLanguageName == "zh";
     private static string T(string zh, string en) => Chinese ? zh : en;
 
-    // Only forward fixed startup modes. The apply/health entry points must
-    // run in the exact directory selected by the signed update transaction.
-    internal static int? Launch(string[] args)
+    internal static bool Registered(string root)
     {
-        if (args is not ([] or ["--tray"] or ["--portable-setup"] or ["--portable-system"])) return null;
-        var options = UpdateOptions.Default;
-        if (!options.Portable) return null;
-        var setup = args is ["--portable-setup"] or ["--portable-system"];
         try
         {
-            if (InstallLayout.PortableLaunchTarget(AppContext.BaseDirectory) is string path)
+            foreach (var hive in new[] { Registry.CurrentUser, Registry.LocalMachine })
+            {
+                using var alias = hive.OpenSubKey(Alias);
+                using var fonts = hive.OpenSubKey(Fonts);
+                if (alias?.GetValue("") is string path &&
+                    string.Equals(path, Path.Combine(root, "FloeAgent.exe"), StringComparison.OrdinalIgnoreCase)
+                    && fonts?.GetValue(FontName) is string font &&
+                    File.Exists(Path.IsPathFullyQualified(font) ? font :
+                        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Fonts), font))) return true;
+            }
+        }
+        catch (SystemException) { }
+        return false;
+    }
+
+    internal static Forms.TaskDialogPage Prompt(bool invitation)
+    {
+        var user = new Forms.TaskDialogCommandLinkButton(T("安装到当前用户", "Install for me"),
+            T("仅为我的 Windows 账户注册", "Only my Windows account")) { ShowShieldIcon = true };
+        var all = new Forms.TaskDialogCommandLinkButton(T("为所有用户安装", "Install for everyone"),
+            T("请确保所有用户都能访问此文件夹", "Choose this for a shared folder")) { ShowShieldIcon = true };
+        var skip = new Forms.TaskDialogCommandLinkButton(T("暂时跳过", "Skip for now"),
+            T("不影响基本功能和更新", "Basic features and updates still work"));
+        var page = new Forms.TaskDialogPage {
+            Caption = T("Floe 绿色版", "Floe portable"),
+            Heading = T("建议安装启动入口和中文等宽字体", "Set up the launch shortcut and font"),
+            Text = T("注册 Win + R 可用的 FloePortable.exe 并安装 Noto Sans Mono CJK SC。安装需要管理员权限。也可稍后运行 Floe-Portable-Setup.cmd。",
+                "Register FloePortable.exe for Win + R and install Noto Sans Mono CJK SC. Installation requires administrator access. You can also run Floe-Portable-Setup.cmd later."),
+            Buttons = { user, all, skip },
+            AllowCancel = true,
+            DefaultButton = skip
+        };
+        if (invitation) page.Verification = new Forms.TaskDialogVerificationCheckBox(T("不再提醒", "Don’t ask again"), false);
+        return page;
+    }
+
+    internal static ProcessStartInfo Elevation(bool system, string sid)
+    {
+        var start = new ProcessStartInfo(Environment.ProcessPath!) {
+            UseShellExecute = true, Verb = "runas", WorkingDirectory = AppContext.BaseDirectory
+        };
+        start.ArgumentList.Add(system ? "--portable-system" : "--portable-user");
+        start.ArgumentList.Add(sid);
+        return start;
+    }
+
+    // Only forward fixed startup modes. Apply and health must run in the
+    // exact directory selected by the signed update transaction.
+    internal static int? Launch(string[] args, IntPtr owner = default, Action? dismiss = null)
+    {
+        var child = args is ["--portable-system" or "--portable-user", _];
+        if (!child && args is not ([] or ["--tray"] or ["--portable-setup"])) return null;
+        var options = UpdateOptions.Default;
+        if (!options.Portable) return child ? 1 : null;
+        var setup = child || args is ["--portable-setup"];
+        try
+        {
+            if (!child && InstallLayout.PortableLaunchTarget(AppContext.BaseDirectory) is string path)
             {
                 var start = new ProcessStartInfo(path) { UseShellExecute = false, WorkingDirectory = Path.GetDirectoryName(path)! };
                 foreach (var arg in args) start.ArgumentList.Add(arg);
@@ -39,35 +91,36 @@ internal static class PortableSetup
                 return 0;
             }
             if (!setup) return null;
-            var system = args is ["--portable-system"];
             var title = T("Floe 绿色版初始化", "Floe portable setup");
-            if (!system)
+            using var identity = WindowsIdentity.GetCurrent();
+            var sid = identity.User?.Value ?? throw new UnauthorizedAccessException();
+            bool system;
+            if (child)
+            {
+                system = args[0] == "--portable-system";
+                if (WindowsAccess.IsAdministrator() != true || (!system && sid != args[1]))
+                    throw new UnauthorizedAccessException();
+                // A command line alone is not an interactive choice.
+                if (Forms.MessageBox.Show(system ?
+                    T("为这台电脑的所有用户注册绿色版并安装字体？", "Set up Floe portable and install the font for all users?") :
+                    T("仅为当前用户注册绿色版并安装字体？", "Set up Floe portable and install the font for this user?"),
+                    title, Forms.MessageBoxButtons.OKCancel, Forms.MessageBoxIcon.Question, Forms.MessageBoxDefaultButton.Button2)
+                    != Forms.DialogResult.OK) return 0;
+            }
+            else
             {
                 Forms.Application.EnableVisualStyles();
-                var user = new Forms.TaskDialogButton(T("仅当前用户", "Current user"));
-                var everyone = new Forms.TaskDialogButton(T("所有用户", "All users"));
-                var scope = Forms.TaskDialog.ShowDialog(new Forms.TaskDialogPage {
-                    Caption = title,
-                    Heading = T("为谁初始化绿色版？", "Who will use Floe portable?"),
-                    Text = T("注册 FloePortable.exe 启动入口并安装 Noto Sans Mono CJK SC 字体。为所有用户设置时需要管理员权限，请确保所选目录可共享。不会更改开机启动或安装版。",
-                        "Register FloePortable.exe and install Noto Sans Mono CJK SC. All users requires administrator access and a shared folder. Login startup and installed copies are unchanged."),
-                    Buttons = { user, everyone, Forms.TaskDialogButton.Cancel },
-                    DefaultButton = user
-                });
-                if (scope != user && scope != everyone) return 0;
-                system = scope == everyone;
-                if (system && WindowsAccess.IsAdministrator() != true)
+                var page = Prompt(dismiss != null);
+                var scope = owner == IntPtr.Zero ? Forms.TaskDialog.ShowDialog(page) : Forms.TaskDialog.ShowDialog(owner, page);
+                if (page.Verification?.Checked == true) dismiss?.Invoke();
+                if (scope != page.Buttons[0] && scope != page.Buttons[1]) return 0;
+                system = scope == page.Buttons[1];
+                if (WindowsAccess.IsAdministrator() != true)
                 {
-                    using var child = Process.Start(new ProcessStartInfo(Environment.ProcessPath!) {
-                        UseShellExecute = true, Verb = "runas", Arguments = "--portable-system"
-                    }) ?? throw new IOException();
+                    using var elevated = Process.Start(Elevation(system, sid)) ?? throw new IOException();
                     return 0;
                 }
             }
-            if (system && (WindowsAccess.IsAdministrator() != true ||
-                Forms.MessageBox.Show(T("为这台电脑的所有用户注册绿色版并安装字体？", "Register Floe portable and install the font for everyone on this PC?"),
-                    title, Forms.MessageBoxButtons.OKCancel, Forms.MessageBoxIcon.Question, Forms.MessageBoxDefaultButton.Button2)
-                    != Forms.DialogResult.OK)) return 0;
             Apply(options.InstallRoot, system);
             Forms.MessageBox.Show(T("已完成。按 Win + R，输入 FloePortable.exe 即可启动。重新打开应用后可使用新字体。",
                 "Setup complete. Press Win + R and enter FloePortable.exe to launch. Reopen apps to use the font."), title);

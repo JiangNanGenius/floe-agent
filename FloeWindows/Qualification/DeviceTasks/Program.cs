@@ -12,6 +12,10 @@ if (args is ["--portable-setup-check", "--smoke-test"])
         Environment.GetEnvironmentVariable("RUNNER_ENVIRONMENT") != "github-hosted")
         throw new InvalidOperationException("Disposable Windows runner required");
     var root = AppContext.BaseDirectory;
+    var prompt = PortableSetup.Prompt(true);
+    if (prompt.Buttons.Count != 3 || !prompt.Buttons[0].ShowShieldIcon || !prompt.Buttons[1].ShowShieldIcon ||
+        prompt.DefaultButton != prompt.Buttons[2] || prompt.Verification?.Checked != false ||
+        PortableSetup.Registered(root)) throw new InvalidDataException("Portable prompt");
     const string key = @"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\FloePortable.exe";
     const string fonts = @"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Fonts";
     const string name = "Noto Sans Mono CJK SC Regular (OpenType)";
@@ -21,7 +25,12 @@ if (args is ["--portable-setup-check", "--smoke-test"])
         using var existing = hive.OpenSubKey(key);
         using var prior = hive.OpenSubKey(fonts);
         if (existing != null || prior?.GetValue(name) != null) throw new InvalidDataException("Unexpected portable registration");
+        var launch = PortableSetup.Elevation(machine, "test-user");
+        if (launch.Verb != "runas" || !launch.UseShellExecute || launch.FileName != Environment.ProcessPath ||
+            launch.ArgumentList.Count != 2 || launch.ArgumentList[0] != (machine ? "--portable-system" : "--portable-user"))
+            throw new InvalidDataException("Portable elevation");
         PortableSetup.Apply(root, machine);
+        if (!PortableSetup.Registered(root)) throw new InvalidDataException("Missing registration");
         PortableSetup.Apply(root, machine);
         using var alias = hive.OpenSubKey(key);
         using var registered = hive.OpenSubKey(fonts);

@@ -8,7 +8,7 @@ Windows 11 x64 · 1.0.7 · Build 16
 
 ## 安装、工作目录和审批
 
-- 绿色版请完整解压 ZIP，双击顶层 FloeAgent.exe。可跳过初始化并正常更新。需要启动入口和中文等宽字体时，运行 Floe-Portable-Setup.cmd，选择仅当前用户或所有用户。旧 ZIP 请手动换新目录一次。
+- 绿色版请完整解压 ZIP，双击顶层 FloeAgent.exe。在提示中直接安装启动入口和中文等宽字体，或跳过并正常使用和更新。稍后也可运行 Floe-Portable-Setup.cmd。两种范围都会检查管理员权限。旧 ZIP 请手动换新目录一次。
 - 长任务可以连续处理超过 128 处修改。反复执行相同操作且没有新结果时，Floe 会先提醒模型换个方法。继续空转时，Floe 会要求模型总结进度和未完成事项。
 - 改进多显示器和高 DPI 缩放，增大文字与矢量图标，调整输入区间距和窄窗口布局。
 - 从侧栏或「更多操作」打开 Skill Hub，搜索并获取 8 项 Windows 技能，导入本地 SKILL.md，管理已安装技能与 MCP 服务器。iOS 专属目录仅供查阅。
@@ -25,7 +25,7 @@ Windows 11 x64 · 1.0.7 · Build 16
 
 ## Setup, work folder and approvals
 
-- Extract the portable ZIP to a new folder and open the top-level FloeAgent.exe. Updates work without registration. Run Floe-Portable-Setup.cmd for the optional launch alias and font. Choose the current user or all users. Older ZIP copies need a one-time manual upgrade.
+- Extract the portable ZIP to a new folder and open the top-level FloeAgent.exe. Updates work without registration. Install the optional launch alias and font from the prompt or Floe-Portable-Setup.cmd. Both scopes request administrator access. Older ZIP copies need a one-time manual upgrade.
 - Long tasks can continue beyond 128 edits. When identical attempts produce no new evidence, Floe prompts the model to change approach. If the loop persists, Floe asks for a summary of progress and unfinished work.
 - Improved per-monitor scaling, larger text and vector icons, better spacing and compact layouts.
 - Open Skill Hub from the sidebar or More actions. Find and enable eight Windows skills, import local SKILL.md files and manage installed skills and MCP servers. The iOS catalog is read-only.
