@@ -15,12 +15,15 @@ import SwiftUI
 
 struct MacManagedStorageSettingsView: View {
     @ObservedObject var service: MacManagedStorageService
+    let location: MacDataLocation?
+    let projects: () -> [URL]
 
     @State private var confirmsCleanup = false
     @State private var statusMessage: String?
 
     var body: some View {
         Form {
+            if let location { MacDataLocationSection(location: location, projects: projects) }
             Section {
                 if service.isScanning {
                     HStack {
@@ -254,5 +257,65 @@ struct MacManagedStorageSettingsView: View {
         }
         let formatted = unit == 0 ? "\(Int(amount))" : String(format: "%.1f", amount)
         return "\(formatted) \(units[unit])"
+    }
+}
+
+private struct MacDataLocationSection: View {
+    let location: MacDataLocation
+    let projects: () -> [URL]
+    @State private var pending: URL?
+    @State private var message: String?
+
+    var body: some View {
+        let t = MacManagedStorageText.t
+        Section {
+            if let current = try? location.current {
+                Text(current.path).textSelection(.enabled).accessibilityIdentifier("mac.storage.folder")
+                if let pending {
+                    Text(t("下次启动时迁移至 ", "Move on next launch to ") + pending.path)
+                        .textSelection(.enabled)
+                    Button(t("取消迁移", "Cancel Move")) { schedule(nil) }
+                        .accessibilityIdentifier("mac.storage.cancelMove")
+                } else {
+                    HStack {
+                        Button(t("选择目录…", "Choose Folder…")) {
+                            let panel = NSOpenPanel()
+                            panel.canChooseFiles = false
+                            panel.canChooseDirectories = true
+                            panel.allowsMultipleSelection = false
+                            panel.message = t("将在所选目录中创建“\(current.lastPathComponent)”文件夹。",
+                                              "A “\(current.lastPathComponent)” folder will be created here.")
+                            panel.prompt = t("安排迁移", "Schedule Move")
+                            if panel.runModal() == .OK, let url = panel.url { schedule(url) }
+                        }
+                        .accessibilityIdentifier("mac.storage.chooseFolder")
+                        if current.path != location.original.path {
+                            Button(t("迁回默认目录", "Move Back to Default")) {
+                                schedule(location.original.deletingLastPathComponent())
+                            }
+                        }
+                    }
+                }
+            }
+            if let message { Text(message).foregroundStyle(.red) }
+        } header: {
+            Text(t("工作与数据目录", "Work and Data Folder"))
+        } footer: {
+            Text(t("包含未指定项目的任务文件、数据库、附件、技能和本地模型。项目文件夹保持原位。完全退出并重新打开 Floe 后生效，跨盘时会在原盘保留备份。",
+                   "Includes files for tasks without a project, databases, attachments, skills and local models. Project folders stay in place. Quit and reopen Floe to move. A backup stays on the original drive when switching drives."))
+        }
+        .onAppear { pending = try? location.pending }
+    }
+
+    private func schedule(_ parent: URL?) {
+        do {
+            try location.schedule(parent: parent, projects: parent == nil ? [] : projects())
+            pending = try location.pending
+            message = nil
+        } catch {
+            message = MacManagedStorageText.t(
+                "无法安排迁移。请选择项目和当前数据目录以外的可写位置，确保没有同名文件夹。",
+                "Choose a writable location outside projects and the current data folder, without a folder of the same name.")
+        }
     }
 }

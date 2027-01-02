@@ -885,7 +885,14 @@ private struct UnifiedMacSettingsView: View {
             MacICloudConfigurationView(workspace: workspace, bridge: model)
         case .dataStorage:
             if let service = model.macWorkspace?.managedStorage {
-                MacManagedStorageSettingsView(service: service)
+                MacManagedStorageSettingsView(service: service, location: model.macWorkspace?.dataLocation) {
+                    workspace.workspaces.compactMap { record -> URL? in
+                        guard record.kind == .project else { return nil }
+                        var stale = false
+                        return try? URL(resolvingBookmarkData: record.rootBookmark, options: [.withoutUI, .withoutMounting],
+                                        relativeTo: nil, bookmarkDataIsStale: &stale).resolvingSymlinksInPath()
+                    }
+                }
                     #if FLOE_MAC_HOST_SMOKE
                     .onAppear { model.smokeStorageSettingsMounted = true }
                     .onDisappear { model.smokeStorageSettingsMounted = false }
@@ -1029,7 +1036,7 @@ private extension BridgeAppModel.SettingsPane {
         case .permissions: "权限 审批 自动审批 完全访问 命令 执行 屏幕录制 辅助功能 磁盘 Kimi CU Permissions approvals command access disk screen"
         case .deviceSync: "跨设备同步 配对 会话同步 设备 Device Sync Pairing Conversation History Beta"
         case .iCloud: "iCloud 配置同步 密钥 钥匙串 模型 Settings Sync Keychain Credentials"
-        case .dataStorage: "数据 管理 存储 空间 缓存 清理 Data Storage Caches Cleanup"
+        case .dataStorage: "数据 管理 存储 空间 缓存 清理 工作目录 迁移 位置 Data Storage Caches Cleanup Move Folder Location"
         case .diagnostics: "诊断 版本 本地数据 Diagnostics version storage"
         case .bridge: "桥接 配对 更新 存储 Bridge pairing updates storage OTA"
         }

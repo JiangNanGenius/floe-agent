@@ -311,6 +311,7 @@
 		F3742B052E806F08DB8D7AE0 /* UserBridgeGuard.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2B5842C4847706B398C095FA /* UserBridgeGuard.swift */; };
 		F5CB1BBC77A555F246B12BDC /* MacPeerWorkbenchSmoke.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7644F1A13069BDF389F962AF /* MacPeerWorkbenchSmoke.swift */; };
 		F67247961D607026366C8EDC /* BridgeUpdateActivity.swift in Sources */ = {isa = PBXBuildFile; fileRef = A648F3F1CF8B3B738DE0A119 /* BridgeUpdateActivity.swift */; };
+		3127E7DB3FA04B770AFDCF68 /* MacDataLocation.swift in Sources */ = {isa = PBXBuildFile; fileRef = F3D07C631CE4B292E64D250A /* MacDataLocation.swift */; };
 		F6E961E6F65C0C7397DFD0A1 /* MacManagedStorageModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0790C490711DA3D10DF96129 /* MacManagedStorageModels.swift */; };
 		F7608C45078AA828CED4B16C /* MacLocalModelAvailability.swift in Sources */ = {isa = PBXBuildFile; fileRef = 962E1465168D4ED458B9ED0E /* MacLocalModelAvailability.swift */; };
 		F765C0478437C4C317C627CD /* MacSearchSmoke.swift in Sources */ = {isa = PBXBuildFile; fileRef = EBB34F194BB945612A6BFA8B /* MacSearchSmoke.swift */; };
@@ -379,6 +380,7 @@
 		04E3453E0D73FFE7151CCE60 /* MacContextUsageView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MacContextUsageView.swift; sourceTree = "<group>"; };
 		06A26EB1604D9D66EC328254 /* BridgeWire.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BridgeWire.swift; sourceTree = "<group>"; };
 		06B06D212EB30831B98B387F /* MacScopedToolGrants.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MacScopedToolGrants.swift; sourceTree = "<group>"; };
+		F3D07C631CE4B292E64D250A /* MacDataLocation.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MacDataLocation.swift; sourceTree = "<group>"; };
 		0790C490711DA3D10DF96129 /* MacManagedStorageModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MacManagedStorageModels.swift; sourceTree = "<group>"; };
 		0940252FFA9ABA7423669D04 /* ThreadSharedNotices.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ThreadSharedNotices.swift; sourceTree = "<group>"; };
 		0985599140A552F74B45F3ED /* MacTimelineComposition.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MacTimelineComposition.swift; sourceTree = "<group>"; };
@@ -1212,6 +1214,7 @@
 		AE3D39E3F1274BEA9317A66B /* DataManagement */ = {
 			isa = PBXGroup;
 			children = (
+				F3D07C631CE4B292E64D250A /* MacDataLocation.swift */,
 				0790C490711DA3D10DF96129 /* MacManagedStorageModels.swift */,
 				DC1B47549CE5C8A67AE4DEC5 /* MacManagedStorageService.swift */,
 				23F4B0F643EECE31FA42EC9E /* MacManagedStorageSettingsView.swift */,
@@ -1712,6 +1715,7 @@
 				F7608C45078AA828CED4B16C /* MacLocalModelAvailability.swift in Sources */,
 				AC9899555EF21C95089B695D /* MacLocalModelService.swift in Sources */,
 				4E00407037FDB614AEA4C533 /* MacLocalModelsSettingsModel.swift in Sources */,
+				3127E7DB3FA04B770AFDCF68 /* MacDataLocation.swift in Sources */,
 				F6E961E6F65C0C7397DFD0A1 /* MacManagedStorageModels.swift in Sources */,
 				DDE14A8164FA2850E09E472E /* MacManagedStorageService.swift in Sources */,
 				D8B6297AEF40618F8E5B5BE8 /* MacManagedStorageSettingsView.swift in Sources */,

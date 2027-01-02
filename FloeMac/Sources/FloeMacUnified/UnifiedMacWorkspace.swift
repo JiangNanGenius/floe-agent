@@ -91,6 +91,10 @@ final class UnifiedMacWorkspace: NSObject, NSWindowDelegate, ObservableObject {
     private(set) var images: MacImageGeneration?
     private(set) var videos: MacVideoGeneration?
     private(set) var creativeLibrary: MacCreativeLibrary?
+    // Keep the boot decision through Agent → Bridge → Agent switches.
+    private static var bootLocation: MacDataLocation?
+    private static var resolvingLocation = false
+    var dataLocation: MacDataLocation? { testSupport == nil ? Self.bootLocation : nil }
     private(set) var managedStorage: MacManagedStorageService?
     private var localModelsContent: ((HostAgentWorkspace) -> AnyView)?
     private var stopLocalModels: (() async -> Void)?
@@ -139,13 +143,66 @@ final class UnifiedMacWorkspace: NSObject, NSWindowDelegate, ObservableObject {
         super.init()
     }
 
+    private func agentSupport(namespace: String) -> URL? {
+        if let testSupport { return testSupport }
+        guard !Self.resolvingLocation,
+              let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+        else { return nil }
+        Self.resolvingLocation = true
+        defer { Self.resolvingLocation = false }
+        let t = MacManagedStorageText.t
+        do {
+            if let location = Self.bootLocation {
+                return try location.checkedCurrent().deletingLastPathComponent()
+            }
+            let original = HostAgentDatabase.runtimeDirectoryURL(applicationSupport: support, namespace: namespace)
+            let location = try MacDataLocation(original: original, validateLayout: HostAgentDatabase.validateMovedStorage)
+            if try location.pending != nil {
+                let panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 380, height: 106),
+                                    styleMask: [.titled], backing: .buffered, defer: false)
+                panel.title = t("正在迁移工作与数据目录", "Moving work and data")
+                panel.contentView = NSHostingView(rootView: ProgressView(t("正在核对文件，请勿断开磁盘…",
+                    "Checking files. Keep the drive connected…")).padding())
+                panel.center()
+                DispatchQueue.global(qos: .userInitiated).async {
+                    let success = (try? location.resolve()) != nil
+                    // The main dispatch queue can already be servicing the launch.
+                    RunLoop.main.perform(inModes: [.modalPanel]) {
+                        MainActor.assumeIsolated { NSApp.stopModal(withCode: success ? .OK : .abort) }
+                    }
+                }
+                let result = NSApp.runModal(for: panel)
+                panel.orderOut(nil)
+                if result != .OK {
+                    let alert = NSAlert()
+                    alert.messageText = t("迁移未完成", "Move did not finish")
+                    alert.informativeText = t("请检查磁盘空间、目录权限和项目位置。可取消迁移，继续使用原目录。",
+                                              "Check disk space, permissions and project locations. Cancel the move to keep using the original folder.")
+                    alert.addButton(withTitle: t("取消迁移", "Cancel Move"))
+                    alert.addButton(withTitle: t("稍后重试", "Try Later"))
+                    guard alert.runModal() == .alertFirstButtonReturn else { return nil }
+                    try location.schedule(parent: nil)
+                }
+            }
+            let root = try location.checkedCurrent()
+            Self.bootLocation = location
+            return root.deletingLastPathComponent()
+        } catch {
+            let alert = NSAlert()
+            alert.messageText = t("无法打开工作与数据目录", "Cannot open the work and data folder")
+            alert.informativeText = t("请连接原磁盘，检查访问权限并关闭其他 Floe 实例，然后重试。",
+                                      "Reconnect the drive, check permissions and close other Floe instances, then try again.")
+            alert.runModal()
+            return nil
+        }
+    }
+
     func openAgent(openSettings: @escaping () -> Void, openImageSettings: @escaping () -> Void,
                    openVideoSettings: @escaping () -> Void, openModelSettings: @escaping () -> Void,
                    openPermissionSettings: @escaping () -> Void, settingsContent: @escaping () -> AnyView) {
         if agentWindow == nil {
-            guard let root = testSupport ?? FileManager.default.urls(for: .applicationSupportDirectory,
-                                                                      in: .userDomainMask).first,
-                  let namespace = Bundle.main.bundleIdentifier else { return }
+            guard let namespace = Bundle.main.bundleIdentifier,
+                  let root = agentSupport(namespace: namespace) else { return }
             let admitWork: HostAgentWorkspace.AdmitWork = { [weak self] in
                 guard let self else { throw CloseError.agentBusy }
                 let lease = try activity.begin(.request)
@@ -177,6 +234,7 @@ final class UnifiedMacWorkspace: NSObject, NSWindowDelegate, ObservableObject {
             let directory = try? HostAgentDatabase.prepareStorageDirectory(applicationSupport: root, namespace: namespace)
             var storageRoots = MacManagedStorageRoots.standard(bundleIdentifier: namespace)
             storageRoots.managed = directory
+            storageRoots.allowedBases.append(root)
             if let testSupport {
                 storageRoots.runtime = nil
                 storageRoots.caches = nil

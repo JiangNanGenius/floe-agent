@@ -140,6 +140,22 @@ enum HostAgentDatabase {
     }
 
     #if FLOE_UNIFIED_MAC
+    /// Before committing a move, require the same owner, modes and ACL policy
+    /// as open(), without creating a missing database or private root.
+    static func validateMovedStorage(_ root: URL) throws {
+        let directory = try openDirectory(root)
+        defer { Darwin.close(directory) }
+        _ = try checkedIdentity(directory, type: S_IFDIR, permissions: 0o700)
+        for (name, type, mode): (String, mode_t, mode_t) in [
+            ("floe.sqlite", S_IFREG, 0o600), ("PrivateTasks", S_IFDIR, 0o700)
+        ] {
+            let fd = openat(directory, name, O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK)
+            guard fd >= 0 else { throw StorageError.databaseOpen }
+            defer { Darwin.close(fd) }
+            _ = try checkedIdentity(fd, type: type, permissions: mode)
+        }
+    }
+
     /// File-picker bookmarks remain external. Images received as bytes are
     /// kept in a private directory belonging to exactly one conversation.
     private static let composerImagesDirectory = "Composer Images"

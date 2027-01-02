@@ -1,5 +1,13 @@
 # Floe Mac M00 — 单 App、双模式、真实 Bridge 身份与生命周期
 
+## 工作与数据目录 / Work and data folder
+
+在 Agent 模式打开「设置 → 数据管理 → 工作与数据目录」，选择一个可写的上级目录。完全退出并重新打开 Floe 后，应用会将默认的 `~/Library/Application Support/Floe Mac Agent` 迁到所选位置下的同名文件夹。迁移前可取消，迁移后可迁回默认目录。目标文件夹必须尚不存在，且位于已添加的项目之外。
+
+迁移包含 `floe.sqlite`、未指定项目的 `PrivateTasks` 及其中的依赖、草稿、附件、技能和本地模型。已选项目、系统工具和全局包缓存、钥匙串、Bridge 与 WebKit 数据保持原位。跨盘会校验副本，并在原盘保留以 `.backup-` 和唯一编号结尾的备份。新盘不可用时，请重新接入后再打开。
+
+In Agent mode, go to **Settings → Storage → Work and Data Folder**. Choose a writable parent outside your projects, then quit and reopen Floe. The app moves the database, personal task folders and their local dependencies, drafts, attachments, skills and local models into a new **Floe Mac Agent** subfolder. You can cancel before restart or move back to the default later. External projects, system tools and global package caches, Keychain, Bridge and WebKit data stay in place. Cross-drive moves keep a verified copy on the new drive and a backup on the old drive. Reconnect a missing drive before reopening Floe.
+
 > **更新（2026-11-18）：** Agent 页接入 Floe 自研核心，提供模型设置、文本对话、停止和 SQLite 历史。在打包的 Debug App 中，以合成回复验证了发送、持久化和重新打开对话。工具授权和完整工具箱仍待接入及验证。下文有关 OpenCode 的描述属于历史方案。Bridge fixture 的网络与 Keychain 隔离仍待修复和验证，暂停使用该 fixture。
 
 > **同一应用接线（2026-11-18）：** OTA 工程以现有 Bridge App 为入口，在同一进程打开原生 Agent 和工具箱窗口。Bridge 继续使用原配对存储及签名身份。签名 Debug App 以临时旧格式配对和合成模型回复通过了 Bridge 认证请求、对话持久化、活动期间延迟更新和退出验证。实际旧客户端 OTA、生产钥匙串及完整工具箱仍待验收。下文的嵌入式 helper 描述对应开发工程。
