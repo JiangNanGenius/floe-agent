@@ -1,13 +1,15 @@
-<p align="center"><strong>Floe Agent · 用自己的模型，把想法做成能打开、能修改的文件。</strong></p>
+# Floe Agent · 开源 AI 工作台
 
-**在 iPad 上做一张可勾选的工作坊清单。** 让 Floe 把时间和材料写进一个离线网页。勾选纸张和画笔，看看计数有没有变成 2。再让它给原来的网页加一个重置按钮。
+[English](README.md) · [Floe 官网](https://www.floe-agent.com/) · [下载与安装](#开始使用) · [使用指南](#文档导航) · [从源码构建](#从源码构建)
 
-[跟着做一遍](#看看-floe-如何工作) · [选择安装版本](#开始使用) · [在 Mac 上用](docs/MAC_GUIDE.zh-CN.md) · [安装 Windows 版](docs/WINDOWS_GUIDE.zh-CN.md) · [安装 Linux 版](docs/LINUX_GUIDE.zh-CN.md)
+用自己的模型，在 iPad、iPhone、Android、Mac、Windows 或 Linux 上处理项目文件。你可以让 Floe 写出一份文档、一张表格或一个网页，打开检查，再接着改同一份文件。
+
+**在 iPad 上试试。** 把工作坊材料单做成离线网页。勾选纸张和画笔，检查已备齐的数量，再让 Floe 给原来的页面加一个重置按钮。[跟着做一遍 →](#看看-floe-如何工作)
 
 <p align="center">
-  <a href="https://www.floe-agent.com/features?utm_source=github&amp;utm_medium=referral&amp;utm_campaign=readme_demo_zh#film"><img src="docs/images/showcase/floe-zh.jpg" width="100%" alt="Floe Agent · 你的模型，你的文件，你的设备。iPad 手记中打开的周末创作工作坊简报"></a>
+  <a href="#看看-floe-如何工作"><img src="docs/images/showcase/floe-zh.jpg" width="100%" alt="在 iPad 上用 Floe 手记打开周末创作工作坊简报"></a>
 </p>
-<p align="center"><a href="README.md">English</a> · <a href="https://www.floe-agent.com/?utm_source=github&amp;utm_medium=referral&amp;utm_campaign=readme_zh">floe-agent.com</a> · <a href="https://www.floe-agent.com/releases?utm_source=github&amp;utm_medium=referral&amp;utm_campaign=readme_zh">版本与更新</a> · <a href="docs/README.md">文档中心</a></p>
+<p align="center">在 iPad 上从工作坊简报开始，试做一张交互清单。</p>
 
 <p align="center">
   <a href="https://apps.apple.com/app/id6801209053"><img src="docs/images/install/app-store.svg" alt="从 App Store 获取 Floe Agent 正式版" width="144" height="56"></a>
@@ -15,11 +17,11 @@
   <a href="https://discord.gg/qRJJAV8hzT"><img src="docs/images/install/discord-zh.png" alt="加入 Discord 社区" width="144" height="56"></a>
 </p>
 
-[安装](#开始使用) · [功能](#主要功能) · [指南](#文档导航) · [构建](#从源码构建) · [反馈](#贡献与许可证)
+[主要功能](#主要功能) · [版本与更新](https://www.floe-agent.com/releases) · [反馈](#贡献与许可证)
 
 ## 看看 Floe 如何工作
 
-Floe 是开源 AI 工作台。先[连接能调用工具的模型](docs/SHARED_GUIDE.zh-CN.md)，在 iPad 上新建任务，选一个空项目。这个练习无需安装 Linux。
+先[连接能调用工具的模型](docs/SHARED_GUIDE.zh-CN.md)，在 iPad 上新建任务，选一个空项目。这个练习无需安装 Linux。
 
 1. **生成网页。** 发送「在当前目录创建 `index.html`，写上周六上午 10 点的创作工作坊。纸张、画笔、水杯各做一个复选框，顶部显示已备齐的数量。所有内容放在这一个文件里，离线也能用。」
 2. **检查结果。** 从任务文件打开 `index.html`，切到预览，勾选两项。计数应为 2。如果只收到代码，检查当前模式是否允许写文件，再请 Floe 保存到项目。
@@ -41,11 +43,11 @@ Floe 是开源 AI 工作台。先[连接能调用工具的模型](docs/SHARED_GU
 
 | 产品 | 安装与介绍 | 使用前了解 |
 | --- | --- | --- |
-| **Floe Agent · iOS / iPadOS** | [App Store](https://apps.apple.com/app/id6801209053) · [GitHub IPA 1.9.23 (451)](https://github.com/JiangNanGenius/floe-agent/releases/tag/v1.9.23) | iOS / iPadOS 26+。商店版依地区更新。GitHub IPA 需自行签名，功能可能先于商店版提供。 |
+| **Floe Agent · iOS / iPadOS** | [App Store](https://apps.apple.com/app/id6801209053) · [GitHub IPA 1.9.34 (461)](https://github.com/JiangNanGenius/floe-agent/releases/tag/v1.9.34) | iOS / iPadOS 26+。商店版依地区更新。GitHub IPA 需自行签名，功能可能先于商店版提供。 |
 | **Floe Agent · Android** | [1.0.38 (147) Full APK](https://github.com/JiangNanGenius/floe-agent/releases/tag/android/v1.0.38) · [安装指南](docs/ANDROID_GUIDE.zh-CN.md) | Android 9+ ARM64。首次安装或从构建 145 升级，选文件名以 `full-arm64-v8a.apk` 结尾的完整包。 |
 | **Floe Agent · Mac** | [1.11.42 (72) DMG](https://github.com/JiangNanGenius/floe-agent/releases/tag/floe-mac-v1.11.42) · [使用指南](docs/MAC_GUIDE.zh-CN.md) | Apple 芯片，macOS 15+。打开项目后可直接使用本机终端。 |
-| **Windows 11 x64** | [1.0.2 正式版](https://github.com/JiangNanGenius/floe-agent/releases/tag/floe-windows-v1.0.2) · [安装指南](docs/WINDOWS_GUIDE.zh-CN.md) | 应用内更新需确认安装。手动安装选 Setup EXE，无 Authenticode 签名，请先核对来源和 SHA-256。 |
-| **Linux x86_64** | [1.1.4 桌面版与 CLI](https://github.com/JiangNanGenius/floe-agent/releases/tag/floe-linux-v1.1.4) · [下载与校验](docs/LINUX_GUIDE.zh-CN.md) | 设备协作选桌面版。手动升级，提供 SHA-256 校验，无独立签名。 |
+| **Windows 11 x64** | [1.0.3 正式版](https://github.com/JiangNanGenius/floe-agent/releases/tag/floe-windows-v1.0.3) · [安装指南](docs/WINDOWS_GUIDE.zh-CN.md) | 应用内更新需确认安装。手动安装选 Setup EXE，无 Authenticode 签名，请先核对来源和 SHA-256。 |
+| **Linux x86_64** | [1.1.5 桌面版与 CLI](https://github.com/JiangNanGenius/floe-agent/releases/tag/floe-linux-v1.1.5-r1) · [下载与校验](docs/LINUX_GUIDE.zh-CN.md) | 设备协作选桌面版。手动升级，提供 SHA-256 校验，无独立签名。 |
 
 **从手机跟进电脑任务（Beta）。** 在 [Mac](docs/MAC_GUIDE.zh-CN.md#device-sync) 或 [Windows](docs/WINDOWS_GUIDE.zh-CN.md#device-link) 上发起任务，按指南配对并授权手机，就能查看进度、回答问题。命令仍在电脑上运行。此功能与 iCloud 同步分开设置。
 
@@ -97,8 +99,8 @@ https://raw.githubusercontent.com/JiangNanGenius/floe-agent/main/feather.json
 在同一个任务中查看 AI 调用过的工具、生成的文件和 Git 改动。用设备端 Linux 运行 Shell、Python、Node.js 和本地网页服务。Linux 镜像需另行下载，软件包需支持对应架构。
 
 <p align="center">
-  <img src="docs/images/showcase/code-zh.jpg" width="49%" alt="编辑项目源码">
-  <img src="docs/images/showcase/preview-zh.jpg" width="49%" alt="在本机预览网页">
+  <a href="docs/WORKSHOP.zh-CN.md"><img src="docs/images/showcase/code-zh.jpg" width="49%" alt="编辑项目源码"></a>
+  <a href="docs/WORKSHOP.zh-CN.md"><img src="docs/images/showcase/preview-zh.jpg" width="49%" alt="在本机预览网页"></a>
 </p>
 
 [任务与工作空间](docs/USER_GUIDE.zh-CN.md#3-新建任务与选择工作区) · [Linux 与开发](docs/USER_GUIDE.zh-CN.md#9-本地终端与-linux-性能配置)
@@ -108,8 +110,8 @@ https://raw.githubusercontent.com/JiangNanGenius/floe-agent/main/feather.json
 用 Apple Pencil 在 PDF 上做标注，选中一段内容向文档助手提问。回到工作区，继续编辑 DOCX、XLSX 和 PPTX。
 
 <p align="center">
-  <img src="docs/images/showcase/notes-zh.jpg" width="49%" alt="在手记中阅读 PDF">
-  <img src="docs/images/showcase/office-sheet-zh.jpg" width="49%" alt="在工作区编辑预算表">
+  <a href="docs/WORKSPACES_GUIDE.zh-CN.md"><img src="docs/images/showcase/notes-zh.jpg" width="49%" alt="在手记中阅读 PDF"></a>
+  <a href="docs/OFFICE_WORKSHOP.zh-CN.md"><img src="docs/images/showcase/office-sheet-zh.jpg" width="49%" alt="在工作区编辑预算表"></a>
 </p>
 
 [手记](docs/USER_GUIDE.zh-CN.md#7-手记导入搜索与书写) · [Office](docs/USER_GUIDE.zh-CN.md#8-office编辑批注保存和重新打开)

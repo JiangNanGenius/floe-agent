@@ -1,13 +1,15 @@
-<p align="center"><strong>Floe Agent · Use your own model to create files you can open and edit.</strong></p>
+# Floe Agent · Open-source AI workspace
 
-**Build an interactive checklist on iPad.** Turn a workshop schedule and supply list into an offline web page. Check off paper and brushes, watch the count reach 2, then ask Floe to add a reset button to the same page.
+[简体中文](README.zh-CN.md) · [Floe website](https://www.floe-agent.com/en) · [Downloads](#get-started) · [Guides](#documentation) · [Build from source](#build-from-source)
 
-[Try it step by step](#see-floe-at-work) · [Choose a download](#get-started) · [Get started on Mac](docs/MAC_GUIDE.md) · [Install on Windows](docs/WINDOWS_GUIDE.md) · [Install on Linux](docs/LINUX_GUIDE.md)
+Connect your own model and work with project files on iPad, iPhone, Android, Mac, Windows or Linux. Ask Floe to create a document, spreadsheet or web page. Open the result, check it and keep editing the same file.
+
+**Try it on iPad.** Turn a workshop supply list into an offline web page. Check off paper and brushes, watch the count change, then ask Floe to add a reset button. [Follow the walkthrough →](#see-floe-at-work)
 
 <p align="center">
-  <a href="https://www.floe-agent.com/en/features?utm_source=github&amp;utm_medium=referral&amp;utm_campaign=readme_demo_en#film"><img src="docs/images/showcase/floe-en.jpg" width="100%" alt="Floe Agent · Your models. Your files. Your machines. The Workshop Brief PDF open in Notes on iPad"></a>
+  <a href="#see-floe-at-work"><img src="docs/images/showcase/floe-en.jpg" width="100%" alt="Weekend Makers workshop brief open in Floe Notes on iPad"></a>
 </p>
-<p align="center"><a href="README.zh-CN.md">Simplified Chinese</a> · <a href="https://www.floe-agent.com/en?utm_source=github&amp;utm_medium=referral&amp;utm_campaign=readme_en">floe-agent.com</a> · <a href="https://www.floe-agent.com/en/releases?utm_source=github&amp;utm_medium=referral&amp;utm_campaign=readme_en">Releases &amp; updates</a> · <a href="docs/README.md">Documentation</a></p>
+<p align="center">Start with the workshop brief in Notes and build an interactive checklist on iPad.</p>
 
 <p align="center">
   <a href="https://apps.apple.com/app/id6801209053"><img src="docs/images/install/app-store.svg" alt="Download Floe Agent on the App Store" width="144" height="56"></a>
@@ -15,11 +17,11 @@
   <a href="https://discord.gg/qRJJAV8hzT"><img src="docs/images/install/discord-en.png" alt="Join the Floe Discord community" width="144" height="56"></a>
 </p>
 
-[Install](#get-started) · [Features](#features) · [Guides](#documentation) · [Build](#build-from-source) · [Feedback](#contributing-and-license)
+[Features](#features) · [Releases and updates](https://www.floe-agent.com/en/releases) · [Feedback](#contributing-and-license)
 
 ## See Floe at work
 
-Floe is an open-source AI workspace. [Connect a model that supports tools](docs/SHARED_GUIDE.md), start a task on iPad and choose an empty project. You can do this exercise without installing Linux.
+[Connect a model that supports tools](docs/SHARED_GUIDE.md), start a task on iPad and choose an empty project. You can do this exercise without installing Linux.
 
 1. **Create the page.** Ask “Save an offline page as `index.html` in the current folder for our Saturday workshop at 10 am. Add checkboxes for paper, brushes and a water bottle. Show the number of items packed at the top. Keep everything in this one file.”
 2. **Check the result.** Open `index.html` from the task files and switch to preview. Check two items. The count should be 2. If you only get a code block, check that the current mode allows file edits and ask Floe to save the page in the project.
@@ -41,11 +43,11 @@ Choose a build for your device in the [release centre](https://www.floe-agent.co
 
 | Product | Install or explore | What to know |
 | --- | --- | --- |
-| **Floe Agent · iOS / iPadOS** | [App Store](https://apps.apple.com/app/id6801209053) · [GitHub IPA 1.9.23 (451)](https://github.com/JiangNanGenius/floe-agent/releases/tag/v1.9.23) | iOS / iPadOS 26+. Store versions vary by region. The GitHub build requires self-signing and may include newer features. |
+| **Floe Agent · iOS / iPadOS** | [App Store](https://apps.apple.com/app/id6801209053) · [GitHub IPA 1.9.34 (461)](https://github.com/JiangNanGenius/floe-agent/releases/tag/v1.9.34) | iOS / iPadOS 26+. Store versions vary by region. The GitHub build requires self-signing and may include newer features. |
 | **Floe Agent · Android** | [1.0.38 (147) Full APK](https://github.com/JiangNanGenius/floe-agent/releases/tag/android/v1.0.38) · [Setup](docs/ANDROID_GUIDE.md) | Android 9+ ARM64. For a first install or an upgrade from build 145, choose the file ending in `full-arm64-v8a.apk`. |
 | **Floe Agent · Mac** | [1.11.42 (72) DMG](https://github.com/JiangNanGenius/floe-agent/releases/tag/floe-mac-v1.11.42) · [Guide](docs/MAC_GUIDE.md) | Apple silicon, macOS 15+. Run commands locally in your project. |
-| **Windows 11 x64** | [1.0.2 release](https://github.com/JiangNanGenius/floe-agent/releases/tag/floe-windows-v1.0.2) · [Installation](docs/WINDOWS_GUIDE.md) | In-app updates require your confirmation. For manual installation, verify the source and SHA-256 of the Setup EXE. It has no Authenticode signature. |
-| **Linux x86_64** | [1.1.4 Desktop and CLI](https://github.com/JiangNanGenius/floe-agent/releases/tag/floe-linux-v1.1.4) · [Downloads and checksums](docs/LINUX_GUIDE.md) | Choose Desktop for device workflows. Upgrade manually. SHA-256 checksums are available without a separate signature. |
+| **Windows 11 x64** | [1.0.3 release](https://github.com/JiangNanGenius/floe-agent/releases/tag/floe-windows-v1.0.3) · [Installation](docs/WINDOWS_GUIDE.md) | In-app updates require your confirmation. For manual installation, verify the source and SHA-256 of the Setup EXE. It has no Authenticode signature. |
+| **Linux x86_64** | [1.1.5 Desktop and CLI](https://github.com/JiangNanGenius/floe-agent/releases/tag/floe-linux-v1.1.5-r1) · [Downloads and checksums](docs/LINUX_GUIDE.md) | Choose Desktop for device workflows. Upgrade manually. SHA-256 checksums are available without a separate signature. |
 
 **Follow desktop tasks from your phone (Beta).** Start a task on [Mac](docs/MAC_GUIDE.md#device-sync) or [Windows](docs/WINDOWS_GUIDE.md#device-link), then pair and authorize your phone to check progress and answer questions. Commands still run on the computer. This connection is separate from iCloud sync.
 
@@ -97,8 +99,8 @@ iOS and iPadOS share an on-device Linux runtime across tasks. Android manages Li
 Inspect tool calls, open generated files and review Git changes in the same task. Run shell commands, Python, Node.js and local web servers in an on-device Linux environment. Download the environment separately and choose compatible packages.
 
 <p align="center">
-  <img src="docs/images/showcase/code-en.jpg" width="49%" alt="Editing source files">
-  <img src="docs/images/showcase/preview-en.jpg" width="49%" alt="Previewing a local web page">
+  <a href="docs/WORKSHOP.md"><img src="docs/images/showcase/code-en.jpg" width="49%" alt="Editing source files"></a>
+  <a href="docs/WORKSHOP.md"><img src="docs/images/showcase/preview-en.jpg" width="49%" alt="Previewing a local web page"></a>
 </p>
 
 [Tasks](docs/USER_GUIDE.md#3-tasks-and-workspace-ownership) · [Linux & development](docs/USER_GUIDE.md#9-local-terminal-and-linux-performance)
@@ -108,8 +110,8 @@ Inspect tool calls, open generated files and review Git changes in the same task
 Mark up PDFs with Apple Pencil and ask the document assistant about a selection. Open DOCX, XLSX and PPTX files in the workspace to keep editing.
 
 <p align="center">
-  <img src="docs/images/showcase/notes-en.jpg" width="49%" alt="Reading a PDF in Notes">
-  <img src="docs/images/showcase/office-sheet-en.jpg" width="49%" alt="Editing a budget spreadsheet">
+  <a href="docs/WORKSPACES_GUIDE.md"><img src="docs/images/showcase/notes-en.jpg" width="49%" alt="Reading a PDF in Notes"></a>
+  <a href="docs/OFFICE_WORKSHOP.md"><img src="docs/images/showcase/office-sheet-en.jpg" width="49%" alt="Editing a budget spreadsheet"></a>
 </p>
 
 [Notes](docs/USER_GUIDE.md#7-notes-import-search-and-handwriting) · [Office](docs/USER_GUIDE.md#8-office-edit-annotate-save-and-reopen)
