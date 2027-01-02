@@ -34,7 +34,7 @@ public sealed class InstallLayout
     // use the physical version directory. Both belong to the same setup.
     internal static string? ApplicationRoot(string baseDirectory)
     {
-        var app = new DirectoryInfo(baseDirectory);
+        var app = new DirectoryInfo(Path.TrimEndingDirectorySeparator(Path.GetFullPath(baseDirectory)));
         var parent = app.Parent;
         var root = app.Name.Equals(CurrentLinkName, StringComparison.OrdinalIgnoreCase)
             ? parent

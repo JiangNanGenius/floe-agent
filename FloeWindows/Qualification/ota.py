@@ -199,4 +199,4 @@ def check(work):
 
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="floe-ota-") as folder:
-        check(Path(folder))
+        check(Path(folder).resolve(strict=True))

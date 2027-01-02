@@ -96,8 +96,12 @@ internal static class TestOptions
     {
         var installRoot = Environment.GetEnvironmentVariable("FLOE_TEST_INSTALL_ROOT")
             ?? throw new InvalidOperationException("FLOE_TEST_INSTALL_ROOT is not set");
-        if (!string.Equals(UpdateOptions.Default.InstallRoot, installRoot, StringComparison.OrdinalIgnoreCase))
-            throw new InvalidOperationException("The running application resolved the wrong installation.");
+        // Python's Windows temp root can use an 8.3 alias (RUNNER~1),
+        // while the .NET host expands it to the long profile name.
+        var actual = Path.TrimEndingDirectorySeparator(Path.GetFullPath(UpdateOptions.Default.InstallRoot));
+        var expected = Path.TrimEndingDirectorySeparator(Path.GetFullPath(installRoot));
+        if (!string.Equals(actual, expected, StringComparison.OrdinalIgnoreCase))
+            throw new InvalidOperationException($"Expected {expected}, resolved {actual} from {AppContext.BaseDirectory}.");
         var feedUrl = Environment.GetEnvironmentVariable("FLOE_TEST_FEED_URL")
             ?? throw new InvalidOperationException("FLOE_TEST_FEED_URL is not set");
         var timeoutMs = Environment.GetEnvironmentVariable("FLOE_TEST_HEALTH_TIMEOUT_MS");
@@ -106,7 +110,7 @@ internal static class TestOptions
 
         return new UpdateOptions
         {
-            InstallRoot = installRoot,
+            InstallRoot = actual,
             FeedUrl = feedUrl,
             HealthTimeout = healthTimeout,
             AllowInsecureTransportForTesting = true,
