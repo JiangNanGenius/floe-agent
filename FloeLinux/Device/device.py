@@ -9,6 +9,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import client
+from data_location import Location
 import follow
 import models
 import workbench
@@ -140,8 +141,13 @@ def main():
     resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
     a = parse()
     check(os.geteuid() != 0, "run as an unprivileged user")
+    with Location().session(a.state_root) as root:
+        return run(a, root)
+
+
+def run(a, root):
     op = a.action
-    store = Store(a.state_root, op == "init")
+    store = Store(root, op == "init")
     library = BASE / "libfloe_link_native.so"
     engine = BASE / "FloeCoreHost"
     peer = getattr(a, "peer", None)

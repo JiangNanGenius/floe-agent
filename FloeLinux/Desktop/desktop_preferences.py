@@ -5,6 +5,7 @@ import fcntl
 import os
 import stat
 from contextlib import contextmanager
+from pathlib import Path
 
 from store import Reject, check, decode, encode, uid, verify_root
 
@@ -305,6 +306,8 @@ def mount(window, ui, dialog, general_card, storage_page):
     card = ui.box(True, 12)
     card.add_css_class("card")
     storage_page.append(card)
+    if hasattr(window, "location"):
+        controls["location"] = _location(window, ui, dialog, card)
     sizes = {}
     for key, name in (
         ("database", tr("Local database", "本机数据库")),
@@ -365,3 +368,76 @@ def mount(window, ui, dialog, general_card, storage_page):
         refresh()
     return dict(controls, archive=archived, database=sizes['database'], creative=sizes['creative'],
                 preferences=sizes['preferences'])
+
+
+def _location(window, ui, dialog, card):
+    gtk, tr, location = ui.gtk, ui.tr, window.location
+    title = ui.label(tr("Work and data folder", "工作与数据目录"), "title")
+    card.append(title)
+    card.append(ui.label(str(window.root), wrap=True, selectable=True))
+    if not location:
+        card.append(ui.label(tr("This session uses a custom startup folder.",
+                                "当前使用启动参数指定的目录。"), "small", True))
+        return title
+    card.append(ui.label(tr(
+        "Includes the database, tasks, drafts and canvases. Project folders stay in place. "
+        "Quit all windows, then restart the device service to move. A copy stays on the original drive when switching drives.",
+        "包含数据库、任务、草稿和画布。项目文件夹保持原位。请退出所有窗口，再重启设备服务进行迁移。跨盘时会在原盘保留备份。"
+    ), "small", True))
+    status = ui.label("", "small", True, selectable=True)
+    card.append(status)
+    actions = ui.box(True, 6)
+    card.append(actions)
+
+    def render(state):
+        if not dialog.get_visible():
+            return
+        actions.set_sensitive(True)
+        if state is None:
+            status.set_text(tr("Cannot move here. Choose a writable folder outside projects with a shorter path "
+                               "and no existing floe-linux folder.",
+                               "无法迁移。请选择项目以外、路径较短、可写且没有 floe-linux 子目录的位置。"))
+            return
+        pending = "parent" in state
+        cancel.set_visible(pending)
+        reset.set_visible(not pending and window.root != location.default)
+        choose.set_visible(not pending)
+        if pending:
+            status.set_text(tr("Pending move to ", "待迁移至 ") + str(Path(state["parent"]) / location.default.name))
+        elif state.get("failed"):
+            status.set_text(tr("Move failed. Still using the original folder. Check space and permissions.",
+                               "迁移失败，仍在使用原目录。请检查空间与权限。"))
+        else:
+            status.set_text("")
+
+    def schedule(parent):
+        actions.set_sensitive(False)
+        window.async_call(lambda: location.schedule(window.root, parent), render)
+
+    def pick():
+        chooser = gtk.FileChooserNative.new(
+            tr("Choose a parent folder for floe-linux", "选择用于存放 floe-linux 的上级目录"),
+            dialog, gtk.FileChooserAction.SELECT_FOLDER,
+            tr("Schedule move", "安排迁移"), tr("Cancel", "取消"))
+        chooser.set_modal(True)
+
+        def chosen(picker, result):
+            file = picker.get_file() if result == gtk.ResponseType.ACCEPT else None
+            picker.destroy()
+            if file and dialog.get_visible():
+                if file.is_native() and file.get_path():
+                    schedule(Path(file.get_path()))
+                else:
+                    render(None)
+
+        chooser.connect("response", chosen)
+        chooser.show()
+
+    choose = ui.button(tr("Choose folder…", "选择目录…"), pick, "folder")
+    reset = ui.button(tr("Move back to default", "迁回默认目录"), lambda: schedule(location.default.parent))
+    cancel = ui.button(tr("Cancel move", "取消迁移"), lambda: schedule(None))
+    for widget in (choose, reset, cancel):
+        actions.append(widget)
+        widget.set_visible(False)
+    window.async_call(location.read, render)
+    return title

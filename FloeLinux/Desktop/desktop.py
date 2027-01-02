@@ -3,6 +3,7 @@
 """Native GTK application. The only task transport is the owner's Unix socket."""
 
 import argparse
+import contextlib
 import os
 import resource
 import sqlite3
@@ -16,6 +17,7 @@ sys.path.insert(0, str(HERE.parent / "Device"))
 sys.path.insert(0, str(HERE.parent / "Tools"))
 sys.path.insert(0, str(HERE))
 from host import query
+from data_location import Location, default_root
 from desktop_ops import binding
 import active_return
 import holiday_effects
@@ -40,7 +42,7 @@ from workbench import LOCAL, draft
 
 def main():
     p = argparse.ArgumentParser(prog="floe-linux desktop")
-    p.add_argument("--state-root", type=Path, default=Path.home() / ".local/state/floe-linux")
+    p.add_argument("--state-root", type=Path, default=default_root())
     p.add_argument("--language", choices=["en", "zh"])
     p.add_argument("--theme", choices=["light", "dark"])
     args = p.parse_args()
@@ -56,8 +58,31 @@ def main():
         sys.exit("Install python3-gi and gir1.2-gtk-4.0 / 请安装 GTK 4 与 Python 绑定")
     global gtk, gdk, glib, pango, gio, zh
     gtk, gdk, glib, pango, gio = Gtk, Gdk, GLib, Pango, Gio
+    location = Location()
+    args.location = location if args.state_root.absolute() == location.default else None
+    with contextlib.ExitStack() as lifetime:
+        try:
+            args.state_root = lifetime.enter_context(location.session(args.state_root))
+        except (OSError, ValueError, Reject, sqlite3.Error):
+            zh = (args.language or GLib.get_language_names()[0]).startswith("zh")
+            error = gtk.MessageDialog(
+                text=tr("Cannot open the data folder", "无法打开数据目录"),
+                secondary_text=tr("Reconnect the drive and check folder permissions, then reopen Floe.",
+                                  "请重新连接存储设备、检查目录权限，再打开 Floe。"),
+                buttons=gtk.ButtonsType.CLOSE, message_type=gtk.MessageType.ERROR)
+            loop = glib.MainLoop()
+            error.connect("response", lambda *_: loop.quit())
+            error.present()
+            loop.run()
+            error.destroy()
+            return 1
+        return start_desktop(args)
+
+
+def start_desktop(args):
+    global zh
     args.preferences = prefs.load(args.state_root)
-    zh = prefs.language(args.preferences, args.language, GLib.get_language_names()[0]) == "zh"
+    zh = prefs.language(args.preferences, args.language, glib.get_language_names()[0]) == "zh"
     return _run_workbench(args)
 
 
@@ -322,6 +347,7 @@ class Window:
         self.space_files = Files(self, sys.modules[__name__])
         self.task_files = Files(self, sys.modules[__name__], fixed=True)
         self.root = args.state_root
+        self.location = getattr(args, "location", None)
         self.pool = ThreadPoolExecutor(max_workers=2)
         self.win = gtk.ApplicationWindow(
             application=app, title="Floe Agent", default_width=1180, default_height=800

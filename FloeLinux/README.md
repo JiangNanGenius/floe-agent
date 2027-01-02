@@ -1,4 +1,4 @@
-# Floe Linux 1.1.5
+# Floe Linux 1.1.6
 
 在 Linux 终端执行本地任务、连续对话和查询历史。此版本以操作系统账户为信任边界。普通 CLI 不启动监听，也不依赖桌面环境。
 
@@ -13,12 +13,20 @@ The standalone CLI needs no GUI or listener. The device bundle adds an optional 
 Choose one archive for your system and architecture and its matching .sha256 file. Desktop includes the CLI. Start in an empty directory and keep all bundled libraries together. The example uses the x86_64 CLI archive. For Desktop, replace cli with desktop.
 
 ```bash
-bundle=floe-linux-cli-1.1.5-x86_64
+bundle=floe-linux-cli-1.1.6-x86_64
 sha256sum -c "$bundle.tar.gz.sha256" &&
 tar -xzf "$bundle.tar.gz" &&
 export PATH="$PWD/$bundle:$PATH" &&
 "$bundle/floe-linux" --help
 ```
+
+## 工作与数据目录 / Work and data folder
+
+初始化设备组件后，在「设置 → 数据与存储 → 工作与数据目录」选择可写的上级目录，应用会在其中新建 `floe-linux`。请退出所有工作台窗口，重启设备服务，再打开桌面。未运行服务时，下次启动即可迁移。可以在迁移前取消，也可以迁回默认位置。
+
+桌面、设备服务和 WebUI 共用的 `~/.local/state/floe-linux` 包含 `devices.sqlite3`、无项目会话、草稿、画布、偏好和设备身份。原来指向默认路径的启动命令无需修改。跨盘时原盘会保留 `floe-linux.backup-*` 备份。请像保护当前目录一样保护备份。目标必须位于授权项目之外，支持私有权限及本机套接字。已选项目、另行指定的 `--state-root` 及独立 CLI 工作区保持原位。
+
+After device setup, open **Settings → Data & storage → Work and data folder**. Choose a writable parent outside authorized projects with no existing **floe-linux** subfolder. Quit all desktop windows, restart the device service if running, then reopen the desktop. You can cancel before the move or move back later. The database, conversations without projects, drafts, canvases, preferences and device identity move together. Keep existing service commands that refer to the default path. Protect the backup on the old drive after a cross-drive move. The destination must support private permissions and local sockets. Project folders, custom state roots and standalone CLI workspaces stay in place.
 
 ## 桌面文件和任务 / Desktop files and tasks
 

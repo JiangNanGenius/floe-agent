@@ -37,6 +37,7 @@ ITEMS = (
     ),
     ("projects", 2, "Workbench projects", "工作台项目", "添加项目 工作区 文件夹 add project workspace folder"),
     ("storage", 3, "Data & storage", "数据与存储", "data storage 空间 用量 usage disk"),
+    ("location", 3, "Work and data folder", "工作与数据目录", "迁移 存储位置 默认目录 move storage location"),
     ("database", 3, "Local database", "本机数据库", "数据库 本地数据 database"),
     ("creative", 3, "Canvases", "画布", "创意 canvas creative"),
     ("preferences", 3, "Preferences", "偏好设置", ""),
