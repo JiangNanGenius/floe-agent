@@ -3,16 +3,16 @@
 
 <a id="windows-11-x64-public-preview"></a>
 
-[简体中文](WINDOWS_GUIDE.zh-CN.md) · [1.0.5 downloads and notes](https://github.com/JiangNanGenius/floe-agent/releases/tag/floe-windows-v1.0.5) · [Other platforms](PUBLIC_DOWNLOADS.md)
+[简体中文](WINDOWS_GUIDE.zh-CN.md) · [1.0.6 downloads and notes](https://github.com/JiangNanGenius/floe-agent/releases/tag/floe-windows-v1.0.6) · [Other platforms](PUBLIC_DOWNLOADS.md)
 
 ## 1. Check the installer
 
-1. If you already have Floe, check for updates in Settings and confirm installation when prompted. For a manual install, download [Floe-Agent-Setup-1.0.5-x64.exe](https://github.com/JiangNanGenius/floe-agent/releases/download/floe-windows-v1.0.5/Floe-Agent-Setup-1.0.5-x64.exe) and its [checksum file](https://github.com/JiangNanGenius/floe-agent/releases/download/floe-windows-v1.0.5/Floe-Agent-Setup-1.0.5-x64.exe.sha256). The ZIP is for the updater.
+1. If you already have Floe, check for updates in Settings and confirm installation when prompted. For a manual install, download [Floe-Agent-Setup-1.0.6-x64.exe](https://github.com/JiangNanGenius/floe-agent/releases/download/floe-windows-v1.0.6/Floe-Agent-Setup-1.0.6-x64.exe) and its [checksum file](https://github.com/JiangNanGenius/floe-agent/releases/download/floe-windows-v1.0.6/Floe-Agent-Setup-1.0.6-x64.exe.sha256). The ZIP is for the updater.
 2. Open PowerShell in the download folder. Calculate the installer hash, then display the published checksum.
 
 ```powershell
-Get-FileHash .\Floe-Agent-Setup-1.0.5-x64.exe -Algorithm SHA256
-Get-Content .\Floe-Agent-Setup-1.0.5-x64.exe.sha256
+Get-FileHash .\Floe-Agent-Setup-1.0.6-x64.exe -Algorithm SHA256
+Get-Content .\Floe-Agent-Setup-1.0.6-x64.exe.sha256
 ```
 
 3. Compare all 64 hexadecimal digits, ignoring case. If they differ, stop and download again from the release page. Setup has no Authenticode signature and Windows may show an unknown publisher. A matching hash checks file contents only. Stop if you cannot verify the source.
@@ -43,7 +43,7 @@ Ask confirms local project changes and commands individually. Auto approval can 
 
 Open Skill Hub from the sidebar or More actions. In Discover, search for a Windows skill and select View → Get → Save. Your next Agent task can read it. Use Installed to import a local SKILL.md, disable a skill or remove it. Add and save servers under MCP. Connections and calls require approval. Browse the verified iOS catalog online. iOS-only packages cannot be installed on Windows.
 
-Long tasks can continue past 32 rounds. After 128 tool calls in one turn, Floe requests a text-only progress summary. Check results before continuing.
+Ordinary tasks have no fixed total tool call limit. For example, a task editing 150 files can continue past file 128. Two identical attempts with the same result prompt a change of approach. A third unchanged attempt or a persistent alternating loop prompts a summary of progress and blockers. When context runs low, Floe prioritizes user instructions and recent results.
 
 <a id="3-follow-an-existing-task-from-your-phone"></a>
 <a id="device-link"></a>
