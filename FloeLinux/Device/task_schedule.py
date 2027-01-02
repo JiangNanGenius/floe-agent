@@ -10,7 +10,7 @@ import library
 import models
 from continuation import replay, tables
 from store import Reject, check, decode, digest, encode, text, uid
-from tasks import ACTIVE, fields
+from tasks import ACTIVE, fields, save as save_task
 from workbench import LOCAL, get_task
 
 LIVE = ("active", "paused", "review")
@@ -246,6 +246,8 @@ def dispatch(store, db, p, at, cutoff):
             text=p["text"],
         ),
     )
+    child["scheduledTurn"] = True
+    save_task(db, child)
     db.execute("UPDATE local_ops SET origin=? WHERE id=?", ("schedule:" + p["id"] + ":" + str(due), op))
     p.update(
         last=due,

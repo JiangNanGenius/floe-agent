@@ -18,6 +18,9 @@ def owner(t):
 def access_task(store, db, t):
     if modes.is_ordinary(t):
         check(models.current(db)["executor"], "notShared")
+        if t.get("privateFiles"):
+            import native_workspace
+            return native_workspace.private(store, t)
         return dict(files=False, shell=False)
     return store.access(
         db, owner(t), t["project"], t["grant"], workbench=t.get("localOnly") and owner(t) == "workbench"

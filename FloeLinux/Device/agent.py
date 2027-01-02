@@ -21,6 +21,7 @@ import local_skills
 import models
 import reasoning
 import web_scope
+import task_access
 from continuation import access_task, check_dispatch, record_stamp
 from desktop_ops import _PRIVATE, advance, attachment_prompt, browse, messages
 from files import (
@@ -28,6 +29,7 @@ from files import (
     EDIT_LIMIT,
     apply_edit,
     create_file,
+    parent,
     prepare_edit,
     read_file,
     read_tool_file,
@@ -262,11 +264,17 @@ def regular(grant):
                 yield entry.name
 
 
-def shell(grant, command, poll, state, *, key=""):
-    check(grant["shell"] and grant["files"], "notShared")
+def shell(grant, command, poll, state, *, key="", inspection=False):
+    argv = task_access.low_risk(command) if inspection else None
+    check(grant["files"] and (argv if inspection else grant["shell"]), "notShared")
     with tempfile.TemporaryDirectory(dir=state) as stage:
         total = 0
         for name in regular(grant):
+            if inspection:
+                if argv[0] == "pwd":
+                    break
+                if argv[0] in ("cat", "wc") and name != argv[1]:
+                    continue
             data = read_file(grant, name, 1048576)
             total += len(data)
             check(total <= 8388608, "tooLarge")
@@ -297,14 +305,12 @@ def shell(grant, command, poll, state, *, key=""):
             "/dev",
             "--tmpfs",
             "/tmp",
-            "--bind",
+            "--ro-bind" if inspection else "--bind",
             stage,
             "/project",
             "--chdir",
             "/project",
-            "/bin/sh",
-            "-c",
-            text(command, 8192),
+            *(["/usr/bin/" + argv[0], *argv[1:]] if inspection else ["/bin/sh", "-c", text(command, 8192)]),
         ]
         poll()
         proc = subprocess.Popen(
@@ -458,7 +464,7 @@ class Worker:
     def run(self, task, grant, cfg, stage, *, checking=False):
         rid = task["run"]
         task_mode = modes.mode(task)
-        ordinary = modes.is_ordinary(task)
+        ordinary = modes.is_ordinary(task) and not task.get("privateFiles")
         tier = reasoning.wire(self.store, cfg, task)
         launch = [str(self.engine)]
         if sys.platform == "linux":
@@ -507,6 +513,13 @@ class Worker:
                 send("steer", text=item["text"])
 
         def ask(name, args, version=None):
+            import document_review
+            review_cfg = cfg
+            if name in ("files.create", "files.edit") and task_access.eligible(task, grant):
+                with self.store.tx() as db:
+                    review_cfg = document_review.override(db, current(db), cfg)
+            opinion = document_review.opinion(self.engine, review_cfg, run_key, task, grant, name, args, poll)
+            check(opinion != "stopped", "denied")
             call = uid()
             until = time.monotonic() + 240
             with self.store.tx() as db:
@@ -560,6 +573,13 @@ class Worker:
                             requestedAt=now(),
                         )
                     )
+                    if opinion:
+                        card["pendingApproval"]["review"] = opinion
+                    if name == "files.list":
+                        card["pendingApproval"].pop("text")
+                        card["pendingApproval"].update(
+                            path=args["folder"], changesState=False, riskLabels=["low"],
+                            reason="List names in this folder / 查看此文件夹内的名称")
                     if "path" in args:
                         card["pendingApproval"]["path"] = args["path"]
                     if version is not None:
@@ -581,7 +601,24 @@ class Worker:
         observed = {}
         read_versions = {}
 
+        inspection_revision = None
+
+        def check_inspection(db, t):
+            live_grant = execution_access(self.store, db, t)
+            check(inspection_revision and task_access.revision(db, t, live_grant) == inspection_revision,
+                  "notShared")
+
+        def inspect_poll():
+            poll()
+            with self.store.tx() as db:
+                check_inspection(db, current(db))
+
+        import public_web
+        policy = {}
         def tool(name, args):
+            if name in ("web.fetch", "web.search"):
+                check(not checking and any(x["name"] == name for x in tools), "notShared")
+                return public_web.execute(self.store, policy, name, args, poll, run_key)
             if checking:
                 check(name in goal.READ_TOOLS, "notShared")
             if ordinary:
@@ -603,6 +640,30 @@ class Worker:
                     check(type(value) is bool and (not value or "options" in args))
                 else:
                     text(value, 32768)
+            if name == "files.list" and "folder" in args:
+                folder = text(args["folder"], 1024)
+                # Keep the existing no-argument top-level listing unchanged. Only
+                # a native project Agent may request a single folder's names.
+                with self.store.tx() as db:
+                    live = current(db)
+                    check(task_access.eligible(live, grant), "notShared")
+                    library.excluded(db, grant, folder)
+                    with parent(grant, folder + "/entry"):
+                        pass
+                    allowed = task_access.revision(db, live, grant)
+                if not allowed:
+                    check(ask(name, args)[0] is True, "denied")
+                with self.store.tx() as db:
+                    live = current(db)
+                    check(task_access.eligible(live, grant), "notShared")
+                    if allowed:
+                        check(task_access.revision(db, live, grant) == allowed, "notShared")
+                    page = browse(grant, folder, exclude=library.excluded(db, grant, folder))
+                    return safe_tool_text(encode(page), run_key)
+            if name == "exec.shell" and task.get("workbench"):
+                check(set(args) == {"command"} and task_access.low_risk(args["command"]), "notShared")
+                inspect_poll()
+                return shell(grant, args["command"], inspect_poll, stage, key=run_key, inspection=True)
             if name == "skill.read":
                 with self.store.tx() as db:
                     return local_skills.read(current(db), pinned, args)
@@ -722,6 +783,18 @@ class Worker:
             if task.get("workbench"):
                 with self.store.tx() as db:
                     live = current(db)
+                    inspection_revision = task_access.revision(db, live, grant)
+                    if (not checking and not answer_recovery.active(live) and live.get("localOnly")
+                            and live.get("peer") == live.get("grantPeer") == "workbench"
+                            and not any(k in live for k in ("goal", "goalLocal", "source", "sourcePlan",
+                                                          "webOrigin", "schedule", "scheduledTurn"))):
+                        policy = public_web.settings(db)
+                        tools.extend(public_web.schemas(policy))
+                    if not checking and task_access.eligible(live, grant):
+                        for item in tools:
+                            if item["name"] == "files.list":
+                                item["description"] += ". Optional folder: list names in one relative project directory."
+                                item["parameters"]["properties"]["folder"] = dict(type="string")
                     if not checking and not ordinary and not answer_recovery.active(live):
                         pinned = local_skills.snapshot(db, live)
                         if pinned:
@@ -730,6 +803,12 @@ class Worker:
                         for item in task.get("attachments", []):
                             library.excluded(db, grant, item["path"])
                     prompt = goal.prompt(task) if task.get("goal") else attachment_prompt(grant, task)
+            if inspection_revision and not checking and not answer_recovery.active(task) and sandbox_binary():
+                tools.append(dict(name="exec.shell", description=(
+                    "Read-only project snapshot. Only pwd, ls, ls -l, ls -lh, cat NAME or wc NAME. "
+                    "One simple top-level file name. No shell syntax, network or writes."),
+                    parameters=dict(type="object", additionalProperties=False, required=["command"],
+                                    properties=dict(command=dict(type="string")))))
             if task.get("localOnly") and not task.get("workbench"):
                 tools = [item for item in tools if item["name"] in ("files.list", "files.read", "plan.submit")]
                 prompt = (
@@ -861,6 +940,8 @@ class Worker:
                         with self.store.tx() as db:
                             t = current(db)
                             check(t["phase"] == "running", "cancelled")
+                            if name == "exec.shell" and task.get("workbench"):
+                                check_inspection(db, t)
                             if name == "files.read":
                                 library.excluded(db, grant, path)
                                 check_tool_version(grant, path, read_versions[path])

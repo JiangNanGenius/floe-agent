@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MPL-2.0
-"""Local text skills in the existing native settings stack. No download authority."""
+"""User-installed text skills and verified, platform-labelled catalog previews."""
 
 from pathlib import Path
 import local_skills
@@ -10,6 +10,25 @@ def filter_items(items, text):
     return [item for item in items if all(
         word in (" ".join((item["id"], item.get("title", ""), item["description"]))).casefold() for word in words
     )]
+
+
+def included(tr):
+    for name, title, summary, guide in (
+        ("project-inventory", tr("Project inventory", "项目盘点"),
+         tr("Map the project and identify missing documentation.", "梳理项目结构和缺失的说明。"),
+         tr("List top-level files first. Read the README and relevant text manifests only. Group evidence by purpose, cite relative paths, and mark anything unverified. Never open credentials. Return a short inventory and prioritized next checks.",
+            "先列出顶层文件，只读项目说明和相关文字清单。按用途分组，引用相对路径，标出未核实项。跳过凭据。输出简短清单和按优先级排列的待查事项。")),
+        ("document-review", tr("Document review", "文档审校"),
+         tr("Review a text document against the requested changes.", "对照需求审校文档并列出修改建议。"),
+         tr("Read the named document. Compare it with the user's stated requirements. For each issue quote a short passage and suggest an exact replacement. Separate factual gaps from wording. If asked to edit, read again before proposing the approved revision and verify the result.",
+            "读取指定文档，逐项对照用户的要求。每个问题引用一小段原文并给出可替换的文字。区分事实缺口与措辞问题。如需修改，先重读原文，再提交修改并核实结果。")),
+        ("release-checklist", tr("Release checklist", "发布核对"),
+         tr("Check release notes and version evidence.", "核对发行说明和版本证据。"),
+         tr("Read the relevant release notes and version files. Compare version, date, supported platforms and migration steps. Flag mismatches with paths. Separate builds, tests, publication and live checks. Never publish or claim unverified results.",
+            "读取相关发行说明和版本文件。核对版本、日期、平台和迁移步骤。标出不一致项及路径。分别列出构建、测试、发布和线上验证情况。不要执行发布或声称未验证的结果。")),
+    ):
+        source = f"---\nname: {name}\ndescription: {summary}\n---\n{guide}\n"
+        yield dict(local_skills.parse(source), source=source, title=title)
 
 
 class Skills:
@@ -37,12 +56,20 @@ class Skills:
         row.append(self.query)
         self.add = ui.button(tr("Import SKILL.md", "导入 SKILL.md"), self.pick, "document-open")
         row.append(self.add)
+        self.refresh = ui.button(tr("Refresh Hub", "刷新目录"), self.refresh_hub, "view-refresh")
+        row.append(self.refresh)
+        self.included = tuple(included(tr))
+        self.hub_status = ui.label("", "small", True)
+        panel.append(self.hub_status)
         panel.append(row)
         self.status = ui.label("", "small", True)
         panel.append(self.status)
         self.list = ui.box(True, 6)
         panel.append(self.list)
         panel.connect("map", self.load)
+        # Opening Settings directly on Skills can map the stack before this controller exists.
+        if panel.get_mapped():
+            self.load()
         panel.connect("unmap", lambda *_: self.invalidate())
         flow.dialog.connect("unrealize", lambda *_: self.invalidate())
 
@@ -109,6 +136,8 @@ class Skills:
             elif result is not interrupted:
                 self.items = result["skills"]
                 self.add.set_sensitive(True)
+                self.refresh.set_sensitive(True)
+                self.set_catalog(result)
             self.render()
             key, offset = self.return_id, self.return_offset
             self.forget_row()
@@ -127,6 +156,33 @@ class Skills:
                     self.restore.schedule(self.viewport, current, position)
 
         self.window.async_call(read, finish)
+
+    def set_catalog(self, result):
+        tr = self.ui.tr
+        if "previews" in result:
+            self.previews = tuple(dict(r, title=tr(*r["title"]), description=tr(*r["description"]))
+                                  for r in result["previews"])
+        self.hub_status.set_text(
+            tr("Catalog verification failed.", "目录验证失败。") if result.get("catalogError") else
+            tr("Verified catalog · ", "已验签目录 · ") + str(len(self.previews)) if self.previews else
+            tr("Refresh to browse the official catalog.", "刷新即可浏览官方目录。"))
+
+    def refresh_hub(self):
+        if not self.active() or self.loading or not self.add.get_sensitive():
+            return
+        token = self.token = object()
+        self.refresh.set_sensitive(False)
+        self.hub_status.set_text(self.ui.tr("Checking catalog…", "正在核验目录…"))
+        def done(data):
+            if self.token is not token or not self.active():
+                return
+            self.refresh.set_sensitive(True)
+            if data:
+                self.set_catalog(data)
+                self.render()
+            else:
+                self.hub_status.set_text(self.ui.tr("Refresh failed. Catalog unchanged.", "刷新失败，已保留原目录。"))
+        self.window.async_call(lambda: self.window.call(action="skills", mode="refresh"), done)
 
     def first(self, *_):
         if self.loading or not self.add.get_sensitive():
@@ -161,9 +217,19 @@ class Skills:
             self.list.append(action)
             self.list.append(ui.label(item["description"], "small", True))
 
+        have = {r["id"] for r in self.items}
+        for item in filter_items(self.included, self.query.get_text()):
+            if item["id"] in have:
+                continue
+            self.status.set_text(tr("Skills", "技能"))
+            action = ui.button("Linux · " + item["title"],
+                               lambda r=item: self.open(dict(r, revision=None), importing=True), "go-next")
+            self.actions[item["id"]] = action
+            self.list.append(action)
+            self.list.append(ui.label(item["description"], "small", True))
         for item in filter_items(self.previews, self.query.get_text()):
             self.status.set_text(tr("Skills", "技能"))
-            action = ui.button(item["title"], lambda r=item: self.discover(r), "go-next")
+            action = ui.button(item["title"] + " · " + item["source"].split(" · ")[-1], lambda r=item: self.discover(r), "go-next")
             self.actions[item["id"]] = action
             self.list.append(action)
             self.list.append(ui.label(item["description"], "small", True))
@@ -204,13 +270,14 @@ class Skills:
         self.remember_row(row["id"])
         _, page = self.flow.push(row["title"])
         for text in (row["description"], row["version"], row["source"],
-                     self.ui.tr("This skill is not available on desktop yet.", "此技能暂未提供桌面版")):
+                     self.ui.tr("Preview only. No Linux package.", "仅可预览，暂无 Linux 安装包。")):
             page.append(self.ui.label(text, wrap=True))
 
     def pick(self):
         if self.chooser or not self.active() or not self.add.get_sensitive():
             return
         self.token = None
+        self.refresh.set_sensitive(True)
         gtk, tr = self.ui.gtk, self.ui.tr
         chooser = self.chooser = gtk.FileChooserNative.new(
             tr("Choose SKILL.md", "选择 SKILL.md"), self.flow.dialog, gtk.FileChooserAction.OPEN,
@@ -320,8 +387,8 @@ class Skills:
                 name = tr("Replace", "替换") if row["revision"] else tr("Import", "导入")
                 action(name, lambda: change("import", source=row["source"]), style="primary")
             else:
-                hint.set_text(tr("When enabled, new project Agent tasks can send this text to the model on request.",
-                                 "启用后，新建项目智能体任务可按需将这份文字发给模型。"))
+                hint.set_text(tr("When enabled, new local Agent tasks can send this text to the model on request.",
+                                 "启用后，新建本机智能体任务可按需将这份文字发给模型。"))
                 name = tr("Disable", "停用") if row["enabled"] else tr("Enable", "启用")
                 action(name, lambda: change("enable", enabled=not row["enabled"]), style="primary")
                 remove = action(tr("Remove", "移除"), confirm, "edit-delete")

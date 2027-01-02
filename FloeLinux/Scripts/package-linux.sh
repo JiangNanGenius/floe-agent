@@ -46,6 +46,7 @@ cli=floe-linux
 if [[ -n "${FLOE_DEVICE_BIN:-}" ]]; then
     cli=floe-linux-core
     install -m755 "$FLOE_DEVICE_BIN/FloeCoreHost" "$FLOE_DEVICE_BIN/libfloe_link_native.so" "$dest/"
+    cp -R "$FLOE_DEVICE_BIN/FloeWindowsCore_FloeSecurity.resources" "$dest/"
     mv "$dest/floe-linux" "$dest/floe-linux-core"
     install -m755 Scripts/floe-linux "$dest/"
     mkdir "$dest/Device"

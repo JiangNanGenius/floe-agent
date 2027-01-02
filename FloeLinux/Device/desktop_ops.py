@@ -12,6 +12,7 @@ import conversation_move
 import goal
 import models
 import reasoning
+import task_access
 import library
 from store import Reject, check, digest, encode, now, text, uid
 from tasks import control, fields, load, save
@@ -250,6 +251,11 @@ def pending_action(store, owner, revision, source, item, action, *, value=None, 
 def details(store, db, t):
     result = view(t)
     result.update(taskMode=modes.mode(t), plan=t.get("plan", ""))
+    if t.get("privateFiles"):
+        result["privateFolder"] = uid(t.get("thread", t["id"]))
+    if (result["taskMode"] == "agent" and not modes.is_ordinary(t) and "webOrigin" not in t
+            and task_access.revision(db, t, binding(store, db, t["grant"]))):
+        result["fullAccess"] = True
     if not models.matches(models.current(db), t):
         result["modelChanged"] = True
     if t["phase"] == "waiting":
@@ -420,6 +426,8 @@ def advance(db, t, *, attachments=None):
         child["reasoningEffort"] = entry["reasoningEffort"]
     if modes.is_ordinary(t):
         child["ordinary"] = True
+        if t.get("privateFiles"):
+            child["privateFiles"] = True
     if t.get("goalLocal"):
         child["goalLocal"] = True
         child["goalModelRevision"] = t["goalModelRevision"]
@@ -628,7 +636,7 @@ def request(store, req):
             return read_attachment(grant, req["path"])[0]
         if req["mode"] == "start":
             if req.get("ordinary") is True:
-                fields(req, "mode ordinary projectID operationID text files", "action taskMode modelBinding draftRevision reasoningEffort")
+                fields(req, "mode ordinary projectID operationID text files", "action taskMode modelBinding draftRevision reasoningEffort privateFiles")
             data = {k: req[k] for k in ("projectID", "operationID", "text")}
             files = req["files"]
             ordinary = req.get("ordinary", False)
@@ -637,7 +645,8 @@ def request(store, req):
                 store,
                 db,
                 data,
-                ordinary=ordinary,
+                ordinary=ordinary, private=req.get("privateFiles", False),
+                consent=req.get("desktopConsent"),
                 attachments=files,
                 verify=verify_attachments,
                 expected_model=req.get("modelBinding"),

@@ -151,7 +151,7 @@ class SearchTests(unittest.TestCase):
         self.assertEqual(panel.items, [])
         detail.close.assert_called_once()
 
-    def skill_list(self):
+    def skill_list(self, mapped=False):
         sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "Device"))
         try:
             from skill_panel import Skills
@@ -165,12 +165,19 @@ class SearchTests(unittest.TestCase):
         ui.tr.side_effect = lambda en, zh: en
         ui.box.side_effect = lambda *a, **k: Mock()
         ui.button.side_effect = lambda title, callback, *a: Mock(invoke=callback)
-        panel = Skills(window, ui, flow, Mock())
+        page = Mock()
+        page.get_mapped.return_value = mapped
+        panel = Skills(window, ui, flow, page)
+        page.get_mapped.return_value = True  # Subsequent interactions are on the visible page.
         panel.add.set_sensitive.side_effect = lambda value: setattr(panel.add.get_sensitive, "return_value", value)
         panel.query.get_text.return_value = "desk"
         panel.items = [dict(id="desk", description="test", enabled=False, revision="r1")]
         panel.return_id, panel.return_offset = "desk", -160
         return panel
+
+    def test_skill_direct_entry_loads_once(self):
+        self.skill_list(mapped=True).window.async_call.assert_called_once()
+        self.skill_list(mapped=False).window.async_call.assert_not_called()
 
     def test_skill_refresh_interrupted_then_retry(self):
         panel = self.skill_list()

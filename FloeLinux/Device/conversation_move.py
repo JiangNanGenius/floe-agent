@@ -162,6 +162,8 @@ def request(store, db, req):
         not db.execute("SELECT 1 FROM desktop_threads WHERE thread=? AND grantID<>?", (thread, old)).fetchone(),
         "conflict",
     )
+    import task_access
+    task_access.forget(db, thread)
     metadata = uid()
     for cid in turns:
         task = decode(db.execute("SELECT body FROM tasks WHERE id=?", (cid,)).fetchone()[0])

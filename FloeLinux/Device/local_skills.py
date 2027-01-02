@@ -124,7 +124,8 @@ def eligible(task):
         task.get("workbench") is True and task.get("localOnly") is True
         and task.get("peer") == task.get("grantPeer") == LOCAL
         and task.get("taskMode") == "agent"
-        and not any(k in task for k in ("ordinary", "webOrigin", "source", "sourcePlan", "previousTask",
+        and ("ordinary" not in task or task.get("privateFiles") is True)
+        and not any(k in task for k in ("webOrigin", "source", "sourcePlan", "previousTask",
                                       "goal", "goalLocal", "schedule", "answerRecovery"))
         and task.get("nativeInput") and task["nativeInput"] == input_stamp(task)
     )

@@ -69,7 +69,9 @@ def removable(t):
 def erase(db, t, thread):
     """Remove this chain only. Retain operation IDs so a lost response cannot replay work."""
     import task_schedule
+    import task_access
     task_schedule.change_owner(db, thread, "delete")
+    task_access.forget(db, thread)
     has_drafts = db.execute("SELECT 1 FROM sqlite_master WHERE name='desktop_drafts'").fetchone()
     project, grant = t["project"], t["grant"]
     while True:

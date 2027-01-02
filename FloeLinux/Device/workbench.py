@@ -336,7 +336,7 @@ def resolve(store, a, answer):
         check(t["run"] == uid(a["run"]), "notShared")
         op = uid(a["id"])
         task_mode = modes.inherited(t, a)
-        check((task_mode == "agent" and not modes.is_ordinary(t)) or answer is not None, "notShared")
+        check((task_mode == "agent" and (not modes.is_ordinary(t) or t.get("privateFiles"))) or answer is not None, "notShared")
         fingerprint = modes.fingerprint(
             ["resolve", t["run"], a.get("call"), a.get("request"), a.get("decision"), answer], task_mode
         )
@@ -581,7 +581,7 @@ def legacy_ui_visible(task):
 
 def create(
     store, db, data, *, ordinary=False, attachments=None, verify=None,
-    expected_model=None, draft_revision=None, task_mode="agent", web=False, effort_request=None,
+    expected_model=None, draft_revision=None, task_mode="agent", web=False, effort_request=None, consent=None, private=False,
 ):
     modes.validate(task_mode)
     fields(data, "projectID operationID text")
@@ -602,6 +602,9 @@ def create(
         project = row["project"]
         permission = store.access(db, LOCAL, project, grant, workbench=True)
     payload = ["web", revision, grant, prompt] if web else ["workbench", grant, prompt]
+    if private:
+        check(private is True and ordinary and task_mode == "agent" and not web)
+        payload.append("privateFiles")
     if effort_request is not None:
         check(not web and attachments is not None, "notShared")
         payload.append(["reasoning", expected_model, effort_request["reasoningEffort"]])
@@ -634,6 +637,14 @@ def create(
         t["attachments"] = attachments
     if attachments is not None and not web and task_mode in ("agent", "chat"):
         t["nativeInput"] = input_stamp(t)
+    if private:
+        import native_workspace
+        t["privateFiles"] = True
+        native_workspace.private(store, t, create=True)
+    if consent is not None:
+        import task_access
+        check(not web and not ordinary and attachments is not None, "notShared")
+        task_access.consume(db, t, permission, consent)
     save(db, t)
     db.execute("INSERT INTO local_ops VALUES(?,NULL,?,?)", (op, fingerprint, encode(dict(task=t["id"]))))
     if draft_revision is not None:

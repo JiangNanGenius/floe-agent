@@ -20,6 +20,7 @@ from host import query
 from data_location import Location, default_root
 from desktop_ops import binding
 import active_return
+import access_panel
 import holiday_effects
 import attachment_selection
 import draft_attachment
@@ -961,6 +962,7 @@ class Window:
             return False
 
     def load_draft(self, *, moved=False, prepared_home=None):
+        self.access_ticket = (None, None)
         self.files = []
         self.task_mode = "agent"
         self.mode = "enqueue"
@@ -1881,6 +1883,8 @@ class Window:
                     or (not self.goals.available() if mode == "goal" else mode not in self.task_modes())):
                 dialog.close()
                 return
+            if mode != self.task_mode or self.goals.creating:
+                self.access_ticket = (None, None)
             self.goals.creating = mode == "goal"
             if not self.goals.creating and mode != self.task_mode:
                 self.task_mode = mode
@@ -1890,7 +1894,8 @@ class Window:
             dialog.close()
 
         hints = {
-            "agent": tr("Text only. No files or commands.", "仅文字，不访问文件或执行命令。")
+            "agent": tr("Use a private task folder. Changes need approval.", "使用独立任务目录，写入需审批。")
+            if self.ordinary() and (self.state or {}).get("privateFiles") else tr("Text only. No files or commands.", "仅文字，不访问文件或执行命令。")
             if self.ordinary() else tr("Work within project permissions.", "按项目权限执行任务。"),
             "chat": tr("Answer questions. Read only.","回答问题，只读。"),
             "plan": tr("Investigate and propose steps without executing them.","只读调查并提出计划，不执行。"),
@@ -1907,13 +1912,24 @@ class Window:
             col.append(label(hints[mode],"small",True))
 
     def policy_details(self):
-        dialog, items = self.modal(tr("Permissions", "权限"), height=300, width=440)
+        dialog, items = self.modal(tr("Permissions", "权限"), height=465, width=440)
         p = next((p for p in (self.state or {}).get("projects", []) if p["id"] == self.project), None)
         if p:
             items.append(label(self.project_name(p), "title"))
         if self.ordinary():
             items.append(label(tr("No project", "无项目"), "title"))
-            items.append(label(tr("Saved in history. No files or commands.", "保留在历史中，不访问文件或执行命令。"), wrap=True))
+            private = (self.snapshot or {}).get("privateFolder")
+            if private or (not self.task and self.current_task_mode() == "agent" and self.state.get("privateFiles")):
+                items.append(label(tr("Private folder. Changes require approval. Commands are off.",
+                                      "独立任务目录，写入需审批，不执行命令。"), wrap=True))
+                if private:
+                    folder = Path(self.root) / "PrivateTasks" / uid(private)
+                    items.append(label(str(folder), "small", True, selectable=True))
+                    if folder.is_dir() and folder.resolve() == folder:
+                        items.append(button(tr("Open task files", "打开任务文件"),
+                                            lambda: gio.AppInfo.launch_default_for_uri(folder.as_uri(), None), "folder-open"))
+            else:
+                items.append(label(tr("Saved in history. No files or commands.", "保留在历史中，不访问文件或执行命令。"), wrap=True))
             return
         if not p:
             items.append(
@@ -1928,12 +1944,14 @@ class Window:
             label(
                 tr("Read-only. No file changes or commands.","只读，不修改文件或执行命令。")
                 if p["files"] and self.current_task_mode()!="agent" else
-                tr("File changes require approval. Shell is off.", "文件变更需审批，未开放终端。")
+                tr("File changes require approval.", "文件变更需审批。")
                 if p and p["files"]
                 else tr("Text tasks only. No file or shell access.", "仅文字任务，不能访问文件或终端。"),
                 wrap=True,
             )
         )
+        if p["files"] and self.current_task_mode() == "agent" and not self.temp and not self.goals.creating:
+            access_panel.mount(self, sys.modules[__name__], dialog, items)
         items.append(
             button(tr("Workbench projects", "工作台项目"), lambda: (dialog.close(), self.settings(2)), "folder")
         )
@@ -2687,6 +2705,11 @@ class Window:
             self.effort_button.set_tooltip_text(title)
             self.effort_button.update_property([gtk.AccessibleProperty.LABEL], [title])
             self.effort_button.set_sensitive(not self.busy and (not self.task or bool(t and t.get("follow"))))
+        trusted = not goal_mode and (t.get("fullAccess") if t else access_panel.ticket(self))
+        permission_title = tr("Full Access", "完全访问") if trusted else tr("Permissions", "权限")
+        self.policy.get_child().get_last_child().set_text(permission_title)
+        self.policy.set_tooltip_text(permission_title)
+        self.policy.update_property([gtk.AccessibleProperty.LABEL], [permission_title])
         self.policy.set_visible(bool(self.state and mode != "chat"))
         self.policy.set_sensitive(not self.busy)
         live = bool(t and t["canStop"] and not goal)
@@ -3380,7 +3403,12 @@ class Window:
             data["draftRevision"] = self.edit["revision"]
             if self.ordinary():
                 data["ordinary"] = True
+                if self.state.get("privateFiles") and self.task_mode == "agent":
+                    data["privateFiles"] = True
             data["files"] = self.files.copy()
+            consent = access_panel.ticket(self)
+            if consent:
+                data["desktopConsent"] = consent
             self.mutate(lambda: self.call(action="compose", mode="start", **data), data)
 
     def stop_request(self, task):
@@ -3551,9 +3579,9 @@ class Window:
             endpoint = gtk.Entry(text=cfg["baseUrl"], placeholder_text="https://…")
             model = gtk.Entry(text=cfg["model"])
             secret = gtk.PasswordEntry()
-            secret.set_property("placeholder-text", tr("For this service session only", "仅本次服务运行期间有效"))
+            secret.set_property("placeholder-text", tr("Enter an API key", "输入 API 密钥"))
             auth = gtk.CheckButton(
-                label=tr("Use a temporary API key", "使用临时密钥"),
+                label=tr("Use an API key", "使用 API 密钥"),
                 active=cfg["temporary"] or cfg["authenticated"],
             )
             secret.set_visible(auth.get_active())
@@ -3574,7 +3602,7 @@ class Window:
                     + " · "
                     + cfg["model"]
                     + (
-                        tr(" · Key in memory", " · 已临时保存密钥")
+                        tr(" · System keyring", " · 系统密钥环") if cfg.get("keyring") and cfg["authenticated"] else tr(" · Key in memory", " · 已临时保存密钥")
                         if cfg["authenticated"]
                         else tr(" · Key required", " · 需要密钥")
                         if cfg["temporary"]
@@ -3618,7 +3646,103 @@ class Window:
 
             auth.connect("toggled", clear_secret)
             endpoint.connect("changed", clear_secret)
-            model.connect("changed", clear_secret)
+            chosen = list(cfg.get("selectedModels", []))
+            available = chosen.copy()
+            remember = gtk.CheckButton(label=tr("Save in system keyring", "存入系统密钥环"),
+                                       active=cfg.get("keyring", False))
+            remember.set_sensitive(auth.get_active())
+            auth.connect("toggled", lambda *_: remember.set_sensitive(auth.get_active()))
+            form.append(remember)
+            can_reuse = bool(cfg.get("custom") and cfg["authenticated"])
+            if can_reuse:
+                secret.set_property("placeholder-text", tr("Blank keeps this key", "留空继续使用原密钥"))
+            def switched(*_):
+                nonlocal can_reuse
+                can_reuse = False
+                remember.set_active(False)
+                chosen.clear()
+                available.clear()
+                reviewer.set_text("")
+                secret.set_property("placeholder-text", tr("Enter an API key", "输入 API 密钥"))
+            reviewer = gtk.Entry(text=cfg.get("reviewer", ""), placeholder_text=tr("Optional", "可选"))
+            thinking = gtk.CheckButton(label=tr("Reviewer reasoning", "审批模型思考"), active=cfg.get("thinking", False))
+            endpoint.connect("changed", switched)
+            protocol.connect("notify::selected", switched)
+            def draft():
+                return dict(action="provider", revision=cfg["revision"], provider=names[protocol.get_selected()],
+                            model=model.get_text().strip(), baseUrl=endpoint.get_text().strip(),
+                            key=secret.get_text() if auth.get_active() else "",
+                            reuse=auth.get_active() and not secret.get_text() and can_reuse)
+
+            def select_models():
+                if not available:
+                    error.set_text(tr("Fetch models or enter a model ID.", "请获取模型或直接输入模型 ID。"))
+                    return
+                detail, page = search.push(tr("Select models", "选择模型"))
+                find = gtk.SearchEntry(placeholder_text=tr("Search models", "搜索模型"))
+                page.append(find)
+                page.append(label(tr("Tick models to keep. Click a name to set the default.",
+                                     "勾选要保留的模型，点击名称设为默认。"), wrap=True))
+                rows = box(True, 4)
+                page.append(rows)
+                def show_rows(*_):
+                    clear(rows)
+                    for name in available:
+                        if find.get_text().casefold() not in name.casefold():
+                            continue
+                        line = box(spacing=6)
+                        tick = gtk.CheckButton(active=name in chosen)
+                        def toggle(widget, name=name):
+                            if widget.get_active() and name not in chosen:
+                                chosen.append(name)
+                            elif not widget.get_active() and name in chosen:
+                                chosen.remove(name)
+                        def use(name=name):
+                            if name not in chosen:
+                                chosen.append(name)
+                            model.set_text(name)
+                            detail.close()
+                        tick.connect("toggled", toggle)
+                        line.append(tick)
+                        line.append(button(name, use))
+                        rows.append(line)
+                find.connect("search-changed", show_rows)
+                show_rows()
+
+            def request(mode):
+                nonlocal saving
+                if saving:
+                    return
+                payload = dict(draft(), mode=mode)
+                if auth.get_active() and not (payload["key"] or payload["reuse"]):
+                    secret.grab_focus()
+                    return
+                saving = True
+                form.set_sensitive(False)
+                error.set_text(tr("Connecting…", "正在连接…"))
+                def finish(result):
+                    nonlocal saving
+                    saving = False
+                    form.set_sensitive(True)
+                    if not result:
+                        error.set_text(tr("Request failed. Check the endpoint and key. Your list is unchanged.",
+                                          "请求失败，请检查地址和密钥。已保留原列表。"))
+                    elif mode == "probe":
+                        error.set_text(tr("Model replied. Settings are still unsaved.", "模型已回复，设置尚未保存。"))
+                    else:
+                        available[:] = dict.fromkeys(chosen + result["models"])
+                        error.set_text(tr("Models fetched", "已获取模型") + " · " + str(len(result["models"])))
+                        select_models()
+                self.async_call(lambda: self.call(**payload), finish)
+            row = box(spacing=6)
+            row.append(button(tr("Fetch models", "获取模型"), lambda: request("discover")))
+            row.append(button(tr("Select", "选择模型"), select_models))
+            row.append(button(tr("Test model", "测试模型"), lambda: request("probe")))
+            form.append(row)
+            field(tr("Reviewer ID", "审批模型 ID"), reviewer)
+            form.append(thinking)
+            form.append(label(tr("Optional second opinion on document writes. Choose a saved ID. You still confirm changes.",
+                                 "可填已选模型 ID 辅助审核文档写入。文件修改仍由你确认。"), "small", True))
             protocol.connect("notify::selected", clear_secret)
             # A catalog is a child of this form. Cancel must preserve unsaved input.
             col.connect("unmap", lambda *_: None if search.details else clear_secret())
@@ -3635,6 +3759,8 @@ class Window:
             )
             col.append(error)
             def can_leave():
+                if saving:
+                    return False
                 # Unmapping this form clears temporary authentication. Do not discard a pending edit.
                 if secret.get_delegate().get_buffer().get_length():
                     error.set_text(tr("Save or clear the temporary key first.", "请先保存或清空临时密钥。"))
@@ -3654,20 +3780,19 @@ class Window:
                     return
                 payload = dict(action="provider", mode="reset" if reset else "save", revision=cfg["revision"])
                 if not reset:
-                    if auth.get_active() and not secret.get_text():
+                    if auth.get_active() and not secret.get_text() and not can_reuse:
                         error.set_text(
                             tr(
-                                "Enter the key again or turn off temporary authentication.",
-                                "请重新输入密钥，或关闭临时认证。",
+                                "Enter the key or turn off API key authentication.",
+                                "请输入密钥，或关闭密钥认证。",
                             )
                         )
                         secret.grab_focus()
                         return
                     payload.update(
-                        provider=names[protocol.get_selected()],
-                        baseUrl=endpoint.get_text().strip(),
-                        model=model.get_text().strip(),
-                        key=secret.get_text() if auth.get_active() else "",
+                        **draft(), selectedModels=list(dict.fromkeys([model.get_text().strip(), *chosen])),
+                        keyring=auth.get_active() and remember.get_active(), reviewer=reviewer.get_text().strip(),
+                        thinking=thinking.get_active(),
                     )
                 clear_secret()
                 saving = True
@@ -3675,8 +3800,8 @@ class Window:
 
                 def change():
                     try:
-                        self.call(**payload)
-                        return "saved"
+                        reply = self.call(**payload)
+                        return "cleanup" if reply.get("cleanupPending") else "saved"
                     except Reject as exc:
                         return str(exc)
                     finally:
@@ -3690,7 +3815,11 @@ class Window:
                         dialog.close()
                         self.refresh()
                         return
-                    if result == "busy":
+                    if result == "cleanup":
+                        error.set_text(tr("Saved. Remove the old Floe entry from your keyring.", "已保存。请在密钥环中移除旧 Floe 条目。"))
+                    elif result == "keyring":
+                        error.set_text(tr("Unlock the keyring or turn off key storage.", "请解锁系统密钥环或关闭保存密钥。"))
+                    elif result == "busy":
                         error.set_text(tr("Finish or stop active tasks first.", "请先完成或停止当前任务。"))
                     elif result == "conflict":
                         error.set_text(
@@ -3863,6 +3992,67 @@ class Window:
 
         dialog.connect("unrealize", return_focus)
         self.providers(dialog, model_page, search)
+        import linux_updates
+        version = ".".join(map(str, linux_updates.CURRENT))
+        update_status = label("Floe Linux " + version, "small", True)
+        update_link = box()
+        def lookup():
+            check_updates.set_sensitive(False)
+            clear(update_link)
+            def done(value):
+                check_updates.set_sensitive(True)
+                if not value:
+                    update_status.set_text(tr("Could not check for updates.", "未能检查更新。"))
+                elif not value["newer"]:
+                    update_status.set_text(tr("Up to date", "已是最新版本") + " · " + version)
+                else:
+                    update_status.set_text(tr("Update available", "有新版本") + " · " + value["tag"])
+                    update_link.append(gtk.LinkButton.new_with_label(value["url"], tr("Download", "下载")))
+            self.async_call(linux_updates.latest, done)
+        check_updates = button(tr("Check for updates", "检查更新"), lookup, "view-refresh")
+        for child in (update_status, check_updates, update_link):
+            storage_page.append(child)
+        search.bind(updates=check_updates)
+        import public_web
+        consent = gtk.CheckButton(label=tr("Public web for tasks and Temporary Chat", "允许桌面任务和临时聊天访问公开网页"))
+        address = gtk.Entry(placeholder_text=tr("Optional HTTPS SearXNG search URL", "可选填 SearXNG 搜索接口 HTTPS 地址"))
+        note = label(tr("When enabled, models may send queries and URLs to public services.",
+                        "开启后，模型可向公开服务发送查询和网址。"), "small", True)
+        web_form = box(True, 8)
+        web_form.add_css_class("card")
+        web_form.set_sensitive(False)
+        col.append(web_form)
+        pref = {}
+        def apply_web(value):
+            if value:
+                pref.update(value)
+                consent.set_active(value["enabled"])
+                address.set_text(value["search"])
+            web_form.set_sensitive(bool(pref))
+        def save_web():
+            previous, enabled, url = pref["revision"], consent.get_active(), address.get_text().strip()
+            web_form.set_sensitive(False)
+            def saved(value):
+                apply_web(value)
+                note.set_text(tr("Saved", "已保存") if value else tr("Check the URL or reopen settings.", "请检查地址或重新打开设置。"))
+            self.async_call(lambda: public_web.save(Store(self.root), previous, enabled, url), saved)
+        def load_web():
+            with Store(self.root).tx() as db:
+                return public_web.settings(db)
+        for child in (consent, address, note, button(tr("Save web settings", "保存联网设置"), save_web)):
+            web_form.append(child)
+        search.bind(publicweb=consent)
+        self.async_call(load_web, apply_web)
+        if (self.state or {}).get("privateFiles"):
+            folder = Path(self.root) / "PrivateTasks"
+            if (self.snapshot or {}).get("privateFolder"):
+                folder /= uid(self.snapshot["privateFolder"])
+            storage_page.append(label(tr("New Agent tasks without a project have separate folders. Files survive task deletion.",
+                                         "无项目的新智能体任务各自使用独立目录，删除任务后仍保留文件。"), wrap=True))
+            storage_page.append(label(str(folder), "small", True, selectable=True))
+            if folder.is_dir() and folder.resolve() == folder:
+                storage_page.append(button(tr("Open task files", "打开任务文件"),
+                                           lambda: gio.AppInfo.launch_default_for_uri(folder.as_uri(), None), "folder-open"))
         link_title = tr("Device Link", "设备互联") + " · Beta"
         title = label(link_title, "title")
         card = box(True, 12)
@@ -3883,6 +4073,10 @@ class Window:
         compare.set_visible(False)
         devices.append(compare)
         search.bind(**prefs.mount(self, sys.modules[__name__], dialog, card, storage_page))
+        verification = button(tr("Full Access verification", "完全访问验证"),
+                              lambda: access_panel.settings(self, sys.modules[__name__], dialog), "security-high")
+        col.append(verification)
+        search.bind(verification=verification)
         web = box(True, 10)
         web.add_css_class("card")
         col.append(web)
@@ -4032,6 +4226,23 @@ class Window:
         projects.append(
             button(tr("Add project", "添加项目"), lambda: self.add_project(dialog, error), "folder-new")
         )
+        for item in (self.state or {}).get("projects", ()):
+            line = box(spacing=8)
+            line.append(label(item["name"], wrap=True, hexpand=True))
+            def change(p=item):
+                import native_workspace
+                def finish(ok):
+                    if ok:
+                        dialog.close()
+                        self.refresh()
+                    else:
+                        error.set_text(tr("Finish active tasks and check the folder.", "请先结束运行中的任务并检查目录。"))
+                self.async_call(lambda: native_workspace.permission(Store(self.root), p["id"], not p["files"]), finish)
+            title = tr("Revoke files and sharing", "撤销文件权限与共享") if item["files"] else tr("Allow files", "授权文件")
+            line.append(button(title, change))
+            projects.append(line)
+        projects.append(label(tr("File access allows reading. Writes require approval. Browser sharing is separate.",
+                                 "授权后模型可读取文件。写入需审批，浏览器共享单独设置。"), "small", True))
         projects.append(error)
         search.bind(web=control, sharing=scope.expander, options=more, link=devices, projects=projects)
 
@@ -4097,18 +4308,24 @@ class Window:
         body.append(
             label(
                 tr(
-                    "Allow desktop text tasks. Share separately in WebUI settings.",
-                    "允许桌面文字任务。网页共享需在 WebUI 设置中另行开启。",
+                    "Text only by default. Web sharing is separate. Existing permissions stay unchanged.",
+                    "默认仅允许文字任务。网页共享需另行开启。已有项目权限保持不变。",
                 ),
                 wrap=True,
             )
         )
+
+        files = gtk.CheckButton(label=tr("Allow project file access for new projects", "允许新项目访问文件"))
+        body.append(files)
+        body.append(label(tr("The model can read project files. File changes require approval.",
+                             "模型可读取项目文件，修改文件需审批。"), "small", True))
 
         def grant_selected():
             selected = chooser.get_file()
             if not selected or not selected.get_path():
                 return
             path = selected.get_path()
+            include_files = files.get_active()
             known = {p["id"]: p["files"] for p in projects if p["folder"] == path}
             allow.set_sensitive(False)
 
@@ -4125,7 +4342,7 @@ class Window:
                             if len(rows) != 1 or set(known) != {rows[0]["grantID"]}:
                                 raise Reject("conflict")
                             return binding(store, db, rows[0]["grantID"])["grantID"]
-                    return store.grant(db, LOCAL, uid(), Path(path).name, path, False, False, workbench=True)
+                    return store.grant(db, LOCAL, uid(), Path(path).name, path, include_files, False, workbench=True)
 
             def granted(g):
                 if not popup.get_visible():
@@ -4360,12 +4577,24 @@ class Window:
                 col.append(label(approval["workspaceName"] + " / " + approval["path"], "title", True))
                 col.append(
                     label(
+                        tr("List names in this folder", "查看此文件夹内的名称")
+                        if approval["toolName"] == "files.list" else
                         tr("Create file", "新建文件")
                         if approval["toolName"] == "files.create"
                         else approval["reason"],
                         wrap=True,
                     )
                 )
+
+                risk = (tr("Low risk · list names only", "低风险 · 仅读取名称") if not approval["changesState"]
+                        else tr("Creates a file", "写入风险 · 新建文件") if approval["toolName"] == "files.create"
+                        else tr("Replaces existing content", "覆盖风险 · 将替换现有内容"))
+                col.append(label(risk, "small", True))
+                if approval.get("review"):
+                    message = {"allow": tr("Reviewer recommends allowing", "审批模型建议允许"),
+                               "deny": tr("Reviewer recommends declining", "审批模型建议拒绝")}
+                    col.append(label(message.get(approval["review"], tr("Reviewer unavailable or undecided. Review manually.",
+                                                                      "审批模型未给出结论，请人工核对。")), wrap=True))
 
                 def copy_review(value):
                     if not dialog.get_visible() or not choice.get_sensitive():

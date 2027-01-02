@@ -8,7 +8,7 @@ import sys
 from pathlib import Path
 
 repo = Path(__file__).resolve().parents[2]
-source = repo / "FloeWindows/Core"
+source = (Path(sys.argv[2]).resolve() if len(sys.argv) == 3 else repo) / "FloeWindows/Core"
 dest = Path(sys.argv[1]).resolve()
 dest.mkdir(parents=True, exist_ok=False)
 sys.dont_write_bytecode = True
@@ -46,3 +46,50 @@ patch("FloeCore/WidgetTaskSnapshot.swift", "#if os(Windows)", "#if os(Windows) |
 provider = "FloeProviders/ProviderAdapter.swift"
 patch(provider, "#if os(Linux)", "#if false", 2)
 patch(provider, "os(Windows) || os(macOS)", "os(Windows) || os(macOS) || os(Linux)", 4)
+
+# Reuse the shared wire adapters, approval service and swift-crypto trust root.
+shutil.copyfile(Path(__file__).with_name("LinuxDesktopServices.swift"),
+                dest / "Sources/FloeWindowsCore/LinuxDesktopServices.swift")
+package = dest / "Package.swift"
+contents = package.read_text()
+anchor = '"FloeDesktopResults", "FloeSecurity", "FloeApproval",'
+assert contents.count(anchor) == 1
+package.write_text(contents.replace(anchor, anchor + ' .product(name: "Crypto", package: "swift-crypto"),'))
+main = dest / "Sources/FloeCoreHost/main.swift"
+contents = main.read_text()
+anchor = "let writer = StdoutWriter()"
+assert contents.count(anchor) == 1
+main.write_text(contents.replace(anchor, anchor + """
+if CommandLine.arguments.count == 2, ["--desktop-models", "--verify-hub"].contains(CommandLine.arguments[1]) {
+    let hub = CommandLine.arguments[1] == "--verify-hub"
+    let limit = hub ? 4194368 : 65536
+    var bytes = Data()
+    while bytes.count <= limit {
+        let block = FileHandle.standardInput.readData(ofLength: limit + 1 - bytes.count)
+        if block.isEmpty { break }
+        bytes.append(block)
+    }
+    guard bytes.count <= limit else { exit(1) }
+    do {
+        if hub {
+            guard try HostRunService.verifyHub(bytes) else { exit(1) }
+            writer.writeLine("verified")
+        } else {
+            writer.writeLine(try await HostRunService.linuxModels(bytes))
+        }
+        exit(0)
+    } catch { exit(1) }
+}
+"""))
+
+# Linux requires an actual reviewer verdict for every opt-in document review.
+# A desktop "routine" classification alone must never authorize a write.
+approval = dest / "Sources/FloeWindowsCore/DesktopApproval.swift"
+contents = approval.read_text()
+assert contents.count('return "routine"') == 1
+approval.write_text(contents.replace('return "routine"', 'break'))
+
+# The ASR URLSession lacks the delegate required by StreamingTransport.collect
+# on corelibs. Keep bounded reads, ephemeral state and same-origin redirects.
+patch("FloeProviders/ModelDiscovery.swift", "private static let session = ASRTransportSecurity.makeHTTPSession()",
+      "private static let session = ProviderTransport.streamingEphemeralSession", 1)

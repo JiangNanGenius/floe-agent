@@ -64,30 +64,42 @@ def available(engine):
         return False
 
 
-def stream(cfg, key, messages, emit, *, engine, poll, verify):
+def stream(cfg, key, messages, emit, *, engine, poll, verify, tools=None, perform=None):
     try:
         validate(messages, True)
         check(isinstance(key, str) and len(key) <= 8192)
         check(not key or (key.isascii() and key.isprintable() and key == key.strip()))
         rid = uid()
         req = dict(v=1, op="temporary", id=rid, key=key, messages=messages, **models.validate(cfg))
+        if tools:
+            req["tools"] = tools
         payload = memoryview(encode(req) + b"\n")
         check(len(payload) <= 1048576, "tooLarge")
         with _process(engine, poll) as (proc, events, tick):
             # A full pipe must not prevent owner cancellation.
             verify()
             os.set_blocking(proc.stdin.fileno(), False)
-            with selectors.DefaultSelector() as selector:
-                selector.register(proc.stdin, selectors.EVENT_WRITE)
-                while payload:
-                    tick()
-                    if selector.select(0.15):
-                        payload = payload[os.write(proc.stdin.fileno(), payload[:4096]):]
-            proc.stdin.close()
+            def write(payload):
+                with selectors.DefaultSelector() as selector:
+                    selector.register(proc.stdin, selectors.EVENT_WRITE)
+                    while payload:
+                        tick()
+                        if selector.select(0.15):
+                            payload = payload[os.write(proc.stdin.fileno(), payload[:4096]):]
+            write(payload)
+            if not tools:
+                proc.stdin.close()
             total, done, useful = 0, False, False
             for event in events:
                 check(not done and type(event.get("v")) is int and event["v"] == 1 and event["id"] == rid)
-                if event["event"] == "done":
+                if event["event"] == "tool":
+                    check(tools and event["name"] in {x["name"] for x in tools})
+                    verify()
+                    result = perform(event["name"], event["arguments"])
+                    verify()
+                    write(memoryview(encode(dict(v=1, id=rid, op="result", callId=event["callId"],
+                                                 text=result, error=False)) + b"\n"))
+                elif event["event"] == "done":
                     check(set(event) == {"v", "id", "event"} and useful)
                     done = True
                 else:
@@ -98,6 +110,7 @@ def stream(cfg, key, messages, emit, *, engine, poll, verify):
                     check(total <= MAX_REPLY, "tooLarge")
                     useful = useful or bool(part.strip())
                     emit(part)
+            proc.stdin.close()
             check(done and proc.wait(timeout=1) == 0, "disconnected")
             verify()
             return

@@ -71,6 +71,24 @@ device list
 
 桌面默认使用 `~/.local/state/floe-linux`，可加 `--state-root DIR`、`--language zh|en` 或 `--theme light|dark`。可选执行 `python3 Scripts/install-desktop.py` 为本人安装应用菜单入口。安装器不会替换已有启动项。左下齿轮或 Ctrl+, 打开设置，默认进入「通用」。在「设备」中可查看设备状态和添加仅桌面可用的文字项目。「通用」中的 WebUI 开关控制浏览器入口。开启时点「打开网页」，在「选项」取得一次性配对码。桌面关闭 WebUI 以后仍可独立使用。
 
+### 任务权限 · Task permissions (after 1.1.6)
+
+桌面添加新项目时可勾选文件访问，默认仅文字。请确认目录后再授权。网页共享需另行设置。 在「设置 → 设备」可修改已有项目的文件权限。撤销文件权限也会关闭网页共享和任务的完全访问。
+
+在有文件权限的本机项目中，打开智能体任务的「权限 → 开启完全访问」，再次确认。新任务首次发送时才保存，草稿授权最长 30 分钟。后续对话沿用此任务的选择，可在同一位置关闭。移动到其他项目后需要重新授权。
+
+完全访问只免去低风险操作的确认。可查看项目子目录内的名称。设备服务检测到可用的 bubblewrap 时，下一轮还可在只读项目副本中使用受限的 pwd、ls、cat 和 wc。新建或修改文件仍需逐次确认。无项目会话、聊天、计划、目标、定时触发、网页和远程任务不获得此权限。
+
+在「设置 → 通用 → 完全访问验证」中可选择二次确认、二级密码或系统指纹。更改验证方式需先通过当前验证。指纹需要可用的 fprintd 和当前系统用户已录入的指纹。此设置只保护 Floe 的开启操作，不能替代操作系统账户保护。
+
+New desktop projects are text-only unless you choose file access. Check the folder before granting access. Configure browser sharing separately. Change existing grants under Settings → Devices. Revoking file access also clears web sharing and Full Access for that project.
+
+For a local Agent task in a file-enabled project, open **Permissions → Enable Full Access** and confirm. A draft approval expires after 30 minutes and is saved to the task on first send. Follow-ups retain the choice. Turn it off in the same menu. Moving the task to another project clears the choice.
+
+Only low-risk operations skip prompts. The agent can list names in project subfolders. If the service detects working bubblewrap isolation, the next turn can also use restricted pwd, ls, cat and wc commands on a read-only project copy. File creation and editing still require individual approval. Personal conversations, Chat, Plan, Goal, scheduled runs, browser and remote tasks do not inherit this permission.
+
+Choose confirmation, a secondary password or system fingerprint in **Settings → General → Full Access verification**. Changing methods requires the current verification. Fingerprint verification requires fprintd and an enrolled finger for the current system user. This setting protects the Floe prompt. Keep your operating system account secure.
+
 ### 模型供应商 · Model providers
 
 点「供应商目录」可按供应商、别名或模型 ID 离线搜索。选中对话模型只会填入表单，仍可手动修改或取消。仅供检索的条目和非对话候选无法填入。目录不代表账户权限。
@@ -78,20 +96,28 @@ device list
 首次使用可点「配置模型」，也可以在「设置 → 模型供应商」核对接口类型、服务地址和模型 ID。支持 OpenAI Chat Completions、OpenAI Responses 和 Anthropic Messages。使用 HTTPS，或仅对 127.0.0.1 和 ::1 使用 HTTP。地址中不要放凭据、查询参数或片段。保存只检查配置格式，下一次实际任务才连接模型。
 
 - 默认沿用设备执行配置。保存工作台模型后，桌面可直接使用它，已配对浏览器只能在已有授权项目中使用它。不会打开远程执行、远控、WebUI 或授予新项目。普通 CLI 对话和其他设备的任务仍使用原配置。选「恢复设备配置」可撤销覆盖。若设备执行角色关闭，恢复后工作台暂停执行，原记录保留。
-- 无需密钥时直接保存。有密钥时勾选「使用临时密钥」，最后输入密钥。只通过本机私有连接交给当前服务，关闭设置或桌面不停止服务。更改地址、接口或模型会清空输入框。要结束临时认证，请保存无需密钥的配置、恢复设备配置或停止该服务。重启后需要重新输入。设备命令行提供的密钥不复制给工作台覆盖配置。更改设备模型后如需密钥，请重启服务并重新提供。
+- 密钥默认只在当前服务中保留。勾选「存入系统密钥环」需安装 libsecret-tools 并解锁 Secret Service。重启时若无法读取，需重新提供密钥。同一接口和地址可留空沿用当前工作台密钥，切换服务时请重新输入。设备密钥不会复制到工作台。
 - 排队、运行、待回答、待审批或停止期间不能换模型。改变接口、地址或模型后，旧结果仍可查看，不能向新模型续发原任务或上下文。旧记录没有来源信息时，在切换后须新建任务。新的请求可能包含选中的附件和授权工具返回的数据，请先核对目标服务和项目。
 
 Search **Provider catalog** offline by provider, alias or model ID. Selecting a chat model fills the editable form. You can still cancel. Search-only entries and non-chat models cannot fill the form. The catalog does not verify account access.
 
-In **Settings → Model providers**, choose an API type, endpoint and model ID. Saving checks the format only. Use HTTPS or loopback HTTP with no embedded credentials. Leave temporary authentication off for keyless models. Enter a temporary key last. It stays in the running service until replaced, reset or stopped. Re-enter it after restart. Changing the device model also invalidates its startup key. Do not place credentials in URLs, drafts or command arguments.
+In **Settings → Model providers**, choose an API type, endpoint and model ID. Use HTTPS or loopback HTTP. A key stays in service memory by default. **Save in system keyring** needs libsecret-tools and an unlocked Secret Service. The same protocol and endpoint can reuse the current workbench key. Enter a new key when changing services. Do not put credentials in URLs, drafts or commands.
 
 A workbench override applies to the desktop and, within authorized projects, paired browsers. It does not enable remote execution or WebUI. **Use device settings** restores the existing executor configuration. Finish or stop active tasks before switching. Old results remain available within their grants, but a different provider cannot continue the old task.
 
+点击「获取模型」读取账户列表，在「选择模型」中勾选要保留的模型，点名称设置默认值，也可直接填写 ID。获取失败保留原选择。「测试模型」会发送一条简短的测试消息，可能产生费用。保存本身不调用模型。可指定已选模型辅助审核 Markdown、纯文本、CSV 和 reStructuredText 写入，设置是否思考。在已有项目任务的「权限」中可单独指定。审核会把用户指令和拟写入内容发给审批模型，超时或无结论时由你判断，写入仍需本人确认。
+
+Use **Fetch models** to query the account. In **Select**, tick models to retain and click a name to choose the default. Manual IDs remain available. Failed refreshes preserve selections. **Test model** sends a short message that may incur charges. Saving alone makes no model call. Optionally pick a saved reviewer ID and reasoning preference for Markdown, text, CSV and reStructuredText writes. Override this under Permissions in an existing project task. Review sends the instruction and proposed content to that model. You confirm writes even if the reviewer approves or times out.
+
 ### 技能 · Skill Hub
 
-在带设备服务的桌面打开「设置 → 技能」，选择本机的 `SKILL.md`，核对预览，再导入。仅保存本机文字副本，导入和替换后均为停用。启用后，新启动的本机项目智能体首轮可通过 `skill.read` 按需把技能正文发给当前模型。请勿导入含凭据或私人资料的文件。技能不会增加文件、命令或联网权限。停用或移除影响后续任务，已经开始的任务保留启动时的文字快照。移除不会删除原文件。聊天、计划、临时会话、无项目任务、网页和远端不能读取技能。当前没有可安装的在线 Linux 技能包。
+「设置 → 技能」提供项目盘点、文档审校和发布核对。选择一项查看全文，点导入后再启用。「刷新目录」验证官方签名，保留上次通过验证的目录，按平台显示预览。当前官方在线目录只标注 iOS，不能在 Linux 上安装这些包。
 
-In the desktop app with the device service, open **Settings → Skills**, choose a local `SKILL.md`, review it and import a text copy. Imports and replacements start disabled. After you enable a skill, new local project Agent tasks can send its text to the selected model on demand via `skill.read` in their first turn. Keep credentials and private data out of skills. Skills cannot grant file, command or network permissions. Disabling or removing a skill affects future tasks. Active tasks keep their original snapshot. Removing a skill leaves the original file intact. Chat, Plan, temporary sessions, personal tasks, WebUI and remote devices cannot read skills. There are no installable online Linux offers in this build.
+**Settings → Skills** includes Project inventory, Document review and Release checklist. Preview, import and enable a copy. **Refresh Hub** verifies the official signature and retains the last verified catalog. The current online catalog lists iOS packages for preview only.
+
+在带设备服务的桌面打开「设置 → 技能」，选择本机的 `SKILL.md`，核对预览，再导入。仅保存本机文字副本，导入和替换后均为停用。启用后，新启动的本机项目或独立目录的智能体首轮可通过 `skill.read` 按需把技能正文发给当前模型。请勿导入含凭据或私人资料的文件。技能不会增加文件、命令或联网权限。停用或移除影响后续任务，已经开始的任务保留启动时的文字快照。移除不会删除原文件。聊天、计划、临时会话、网页和远端不能读取技能。当前没有可安装的在线 Linux 技能包。
+
+In the desktop app with the device service, open **Settings → Skills**, choose a local `SKILL.md`, review it and import a text copy. Imports and replacements start disabled. After you enable a skill, new local Agent tasks in projects or private folders can send its text to the selected model on demand via `skill.read` in their first turn. Keep credentials and private data out of skills. Skills cannot grant file, command or network permissions. Disabling or removing a skill affects future tasks. Active tasks keep their original snapshot. Removing a skill leaves the original file intact. Chat, Plan, temporary sessions, WebUI and remote devices cannot read skills. There are no installable online Linux offers in this build.
 
 UTF-8，最大 32 KiB。仅接受以下两项单行元数据和纯文字正文，不执行脚本。最多保存 32 份，同时启用 12 份。
 UTF-8, up to 32 KiB. Use exactly these two single-line metadata fields and a text body. Scripts are never executed. Store up to 32 skills and enable up to 12.
@@ -111,7 +137,7 @@ Write a one-paragraph summary in the original language.
 In a new task, use **Task Inspector** at the top right for files and the read-only browser. Without a selected project, **Files** lets you choose a project that already has file access. Cancel to keep your draft. Selecting a project keeps the home text and loads only that project's attachments. The browser reads static text on public HTTPS pages. You can append a selection and its source to the draft. Returning does not create or send a task.
 
 - 侧栏「任务中心」按授权列出工作台会话，优先显示待处理、需核对和执行中的任务。点条目打开原会话，在对应轮次回答、审批、停止或查看结果。中断或有未发送内容时，请先核对记录和项目文件。此处不展示其他设备的控制任务或普通 CLI 历史。
-- 全局「新建任务」默认显示「无项目」。配置模型后可以直接发送。普通会话保存在本机侧栏「会话」中，可搜索、续聊、归档和恢复。无项目时只可处理文字、提问和提交计划，不能访问文件、执行命令或调用设备。
+- 全局「新建任务」默认显示「无项目」。配置模型后可以直接发送。普通会话保存在本机侧栏「会话」中，可搜索、续聊、归档和恢复。无项目的新智能体任务使用工作与数据目录下的 PrivateTasks，每个会话单独保存。点「权限 → 打开任务文件」查看。写入需审批，不能执行命令。删除会话保留文件，迁移数据目录会一起迁移。旧的纯文字会话保持原权限。
 - 新任务中可点输入区「无项目」或当前项目名切换项目。撤权后原会话不可用，须手动切换会话或新建任务。各项目的新任务与首页共用一份文字和选区，附件只在原授权项目下显示。切换项目不发送，发送前请核对项目目录和附件，尤其是同名项目。箭头仅展开或收起历史。
 - 回车和 Shift+回车换行，Ctrl+回车或发送按钮提交。展开编辑器共享原文，完成或 Esc 返回。已有会话的各轮草稿独立保存在本机，不同步到浏览器。撤销或更换授权会移除该项目的附件选择、旧项目草稿和会话草稿。首页普通文字仍保留。请勿输入凭据。
 - 在普通新任务中已有文字或附件时，点「新建任务」或按 Ctrl+N 把当前稿件收在原项目或个人名下，再进入无项目新任务。点侧栏项目名或行内加号，也会把当前稿件收在原处，再进入指定项目的新任务。只有用输入区切换项目才沿用当前文字和选区，附件保留在原授权项目中。单纯返回首页、重开和发送不会收起稿件。
@@ -122,7 +148,7 @@ In a new task, use **Task Inspector** at the top right for files and the read-on
 - 获得 `--files` 权限的项目可在新任务中点回形针，选择项目里的 UTF-8 文本。列表最多显示当前目录前 1024 项中的 128 个候选，也可以输入项目内相对路径。点附件的叉号移除。最多 4 份，每份 32 KiB，合计 64 KiB。草稿只保存项目相对路径和版本信息。发送和实际读取时会检查权限、文件身份与内容摘要。文件变动后需重新选取。附件正文会发送给配置的模型，模型回复可能引用原文。请勿附上敏感内容。
 - 提问和文件审批分别处理。单选和多选题按题目提供备注，选择后须提交。审批前请核对项目目录、文件和全部变更，授权仅限本次操作。无屏时使用 `ui-answer` 从标准输入提交普通文字或选项的完整 title。多选或带备注的题可提交 `{"selected":["A","B"],"note":"两项都要"}`，其中值应替换成题目提供的选项文字。
 
-Task center opens the original workbench conversation for pending requests, review, stop and results. With a configured model, send directly from **No project**. Conversations persist in local history. You can search, continue, archive and restore them. Without a project the model can answer, ask questions and propose plans, with no files, commands or device access. To work in a project, click **No project** and choose one. After revocation, explicitly switch conversations or start a new task. Use the arrow beside a project to expand its history. Attachments stay with their original project grant. Conversation drafts stay separate. Switching or restoring never sends a message. Enter adds a line. Ctrl+Enter sends, queues another turn by default during a run, or guides the active run when selected. Stop is separate. Open Message actions on a queued message to edit, remove, move up or down, move to front or guide the current run. You can move pending guidance back to the queue. In local conversations you can also edit or remove pending guidance before delivery. When the input is empty, Return to input moves a queued message or pending guidance to the draft for that turn without sending it. Moving to the front keeps the other messages in order and does not interrupt the current run. Queued turns only advance after success. Follow-ups use up to eight preceding turns from this conversation. Select answers and submit them separately from file approval. Desktop drafts stay in the private local database. New tasks with file access can include up to four UTF-8 project files (32 KiB each, 64 KiB total) sent to the configured model.
+Task center opens the original workbench conversation for pending requests, review, stop and results. With a configured model, send directly from **No project**. Conversations persist in local history. You can search, continue, archive and restore them. New Agent conversations without a project each have a folder under PrivateTasks. Open it under Permissions. Writes need approval and commands are off. Files survive conversation deletion and move with the data folder. Existing text conversations keep their prior permissions. To work in a project, click **No project** and choose one. After revocation, explicitly switch conversations or start a new task. Use the arrow beside a project to expand its history. Attachments stay with their original project grant. Conversation drafts stay separate. Switching or restoring never sends a message. Enter adds a line. Ctrl+Enter sends, queues another turn by default during a run, or guides the active run when selected. Stop is separate. Open Message actions on a queued message to edit, remove, move up or down, move to front or guide the current run. You can move pending guidance back to the queue. In local conversations you can also edit or remove pending guidance before delivery. When the input is empty, Return to input moves a queued message or pending guidance to the draft for that turn without sending it. Moving to the front keeps the other messages in order and does not interrupt the current run. Queued turns only advance after success. Follow-ups use up to eight preceding turns from this conversation. Select answers and submit them separately from file approval. Desktop drafts stay in the private local database. New tasks with file access can include up to four UTF-8 project files (32 KiB each, 64 KiB total) sent to the configured model.
 
 With unsent text or attachments in a new task, **New task** or Ctrl+N saves the draft in its original project or personal space and opens **No project**. Clicking a sidebar project name or its plus saves the current draft in its original scope and opens a new task in that project. Switch projects in the composer to keep the current text and selection. Each project's attachments stay separate.
 
@@ -142,14 +168,20 @@ device web-project --project "$PROJECT" --access off
 
 Right-click a message or answer, press Shift+F10 while focused, or use its More button. Copy takes the displayed text. Reuse appends to the current draft without sending it. Temporary Chat keeps reused text in the current temporary draft. In search, the toolbar menu targets the current match.
 
+### 公开网页 · Public web
+
+联网默认关闭。在「设置 → 通用」开启公开网页并保存，允许本机任务和临时聊天读取公开 HTTPS 文字页面。填入支持 JSON 的公网 HTTPS SearXNG 搜索地址后可搜索。查询和网址会发送给外部服务。避免发送私人信息。此设置与 WebUI 的网页共享相互独立。
+
+Public web is off by default. Enable it under **Settings → General** and save to let native tasks and Temporary Chat read public HTTPS text pages. To search, add a public HTTPS SearXNG search URL with JSON support. Queries and URLs go to external services. Keep private data out of requests. WebUI sharing has separate controls.
+
 ### 临时聊天 · Temporary Chat
 
-在新建任务顶栏点气泡。仅在本机工作台有可用模型时启用。临时聊天使用单独的输入区，只处理文字，不使用项目、附件、文件、命令、联网搜索或设备工具。发送会把当前对话交给已配置的模型，服务商可能保留请求。每条输入最多 16 KiB，回复最多 128 KiB，最多 32 轮，对话编码后最多 512 KiB。
+在新建任务顶栏点气泡。仅在本机工作台有可用模型时启用。临时聊天使用单独的输入区，只处理文字，不使用项目、附件、文件、命令或设备工具。发送会把当前对话交给已配置的模型，服务商可能保留请求。每条输入最多 16 KiB，回复最多 128 KiB，最多 32 轮，对话编码后最多 512 KiB。
 
 - 离开页面、新建任务、结束或退出窗口会取消请求，清除临时内容和未发草稿。折叠侧栏、打开设置和窗口失焦不会清空。停止或断流后可以手动重试，不排队、不自动重发。
 - 点「保留为会话」才会在本机保存完整问答和未发送草稿。发送中点保留会等待本轮成功。保留后以无项目「聊天」继续，原首页草稿不变。保留失败时仍可在当前页查看。临时聊天不向已配对浏览器或其他设备开放。
 
-Use the speech bubble in the New Task header with a configured model. Temporary Chat uses a separate text editor with no project, attachments, files, commands, web search or device tools. Sending shares the conversation with the configured provider, whose retention policy applies. Limits are 16 KiB per input, 128 KiB per reply, 32 turns and 512 KiB of encoded conversation.
+Use the speech bubble in the New Task header with a configured model. Temporary Chat uses a separate text editor with no project, attachments, files, commands or device tools. Sending shares the conversation with the configured provider, whose retention policy applies. Limits are 16 KiB per input, 128 KiB per reply, 32 turns and 512 KiB of encoded conversation.
 
 Leaving the page, starting a new task, ending the chat or closing the window cancels the request and discards the session, including unsent text. Opening Settings, collapsing the sidebar and losing focus preserve it. There is no queue or automatic retry. **Keep as Saved Chat** waits for an active reply to finish successfully and saves completed exchanges and any pending draft together. Continue locally in Chat without a project. The home draft stays separate. Failed saves leave the temporary page intact. Paired browsers and remote devices have no access.
 

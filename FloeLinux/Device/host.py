@@ -151,7 +151,19 @@ class Host:
                         reply = self.browser.status(req["mode"])
                     elif op == "skills":
                         import local_skills
-                        reply = local_skills.request(self.store, req)
+                        import skill_hub
+                        if req["mode"] == "refresh":
+                            try:
+                                reply = dict(previews=skill_hub.catalog(self.store, self.engine, True))
+                            except Exception:
+                                raise Reject("unavailable") from None
+                        else:
+                            reply = local_skills.request(self.store, req)
+                            if req["mode"] == "list":
+                                try:
+                                    reply["previews"] = skill_hub.catalog(self.store, self.engine)
+                                except Exception:
+                                    reply["catalogError"] = True
                     elif op == "web-scope":
                         reply = web_scope.request(self.store, req)
                     elif op == "provider":
@@ -186,6 +198,9 @@ class Host:
                             reply["localSkills"] = True
                             reply["temporaryChat"] = self.temporary_ready
                             reply["temporaryBinding"] = temporary.channel(models.current(db), self.temporary_epoch)
+                        reply["readOnlyCommands"] = bool(sandbox_binary())
+                        reply["taskAccess"] = True
+                        reply["privateFiles"] = True
                     elif op == "resolve":
                         reply = workbench.resolve(self.store, req["args"], req.get("answer"))
                     elif op == "ticket":

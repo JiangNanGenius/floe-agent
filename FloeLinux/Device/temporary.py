@@ -45,6 +45,9 @@ def respond(store, conn, request, stop, epoch, *, engine=None):
             return cfg, store.models.key(cfg)
 
     cfg, key = verify()
+    import public_web
+    with store.tx() as db:
+        policy = public_web.settings(db)
     check(engine is not None, "unavailable")
     # A half-closed request socket stays writable until its owner leaves.
     monitor = select.poll()
@@ -67,7 +70,11 @@ def respond(store, conn, request, stop, epoch, *, engine=None):
 
     conn.settimeout(1)
     poll()
-    stream(cfg, key, messages, emit, engine=engine, poll=poll, verify=verify)
+    web = {}
+    if policy["enabled"]:
+        web = dict(tools=public_web.schemas(policy, "_"),
+                   perform=lambda name, args: public_web.execute(store, policy, name.replace("_", "."), args, poll, key))
+    stream(cfg, key, messages, emit, engine=engine, poll=poll, verify=verify, **web)
     validate(messages + [dict(role="assistant", content="".join(parts))], False)
     conn.sendall(b'{"done":true}\n')
 
