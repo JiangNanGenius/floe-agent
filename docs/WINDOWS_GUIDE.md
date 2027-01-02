@@ -3,16 +3,16 @@
 
 <a id="windows-11-x64-public-preview"></a>
 
-[简体中文](WINDOWS_GUIDE.zh-CN.md) · [1.0.7 downloads and notes](https://github.com/JiangNanGenius/floe-agent/releases/tag/floe-windows-v1.0.7) · [Other platforms](PUBLIC_DOWNLOADS.md)
+[简体中文](WINDOWS_GUIDE.zh-CN.md) · [1.0.8 downloads and notes](https://github.com/JiangNanGenius/floe-agent/releases/tag/floe-windows-v1.0.8) · [Other platforms](PUBLIC_DOWNLOADS.md)
 
 ## 1. Check the installer
 
-1. If you already have Floe, check for updates in Settings and confirm installation when prompted. For a manual install, download [Floe-Agent-Setup-1.0.7-x64.exe](https://github.com/JiangNanGenius/floe-agent/releases/download/floe-windows-v1.0.7/Floe-Agent-Setup-1.0.7-x64.exe) and its [checksum file](https://github.com/JiangNanGenius/floe-agent/releases/download/floe-windows-v1.0.7/Floe-Agent-Setup-1.0.7-x64.exe.sha256).
+1. If you already have Floe, check for updates in Settings and confirm installation when prompted. For a manual install, download [Floe-Agent-Setup-1.0.8-x64.exe](https://github.com/JiangNanGenius/floe-agent/releases/download/floe-windows-v1.0.8/Floe-Agent-Setup-1.0.8-x64.exe) and its [checksum file](https://github.com/JiangNanGenius/floe-agent/releases/download/floe-windows-v1.0.8/Floe-Agent-Setup-1.0.8-x64.exe.sha256).
 2. Open PowerShell in the download folder. Calculate the installer hash, then display the published checksum.
 
 ```powershell
-Get-FileHash .\Floe-Agent-Setup-1.0.7-x64.exe -Algorithm SHA256
-Get-Content .\Floe-Agent-Setup-1.0.7-x64.exe.sha256
+Get-FileHash .\Floe-Agent-Setup-1.0.8-x64.exe -Algorithm SHA256
+Get-Content .\Floe-Agent-Setup-1.0.8-x64.exe.sha256
 ```
 
 3. Compare all 64 hexadecimal digits, ignoring case. If they differ, stop and download again from the release page. Setup has no Authenticode signature and Windows may show an unknown publisher. A matching hash checks file contents only. Stop if you cannot verify the source.
@@ -24,7 +24,7 @@ Choose an empty folder on a local disk in Setup. When changing locations, leave 
 
 ### Use the portable ZIP
 
-Download the [portable ZIP](https://github.com/JiangNanGenius/floe-agent/releases/download/floe-windows-v1.0.7/Floe-Agent-1.0.7-win-x64.zip) and [checksum](https://github.com/JiangNanGenius/floe-agent/releases/download/floe-windows-v1.0.7/Floe-Agent-1.0.7-win-x64.zip.sha256). Use the commands above with Floe-Agent-1.0.7-win-x64.zip. Extract the entire archive to a dedicated writable folder and launch the top-level FloeAgent.exe. For older ZIP copies, quit from the tray and switch to a fresh extraction once. Existing conversations and work folder settings carry over.
+Download the [portable ZIP](https://github.com/JiangNanGenius/floe-agent/releases/download/floe-windows-v1.0.8/Floe-Agent-1.0.8-win-x64.zip) and [checksum](https://github.com/JiangNanGenius/floe-agent/releases/download/floe-windows-v1.0.8/Floe-Agent-1.0.8-win-x64.zip.sha256). Use the commands above with Floe-Agent-1.0.8-win-x64.zip. Extract the entire archive to a dedicated writable folder and launch the top-level FloeAgent.exe. For ZIP copies through 1.0.7, quit from the tray and switch to a fresh extraction once. Existing conversations and work folder settings carry over.
 
 Install directly from the startup prompt or skip it to use the app and updates immediately. Dismiss future prompts or run Floe-Portable-Setup.cmd later. Installation will register FloePortable.exe for Win + R and install Noto Sans Mono CJK SC for yourself or all users. Both options require administrator approval. For a single user, approve using the signed-in account. For all users, choose a folder accessible to everyone. Sign-in preferences are unchanged.
 
