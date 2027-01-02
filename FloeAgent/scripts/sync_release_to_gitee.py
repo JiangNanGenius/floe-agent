@@ -61,6 +61,8 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from urllib.parse import quote, urljoin, urlsplit
 
+from gitee_release_tags import supported
+
 DEFAULT_GITHUB_API = "https://api.github.com"
 DEFAULT_GITEE_API = "https://gitee.com/api/v5"
 DEFAULT_GITEE_WEB = "https://gitee.com"
@@ -84,8 +86,6 @@ OWNED_PATTERN = re.compile(
     r"^(GITEE-MIRROR-MANIFEST\.json|shard-manifest\.json|.+\.parts\.json|.+\.part-\d{2}\.bin|part-\d{2}\.bin)$"
 )
 MIRROR_ASSET_PATTERN = re.compile(r"^(GITEE-MIRROR-MANIFEST\.json|.+\.parts\.json|shard-manifest\.json)$")
-
-TAG_PATTERN = re.compile(r"^(v[0-9A-Za-z._-]{1,120}|floe-linux-guest-[0-9A-Za-z._-]{1,120})$")
 
 
 class MirrorError(Exception):
@@ -1392,7 +1392,7 @@ class MirrorRunner:
 
     def run(self):
         args = self.args
-        if not TAG_PATTERN.match(args.tag):
+        if not supported(args.tag):
             raise MirrorError("refusing suspicious tag %r" % args.tag)
         if args.shard_mib is not None:
             args.shard_bytes = int(float(args.shard_mib) * 1024 * 1024)
