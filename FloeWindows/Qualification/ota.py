@@ -198,5 +198,10 @@ def check(work):
 
 
 if __name__ == "__main__":
+    if WINDOWS:
+        # CI captures output through a pipe. The legacy Windows code page
+        # cannot represent paths in the updater's UTF-8 recovery log.
+        sys.stdout.reconfigure(encoding="utf-8")
+        sys.stderr.reconfigure(encoding="utf-8")
     with tempfile.TemporaryDirectory(prefix="floe-ota-") as folder:
         check(Path(folder).resolve(strict=True))

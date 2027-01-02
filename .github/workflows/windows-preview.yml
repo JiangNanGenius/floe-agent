@@ -23,6 +23,7 @@ jobs:
     timeout-minutes: 75
     env:
       DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+      PYTHONUTF8: '1'
       CARGO_PROFILE_RELEASE_DEBUG: '0'
     steps:
       - name: Preserve upstream source hashes
