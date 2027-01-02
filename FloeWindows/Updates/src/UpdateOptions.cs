@@ -49,7 +49,9 @@ public sealed record UpdateOptions
     {
         var installed = InstallLayout.ApplicationRoot(directory);
         if (installed != null) return new() { FeedUrl = UpdateConstants.DefaultFeedUrl, InstallRoot = installed };
-        var app = new DirectoryInfo(Path.GetFullPath(directory));
+        // AppContext.BaseDirectory has a trailing separator. Resolve the
+        // directory once in the same form used by the launcher and layout.
+        var app = new DirectoryInfo(Path.TrimEndingDirectorySeparator(Path.GetFullPath(directory)));
         // The root EXE stays the stable launcher. A running update lives two
         // levels below the private container. Never search the installed copy.
         var container = app.Parent?.Parent;

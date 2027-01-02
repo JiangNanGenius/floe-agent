@@ -32,9 +32,13 @@ try
                 var installed = new InstallLayout(options.InstallRoot, options.Portable).ResolveInstalled();
                 if (options.Portable)
                 {
-                    var chosen = InstallLayout.PortableLaunchTarget(options.InstallRoot) ?? Path.Combine(options.InstallRoot, "FloeAgent.exe");
-                    if (!string.Equals(chosen, installed.EntryPointPath, StringComparison.OrdinalIgnoreCase))
-                        throw new InvalidDataException("Portable redirect did not resolve the active version");
+                    foreach (var root in new[] { options.InstallRoot, AppContext.BaseDirectory,
+                                                  options.InstallRoot + Path.DirectorySeparatorChar })
+                    {
+                        var chosen = InstallLayout.PortableLaunchTarget(root) ?? Path.Combine(root, "FloeAgent.exe");
+                        if (!string.Equals(chosen, installed.EntryPointPath, StringComparison.OrdinalIgnoreCase))
+                            throw new InvalidDataException("Portable redirect did not resolve the active version");
+                    }
                 }
                 Console.WriteLine($"{installed.Version} {installed.Build}");
                 return 0;
