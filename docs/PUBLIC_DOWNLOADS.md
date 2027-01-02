@@ -9,7 +9,7 @@
 | iPhone / iPad self-signing | [GitHub 1.9.23 (451)](https://github.com/JiangNanGenius/floe-agent/releases/tag/v1.9.23), sign the unsigned IPA yourself | [Workbenches](WORKSPACES_GUIDE.md) |
 | Android 9+ ARM64 | [1.0.38 (147) Full APK](https://github.com/JiangNanGenius/floe-agent/releases/tag/android/v1.0.38), choose the file ending in `full-arm64-v8a.apk` | [Install and update](ANDROID_GUIDE.md) |
 | Apple silicon Mac, macOS 15+ | [1.11.42 (72) DMG](https://github.com/JiangNanGenius/floe-agent/releases/tag/floe-mac-v1.11.42), or check for updates in Agent or Bridge | [Projects and recovery](MAC_GUIDE.md) |
-| Windows 11 x64 | [1.0.7 release](https://github.com/JiangNanGenius/floe-agent/releases/tag/floe-windows-v1.0.7). In-app updates require your confirmation. Choose the Setup EXE or portable ZIP. Setup has no Authenticode signature. | [Check SHA-256 first](WINDOWS_GUIDE.md) |
+| Windows 11 x64 | [1.0.8 release](https://github.com/JiangNanGenius/floe-agent/releases/tag/floe-windows-v1.0.8). In-app updates require your confirmation. Choose the Setup EXE or portable ZIP. Setup has no Authenticode signature. | [Check SHA-256 first](WINDOWS_GUIDE.md) |
 | Linux x86_64 | [1.1.4 Desktop and CLI](https://github.com/JiangNanGenius/floe-agent/releases/tag/floe-linux-v1.1.4). Choose Desktop for device workflows. Upgrade manually. Neither package has a separate signature. | [Downloads and SHA-256 checksums](LINUX_GUIDE.md) |
 
 Follow computer tasks across devices (Beta) · [Mac](MAC_GUIDE.md#device-sync) · [Windows](WINDOWS_GUIDE.md#device-link)
