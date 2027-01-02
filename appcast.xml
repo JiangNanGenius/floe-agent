@@ -2,6 +2,17 @@
 <rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle" version="2.0">
   <channel>
     <item>
+      <title>Floe Agent 1.11.43</title>
+      <pubDate>Sat, 02 Jan 2027 05:10:52 +0000</pubDate>
+      <link>https://github.com/JiangNanGenius/floe-agent/releases/tag/floe-mac-v1.11.43</link>
+      <sparkle:version>73</sparkle:version>
+      <sparkle:shortVersionString>1.11.43</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>
+      <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
+      <description>可以迁移未指定项目的工作文件、数据库和附件，已有项目保持原位。Move personal task files, databases and attachments while leaving project folders in place.</description>
+      <enclosure url="https://github.com/JiangNanGenius/floe-agent/releases/download/floe-mac-v1.11.43/Floe-Agent-1.11.43.dmg" length="78246656" type="application/octet-stream" sparkle:edSignature="1MMp6ZhaaKuUi028q167ixhD1ejjbernqA/NK0HqSvv9DBsFRvgUud/8v6rN3LPuBVba3EUGwo0NxoVW0YIRAA==" />
+    </item>
+    <item>
       <title>Floe Agent 1.11.42</title>
       <pubDate>Mon, 28 Dec 2026 23:29:53 +0000</pubDate>
       <link>https://github.com/JiangNanGenius/floe-agent/releases/tag/floe-mac-v1.11.42</link>
