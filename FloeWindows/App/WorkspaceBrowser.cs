@@ -149,7 +149,7 @@ internal sealed partial class Workbench
     }
 
     private async Task BrowseWorkspace(string root, bool detached=false, bool showChanges=false,
-        FolderListing? initial = null, FolderPosition? resume = null)
+        FolderListing? initial = null, FolderPosition? resume = null, RecentFile? recent = null)
     {
         if (closing || updating || Exiting || (!detached && OnPage) || blockDocumentExit?.Invoke() == true) return;
         CloseTaskBrowser();
@@ -968,6 +968,11 @@ internal sealed partial class Workbench
                 }
                 if (!Fresh(token)) return;
 
+                if (FolderOwner() && !recorded && review == null && !TemporaryChatActive && doc != null)
+                {
+                    try { db.RememberPreview(current,item.Relative); }
+                    catch (Microsoft.Data.Sqlite.SqliteException) { /* Preview remains available. */ }
+                }
                 string denied = WorkspaceTransfer.PdfPreview(doc)
                     ? T("无法打开此 PDF。请检查访问权限并刷新。","Cannot open this PDF. Check access and refresh.")
                     : T("仅可打开有读写权限的本机项目原件。请检查权限并刷新。",
@@ -1684,6 +1689,28 @@ internal sealed partial class Workbench
                 (e.KeyModifiers & (KeyModifiers.Control | KeyModifiers.Shift)) != 0 &&
                 e.GetCurrentPoint(list).Properties.IsLeftButtonPressed && !StartBatch()) e.Handled = true;
         }, Avalonia.Interactivity.RoutingStrategies.Tunnel);
+        if (OperatingSystem.IsWindows() && FolderOwner())
+        {
+            var locate = new ContextMenu();
+            WorkspaceFolder.Item? entry = null;
+            WorkspaceFolder.Item? SelectedFile() =>
+                !choosing && !changes && !binding && FolderOwner() && SameFolder() && !TemporaryChatActive &&
+                list.Selection.Count == 1 && list.SelectedIndex >= 0 && list.SelectedIndex < rows.Count &&
+                !rows[list.SelectedIndex].Directory ? rows[list.SelectedIndex] : null;
+            var reveal = Item(T("在资源管理器中定位","Show in File Explorer"), () =>
+            {
+                try
+                {
+                    if (entry != null && SelectedFile() == entry && source != null && !Program.Smoke)
+                        RevealFile(source.ListedFile(entry));
+                }
+                catch { info.Text = T("无法定位文件，请刷新列表。","Cannot locate the file. Refresh the list."); }
+                return Task.CompletedTask;
+            });
+            locate.Items.Add(reveal);
+            locate.Opening += (_,e) => { entry = SelectedFile(); e.Cancel = entry == null; };
+            list.ContextMenu = locate;
+        }
         list.SelectionChanged += async (_, _) =>
         {
             if (binding || closed) return;
@@ -1826,7 +1853,16 @@ internal sealed partial class Workbench
             loading?.Dispose();
             ClearPreview();
         };
-        if (detached && resume != null && WorkspaceFolder.Paths.Equals(resume.Root,normalized))
+        if (detached && recent != null && WorkspaceFolder.Paths.Equals(recent.Root,normalized))
+        {
+            var relative = Path.GetDirectoryName(recent.Relative);
+            await Load(string.IsNullOrEmpty(relative) ? "." : relative,false);
+            if (!Current() || source?.Version != recent.Stamp || changes || showing || choosing) return;
+            var index = rows.FindIndex(i => !i.Directory && i.Relative == recent.Relative);
+            if (index < 0) info.Text = T("文件已移动或不可用。","The file moved or is unavailable.");
+            else { list.ScrollIntoView(index); list.SelectedIndex = index; }
+        }
+        else if (detached && resume != null && WorkspaceFolder.Paths.Equals(resume.Root,normalized))
             await Load(resume.Directory.Relative,false,position:resume);
         else await Load(".",showChanges,first:initial);
     }

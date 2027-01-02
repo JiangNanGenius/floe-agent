@@ -5,9 +5,11 @@ using Floe.Windows.Host;
 
 namespace Floe.Windows;
 
+internal enum FilePolicy { Model = 0, Ask = 1, FullAccess = 2 }
+
 internal sealed partial class Store
 {
-    // The only stored choice is a stricter review requirement. This table cannot grant access.
+    // Only the desktop can change the policy for an already authorized project.
     private static string ReviewSlot(string? owner, string root)
     {
         if (owner != null) return owner;
@@ -15,7 +17,10 @@ internal sealed partial class Store
         return "new/" + (OperatingSystem.IsWindows() ? path.ToUpperInvariant() : path);
     }
 
-    internal bool? FileReviewChoice(string? owner, string root)
+    internal bool? FileReviewChoice(string? owner, string root) =>
+        ReviewPolicy(owner,root) is { } value ? value != FilePolicy.FullAccess : null;
+
+    internal FilePolicy? ReviewPolicy(string? owner, string root)
     {
         if (root.Length == 0) return null;
         if (owner != null)
@@ -24,16 +29,47 @@ internal sealed partial class Store
             if (saved.ExecuteScalar() is not string path || !WorkspaceFolder.Paths.Equals(root, path) ||
                 !MaySaveDraft(owner)) return null;
         }
-        using var cmd = Cmd("SELECT 1 FROM file_reviews WHERE slot=@p0", ReviewSlot(owner, root));
-        return cmd.ExecuteScalar() != null;
+        var slot = ReviewSlot(owner,root);
+        bool Has(string key)
+        {
+            using var cmd = Cmd("SELECT 1 FROM file_reviews WHERE slot=@p0", key);
+            return cmd.ExecuteScalar() != null;
+        }
+        if (Has(slot)) return FilePolicy.Ask;
+        if (Has("full/"+slot)) return FilePolicy.FullAccess;
+        if (owner != null || Has("model/"+slot)) return FilePolicy.Model;
+        var fallback = Load().DefaultFilePolicy;
+        return Enum.IsDefined(fallback) ? fallback : FilePolicy.Ask;
     }
 
-    internal void ChooseFileReview(string? owner, string root, bool ask)
+    internal void ChooseFileReview(string? owner, string root, bool ask) =>
+        ChoosePolicy(owner,root,ask ? FilePolicy.Ask : FilePolicy.Model);
+
+    private void ClearReview(string slot) =>
+        Exec("DELETE FROM file_reviews WHERE slot IN (@p0,@p1,@p2)",slot,"model/"+slot,"full/"+slot);
+
+    internal void ChoosePolicy(string? owner, string root, FilePolicy policy)
     {
-        if (FileReviewChoice(owner, root) == null) throw new InvalidOperationException();
+        if (!Enum.IsDefined(policy) || ReviewPolicy(owner, root) == null) throw new InvalidOperationException();
         var slot = ReviewSlot(owner, root);
-        if (ask) Exec("INSERT OR IGNORE INTO file_reviews VALUES(@p0,@p1)", slot, owner);
-        else Exec("DELETE FROM file_reviews WHERE slot=@p0", slot);
+        Exec("SAVEPOINT file_policy");
+        try
+        {
+            ClearReview(slot);
+            if (policy == FilePolicy.Ask)
+                Exec("INSERT INTO file_reviews VALUES(@p0,@p1)", slot, owner);
+            if (policy == FilePolicy.Model)
+                Exec("INSERT INTO file_reviews VALUES(@p0,@p1)", "model/"+slot, owner);
+            if (policy == FilePolicy.FullAccess)
+                Exec("INSERT INTO file_reviews VALUES(@p0,@p1)", "full/"+slot, owner);
+            Exec("RELEASE file_policy");
+        }
+        catch
+        {
+            Exec("ROLLBACK TO file_policy");
+            Exec("RELEASE file_policy");
+            throw;
+        }
     }
 
     // Called in the same transaction as the first user message. A schedule already has an owner.
@@ -54,45 +90,53 @@ internal sealed partial class Workbench
         var owner = selected?.Id;
         var root = project;
         var editor = input;
-        bool? ask;
-        try { ask = db.FileReviewChoice(owner, root); }
+        FilePolicy? ask;
+        try { ask = db.ReviewPolicy(owner, root); }
         catch (Microsoft.Data.Sqlite.SqliteException) { Notice(T("无法读取文件审批设置。", "Could not read file review settings."), true); return; }
         if (ask == null) return;
         var choice = ButtonOf("", () => Task.CompletedTask);
-        void Update(bool review)
+        void Update(FilePolicy review)
         {
-            var label = review ? T("询问", "Ask") : T("自动", "Auto");
-            SetChip(choice, "review", label, 88);
+            var label = review switch
+            {
+                FilePolicy.Ask => T("询问","Ask"),
+                FilePolicy.Model => T("自动审批","Auto approval"),
+                _ => T("完全访问","Full access")
+            };
+            SetChip(choice, "review", label, 122);
             Hint(choice, T("项目文件变更", "Project file changes") + " · " + label);
         }
         Update(ask.Value);
         filePolicy = choice;
         AutomationProperties.SetAutomationId(choice, "composer.fileReview");
-        Task Change(bool value)
+        async Task Change(FilePolicy value)
         {
             if (editor != input || owner != selected?.Id || root != project || mode is not ("agent" or "goal") || OnPage ||
                 TemporaryChatActive || Exiting || closing || updating || preparing || app.Active != null ||
-                choice != filePolicy) return Task.CompletedTask;
+                choice != filePolicy) return;
+            if (value==FilePolicy.FullAccess && !await ConfirmFullAccess(this,false)) return;
+            if (choice != filePolicy || editor != input || owner != selected?.Id || root != project ||
+                TemporaryChatActive || OnPage || closing || Exiting || updating || preparing || app.Active != null) return;
             try
             {
-                db.ChooseFileReview(owner, root, value);
+                db.ChoosePolicy(owner, root, value);
                 Update(value);
                 RefreshFailedPrompt();
                 FocusComposer();
             }
             catch (Microsoft.Data.Sqlite.SqliteException)
             { Notice(T("未能保存文件审批设置。", "Could not save file review settings."), true); }
-            return Task.CompletedTask;
         }
         options.Children.Insert(4, Menu(choice,
-            Item(T("自动处理项目文件变更", "Apply project file changes automatically"), () => Change(false)),
-            Item(T("更改项目文件前询问", "Ask before changing project files"), () => Change(true))));
+            Item(T("询问", "Ask"), () => Change(FilePolicy.Ask)),
+            Item(T("自动审批", "Auto approval"), () => Change(FilePolicy.Model)),
+            Item(T("完全访问", "Full access"), () => Change(FilePolicy.FullAccess))));
     }
 }
 
 internal sealed partial class Runtime
 {
-    private async Task<bool> ReviewLocalFile(string name, JsonObject args, string root, long stamp, CancellationToken token)
+    private async Task<bool> ReviewLocalFile(string name, JsonObject args, string root, long stamp, CancellationToken token, Conversation? automatic, string instruction)
     {
         var a = new JsonArgs(args);
         if (name == "jobs.submit" && a.RequiredString("tool") == "network.download")
@@ -126,6 +170,12 @@ internal sealed partial class Runtime
             file = new FileReview(name, a.RequiredString("path"),
                 a.RequiredString(name == "workspace.applyPatch" ? "patch" : "content"),
                 name == "workspace.createFile" && a.OptionalBool("overwrite"));
+        }
+        if (automatic != null && file != null)
+        {
+            var result = await AutoReview(automatic,file,args.ToJsonString(),a.OptionalString("expectedSHA256"),instruction,stamp,token);
+            if (result.HasValue) return result.Value;
+            title = T("需要你确认文件变更","Manual file review required");
         }
         if (await Ask(title, detail, false, token, file, localOnly: true) != "allow") return false;
         token.ThrowIfCancellationRequested();

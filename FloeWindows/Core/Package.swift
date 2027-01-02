@@ -97,7 +97,7 @@ let package = Package(
                 .product(name: "Crypto", package: "swift-crypto"),
             ],
             path: "Generated/Sources/FloeSecurity",
-            resources: [.copy("Resources")],
+            resources: [.copy("Resources/catastrophic-patterns.json")],
             swiftSettings: strictSettings
         ),
         .target(
@@ -121,7 +121,7 @@ let package = Package(
             exclude: supportFiles + ["Tests", "Sources/FloeWindowsCore", "Sources/CQRRead", "Sources/FloeCoreHost",
                       "Generated/manifest.json", "Generated/Tests"] +
                      ["FloeCore", "FloeModels", "FloeSecurity", "FloeTools", "FloePersistence",
-                      "FloeAgentRuntime", "FloeDesktopResults", "FloeTransport", "FloeToolboxCore", "FloeToolboxUtilities", "GRDB", "GRDBSQLite"].map { "Generated/Sources/" + $0 },
+                      "FloeAgentRuntime", "FloeApproval", "FloeDesktopResults", "FloeTransport", "FloeToolboxCore", "FloeToolboxUtilities", "GRDB", "GRDBSQLite"].map { "Generated/Sources/" + $0 },
             sources: ["Generated/Sources/FloeProviders", "Sources/TemporaryProvider"],
             swiftSettings: strictSettings
         ),
@@ -157,9 +157,15 @@ let package = Package(
         // the real provider adapters + streaming tool loop, and the
         // in-memory-only credential supply. Keys never leave RAM.
         .target(
+            name: "FloeApproval",
+            dependencies: ["FloeCore", "FloeModels", "FloeSecurity", "FloeProviders"],
+            path: "Generated/Sources/FloeApproval",
+            swiftSettings: strictSettings
+        ),
+        .target(
             name: "FloeWindowsCore",
             dependencies: [
-                "FloeCore", "FloeModels", "FloeProviders", "FloePersistence", "FloeDesktopResults",
+                "FloeCore", "FloeModels", "FloeProviders", "FloePersistence", "FloeDesktopResults", "FloeSecurity", "FloeApproval",
             ],
             path: "Sources/FloeWindowsCore",
             swiftSettings: strictSettings

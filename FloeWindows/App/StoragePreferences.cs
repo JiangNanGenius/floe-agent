@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 using System.Diagnostics;
+using Avalonia.Platform.Storage;
 
 namespace Floe.Windows;
 
@@ -67,9 +68,9 @@ internal sealed record StorageUsage(long Database, long Tasks, long Creative, lo
         {
             long database = Count("desktop.sqlite", false) + Count("desktop.sqlite-wal", false) +
                 Count("desktop.sqlite-shm", false);
-            long tasks = Count("Tasks", true) + Count("Delegation", true);
+            long tasks = Count("Tasks", true) + Count("Delegation", true) + Count("Cache", true);
             long creative = Count("Creative", true);
-            long services = Count("Extensions", true) + Count("DeviceLink", true);
+            long services = Count("Extensions", true) + Count("DeviceLink", true) + Count("Timekeeping", true);
             return new(database, tasks, creative, services, files, partial);
         }
     }
@@ -139,13 +140,46 @@ internal sealed partial class Workbench
         open.IsEnabled = !TemporaryChatActive;
         Avalonia.Automation.AutomationProperties.SetAutomationId(open,"settings.archive");
         Avalonia.Automation.AutomationProperties.SetAutomationId(reveal,"settings.reveal");
+        var location = Plain(root);
+        var pending = Text("", 13);
+        Button cancel = null!;
+        cancel = Do(T("取消迁移","Cancel move"), () =>
+        {
+            if (Program.Smoke) return;
+            try { Program.Storage.Request(null,[]); ShowPending(); }
+            catch { status.Text = T("无法取消迁移。","Could not cancel the move."); }
+        });
+        void ShowPending()
+        {
+            var next = Program.Smoke ? null : Program.Storage.Pending;
+            cancel.IsVisible = pending.IsVisible = next != null;
+            pending.Text = T("退出并重新打开后迁移到 ","Move on next launch to ") + next;
+        }
+        var change = ButtonOf(T("更改工作目录","Change work folder"), async () =>
+        {
+            if (Program.Smoke || TemporaryChatActive || closing || Exiting) return;
+            var folders = await owner.StorageProvider.OpenFolderPickerAsync(new() { AllowMultiple = false });
+            if (!owner.IsVisible || folders.FirstOrDefault()?.TryGetLocalPath() is not { } parent) return;
+            var target = Path.Combine(parent,"Floe Data");
+            if (!await ConfirmIn(owner, T("下次启动时，将会话、附件、任务文件和缓存迁移到以下位置。验证后清理旧副本，项目原件留在原处。",
+                "On next launch, move chats, saved attachments, task files and caches here. Old copies will be removed after verification. Project originals stay in place.") + "\n" + target, true) || !owner.IsVisible) return;
+            try { Program.Storage.Request(target,WorkspaceRoots()); ShowPending(); status.Text = ""; }
+            catch { status.Text = T("请选择其他本机位置，避开项目和已有的 Floe Data 文件夹。",
+                "Choose a local location outside projects without an existing Floe Data folder."); }
+        });
+        Avalonia.Automation.AutomationProperties.SetAutomationId(change,"settings.workFolder");
+        ShowPending();
         var panel = new StackPanel { Spacing = 12, Children = {
+            Group(Text(T("工作目录","Work folder"),15,true),location,
+                Caption(T("任务和依赖缓存分开存放。自选项目和外部附件留在原处。",
+                    "Task files and dependency caches are separate. Projects and external attachments stay in place.")),
+                pending, new WrapPanel { Children = { change, cancel } }),
             Group(Field(T("应用数据", "App data"), sizes[0]),
                 Field(T("会话与设置", "Chats and settings"), sizes[1]),
-                Field(T("任务与撤销记录", "Tasks and undo history"), sizes[2]),
+                Field(T("任务、缓存与撤销记录", "Tasks, caches and undo history"), sizes[2]),
                 Field(T("创意", "Creative"), sizes[3]),
                 Field(T("设备与扩展", "Devices and extensions"), sizes[4])),
-            message, new WrapPanel { Children = { refresh, reveal, open } }, status
+            message, new WrapPanel { Children = { refresh, reveal, open } }, status, LocalDiagnostics(owner)
         }};
         panel.AttachedToVisualTree += async (_, _) => await RefreshSize();
         void CancelScan() { scan?.Cancel(); scan = null; }

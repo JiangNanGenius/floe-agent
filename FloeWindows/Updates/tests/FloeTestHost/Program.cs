@@ -96,6 +96,8 @@ internal static class TestOptions
     {
         var installRoot = Environment.GetEnvironmentVariable("FLOE_TEST_INSTALL_ROOT")
             ?? throw new InvalidOperationException("FLOE_TEST_INSTALL_ROOT is not set");
+        if (!string.Equals(UpdateOptions.Default.InstallRoot, installRoot, StringComparison.OrdinalIgnoreCase))
+            throw new InvalidOperationException("The running application resolved the wrong installation.");
         var feedUrl = Environment.GetEnvironmentVariable("FLOE_TEST_FEED_URL")
             ?? throw new InvalidOperationException("FLOE_TEST_FEED_URL is not set");
         var timeoutMs = Environment.GetEnvironmentVariable("FLOE_TEST_HEALTH_TIMEOUT_MS");

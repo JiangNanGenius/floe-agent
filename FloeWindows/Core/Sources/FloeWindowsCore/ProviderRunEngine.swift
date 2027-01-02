@@ -177,7 +177,7 @@ public actor ProviderRunEngine {
         // The continuation belongs to the provider context, never to user history.
         if config.answerRecovery == .resume {
             baseMessages.append(ProviderMessage(role: "user", text:
-                "Harness control: your previous reply reached the output length limit and was cut off. Continue that exact reply directly from the cut-off point without repeating earlier text, greetings or recaps. Finish in visible text only. Do not call tools."))
+                "Harness control: your previous reply was cut off. Continue that exact reply directly from the cut-off point without repeating earlier text, greetings or recaps. Finish in visible text only. Do not call tools."))
         }
 
         var rounds = 0
@@ -208,14 +208,18 @@ public actor ProviderRunEngine {
             guard !cancelRequested, !Task.isCancelled else { throw CancellationError() }
             let canRead = !replay.references.isEmpty
             let schemas = config.toolSchemas + (canRead ? [paging] : [])
-            if canRead {
+            do {
+                let window = config.model.limits.contextTokens
+                // Small local models need room for the input even with the
+                // provider default output size. No silent history truncation.
+                let reserve = config.model.limits.configuredMaxOutputTokens ?? min(16_384, window / 4)
                 let size = ProviderRequestSizer.measure(
                     messages: baseMessages, schemas: schemas, replayedToolPairs: replay.pairs,
-                    contextWindowTokens: config.model.limits.contextTokens,
-                    // Keep the local context reserve even when the provider decides its output limit.
-                    reservedOutputTokens: config.model.limits.configuredMaxOutputTokens ?? 16_384)
+                    contextWindowTokens: window, reservedOutputTokens: reserve,
+                    safetyMarginTokens: min(256, window / 16))
                 guard !size.toolResultsCannotFit else {
-                    emit(.error(FloeL10n.isChinese ? "上下文已满，未重试原操作。" : "Context full. The original operation was not repeated."))
+                    emit(.error(FloeL10n.isChinese ? "上下文已满，请缩短输入或调整模型的上下文和最大输出。" :
+                        "Context full. Shorten the input or adjust the model’s context and output limits."))
                     return
                 }
             }

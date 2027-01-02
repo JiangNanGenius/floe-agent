@@ -15,6 +15,11 @@ from contextlib import closing
 
 # Source, run, size and digests come from the verified public release and its payload.
 BASELINES = {
+    "Floe-Agent-Setup-1.0.3-x64.exe": (
+        "1.0.3", 12, "870afe597b8bfad262a409f52258ab522cac11c9", "52498356188", 94528079,
+        "00959aee36861006a8e5b381f78f2938814dd800b6222c51d18306306b3fc249",
+        "69e5c5a058374a1f8fa65e50aa2350729cf0a47b782322d92ea4b5b0b0c42299",
+        "d19227208557ef3b41b302716c15c21a54b8430331579c7e54c60cf82717b5c1"),
     "Floe-Agent-Setup-1.0.2-x64.exe": (
         "1.0.2", 11, "819a6274fe3f464b7d001d50cbdc4c2c9f4b3ba7", "52373475969", 94481205,
         "4c12f58b1dfb9bf2860ae2cefb47d0a65b008934309a75ef3c8c0cea53ee1baa",
@@ -60,7 +65,7 @@ def snapshot(folder):
         return history, drafts
 
 
-def check_entry(root, version, build, digest, assembly):
+def check_entry(root, version, build, digest, assembly, legacy=False):
     import winreg
     here = root / "current"
     require(here.lstat().st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT, "missing current junction")
@@ -78,7 +83,10 @@ def check_entry(root, version, build, digest, assembly):
     # Compare its exact lines instead of treating that hint as JSON or a path.
     lines = (root / ".floe-setup.json").read_text(encoding="utf-8-sig").splitlines()
     fixed = ["  " + json.dumps(k) + ": " + json.dumps(v) + "," for k, v in manifest.items()]
-    require(lines == ["{", *fixed, r'  "userData": "%LOCALAPPDATA%\FloeAgent\Data"', "}"], "setup marker")
+    if not legacy:
+        require(json.loads("\n".join(lines)) == manifest, "setup marker")
+    else:
+        require(lines == ["{", *fixed, r'  "userData": "%LOCALAPPDATA%\FloeAgent\Data"', "}"], "setup marker")
     require(sha(here / "FloeAgent.exe") == digest, "unexpected executable")
     require(sha(here / "FloeAgent.dll") == assembly, "unexpected assembly")
 
@@ -88,7 +96,7 @@ def main():
             os.getenv("RUNNER_ENVIRONMENT") == "github-hosted" and __debug__, "disposable runner required")
     prior, setup, payload, version, build, images = sys.argv[1:]
     prior, setup, payload, images = map(Path, (prior, setup, payload, images))
-    require(version == "1.0.3" and build == "12" and
+    require(version == "1.0.4" and build == "13" and
             setup.name == f"Floe-Agent-Setup-{version}-x64.exe", "candidate build")
     require(prior.name in BASELINES, "unknown baseline")
     old, number, source, run, size, checksum, dll, exe = BASELINES[prior.name]
@@ -110,7 +118,7 @@ def main():
     absent()
     candidate = sha(setup)
     install(prior)
-    check_entry(root, old, number, exe, dll)
+    check_entry(root, old, number, exe, dll, legacy=True)
     marker = sha(root / ".floe-setup.json")
     new_digest = sha(payload / "FloeAgent.exe")
     new_dll = sha(payload / "FloeAgent.dll")
@@ -135,7 +143,7 @@ def main():
         directory = target.stat()
         require(sha(setup) == candidate, "candidate changed")
         install(setup, reject=True)
-        check_entry(root, old, number, exe, dll)
+        check_entry(root, old, number, exe, dll, legacy=True)
         require(sha(root / ".floe-setup.json") == marker and snapshot(folder) == (history, drafts),
                 "failed install changed marker or profile")
         require(target.resolve(strict=True) == target.absolute() and not reservation.is_symlink()

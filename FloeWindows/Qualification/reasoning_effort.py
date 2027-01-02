@@ -31,6 +31,9 @@ class Endpoint(fixture["MockHandler"]):
         else:
             self.send_error(404)
             return
+        assert body.get("max_output_tokens" if proto=="responses" else "max_tokens") == 2048, proto
+        if len(self.server.calls)==7:
+            assert not any(key in body for key in ("reasoning", "thinking", "reasoning_effort", "enable_thinking"))
         self.server.calls.append((proto,value))
         events = fixture[proto+("_completion" if proto=="chat" else "")+"_final"]()
         if len(self.server.calls)==2:
@@ -71,7 +74,7 @@ with ThreadingHTTPServer(("127.0.0.1",0),Endpoint) as server:
                             (root/"effort.log").unlink()
                         print("observed",stage,server.calls)
                 assert server.calls==[("chat","none"),("chat","xhigh"),("chat","xhigh"),("anthropic","max"),
-                    ("responses","high"),("responses","high"),("chat","omitted"),("responses","omitted"),("chat","omitted")]
+                    ("responses","high"),("responses","high"),("chat","omitted"),("responses","omitted"),("responses","omitted"),("chat","omitted")]
                 with sqlite3.connect(root/"desktop.sqlite") as db:
                     assert db.execute("PRAGMA integrity_check").fetchone()==("ok",)
                     assert not db.execute("PRAGMA foreign_key_check").fetchall()

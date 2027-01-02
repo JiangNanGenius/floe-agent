@@ -364,7 +364,7 @@ internal sealed partial class Workbench
         return message.Role == "user" ? UserBlocks(message, value, placeholder) : AnswerBlocks(value);
     }
 
-    private static bool SensitiveTaskText(string value) =>
+    internal static bool SensitiveTaskText(string value) =>
         value.Contains("⟨credential:", StringComparison.OrdinalIgnoreCase) ||
             Regex.IsMatch(value, @"(?i)(?:\b(?:bearer\s+|sk-|gh[pousr]_|AIza)|(?:api[ _-]?key|password|secret|token|密钥|密码)\s*[:=：]|-----BEGIN .*PRIVATE KEY)",
                 RegexOptions.NonBacktracking | RegexOptions.CultureInvariant);

@@ -68,7 +68,8 @@ internal sealed partial class Store
         {
             if (answer.Length > 0) Append(task.Id,new("assistant",answer));
             Put(task);
-            bool cut = limited && task.Outcome == "completed" && !string.IsNullOrWhiteSpace(answer);
+            bool cut = (limited && task.Outcome == "completed" || task.Outcome == "failed") &&
+                !string.IsNullOrWhiteSpace(answer);
             if (cut || task.Outcome is "failed" or "cancelled")
                 Exec("""
                     INSERT INTO answer_recovery(owner,run,nonce,profile,outcome,tail,boundary,answer_digest)
@@ -105,7 +106,7 @@ internal sealed partial class Workbench
         catch (Exception ex) when (ex is SqliteException or InvalidCastException) { return; }
         if (action == null) return;
         var editor = input;
-        var label = task.Outcome == "completed" ? T("继续","Continue") : T("重试","Retry");
+        var label = action.Continue ? T("继续","Continue") : T("重试","Retry");
         Button button = null!;
         async Task Resume()
         {

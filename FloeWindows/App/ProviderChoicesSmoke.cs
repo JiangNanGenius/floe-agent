@@ -137,7 +137,7 @@ internal sealed partial class Workbench
         }
         await Click("addModel");
         ComboBox Preset() => Id<ComboBox>("preset");
-        ComboBox Choices() => Id<ComboBox>("suggestions");
+        ListBox Choices() => Id<ListBox>("suggestions");
         TextBox Field(string id) => Id<TextBox>(id);
         void SelectPreset(string title) => Preset().SelectedIndex = Preset().Items.Cast<string>().ToList().IndexOf(title);
         bool Listed(string id) => Choices().Items.Cast<string>().Any(x => x.EndsWith(" · " + id, StringComparison.Ordinal));
@@ -328,7 +328,7 @@ internal sealed partial class Workbench
                 "manual ID preserved on HTTP " + (int)status);
         }
         stub.Status = HttpStatusCode.OK;
-        foreach (var payload in new[] { "{", """{"data":[]}""", new string(' ', 2097153) })
+        foreach (var payload in new[] { "{", """{"data":[]}""", new string(' ', 4194305) })
         {
             stub.Payload = payload;
             await Click("probe");
@@ -336,6 +336,18 @@ internal sealed partial class Workbench
         }
         var manuallyEntered = string.IsNullOrEmpty(legacy) ? "manual-embed-id" : legacy;
         Field("modelID").Text = manuallyEntered;
+        Field("contextTokens").Text = "32000";
+        Field("maxOutputTokens").Text = "32768";
+        await PressDesktopButton(SaveButton());
+        await Task.Delay(150);
+        Check(prefs.Models.Count == 0 && db.Load().Models.Count == 0, "oversized output rejected before save");
+        Field("maxOutputTokens").Text = "8192";
+        Id<ComboBox>("reasoningEffort").SelectedIndex = 3;
+        Id<ToggleSwitch>("omitReasoning").IsChecked = true;
+        Check(!Id<ComboBox>("reasoningEffort").IsEnabled,"omission disables effort");
+        Field("maxOutputTokens").BringIntoView();
+        await Task.Delay(350);
+        capture(lang+"-parameters",w);
         await PressDesktopButton(SaveButton());
         await Wait("save custom model", () => prefs.Models.Count == 1);
         var original = prefs.Models.Single();
@@ -345,6 +357,10 @@ internal sealed partial class Workbench
         await EditStudio();
         Check(Field("modelID").Text == manuallyEntered && Field("endpoint").Text == original.BaseUrl &&
             Preset().SelectedIndex == 0, "custom ID and address survive reopening");
+        Check(original is { ContextTokens:32000, MaxOutputTokens:8192, OmitReasoningParameters:true } &&
+            Field("contextTokens").Text=="32000" && Field("maxOutputTokens").Text=="8192" &&
+            Id<ComboBox>("reasoningEffort").SelectedIndex==3 && !Id<ComboBox>("reasoningEffort").IsEnabled &&
+            db.EffortLevel(null,"plan",EffortBinding.ModelKey(original))=="high","model limits and reasoning reopen");
         SelectPreset("OpenAI");
         Check(Field("modelID").Text == manuallyEntered, "template selection never overwrites a user ID");
         // The catalog row appeared above the test button. Complete that layout
@@ -404,6 +420,62 @@ internal sealed partial class Workbench
             await Wait("prior profile",()=>OwnedWindows.Count==0);
             db.CommitModel(prefs,prior,saved,true,"");
         }
+        w=await Open();
+        await Click("addModel");
+        Field("endpoint").Text="https://fixture.invalid/v1";
+        stub.Payload=originalPayload;
+        await Click("probe");
+        Choices().SelectedIndex=0;
+        Field("modelSearch").Text="STUDIO-1";
+        Check(Choices().ItemCount==1 && Listed("studio-1"),"filter online models");
+        Choices().Selection.Select(0);
+        Field("modelSearch").Text="";
+        Check(Choices().SelectedItems!.Count==2 && Field("modelID").Text=="studio-2",$"selection survives filtering {Choices().Selection.Count} {Field("modelID").Text}");
+        stub.Status=HttpStatusCode.ServiceUnavailable;
+        await Click("probe");
+        Check(Choices().SelectedItems!.Count==2 && Listed("studio-1"),"failed refresh keeps choices");
+        stub.Status=HttpStatusCode.OK;
+        stub.Payload="""{"models":["studio-1","studio-2"]}""";
+        await Click("probe");
+        Check(Choices().Items[0]?.ToString()?.EndsWith("studio-1")==true,"successful retry replaces stale results");
+        await Wait("retry",()=>Choices().SelectedItems!.Count==2);
+        capture(lang+"-multi",w);
+        Field("contextTokens").Text="65536";
+        Field("maxOutputTokens").Text="4096";
+        Id<ComboBox>("reasoningEffort").SelectedIndex=2;
+        await PressDesktopButton(SaveButton());
+        await Wait("batch save",()=>prefs.Models.Count==3);
+        Check(db.Load().Models.Skip(1).Select(x=>x.Model).SequenceEqual(new[]{"studio-2","studio-1"}) &&
+            db.Load().Current()?.Model==updated,"one save adds both models without changing default");
+        Check(db.Load().Models.Skip(1).All(x=>x is { ContextTokens:65536, MaxOutputTokens:4096, OmitReasoningParameters:false }
+            && db.EffortLevel(null,"agent",EffortBinding.ModelKey(x))=="medium"),"batch limits and model effort");
+        await EditStudio();
+        Field("maxOutputTokens").Text="";
+        Id<ToggleSwitch>("omitReasoning").IsChecked=false;
+        Id<ComboBox>("reasoningEffort").SelectedIndex=0;
+        await PressDesktopButton(SaveButton());
+        await Wait("clear model limits",()=>db.Load().Current()?.MaxOutputTokens==0);
+        Check(db.Load().Models[1].MaxOutputTokens==4096 && db.EffortLevel(null,"agent",EffortBinding.ModelKey(db.Load().Current()!))==null,
+            "restoring automatic does not modify the other models");
+        w.Close();
+        await Wait("batch done",()=>OwnedWindows.Count==0);
+        w = await Open();
+        await EditStudio();
+        Id<ToggleSwitch>("hideModel").IsChecked=true;
+        await PressDesktopButton(SaveButton());
+        await Wait("hidden",()=>prefs.Current()==null);
+        var hidden = db.Load().Models.Single(x=>x.Id==original.Id);
+        Check(hidden.Enabled && !hidden.Primary && db.Load().Selected==null,"hiding the default never reroutes requests");
+        prefs.ApprovalModel=hidden.Id;
+        db.Save(prefs);
+        await EditStudio();
+        Id<ToggleSwitch>("modelEnabled").IsChecked=false;
+        await PressDesktopButton(SaveButton());
+        await Wait("disabled",()=>prefs.ApprovalModel==null);
+        Check(!db.Load().Models.Single(x=>x.Id==original.Id).Enabled && db.Load().ApprovalModel==null,
+            "disabled reviewer unassigned");
+        w.Close();
+        await Wait("visibility done",()=>OwnedWindows.Count==0);
     }
 }
 #endif

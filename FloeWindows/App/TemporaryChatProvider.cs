@@ -66,6 +66,9 @@ internal sealed class TemporaryChatProvider(HttpClient client, ModelProfile mode
             [responses ? "input" : "messages"] = messages };
         if (anthropic) body["max_tokens"] = 4096;
         else body["store"] = false;
+        if (model.MaxOutputTokens > 0)
+            body[responses ? "max_output_tokens" : !anthropic && endpoint.Host == "api.openai.com"
+                ? "max_completion_tokens" : "max_tokens"] = model.MaxOutputTokens;
         if (model.Tools) body["tools"] = Definitions().ToArray();
         var payload = JsonSerializer.SerializeToUtf8Bytes(body);
         if (payload.Length > MaxBytes) throw new InvalidDataException();

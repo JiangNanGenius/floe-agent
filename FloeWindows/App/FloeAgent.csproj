@@ -4,8 +4,8 @@
     <TargetFramework>net10.0</TargetFramework>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
-    <Version>1.0.3</Version>
-    <FileVersion>1.0.3.12</FileVersion>
+    <Version>1.0.4</Version>
+    <FileVersion>1.0.4.13</FileVersion>
     <ApplicationIcon>Floe.ico</ApplicationIcon>
     <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
     <RootNamespace>Floe.Windows</RootNamespace>

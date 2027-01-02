@@ -232,6 +232,12 @@ def main() -> int:
             })
         targets[m] = {"files": entries}
 
+    reviewer = "FloeAgent/FloeApp/Remote/ApprovalModelBackend.swift"
+    targets["FloeApproval"] = {"files": [{
+        "src": reviewer, "dest": "Sources/FloeApproval/ApprovalModelBackend.swift",
+        "sha256": sha256_of(os.path.join(ROOT, reviewer)), "patches": ["desktop-approval"],
+    }]}
+
     # Standalone Foundation-only Apple utilities. Do not import Workbenches or SwiftUI.
     for module, tree, names in [
         ("FloeToolboxCore", "Sources", ["ToolboxError"]),

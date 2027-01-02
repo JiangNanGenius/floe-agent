@@ -50,7 +50,10 @@ internal sealed partial class Workbench
         input.SelectionEnd = 3;
         Button By(string key) => this.GetLogicalDescendants().OfType<Button>().Single(x =>
             AutomationProperties.GetAutomationId(x) == key || AutomationProperties.GetName(x) == key);
-        bool Label(string label) => this.GetLogicalDescendants().OfType<TextBlock>().Any(x => x.Text == label);
+        bool Label(string label) => this.GetLogicalDescendants().OfType<TextBlock>().Any(x =>
+            x.Inlines is { Count: > 0 } spans
+                ? string.Concat(spans.OfType<Avalonia.Controls.Documents.Run>().Select(r => r.Text)) == label
+                : x.Text == label);
         TextBox FindBox() => this.GetLogicalDescendants().OfType<TextBox>().Single(t =>
             AutomationProperties.GetName(t) == T("会话内查找", "Find in conversation"));
         void Press(Key key, KeyModifiers modifiers = KeyModifiers.None) => FindBox().RaiseEvent(

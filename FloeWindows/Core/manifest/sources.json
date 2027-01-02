@@ -476,7 +476,7 @@
     {
      "src": "FloeAgent/Sources/FloeTools/ChildExecution.swift",
      "dest": "Sources/FloeTools/ChildExecution.swift",
-     "sha256": "7d0ca71e38d9a7053ebb45deb66fa31af52a774f95ba36bf5a78a9da274084b5",
+     "sha256": "d5311088e7d324aea6fcae6a9fcf9231448659f9934fa691a6c70786c609ed2b",
      "patches": []
     },
     {
@@ -670,7 +670,7 @@
     {
      "src": "FloeAgent/Sources/FloeSecurity/DeterministicLocalApprovalPolicy.swift",
      "dest": "Sources/FloeSecurity/DeterministicLocalApprovalPolicy.swift",
-     "sha256": "ac5d5bfa77a24952cf9d184642158524e8266250178fadbe902d177154d17a9b",
+     "sha256": "00057e5f13eb2838ab7ca4aac8faacf817c04adaa907bee96693be5af3ca59b6",
      "patches": []
     },
     {
@@ -734,7 +734,7 @@
     {
      "src": "FloeAgent/Sources/FloePersistence/ConfigSyncMetadataStore.swift",
      "dest": "Sources/FloePersistence/ConfigSyncMetadataStore.swift",
-     "sha256": "f74167a94c22cb694958d4c8a6ef92e0c60fce5c9702b08ab8f450fe111d52c8",
+     "sha256": "afc52e0978be0343f289ca8eb9e15d67e1437ca22e41b8411cc5724c95902b6a",
      "patches": []
     },
     {
@@ -755,6 +755,12 @@
      "src": "FloeAgent/Sources/FloePersistence/CreativeAssetStore.swift",
      "dest": "Sources/FloePersistence/CreativeAssetStore.swift",
      "sha256": "c4937c2cff961fd859eccb71df0863ad900cad596d0b2998e3e7f8b391674922",
+     "patches": []
+    },
+    {
+     "src": "FloeAgent/Sources/FloePersistence/CredentialStore.swift",
+     "dest": "Sources/FloePersistence/CredentialStore.swift",
+     "sha256": "55af51d4eb3356a8d07c67df658845811bd9797c8f07eee33cae8d56021ab2dc",
      "patches": []
     },
     {
@@ -1186,7 +1192,7 @@
     {
      "src": "FloeAgent/Sources/FloePersistence/ModelConfigurationStore.swift",
      "dest": "Sources/FloePersistence/ModelConfigurationStore.swift",
-     "sha256": "6f1673dfa0fe60923b99ec5765667e35912ad6f18adebaf3701430a660834619",
+     "sha256": "66bee4ea7bc1d791f6a9635ba160db0f67c685cb2d0e6c37938188d812df9222",
      "patches": []
     },
     {
@@ -1198,7 +1204,7 @@
     {
      "src": "FloeAgent/Sources/FloePersistence/RemoteHostStore.swift",
      "dest": "Sources/FloePersistence/RemoteHostStore.swift",
-     "sha256": "cc7890b3468e9b05ef698255a92997cb5a6f0d4888fbdf3589541545530a28ec",
+     "sha256": "338b96925500427f75f18797d8f8e213130a16e8c21e2818f5bc12c2d02ba5dc",
      "patches": []
     },
     {
@@ -1817,7 +1823,7 @@
     {
      "src": "FloeAgent/Sources/FloeAgentRuntime/SubagentRunner.swift",
      "dest": "Sources/FloeAgentRuntime/SubagentRunner.swift",
-     "sha256": "9db23106b92239803f864e24da12a8ad0256ef7dd10fea424a090dc0d78de553",
+     "sha256": "1f7375e95339fe6bd76402e371e6c7aa0027eebc8a7356910439849f9ae0fd6c",
      "patches": []
     },
     {
@@ -1905,6 +1911,18 @@
      "dest": "Sources/FloeAgentRuntime/UserQuestionTool.swift",
      "sha256": "9c53a8310eb5a9807be7a2afdb8716554031fedc03b448707825d5f0c52edc1c",
      "patches": []
+    }
+   ]
+  },
+  "FloeApproval": {
+   "files": [
+    {
+     "src": "FloeAgent/FloeApp/Remote/ApprovalModelBackend.swift",
+     "dest": "Sources/FloeApproval/ApprovalModelBackend.swift",
+     "sha256": "920db8a7fadb2eb92db1b90b7bb2a8aa7f8b921c2c301db16c833ab6adb642c9",
+     "patches": [
+      "desktop-approval"
+     ]
     }
    ]
   },

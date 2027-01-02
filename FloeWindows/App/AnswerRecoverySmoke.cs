@@ -131,6 +131,13 @@ internal sealed partial class Workbench
             stored[2].Content=="Second part","same turn, only visible answer appended");
         Click(action);
         Check(recoverySlot.Child==null && recoveryItem==null && app.Active==null,"terminal cannot replay");
+        await Start("Interrupted request");
+        await Wait("interrupted",()=>app.Active==null);
+        Check(Ready(true) && selected?.Outcome=="failed","interrupted stream offers continuation");
+        await PressDesktopButton(retry);
+        await Wait("continued stream",()=>app.Active==null);
+        Check(selected?.Outcome=="completed" && db.History(selected.Id).Last().Content=="Rest of answer",
+            "interrupted answer continued");
         await Start("Stopped request");
         await Wait("streaming",()=>app.Answer=="Partial");
         await PressDesktopButton(stopRun);

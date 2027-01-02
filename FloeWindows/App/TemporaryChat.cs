@@ -229,7 +229,7 @@ internal sealed partial class Workbench
             s.Request != null || s.Editor is not { } editor || TextFlowView.Composing(editor)) return;
         string prompt = s.Draft.Trim();
         if (prompt.Length == 0) return;
-        if (s.Profile is not { } profile || !prefs.Models.Contains(profile))
+        if (s.Profile is not { } profile || !profile.Primary || !prefs.Models.Contains(profile))
         {
             s.Error = T("请选择可用的模型。", "Choose an available model.");
             s.Paint?.Invoke();
@@ -363,9 +363,9 @@ internal sealed partial class Workbench
         edit.ClearSelectionOnLostFocus = false;
         edit.SelectionStart = Math.Min(start, s.Draft.Length);
         edit.SelectionEnd = Math.Min(end, s.Draft.Length);
-        var models = prefs.Models.ToArray();
+        var models = prefs.Models.Where(m => m.Primary).ToArray();
         var choose = Place(composer, new ComboBox { ItemsSource = models.Select(m => m.Name).ToArray(),
-            SelectedIndex = prefs.Models.FindIndex(m => m == s.Profile), PlaceholderText = T("选择模型", "Choose model"),
+            SelectedIndex = Array.FindIndex(models, m => m == s.Profile), PlaceholderText = T("选择模型", "Choose model"),
             MaxWidth = 270, HorizontalAlignment = HorizontalAlignment.Left }, 0, 1);
         AutomationProperties.SetName(choose, T("模型", "Model"));
         var sendButton = Place(composer, ButtonOf("", () => Here() ? SubmitTemporary(s) : Task.CompletedTask, true), 1);
@@ -375,7 +375,7 @@ internal sealed partial class Workbench
         tray.BorderBrush = Edge;
         StyleComposer(tray,edit,18);
         footer.Children.Add(tray);
-        if (prefs.Models.Count == 0)
+        if (models.Length == 0)
             footer.Children.Add(ButtonOf(T("配置模型", "Configure models"), async () =>
             {
                 if (!Here()) return;

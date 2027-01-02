@@ -99,7 +99,28 @@ internal sealed partial class Runtime(Store store, Preferences settings) : IAsyn
     {
         if (!Dispatcher.UIThread.CheckAccess())
             return await Dispatcher.UIThread.InvokeAsync(() => Approve(title, text));
-        return cancel != null && await Ask(title, text, false, cancel.Token) == "allow";
+        if (cancel == null) return false;
+        var token = cancel.Token;
+        if (title == "high")
+        {
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
+            timeout.CancelAfter(TimeSpan.FromSeconds(5));
+            try
+            {
+                if (await ApprovalReviewer.Query(text,Db.DirectoryPath,timeout.Token) != "clear")
+                {
+                    Activity(T("安全检查未通过，命令已停止。","Safety check did not pass. Command stopped."));
+                    return false;
+                }
+            }
+            catch (Exception e) when (e is not OutOfMemoryException)
+            {
+                token.ThrowIfCancellationRequested();
+                Activity(T("安全检查不可用，命令未执行。","Safety check unavailable. Command was not run."));
+                return false;
+            }
+        }
+        return await Ask(title, text, false, token) == "allow";
     }
     public void Stop()
     {
@@ -195,6 +216,8 @@ internal sealed partial class Runtime(Store store, Preferences settings) : IAsyn
         if (effort != null && (source != null || webOperation != null || creation != null || goal != null ||
             !effort.Matches(model,thread.Mode)))
             throw new InvalidOperationException(T("模型或模式已更改，请核对思考强度。","Model or mode changed. Check reasoning effort."));
+        var modelEffort = effort == null && recovery == null && thread.Mode != "chat" && reservedRun == null
+            ? Db.EffortLevel(null,"agent",EffortBinding.ModelKey(model)) : null;
         var history = Db.History(thread.Id, true, recovery?.Through).Where(m => m.Role is "user" or "assistant").ToList();
         long? planStamp = localPlan && thread.Mode == "plan" && source == null && webOperation == null
             ? Store.PlanStamp(thread.Root) : null;
@@ -268,8 +291,10 @@ internal sealed partial class Runtime(Store store, Preferences settings) : IAsyn
                 token.ThrowIfCancellationRequested();
                 CheckStart();
             }
-            bool askFiles = webFiles || source == null && webOperation == null && executionMode == "agent" &&
-                Db.FileReviewChoice(current.Id, current.Root) == true;
+            bool localProject = source == null && webOperation == null && executionMode == "agent" && current.Root.Length != 0;
+            var policy = localProject ? Db.ReviewPolicy(current.Id,current.Root) : null;
+            bool askFiles = webFiles || localProject && policy != FilePolicy.FullAccess;
+            var automatic = localProject && goal == null && !Recovering && policy == FilePolicy.Model ? current : null;
             long projectStamp = askFiles ? ProjectGrant.RootStamp(current.Root) : 0;
             var searchUrl = Settings.SearchEndpoint;
             JsonArray tools = [];
@@ -304,7 +329,7 @@ internal sealed partial class Runtime(Store store, Preferences settings) : IAsyn
                         (source != null && (!Settings.Executor || !source.Files || !Db.Authorized(source) || !Db.Owns(current, source))) ||
                         !SameFile(stream, full)) throw new UnauthorizedAccessException();
                     return OperatingSystem.IsWindows() ? WorkspaceFileId(stream) : (0u, 0UL);
-                });
+                }, dataRoot: Db.DirectoryPath);
                 foreach (var item in host.Describe(executionMode))
                 {
                     var descriptor = item!.DeepClone().AsObject();
@@ -353,6 +378,7 @@ internal sealed partial class Runtime(Store store, Preferences settings) : IAsyn
                     CreateNoWindow = true
                 }
             };
+            TaskEnvironment.Apply(process.StartInfo, Db.DirectoryPath);
             if (!process.Start()) throw new InvalidOperationException("Core failed to launch");
             core = process;
             try
@@ -363,6 +389,8 @@ internal sealed partial class Runtime(Store store, Preferences settings) : IAsyn
                     ["v"] = 1, ["op"] = "start", ["id"] = current.Run,
                     ["baseUrl"] = model.BaseUrl, ["key"] = secret, ["model"] = model.Model,
                     ["provider"] = model.Provider, ["mode"] = executionMode,
+                    ["contextTokens"] = model.ContextTokens, ["maxOutputTokens"] = model.MaxOutputTokens,
+                    ["omitReasoningParameters"] = model.OmitReasoningParameters, ["modelEffort"] = modelEffort,
                     ["answerRecovery"] = recovery == null ? null : recovery.Continue ? "resume" : "retry",
                     ["messages"] = messages, ["tools"] = tools,
                     ["db"] = Path.Combine(state, "engine.sqlite"), ["conversationId"] = thread.Id
@@ -428,7 +456,7 @@ internal sealed partial class Runtime(Store store, Preferences settings) : IAsyn
                                         CheckRemoteTool(source,name,args);
                                     }
                                 }
-                                else if (askFiles && !await ReviewLocalFile(name, args, current.Root, projectStamp, token))
+                                else if (askFiles && !await ReviewLocalFile(name, args, current.Root, projectStamp, token, automatic, prompt.Content))
                                 {
                                     stepState = "declined";
                                     throw new UnauthorizedAccessException();

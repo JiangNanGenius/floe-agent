@@ -67,8 +67,9 @@ internal sealed partial class Workbench
         bool valid = Store.PlanStamp(plan.Root) == plan.Stamp;
         string scope = !valid ? T("项目已更改，请重新制定计划。", "Project changed. Create a new plan.") :
             plan.Root.Length == 0 ? T("智能体", "Agent") :
-            db.FileReviewChoice(task.Id, task.Root) == true ? T("智能体 · 更改文件前询问", "Agent · Ask before file changes") :
-                T("智能体 · 自动处理文件更改", "Agent · Automatic file changes");
+            db.ReviewPolicy(task.Id,task.Root) == FilePolicy.Model ? T("智能体 · 模型审批","Agent · Model review") :
+            db.ReviewPolicy(task.Id, task.Root) == FilePolicy.FullAccess ? T("智能体 · 完全访问", "Agent · Full access") :
+                T("智能体 · 更改文件前询问", "Agent · Ask before file changes");
         var note = Text(scope, 12);
         note.Foreground = Muted;
         note.Margin = new(0, 0, 12, 0);

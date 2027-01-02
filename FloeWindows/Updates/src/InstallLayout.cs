@@ -4,7 +4,7 @@ namespace Floe.Windows.Updates;
 
 /// <summary>
 /// Per-user installation layout. All application code lives under
-/// InstallRoot; user data lives under %AppData% and is never touched by the
+/// InstallRoot; the separate work directory is never touched by the
 /// updater, the apply process or the uninstaller.
 ///
 ///   InstallRoot\versions\&lt;version&gt;+&lt;build&gt;\   one immutable app build
@@ -28,6 +28,20 @@ public sealed class InstallLayout
         }
 
         InstallRoot = Path.GetFullPath(installRoot);
+    }
+
+    // Shortcuts use current, while the update helper and post-update launch
+    // use the physical version directory. Both belong to the same setup.
+    internal static string? ApplicationRoot(string baseDirectory)
+    {
+        var app = new DirectoryInfo(baseDirectory);
+        var parent = app.Parent;
+        var root = app.Name.Equals(CurrentLinkName, StringComparison.OrdinalIgnoreCase)
+            ? parent
+            : parent != null && parent.Name.Equals(VersionsDirectoryName, StringComparison.OrdinalIgnoreCase)
+                && IsVersionDirectoryName(app.Name) ? parent.Parent : null;
+        return root != null && File.Exists(Path.Combine(root.FullName, ".floe-setup.json"))
+            ? root.FullName : null;
     }
 
     public string InstallRoot { get; }

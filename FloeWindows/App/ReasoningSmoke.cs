@@ -22,7 +22,7 @@ internal sealed partial class Workbench
         Height = 978;
         Program.ApplyTheme(prefs);
         string endpoint = $"http://127.0.0.1:{port}/v1";
-        var chat = new ModelProfile("chat","Completions",endpoint,"gpt-5.2","chat",false);
+        var chat = new ModelProfile("chat","Completions",endpoint,"gpt-5.2","chat",false,ContextTokens:32768,MaxOutputTokens:2048);
         var responses = chat with { Id="responses", Name="Responses", Provider="responses" };
         var anthropic = chat with { Id="anthropic", Name="Messages", Provider="anthropic", Model="claude-opus-4-6" };
         var unknown = chat with { Id="unknown", Name="Legacy", Model="fixture" };
@@ -180,6 +180,12 @@ internal sealed partial class Workbench
         Use(responses,"agent");
         await Wait("finish",()=>Shows("high"));
         Check(Shows("high"),"return to selected model");
+        var quiet=responses with { OmitReasoningParameters=true };
+        db.CommitModel(prefs,responses,quiet,true);
+        Use(quiet,"agent");
+        Check(!effortButton!.IsVisible,"omit overrides saved preference");
+        await Dispatch("omit reasoning",null);
+        db.CommitModel(prefs,quiet,responses,true);
     }
 }
 #endif

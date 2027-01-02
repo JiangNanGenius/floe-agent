@@ -1,0 +1,8 @@
+        // The system model can opt in to light reasoning. Its nil level is a
+        // model-owned default and cannot enforce the user's disabled setting.
+        if !thinkingEnabled, model.providerID == ProviderProfile.onDeviceProviderID,
+           model.remoteModelID == AppleFoundationModelIdentity.remoteModelID {
+            return .escalateToHuman(reason: FloeL10n.bilingual(
+                chinese: "当前审批模型无法关闭思考。请确认这项操作。",
+                english: "The current approval model cannot turn off reasoning. Review this action."))
+        }

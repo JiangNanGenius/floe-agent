@@ -5,6 +5,7 @@
 | Input | Origin | Role |
 | --- | --- | --- |
 | `FloeAgent/Sources/{FloeCore,FloeModels,FloeTools,FloeSecurity,FloePersistence,FloeProviders,FloeAgentRuntime}` | Upstream iOS/macOS sources at the checkout's pinned bytes | Generated module slices (307 Swift files) |
+| `FloeAgent/FloeApp/Remote/ApprovalModelBackend.swift` | Shared iOS and Mac approval backend | FloeApproval, tool-free action review |
 | `FloeAndroid/shared/Sources/GRDB` | Vendored GRDB 7.8.0 (tracked; upstream already carries Windows conditions) | GRDB target (166 files) |
 | `FloeAndroid/shared/Sources/GRDBSQLite` | Vendored SQLite 3.54.1 amalgamation (tracked) | GRDBSQLite C target |
 | `FloeAndroid/shared/Sources/FloeTransport/IncrementalTransport.swift` | Tracked incremental bounded transport (G02-P3) | FloeTransport target, byte-identical |
@@ -46,6 +47,7 @@ re-verify every patch anchor below.
 | `grdb-windows-corelibs` | `GRDB/.../Foundation/{NSString,Date,Decimal,NSData}.swift` | Take the corelibs branch on Windows (`|| os(Windows)`), matching upstream's existing UUID/URL/NSNumber conditions |
 | `grdb-dispatch-flags` | `GRDB/Core/DispatchQueueActor.swift` | Select the portable dispatch flags |
 | `windows-json-bool`, `windows-json-number` | `DesignCanvasMetadata.swift`, `SpeechTransport.swift` | Identify NSNumber booleans without Apple CoreFoundation APIs |
+| `desktop-approval` | `ApprovalModelBackend.swift` | Expose package-level action review and remove Apple local model and managed Python inspection dependencies. Keep the shared prompt, model limits, thinking policy, timeout and parser. |
 | `windows-network-import` | `ASRConfiguration.swift`, `AlibabaSpeechAdapter.swift`, `OpenAITranscriptionAdapter.swift` | Import FoundationNetworking where available |
 | `windows-no-app-group` | `WidgetTaskSnapshot.swift` | Disable Apple app group lookup on Windows |
 

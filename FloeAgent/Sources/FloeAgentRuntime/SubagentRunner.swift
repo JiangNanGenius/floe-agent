@@ -388,6 +388,9 @@ public struct SubagentRunner: Sendable {
         // and crashes. A child that genuinely completed keeps its result —
         // a late cancel never rewrites a real answer.
         func settle(_ outcome: SubagentOutcome, persistence: ChildRunPersistence?, forceInterrupt: Bool = false) async -> SubagentOutcome {
+            if let identity = context.childExecution?.identity {
+                await ChildExecutionLifecycleNotifier.shared.finish(identity)
+            }
             if onDurableRegistration != nil { await persistence?.recordBackgroundFailureIfUnready() }
             if outcome.status != .completed, await isBackgroundCancelled?() == true {
                 let cancelled = SubagentOutcome(

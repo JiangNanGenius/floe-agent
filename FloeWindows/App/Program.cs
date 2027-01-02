@@ -14,10 +14,13 @@ namespace Floe.Windows;
 internal sealed class Program : Application
 {
     internal static readonly bool Smoke = Environment.GetCommandLineArgs().Contains("--smoke-test");
+    internal static readonly WorkDirectory Storage = new(Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "FloeAgent"));
+    private static string? openedDirectory = null;
     internal static string DataPath => Smoke ? Path.Combine(Path.GetTempPath(), "FloeSmoke-" +
         (Guid.TryParseExact(Environment.GetEnvironmentVariable("FLOE_TEST_DRAFT_ID"), "N", out var profile)
             ? profile.ToString("N") : Environment.ProcessId.ToString())) :
-        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "FloeAgent", "Data");
+        openedDirectory ?? Storage.Default;
     internal static int Result;
 #if WINDOWS
     private static System.Windows.Forms.NotifyIcon? notificationIcon;
@@ -30,6 +33,8 @@ internal sealed class Program : Application
     {
         if (OperatingSystem.IsWindows() && !Smoke)
         {
+            if (args is ["--verify-install", var destination, var index, var previous])
+                return SetupVerification.Check(destination, index, previous);
             int apply = Array.IndexOf(args, "--floe-update-apply");
             if (apply >= 0)
             {
@@ -45,6 +50,22 @@ internal sealed class Program : Application
         using var signal = new EventWaitHandle(false, EventResetMode.AutoReset, @"Local\FloeAgent.Reveal." + (Smoke ? Environment.ProcessId.ToString() : "main"));
         if (!first) { if (!args.Contains("--tray")) signal.Set(); return 0; }
         activate = signal;
+        if (!Smoke)
+        {
+            bool zh = System.Globalization.CultureInfo.CurrentUICulture.TwoLetterISOLanguageName == "zh";
+            try { openedDirectory = Storage.Open(!args.Contains("--floe-update-health")); }
+            catch (Exception e) when (e is not OutOfMemoryException)
+            {
+                System.Windows.Forms.MessageBox.Show(zh ? "工作目录不可用。请检查磁盘连接和访问权限后重新启动。" :
+                    "Work folder unavailable. Check the drive and permissions, then restart.", "Floe Agent");
+                return 1;
+            }
+            if (Storage.MoveFailed || Storage.CleanupPending)
+                System.Windows.Forms.MessageBox.Show(Storage.MoveFailed ?
+                    (zh ? "迁移失败，继续使用原工作目录。请检查可用空间和目录权限。" :
+                        "Move failed. Using the original folder. Check free space and permissions.") :
+                    (zh ? "已启用新目录，部分旧文件未能清理。" : "Using the new folder. Some old files could not be removed."), "Floe Agent");
+        }
 #else
         if (!first) return 2;
 #endif

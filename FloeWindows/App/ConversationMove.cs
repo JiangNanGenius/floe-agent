@@ -95,9 +95,11 @@ internal sealed partial class Store
                 INSERT INTO task_moves VALUES(@p0,@p1,@p2,@p3)
                 ON CONFLICT(owner) DO UPDATE SET revision=excluded.revision,root=excluded.root,stamp=excluded.stamp
                 """, task.Id, checked(source.Revision + 1), destination.Root, destination.Stamp);
-            // A stricter destination policy can require confirmation, never grant an exemption.
-            if (FileReviewChoice(null, destination.Root) == true)
-                ChooseFileReview(task.Id, destination.Root, true);
+            // A task-specific exemption cannot travel to another project,
+            // even when that project's new-task default is Full Access.
+            ClearReview(task.Id);
+            if (destination.Root.Length != 0)
+                ChoosePolicy(task.Id, destination.Root, FilePolicy.Ask);
             var moved = task with { Root = destination.Root };
             // sidebar.last stores the selected task ID, not its workspace. Moving a
             // background task must not replace that ID or the active new-task slot.

@@ -1,0 +1,9 @@
+private extension ApprovalModelBackend.ReviewKind {
+    var logName: String {
+        switch self {
+        case .action: "action"
+        case .softwarePackage: "softwarePackage"
+        }
+    }
+}
+#endif

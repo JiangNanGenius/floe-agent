@@ -2,8 +2,8 @@
 # Release-bound Windows runner. Build first, test the installed package, then expose the exact bytes as CI artifacts.
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path "$PSScriptRoot\..").Path
-$version = '1.0.3'
-$build = 12
+$version = '1.0.4'
+$build = 13
 $payload = "$root\out\app"
 $release = New-Item -ItemType Directory "$root\out\release"
 $evidence = New-Item -ItemType Directory -Force "$root\out\evidence"
@@ -20,7 +20,7 @@ Assert-FloeVersion "$payload\FloeAgent.dll"
 $manifest = [ordered]@{ identity='Floe.Agent'; channel='preview'; arch='x64'; version=$version; build=$build; entryPoint='FloeAgent.exe' }
 $manifest | ConvertTo-Json | Set-Content "$payload\.floe-install.json" -Encoding utf8NoBOM
 [IO.Compression.ZipFile]::CreateFromDirectory($payload, $archive, [IO.Compression.CompressionLevel]::Optimal, $false)
-makensis.exe /V2 "/DAPP_VERSION=$version" "/DAPP_BUILD=$build" "/DPUBLISH_DIR=$payload" "/DOUT_DIR=$release" "$root\Updates\setup\FloeAgent.nsi"
+makensis.exe /V2 "/DPAYLOAD_INDEX=$root\out\windows-payload.json" "/DAPP_VERSION=$version" "/DAPP_BUILD=$build" "/DPUBLISH_DIR=$payload" "/DOUT_DIR=$release" "$root\Updates\setup\FloeAgent.nsi"
 if ($LASTEXITCODE -or !(Test-Path $installer)) { throw 'NSIS failed' }
 Assert-FloeVersion $installer
 if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted') {
@@ -59,7 +59,7 @@ $wanted = foreach ($language in @('zh','en')) {
 }
 $actual = @($lines | Where-Object { $_ -clike 'PASS approval *' })
 if ($actual.Count -ne 16 -or ($wanted -join [Environment]::NewLine) -cne ($actual -join [Environment]::NewLine)) { throw 'Approval case sequence mismatch' }
-if ($lines -cnotcontains 'PASS 1.0.0 to 1.0.1 to 1.0.2 to 1.0.3 and monotonic patch/build checks') { throw 'Missing upgrade checks' }
+if ($lines -cnotcontains 'PASS 1.0.0 to 1.0.1 to 1.0.2 to 1.0.3 to 1.0.4 and monotonic patch/build checks') { throw 'Missing upgrade checks' }
 Assert-ApprovalInputs
 $actual
 Write-Output 'PASS 16 approval previews against five release assemblies and update routing before install'
@@ -97,13 +97,37 @@ if ($LASTEXITCODE) { throw 'Remote task wire compatibility failed' }
 $sentinel = "$env:LOCALAPPDATA\FloeAgent\Data\sentinel"
 New-Item -ItemType Directory -Force (Split-Path $sentinel) | Out-Null
 Set-Content $sentinel 'keep'
-Invoke-FloeSetup "$installation\uninstall.exe"
-for ($i=0; $i -lt 45 -and (Test-Path $app); $i++) { Start-Sleep 1 }
+$qaRoot = Join-Path $env:RUNNER_TEMP ([guid]::NewGuid().ToString('N'))
+$busy = New-Item -ItemType Directory -Path "$qaRoot\occupied"
+Set-Content -LiteralPath "$busy\keep" -Value 'keep'
+# NSIS requires /D to be the last argument, unquoted even with spaces.
+$failed = Start-Process -FilePath $installer -ArgumentList "/S /D=$busy" -PassThru
+if (!$failed.WaitForExit(180000) -or $failed.ExitCode -notin @(1,2) -or
+    !(Test-Path $app) -or (Get-Content -LiteralPath "$busy\keep") -ne 'keep') { throw 'Failed move changed existing files' }
+$custom = "$qaRoot\中文 路径 (测试)\Floe Agent"
+$move = Start-Process -FilePath $installer -ArgumentList "/S /D=$custom" -PassThru
+if (!$move.WaitForExit(180000) -or $move.ExitCode -ne 0) { throw 'Relocation failed' }
+$entry = Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Floe Agent'
+if ($entry.InstallLocation -ne $custom -or (Test-Path $app) -or (Test-Path "$installation\versions") -or
+    (Get-Item -LiteralPath "$custom\current").LinkType -ne 'Junction') { throw 'Relocation layout mismatch' }
+foreach ($file in (Get-Content "$root\out\windows-payload.json" -Raw | ConvertFrom-Json)) {
+    if ((Get-FileHash -LiteralPath "$custom\current\$($file.path)").Hash -ne $file.sha256) {
+        throw "Relocation bytes mismatch: $($file.path)"
+    }
+}
+$gate = '"echo hello"' | & "$custom\current\Core\FloeCoreHost.exe" --approval
+if ($LASTEXITCODE -or $gate -ne 'clear') { throw 'Approval gate unavailable after relocation' }
+python "$root\Core\scripts\mock_endpoint_test.py" "$custom\current\Core\FloeCoreHost.exe"
+if ($LASTEXITCODE) { throw 'Relocated provider protocol tests failed' }
+Invoke-FloeSetup "$custom\uninstall.exe"
+$uninstallKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Floe Agent'
+for ($i=0; $i -lt 45 -and (Test-Path $uninstallKey); $i++) { Start-Sleep 1 }
+if ((Test-Path "$custom\current") -or (Test-Path $uninstallKey)) { throw 'Relocated application still installed' }
 if ((Test-Path $app) -or !(Test-Path $sentinel) -or (Get-Content $sentinel) -ne 'keep') { throw 'Uninstall failed to preserve user files' }
 # Exercise the published installer, independently of the staged release files.
 $oldDir = New-Item -ItemType Directory -Path (Join-Path $env:RUNNER_TEMP ([guid]::NewGuid().ToString('N')))
 $setupHash = (Get-FileHash -LiteralPath $installer -Algorithm SHA256).Hash
-foreach ($baseline in @('1.0.2', '1.0.1', '1.0.0', '1.0.0-preview.8')) {
+foreach ($baseline in @('1.0.3', '1.0.2', '1.0.1', '1.0.0', '1.0.0-preview.8')) {
     $oldName = "Floe-Agent-Setup-$baseline-x64.exe"
     $oldExe = Join-Path $oldDir.FullName $oldName
     Invoke-WebRequest -Uri "https://github.com/JiangNanGenius/floe-agent/releases/download/floe-windows-v$baseline/$oldName" -OutFile $oldExe -MaximumRetryCount 0 -TimeoutSec 180

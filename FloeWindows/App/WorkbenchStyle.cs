@@ -176,9 +176,9 @@ internal sealed partial class Workbench
     {
         var host = shell;
         var column = host.ColumnDefinitions[0];
-        // Keep the original 520-unit detail area available at the minimum window size.
+        // Keep the 540-unit detail area available at the minimum window size.
         // A temporary layout cap must not overwrite the user's preferred width.
-        host.SizeChanged += (_, e) => column.MaxWidth = Math.Clamp(e.NewSize.Width - 520, 220, 320);
+        host.SizeChanged += (_, e) => column.MaxWidth = Math.Clamp(e.NewSize.Width - 540, 190, 320);
         column.PropertyChanged += (_, e) =>
         {
             if (shell == host && !collapsed && e.Property == ColumnDefinition.WidthProperty && column.Width.IsAbsolute)
@@ -274,6 +274,16 @@ internal sealed partial class Workbench
             e.Handled = true;
             _ = ProjectFilesShortcut();
             return;
+        }
+        if (!OnPage && !TemporaryChatActive && conversation.IsEffectivelyVisible &&
+            !(FocusManager?.GetFocusedElement() is TextBox box && TextFlowView.Composing(box)))
+        {
+            if (e.KeyModifiers == (KeyModifiers.Control | KeyModifiers.Shift) &&
+                compose.IsEffectivelyVisible && input.IsEffectivelyEnabled && !input.IsReadOnly && !preparing)
+            {
+                if (e.Key == Key.A) { e.Handled = true; _ = Attach(); return; }
+                if (e.Key == Key.E) { e.Handled = true; _ = ExpandComposer(); return; }
+            }
         }
         if (e.KeyModifiers != KeyModifiers.Control) return;
         switch (e.Key)
@@ -376,14 +386,24 @@ internal sealed partial class Workbench
 
     private void Composer(StackPanel bottom)
     {
-        var actions = GridOf("Auto,*,Auto,Auto,Auto,Auto");
-        Place(actions, IconAction("attach", T("附件", "Attach"), Attach));
+        var actions = GridOf("Auto,*,Auto,Auto,Auto,Auto","Auto,Auto");
+        var attach = Place(actions, IconAction("attach", T("附件", "Attach"), Attach));
+        ToolTip.SetTip(attach,T("附件","Attach") + "  Ctrl+Shift+A");
         Place(actions, input, 1);
-        Place(actions, IconAction("expand", T("展开输入", "Expand composer"), ExpandComposer), 2);
+        var expand = Place(actions, IconAction("expand", T("展开输入", "Expand composer"), ExpandComposer), 2);
+        ToolTip.SetTip(expand,T("展开输入","Expand composer") + "  Ctrl+Shift+E");
         send = Place(actions, new Button(), 3);
         stopRun = Place(actions, new Button { IsVisible = false }, 4);
         input.TextChanged += (sender, _) => { if (sender == input) UpdateRunAction(); };
         var composer = input;
+        actions.SizeChanged += (_,_) =>
+        {
+            bool narrow = actions.Bounds.Width < 510;
+            Grid.SetColumn(composer,narrow ? 0 : 1);
+            Grid.SetColumnSpan(composer,narrow ? 6 : 1);
+            foreach (var action in actions.Children.OfType<Button>())
+                Grid.SetRow(action,narrow ? 1 : 0);
+        };
         bool SameComposer() => input == composer && !TemporaryChatActive && !Exiting && !closing && !updating;
         string ModeTitle(string id) => id switch { "goal" => T("目标", "Goal"), "agent" => T("智能体", "Agent"), "plan" => T("计划", "Plan"), _ => T("聊天", "Chat") };
         var optionsForTask = selected?.Mode == "goal" ? new[] { "goal" } :
@@ -393,7 +413,7 @@ internal sealed partial class Workbench
         modes.IsEnabled = optionsForTask.Length > 1;
         AutomationProperties.SetAutomationId(modes, "composer.mode");
         var model = Chip("model", prefs.Current()?.Name ?? T("未配置模型", "Set up model"), () => Task.CompletedTask, 170);
-        Menu(model, prefs.Models.Select(m => Item(RuntimeText(m.Name, 48), () =>
+        Menu(model, prefs.Models.Where(m => m.Primary).Select(m => Item(RuntimeText(m.Name, 48), () =>
         {
             if (!SameComposer() || !prefs.Models.Contains(m)) return Task.CompletedTask;
             prefs.Selected = m.Id;
@@ -448,7 +468,10 @@ internal sealed partial class Workbench
         }
         failedPrompt = new Border { IsVisible = false, HorizontalAlignment = HorizontalAlignment.Left };
         recoverySlot = new Border();
-        bottom.Children.Add(Row(recoverySlot, failedPrompt));
+        fileResults = ButtonOf(T("查看文件变更","View file changes"), OpenFileResults);
+        fileResults.IsVisible = false;
+        AutomationProperties.SetAutomationId(fileResults,"workspace.results");
+        bottom.Children.Add(new WrapPanel { Children = { recoverySlot,failedPrompt,fileResults } });
         bottom.Children.Add(compose);
         bottom.Children.Add(status);
     }

@@ -211,6 +211,34 @@ def wait_for_line(pipe, timeout: float = 30.0):
     raise TimeoutError(f"timed out waiting for an event; partial={buffer!r}")
 
 
+def check_limits(host_bin: str, port: int, workdir: str) -> None:
+    for window, output in [(128, 129), (128, 32)]:
+        start = {
+            "v": 1, "op": "start", "id": "limits", "baseUrl": f"http://127.0.0.1:{port}",
+            "key": "", "model": MODEL, "provider": "chat", "mode": "agent",
+            "contextTokens": window, "maxOutputTokens": output,
+            "messages": [{"role": "user", "content": "上下文" * 500}], "tools": [],
+            "db": os.path.join(workdir, "limits.db"), "conversationId": str(uuid.uuid4())
+        }
+        before = MockHandler.request_count
+        with subprocess.Popen([host_bin], cwd=workdir, stdin=subprocess.PIPE,
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE) as proc:
+            deadline = threading.Timer(30, proc.kill)
+            deadline.start()
+            try:
+                proc.stdin.write((json.dumps(start) + "\n").encode())
+                proc.stdin.flush()
+                first = wait_for_line(proc.stdout)
+                assert first["event"] == "error", first
+                assert any(t in first["text"] for t in ("Invalid model token limits", "Context full", "上下文已满")), first
+                assert MockHandler.request_count == before
+            finally:
+                proc.stdin.close()
+                proc.wait(timeout=10)
+                deadline.cancel()
+    print("PASS invalid output and oversized input rejected before dispatch")
+
+
 def run_case(host_bin: str, provider: str, port: int, workdir: str, keyless: bool = False) -> None:
     prefix = "/proxy/v1" if keyless else ""
     route = {"chat": "/chat/completions", "responses": "/responses",
@@ -354,6 +382,8 @@ def main() -> int:
 
     import tempfile
     failures = 0
+    with tempfile.TemporaryDirectory(prefix="floe-limits-") as workdir:
+        check_limits(host_bin, port, workdir)
     for provider in ("chat", "responses", "anthropic"):
         try:
             with tempfile.TemporaryDirectory(prefix="floe-mock-") as workdir:

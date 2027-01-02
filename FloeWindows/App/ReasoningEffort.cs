@@ -190,7 +190,7 @@ internal sealed partial class Workbench
         {
             button.IsVisible = false;
             if (mode is not ("chat" or "agent" or "plan") || !db.EffortOwner(owner) ||
-                prefs.Current() is not { } model || EffortBinding.Current(model) is not { } binding) return;
+                prefs.Current() is not { } model || model.OmitReasoningParameters || EffortBinding.Current(model) is not { } binding) return;
             if (effortBinding != binding || effortQuery == null)
             {
                 effortBinding = binding;
@@ -246,7 +246,7 @@ internal sealed partial class Workbench
 
     private RunEffort? ChosenEffort(string? owner, string taskMode, ModelProfile model)
     {
-        if (taskMode is not ("agent" or "chat" or "plan") || !db.EffortOwner(owner)) return null;
+        if (model.OmitReasoningParameters || taskMode is not ("agent" or "chat" or "plan") || !db.EffortOwner(owner)) return null;
         string key = EffortBinding.ModelKey(model);
         if (db.EffortLevel(owner,taskMode,key) is not { } level) return null;
         if (effortQuery is { IsCompleted: false } && effortBinding?.Key == key)

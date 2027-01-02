@@ -304,6 +304,11 @@ public enum DeterministicLocalApprovalPolicy {
         guard ["exec.shell", "shell.open"].contains(action.toolCall.toolName),
               let object = action.argumentObject,
               let command = firstShellCommand(in: object) else { return false }
+        // Only unambiguous command lines in a resolved guest. Do not extend
+        // the grant to custom environments, background scripts or SSH.
+        if object["env"] == nil, object["stdin"] == nil, object["skillID"] == nil,
+           object["packages"] == nil, object["script"] == nil, object["cwd"] == nil || object["cwd"] as? String == ".",
+           LocalGuestCommandClassifier.isInspection(command) { return true }
         if context.taskAutomation == true {
             guard object["env"] == nil, object["stdin"] == nil, object["skillID"] == nil,
                   object["script"] == nil || object["command"] == nil,
@@ -385,6 +390,45 @@ public enum DeterministicLocalApprovalPolicy {
         }
 
         static let maximumCommandBytes = 16 * 1024
+
+        /// A deliberately small grammar for literal searches, comparisons and
+        /// summaries. No shell expansion, optional output operands or arbitrary
+        /// flags. Each pipeline consumer receives only the previous stdout.
+        static func isInspection(_ command: String) -> Bool {
+            guard !command.isEmpty, command.utf8.count <= maximumCommandBytes,
+                  command.allSatisfy({ $0.isLetter || $0.isNumber || " ._/-|:".contains($0) }) else { return false }
+            let clauses = command.components(separatedBy: "|")
+            guard clauses.count <= 5 else { return false }
+            for (index, clause) in clauses.enumerated() {
+                let words = tokens(of: clause)
+                guard let verb = words.first, !containsForbiddenToken(words),
+                      !containsMutationFlag(words), !hasOutOfBoundsPath(words),
+                      !words.contains(where: { $0.split(separator: "/").contains("..") }) else { return false }
+                let flags = words.dropFirst().prefix { $0.hasPrefix("-") }
+                let args = words.dropFirst(1 + flags.count)
+                guard !args.contains(where: { $0.hasPrefix("-") }) else { return false }
+                let first = index == 0
+                switch verb {
+                case "rg", "grep":
+                    guard flags.allSatisfy({ ["-n","-i","-F","-l","-c","-in","-ni","--line-number","--ignore-case","--fixed-strings","--files"].contains($0) }),
+                          !flags.contains("--files") || (first && verb == "rg"),
+                          first ? (!args.isEmpty || flags.contains("--files")) : args.count == 1 else { return false }
+                case "diff":
+                    guard first, args.count == 2, flags.allSatisfy({ ["-u","-q","-r","-ru","-ur","--brief"].contains($0) }) else { return false }
+                case "sort", "uniq", "wc":
+                    let allowed = verb == "sort" ? ["-u","-n","-r","-nr","-rn","-f"] :
+                        verb == "uniq" ? ["-c","-d","-u"] : ["-l","-w","-c","-m"]
+                    guard flags.allSatisfy(allowed.contains), args.count == (first ? 1 : 0) else { return false }
+                case "cat", "ls":
+                    guard first, clauses.count > 1,
+                          flags.allSatisfy({ ["-n","-l","-a","-la","-lh"].contains($0) }) else { return false }
+                case "head", "tail":
+                    guard !first, words.count == 1 || (words.count == 3 && words[1] == "-n" && Int(words[2]).map { (1...10000).contains($0) } == true) else { return false }
+                default: return false
+                }
+            }
+            return true
+        }
 
         static func classify(_ command: String) -> Classification {
             guard let clauses = splitClauses(command) else { return .other }

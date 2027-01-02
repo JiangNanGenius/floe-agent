@@ -32,7 +32,7 @@ def require(condition, error):
 
 def check(work):
     source, output, public = work / "library", work / "published", work / "public"
-    install = work / "Floe Agent"
+    install = work / "桌面 应用 (测试) %TEMP% ! Floe Agent"
     current = install / "current"
     previous = install / "versions" / "1.0.0-preview.1+1"
     data = work / "FloeAgent/Data"
@@ -52,7 +52,7 @@ def check(work):
 
     # Synthetic signed migration, with the same channel before and after P8.
     def label(n):
-        return {9: "1.0.0", 10: "1.0.1", 11: "1.0.2", 12: "1.0.3", 13: "1.0.4"}.get(n, f"1.0.0-preview.{n}")
+        return {9: "1.0.0", 10: "1.0.1", 11: "1.0.2", 12: "1.0.3", 13: "1.0.4", 14: "1.0.5"}.get(n, f"1.0.0-preview.{n}")
 
     def build(n, broken=False):
         tree = work / f"fixture-{n}"
@@ -111,8 +111,10 @@ def check(work):
 
         tree, one = build(1)
         shutil.copytree(tree, previous)
+        (install / ".floe-setup.json").write_text(json.dumps(identity))
         if WINDOWS:
-            subprocess.run(["cmd.exe", "/d", "/c", "mklink", "/J", current, previous], check=True)
+            subprocess.run('cmd.exe /d /v:off /c mklink /J "%LINK_PATH%" "%TARGET_PATH%"',
+                           env=dict(env, LINK_PATH=str(current), TARGET_PATH=str(previous)), check=True)
         else:
             current.symlink_to(previous, target_is_directory=True)
         try:
@@ -163,7 +165,7 @@ def check(work):
                 nine = build(9)[1]
                 ten = build(10)[1]
                 eleven = build(11)[1]
-                for n, archive in [(8, eight), (9, nine), (10, ten), (11, eleven), (12, build(12)[1])]:
+                for n, archive in [(8, eight), (9, nine), (10, ten), (11, eleven), (12, build(12)[1]), (13, build(13)[1])]:
                     publish(n, archive)
                     invoke("check", "UPDATE:" + label(n))
                     invoke("install", "INSTALL_STAGED")
@@ -180,13 +182,13 @@ def check(work):
                 invoke("check", "CURRENT")
                 publish(11, eleven)
                 invoke("check", "CURRENT")
-                publish(13, build(13, broken=True)[1])
-                invoke("check", "UPDATE:1.0.4")
+                publish(14, build(14, broken=True)[1])
+                invoke("check", "UPDATE:1.0.5")
                 invoke("install", "INSTALL_STAGED")
                 wait_for(target, "RolledBack")
-                invoke("version", "1.0.3 12")
+                invoke("version", "1.0.4 13")
                 invoke("run", "READY")
-                require((current / "Core/data").read_text() == "build-12", "Recovery changed payload")
+                require((current / "Core/data").read_text() == "build-13", "Recovery changed payload")
                 print("Verified signed preview-to-stable and stable-to-stable migration, downgrade refusal and rollback")
             require(sentinel.read_text() == "keep", "User data changed")
         finally:

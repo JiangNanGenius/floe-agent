@@ -6,7 +6,7 @@ namespace Floe.Windows;
 
 internal sealed partial class Workbench
 {
-    private sealed record ProviderChoice(string Id, string Name, string Address, string Host, int Api, string[] Models, string Terms);
+    private sealed record ProviderChoice(string Id, string Name, string Address, string Host, int Api, string[] Models, string Terms, Dictionary<string,int> ContextWindows);
     private static readonly Lazy<ProviderChoice[]> ProviderChoices = new(() =>
     {
         using var stream = typeof(Workbench).Assembly.GetManifestResourceStream("Floe.ProviderCatalog.json");
@@ -82,7 +82,12 @@ internal sealed partial class Workbench
             outputs.GetArrayLength() == 1 && outputs[0].ValueKind == JsonValueKind.String && outputs[0].GetString() == "text";
         var ids = entry.GetProperty("models").EnumerateArray().Where(m => m.ValueKind == JsonValueKind.String)
             .Select(m => m.GetString()!).Where(m => ModelOption(m,"") && HasText(m)).Distinct().ToArray();
-        return new(id,name,address.TrimEnd('/'),endpoint.Host,api,ids,string.Join(" ",terms));
+        var windows = new Dictionary<string,int>(StringComparer.Ordinal);
+        foreach (var model in ids)
+            if (metadata.GetProperty(model).TryGetProperty("contextTokens",out var limit) &&
+                limit.ValueKind == JsonValueKind.Number && limit.TryGetInt32(out var window) && window > 0)
+                windows[model] = Math.Min(window, 10_000_000);
+        return new(id,name,address.TrimEnd('/'),endpoint.Host,api,ids,string.Join(" ",terms),windows);
     }
 
     // Some embedding and reranking entries declare text input AND output. Filter

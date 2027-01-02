@@ -37,6 +37,7 @@ jobs:
             content-hub/providers
             docs/vectors/device-network-v2
             FloeAgent/Sources
+            FloeAgent/FloeApp/Remote
             FloeAgent/Modules/FloeToolbox/Sources/FloeToolboxCore
             FloeAgent/Modules/FloeToolbox/Sources/FloeToolboxUtilities
             FloeAgent/Modules/FloeToolbox/Tests/FloeToolboxUtilitiesTests

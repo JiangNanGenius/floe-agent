@@ -58,6 +58,7 @@
         <button id="showPanel" data-label="expand"><svg><use href="#panel"/></svg></button>
         <h1 id="title"></h1>
         <canvas id="ribbon" class="ribbon" width="480" height="72" aria-hidden="true" hidden></canvas>
+        <button id="jumpResult" hidden data-text="jumpResult"></button>
         <button id="openProjects" data-label="projects"><svg><use href="#folder"/></svg></button>
       </header>
       <div id="reading">
@@ -80,7 +81,7 @@
           </div>
           <div id="prompt" dir="auto"></div>
           <p id="waiting" hidden data-text="waitingHint"></p>
-          <div id="answer" dir="auto"></div>
+          <div id="answer" dir="auto" tabindex="-1"></div>
           <button id="copy" hidden><svg><use href="#copy-icon"/></svg><span data-text="copy"></span></button>
         </article>
       </div>

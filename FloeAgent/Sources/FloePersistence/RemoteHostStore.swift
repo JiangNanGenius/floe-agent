@@ -38,6 +38,8 @@ public struct KnownHostRecord: Sendable, Codable, Hashable, Identifiable {
 public actor RemoteHostStore {
     private let database: DatabaseManager
 
+    nonisolated func usesDatabase(_ manager: DatabaseManager) -> Bool { database === manager }
+
     public init(database: DatabaseManager) {
         self.database = database
     }

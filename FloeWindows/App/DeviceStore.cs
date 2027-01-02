@@ -73,12 +73,16 @@ internal sealed partial class Store
             Exec("UPDATE plan_reviews SET state='superseded' WHERE owner=@p0 AND state IN ('pending','confirmed')", t.Id);
             bool newChat = effort != null && t.Mode == "chat" && IsNewReviewOwner(t);
             bool adopt = source == null && webOperation == null && (t.Mode is "agent" or "plan" or "goal") && t.Root.Length != 0 &&
-                IsNewReviewOwner(t) && FileReviewChoice(null, t.Root) == true;
+                IsNewReviewOwner(t);
+            var policy = adopt ? ReviewPolicy(null,t.Root) : null;
             Put(t);
             BindRunEffort(t,newChat,effort);
             if (goal != null) SaveGoal(t, goal);
-            if (adopt)
-                Exec("UPDATE file_reviews SET slot=@p0, owner=@p0 WHERE slot=@p1", t.Id, ReviewSlot(null, t.Root));
+            if (policy.HasValue)
+            {
+                ChoosePolicy(t.Id,t.Root,policy.Value);
+                ClearReview(ReviewSlot(null,t.Root));
+            }
             // A host-initiated check is an activity, not another instruction from the user.
             Append(t.Id, goal?.Verify == true ? new("activity", "goal.verify") : prompt);
             Exec("INSERT INTO device_runs VALUES(@p0,@p1,last_insert_rowid())", t.Id, t.Run);

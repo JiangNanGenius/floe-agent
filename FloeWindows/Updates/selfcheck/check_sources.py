@@ -71,18 +71,21 @@ def nsis_ok():
     text = nsi.read_text(encoding="utf-8")
     for needle in ("RequestExecutionLevel user", "OutFile",
                    'InstallDir "$LOCALAPPDATA', "WriteUninstaller",
-                   'Section "Uninstall"', "mklink /J", "rmdir"):
+                   'Section "Uninstall"', "mklink /J", "Page directory", "Unicode true",
+                   "InstallDirRegKey", "SimpChinese.nlf", "--verify-install"):
         if needle not in text:
             raise ValueError(f"missing {needle!r}")
     if text.count("Section ") < 3:
         raise ValueError("expected main, optional desktop and uninstall sections")
     if text.count("${IF") != text.count("${ENDIF}"):
         raise ValueError("preprocessor if/endif mismatch")
-    if "RMDir /r \"$INSTDIR\versions\"" not in text.replace("  ", " "):
-        # uninstall owns versions/, install must never force-remove it
-        pass
-    if "RMDir /r" in text.split("Section \"Uninstall\"")[0]:
-        raise ValueError("install section must not RMDir /r anything")
+    if 'StrCpy $INSTDIR "$LOCALAPPDATA' in text:
+        raise ValueError("installer must preserve the selected directory")
+    recursive = [line.strip() for line in text.splitlines() if line.strip().startswith("RMDir /r")]
+    if recursive != [r'RMDir /r "${ROOT}\versions"', r'RMDir /r "${ROOT}\updates"']:
+        raise ValueError("only owned program and update directories may be retired")
+    if text.index("--verify-install") > text.index('!insertmacro Retire "$Previous"'):
+        raise ValueError("migration must verify the new installation first")
 
 
 def csharp_ok():

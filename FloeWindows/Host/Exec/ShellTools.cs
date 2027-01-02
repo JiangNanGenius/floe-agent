@@ -28,11 +28,13 @@ public sealed partial class ShellTools
     private readonly Action<string> _output;
     private readonly BackgroundJobRegistry _jobs;
 
-    public ShellTools(Func<string, string, Task<bool>> approve, Action<string> output, BackgroundJobRegistry jobs)
+    private readonly string? _dataRoot;
+    public ShellTools(Func<string, string, Task<bool>> approve, Action<string> output, BackgroundJobRegistry jobs, string? dataRoot = null)
     {
         _approve = approve;
         _output = output;
         _jobs = jobs;
+        _dataRoot = dataRoot;
     }
 
     public async Task<string> ExecuteShellAsync(WorkspaceGuard guard, JsonArgs args, CancellationToken token, Action? commandFailed = null)
@@ -90,7 +92,7 @@ public sealed partial class ShellTools
 
     // MARK: - Process lifecycle
 
-    private static Process Launch(ShellRequest request, CancellationToken token, out IntPtr jobHandle)
+    private Process Launch(ShellRequest request, CancellationToken token, out IntPtr jobHandle)
     {
         var start = new ProcessStartInfo
         {
@@ -127,10 +129,11 @@ public sealed partial class ShellTools
                 start.ArgumentList.Add("-NoProfile");
                 start.ArgumentList.Add("-NonInteractive");
                 start.ArgumentList.Add("-Command");
-                start.ArgumentList.Add("[Console]::OutputEncoding=[System.Text.Encoding]::UTF8; " + request.Command);
+                start.ArgumentList.Add("$OutputEncoding=[Console]::InputEncoding=[Console]::OutputEncoding=[System.Text.UTF8Encoding]::new($false); " + request.Command);
                 break;
         }
 
+        if (_dataRoot != null && request.Host != "wsl") TaskEnvironment.Apply(start, _dataRoot);
         foreach (var pair in request.Environment)
         {
             start.Environment[pair.Key] = pair.Value;

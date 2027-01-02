@@ -93,6 +93,15 @@ internal sealed partial class Workbench
                     HorizontalAlignment = HorizontalAlignment.Stretch }
             }};
         }
+        if (!request.Question && app.Active is { } task)
+        {
+            if (request.Title == "high") heading = T("高风险 · 执行命令","High risk · Run command");
+            body = new StackPanel { Spacing=5, Children = {
+                Text(T("任务  ","Task  ") + task.Title,13,true),
+                Plain(T("项目  ","Project  ") + (task.Root.Length==0 ? T("无","None") : task.Root)),
+                body
+            }};
+        }
         var card = request.Card;
         if (card is { Count: > 1 }) heading += $"  {card.Index}/{card.Count}";
         var choices = card is { Options.Length: > 0 };
@@ -375,7 +384,9 @@ internal sealed partial class Workbench
             StyleSendButton(action);
             action.Content = Glyph(!mine ? "up" : queued ? "queue" : "steer", navLabel, 18);
             action.Tag = target;
-            send = Place(actions, action, 5);
+            ToolTip.SetTip(action, label + "  Ctrl+Enter");
+            var row = Grid.GetColumnSpan(input) > 1 ? 1 : 0;
+            send = Place(actions, action, 5, row);
             Button stop = null!;
             stop = IconAction("stop", T("停止", "Stop"), () =>
             {
@@ -384,7 +395,8 @@ internal sealed partial class Workbench
             });
             stop.Content = Glyph("stop", Dark ? Brushes.Salmon : Brushes.Firebrick, 20);
             stop.IsVisible = mine;
-            stopRun = Place(actions, stop, 4);
+            ToolTip.SetTip(stop,T("停止","Stop") + "  Ctrl+.");
+            stopRun = Place(actions, stop, 4, row);
             delivery.IsVisible = OwnBatch;
             if (delivery.IsVisible)
             {

@@ -100,6 +100,14 @@ internal sealed partial class WorkspaceFolder
         guard = new WorkspaceGuard(path);
     }
 
+    internal string ListedFile(Item item)
+    {
+        if (item.Directory || item.RecordedHash != null) throw new IOException();
+        var path = Resolve(item.Relative,false);
+        if (File.GetLastWriteTimeUtc(path).Ticks != item.ListedAt) throw new IOException();
+        return path;
+    }
+
     private string Resolve(string relative, bool folder)
     {
         if (ProjectGrant.RootStamp(Root) != stamp) throw new IOException();

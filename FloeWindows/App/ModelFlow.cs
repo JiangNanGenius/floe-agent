@@ -7,7 +7,8 @@ internal sealed partial class Store
 {
     // Null means keep the existing key. Empty means remove it. Publish only after SQLite commits.
     internal void CommitModel(Preferences live, ModelProfile? original, ModelProfile? next,
-        bool makeDefault, string? keyChange = null)
+        bool makeDefault, string? keyChange = null, string[]? additional = null, bool saveEffort = false,
+        string? effort = null, Func<string,int>? contextFor = null)
     {
         string id = (original ?? next ?? throw new InvalidOperationException()).Id;
         int index = live.Models.FindIndex(item => item.Id == id);
@@ -18,13 +19,50 @@ internal sealed partial class Store
         if (next == null) saved.Models.RemoveAt(index);
         else if (index < 0) saved.Models.Add(next);
         else saved.Models[index] = next;
-        if (next != null && makeDefault) saved.Selected = id;
-        else if (saved.Current() == null) saved.Selected = saved.Models.FirstOrDefault()?.Id;
+        var added = new List<ModelProfile>();
+        if (next != null && additional is { Length: > 0 })
+        {
+            foreach (var remote in additional.Distinct(StringComparer.Ordinal))
+            {
+                if (remote == next.Model) continue;
+                var profile = next with { Id = Guid.NewGuid().ToString(), Model = remote,
+                    ContextTokens = contextFor?.Invoke(remote) ?? next.ContextTokens,
+                    Name = next.Name == next.Model ? remote : next.Name + " · " + remote };
+                saved.Models.Add(profile);
+                added.Add(profile);
+            }
+        }
+        if (saved.ApprovalModel == id && (next == null || !next.Enabled || original?.BaseUrl != next.BaseUrl ||
+            original.Provider != next.Provider || original.Model != next.Model)) saved.ApprovalModel = null;
+        if (next is { Primary: true } && makeDefault) saved.Selected = id;
+        else if (saved.Selected == id && saved.Current() == null)
+            saved.Selected = next == null ? saved.Models.FirstOrDefault(m=>m.Primary)?.Id : null;
 
         Exec("SAVEPOINT model_settings");
         try
         {
             if (next == null || keyChange != null) SaveKey(id, next == null ? null : keyChange);
+            if (added.Count > 0)
+            {
+                // Each new profile uses its own DPAPI entropy. Reuse a saved key only
+                // for the same endpoint and authentication type as the edited record.
+                if (keyChange == null && original != null &&
+                    (original.BaseUrl != next!.BaseUrl || original.Provider != next.Provider) && HasKey(id))
+                    throw new InvalidOperationException();
+                string? key = keyChange ?? (original == null ? null : Key(id));
+                foreach (var profile in added) SaveKey(profile.Id,key);
+            }
+            if (original != null && (next == null || EffortBinding.ModelKey(original) != EffortBinding.ModelKey(next)))
+                ChooseEffort(null,"agent",EffortBinding.ModelKey(original),null);
+            if (next != null && saveEffort)
+            {
+                foreach (var profile in added.Prepend(next))
+                {
+                    if (profile.ContextTokens <= 0 || profile.MaxOutputTokens < 0 || profile.MaxOutputTokens > profile.ContextTokens)
+                        throw new InvalidOperationException();
+                    ChooseEffort(null,"agent",EffortBinding.ModelKey(profile),effort);
+                }
+            }
             Save(saved);
             Exec("RELEASE model_settings");
         }
@@ -36,6 +74,7 @@ internal sealed partial class Store
         }
         live.Models = saved.Models;
         live.Selected = saved.Selected;
+        live.ApprovalModel = saved.ApprovalModel;
     }
 }
 
@@ -78,31 +117,35 @@ internal sealed partial class Workbench
                 var code => T($"服务返回 HTTP {code}，请检查地址或稍后重试。", $"HTTP {code}. Check the endpoint or retry later.")
             };
 
-        const int limit = 2 * 1024 * 1024;
+        const int limit = 4 * 1024 * 1024;
         if (response.Content.Headers.ContentLength > limit)
             return T("模型列表过大，可手动填写并保存。", "Model list too large. Enter the model ID and save.");
         await response.Content.LoadIntoBufferAsync(limit, token);
         using var doc = JsonDocument.Parse(await response.Content.ReadAsByteArrayAsync(token));
-        if (doc.RootElement.ValueKind != JsonValueKind.Object ||
-            !doc.RootElement.TryGetProperty("data", out var items) || items.ValueKind != JsonValueKind.Array)
+        var root = doc.RootElement;
+        var items = root;
+        if (root.ValueKind == JsonValueKind.Object &&
+            (!root.TryGetProperty("data",out items) && !root.TryGetProperty("models",out items)))
             throw new JsonException();
+        if (items.ValueKind != JsonValueKind.Array) throw new JsonException();
         var ids = new HashSet<string>(StringComparer.Ordinal);
         var excluded = new HashSet<string>(StringComparer.Ordinal);
         bool found = false;
         foreach (var item in items.EnumerateArray())
         {
             token.ThrowIfCancellationRequested();
-            if (item.ValueKind != JsonValueKind.Object || !item.TryGetProperty("id", out var id) ||
-                id.ValueKind != JsonValueKind.String || id.GetString() is not { } value) continue;
+            var id = item;
+            if (item.ValueKind == JsonValueKind.Object && !item.TryGetProperty("id",out id)) continue;
+            if (id.ValueKind != JsonValueKind.String || id.GetString() is not { } value) continue;
             if (value == model.Model && value.Length > 0) found = true;
             if (!ModelOption(value,key)) continue;
-            if (OnlyNonTextOutput(item))
+            if (item.ValueKind==JsonValueKind.Object && OnlyNonTextOutput(item))
             {
                 if (!ids.Contains(value)) excluded.Add(value);
                 continue;
             }
             excluded.Remove(value);
-            if (ids.Count < 1024) ids.Add(value);
+            if (ids.Count < 4096) ids.Add(value);
         }
         receive(ids.ToArray(),excluded);
         if (found) return T("连接成功，列表中有该模型。", "Connected. Model found in the list.");

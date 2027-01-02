@@ -135,10 +135,17 @@ static class UpdateRoutes
             VersionComparer.IsUpgrade(candidate with { Build = 11 }, future) ||
             !VersionComparer.IsUpgrade(candidate with { Version = "1.0.4", Build = 13 }, installed))
             throw new InvalidDataException("Build 12 upgrade ordering");
-        Console.WriteLine("PASS 1.0.0 to 1.0.1 to 1.0.2 to 1.0.3 and monotonic patch/build checks");
+        var release = candidate with { Version = "1.0.4", Build = 13 };
+        var latest = installed with { Manifest = installed.Manifest with { Version = release.Version, Build = release.Build } };
+        if (InstallLayout.VersionDirectoryName(release) != "1.0.4+13" ||
+            !VersionComparer.IsUpgrade(release, installed) || VersionComparer.IsUpgrade(release, latest) ||
+            VersionComparer.IsUpgrade(candidate with { Build = 14 }, latest) ||
+            VersionComparer.IsUpgrade(release with { Build = 12 }, installed))
+            throw new InvalidDataException("Build 13 upgrade ordering");
+        Console.WriteLine("PASS 1.0.0 to 1.0.1 to 1.0.2 to 1.0.3 to 1.0.4 and monotonic patch/build checks");
 
         var originalPayload = payload;
-        foreach (var version in new[] { old, stable, patchVersion, successor.Version, candidate.Version })
+        foreach (var version in new[] { old, stable, patchVersion, successor.Version, candidate.Version, release.Version })
         {
             tag = "floe-windows-v" + version;
             string name = $"Floe-Agent-{version}-win-x64.zip";

@@ -15,6 +15,7 @@ internal sealed partial class Workbench
         prefs.Chinese = zh;
         prefs.Theme = zh ? "Light" : "Dark";
         prefs.Notifications = false;
+        prefs.DefaultFilePolicy = FilePolicy.Model; db.Save(prefs);
         var profile = new ModelProfile("fixture", "Studio", $"http://127.0.0.1:{port}/v1", "fixture", "chat");
         prefs.Models.Clear(); prefs.Models.Add(profile); prefs.Selected = profile.Id;
         Program.ApplyTheme(prefs);

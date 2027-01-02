@@ -259,9 +259,9 @@ internal sealed partial class Workbench
         RenderSpace(tools, tools ? null : position);
     }
 
-    private void RenderSpace(bool tools, FolderPosition? position = null)
+    private void RenderSpace(bool tools, FolderPosition? position = null, RecentFile? recent = null)
     {
-        var header=GridOf("Auto,*,Auto,Auto");
+        var header=GridOf("Auto,*,Auto,Auto,Auto");
         pageHeader.Content=header;
         var files=Do(T("文件","Files"),()=>SwitchSpace(false),!tools);
         var toolbox=Do(T("工具箱","Toolbox"),()=>SwitchSpace(true),tools);
@@ -276,7 +276,7 @@ internal sealed partial class Workbench
         var segments=Row(files,toolbox);
         segments.Spacing=0;
         Place(header,Box(segments,PanelColor,3,11)).VerticalAlignment=VerticalAlignment.Center;
-        Place(header,Nav("creative",T("画布","Canvas"),OpenCreative),3);
+        Place(header,Nav("creative",T("画布","Canvas"),OpenCreative),4);
         if (tools)
         {
             var group=GridOf("*","Auto,*");
@@ -441,6 +441,10 @@ internal sealed partial class Workbench
         }
         else
         {
+            var recentButton = Place(header,IconAction("more",T("最近的文件和项目","Recent files and projects"),
+                () => Task.CompletedTask),3);
+            recentButton.Flyout = RecentMenu();
+            AutomationProperties.SetAutomationId(recentButton,"space.recent");
             var roots=WorkspaceRoots();
             if (spaceRoot==null || !roots.Contains(spaceRoot,WorkspaceFolder.Paths))
                 spaceRoot=roots.Contains(project,WorkspaceFolder.Paths)?project:null;
@@ -470,7 +474,7 @@ internal sealed partial class Workbench
                 db.RememberLocalRoot(root); SwitchSpace(false,root); LoadThreads();
             }),2);
             if (workspaceBrowser != null) detail.Content = workspaceBrowser;
-            else if (spaceRoot!=null) _=BrowseWorkspace(spaceRoot,true,resume:position);
+            else if (spaceRoot!=null) _=BrowseWorkspace(spaceRoot,true,resume:position,recent:recent);
             else
             {
                 var empty=new StackPanel { Spacing=10,VerticalAlignment=VerticalAlignment.Center, HorizontalAlignment=HorizontalAlignment.Center };

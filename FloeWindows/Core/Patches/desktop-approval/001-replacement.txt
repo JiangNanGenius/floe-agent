@@ -1,0 +1,8 @@
+package struct ApprovalModelBackend: ModelApprovalPolicy.DecisionBackend {
+    package init(provider: ProviderProfile, model: ModelProfile, credentials: ProviderCredentials, thinking: Bool) {
+        self.adapter = ProviderAdapterFactory.adapter(for: provider.wireProtocol)
+        self.provider = provider
+        self.model = model
+        self.credentials = credentials
+        self.actionThinkingEnabled = { thinking }
+    }

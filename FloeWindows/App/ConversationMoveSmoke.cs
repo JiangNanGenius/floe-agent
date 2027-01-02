@@ -155,9 +155,12 @@ internal sealed partial class Workbench
         var results = centerRows;
         var composerBefore = input;
         var reviewBefore = filePolicy;
+        db.ChoosePolicy(original.Id,a,FilePolicy.FullAccess);
+        db.ChoosePolicy(null,b,FilePolicy.FullAccess);
         await Open(centerRows);
         capture(stage + "-center", OwnedWindows.Single());
         await Choose("Beta/Studio");
+        check(db.ReviewPolicy(original.Id,b)==FilePolicy.Ask, "moving never carries full access to another project");
         var updated = Find(centerRows, "history." + original.Id);
         check(inCenter && results == centerRows && centerQuery.Text == "Meet" && centerRoot == null &&
             centerPage == CenterPage.All && updated.GetLogicalDescendants().OfType<TextBlock>()

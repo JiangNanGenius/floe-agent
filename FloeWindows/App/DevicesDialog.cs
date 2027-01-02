@@ -20,6 +20,26 @@ internal sealed partial class Workbench
         var form = new StackPanel { Spacing = 11 };
         var info = Text("", 13);
         var empty = Text("", 13);
+        var connection = Text("", 13);
+        Avalonia.Automation.AutomationProperties.SetAutomationId(connection,"settings.device.status");
+        void RefreshConnection()
+        {
+            var service = app.Link;
+            connection.Text = service == null ? (prefs.Bridge
+                ? T("设备连接不可用。请检查网络并重新启用连接。","Device Link unavailable. Check the network and enable it again.")
+                : T("设备连接已关闭。","Device Link is off."))
+                : service.ActiveCenter is { } active
+                    ? T("已连接中心 · ","Directory connected · ") + ShortDeviceId(active)
+                    : prefs.Primary != null || prefs.Backup != null
+                        ? T("中心未连接。请确认中心设备在线、网络可达，再刷新成员。直连仍可用。",
+                            "Directory disconnected. Check its network and power, then refresh members. Direct pairing is still available.")
+                        : T("设备连接已开启，未指定中心。手机无法连接时，请检查两端网络和配对状态。",
+                            "Device Link is on without a directory. If your phone cannot connect, check both networks and pairing.");
+        }
+        var watch = new DispatcherTimer { Interval = TimeSpan.FromSeconds(3) };
+        watch.Tick += (_,_) => RefreshConnection();
+        connection.AttachedToVisualTree += (_,_) => { RefreshConnection(); watch.Start(); };
+        connection.DetachedFromVisualTree += (_,_) => watch.Stop();
         empty.Foreground = Muted;
         var master = Switch(app.Link != null);
         Avalonia.Automation.AutomationProperties.SetAutomationId(master,"settings.device");
@@ -39,6 +59,7 @@ internal sealed partial class Workbench
         void List()
         {
             var service = app.Link;
+            RefreshConnection();
             devices.Children.Clear(); roster.Children.Clear();
             ids = [null, .. service?.Peers.Select(p => p.Id) ?? []];
             primary.ItemsSource = backup.ItemsSource = ids.Select(i => i == null ? T("无", "None") : ShortDeviceId(i)).ToArray();
@@ -48,8 +69,6 @@ internal sealed partial class Workbench
             empty.Text = service == null ? T("启用连接并保存后，可配对设备。", "Enable Device Link and save to pair a device.") :
                 T("还没有配对设备。", "No paired devices yet.");
             if (service == null) return;
-            roster.Children.Add(Plain(service.ActiveCenter is { } active ?
-                T("当前中心  ", "Current directory  ") + ShortDeviceId(active) : T("未连接中心，可直接配对。", "No directory connected. Direct pairing is available.")));
             var paired = service.Peers.Select(p => RosterKey(p.Id)).OfType<string>().ToHashSet();
             foreach (var member in service.Members.Where(m => !paired.Contains(m.EndpointId)))
             {
@@ -148,7 +167,7 @@ internal sealed partial class Workbench
         var network = Details(T("本机角色、跨网与主备中心", "Roles, relays and directories"), roles);
         Avalonia.Automation.AutomationProperties.SetAutomationId(network,"settings.roles");
         form.Children.Add(Group(Field(T("启用设备连接", "Enable Device Link"), master),
-            network,
+            connection, network,
             Row(ButtonOf(T("刷新成员", "Refresh members"), RefreshDevices),
                 ButtonOf(T("保存连接设置", "Save network settings"), Save, true))));
         form.Children.Add(info);

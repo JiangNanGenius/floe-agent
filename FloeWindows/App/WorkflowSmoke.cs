@@ -605,9 +605,10 @@ internal sealed partial class Workbench
         await CheckTextNavigation(capture, Pointer, Require, Wait, Named, root, a.Id);
         await CheckTemporaryNavigation(capture, Pointer, Require, Wait, Named, root);
         await CheckOfficeNavigation(capture, Pointer, Require, Wait, Named);
+        prefs.DefaultFilePolicy=FilePolicy.Model; db.Save(prefs);
         string checkedRoot = Directory.CreateDirectory(Path.Combine(db.DirectoryPath, "Reviewed")).FullName;
         Select(null, checkedRoot);
-        Require(filePolicy is { IsVisible: true } && db.FileReviewChoice(null, checkedRoot) == false,
+        Require(filePolicy is { IsVisible: true } && db.ReviewPolicy(null, checkedRoot) == FilePolicy.Model,
             "new local project starts with automatic changes");
         input.Text = "local-deny";
         input.SelectAll();
@@ -615,11 +616,11 @@ internal sealed partial class Workbench
         await Pointer(filePolicy);
         await Wait("file policy", () => originalMenu.IsOpen);
         capture("file-policy", this);
-        var chooseAsk = (MenuItem)originalMenu.Items[1]!;
+        var chooseAsk = originalMenu.Items.OfType<MenuItem>().Single(item=>item.Header is "询问");
         originalMenu.Hide();
         chooseAsk.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
         await Wait("ask preference", () => db.FileReviewChoice(null, checkedRoot) == true);
-        Require(input.Text == "local-deny" && input.SelectedText == "local-deny" && db.FileReviewChoice(null, root) == false,
+        Require(input.Text == "local-deny" && input.SelectedText == "local-deny" && db.ReviewPolicy(null, root) == FilePolicy.Model,
             "stricter review preserves the draft and stays in this project");
         Width = 740;
         await Task.Delay(300);
@@ -629,7 +630,7 @@ internal sealed partial class Workbench
         var task = app.Active!;
         var localPrompt = app.Pending!;
         Require(localPrompt.File?.Path == "local-deny.txt" && filePolicy is { IsEnabled: false } &&
-            db.FileReviewChoice(task.Id, checkedRoot) == true && db.FileReviewChoice(null, checkedRoot) == false,
+            db.FileReviewChoice(task.Id, checkedRoot) == true && db.ReviewPolicy(null, checkedRoot) == FilePolicy.Model,
             "review follows admitted task only, locked while busy");
         var localDetail = await app.HandleRemote("fixture", new() { ["operation"]="taskDetail", ["conversationID"]=task.Id });
         var attempt = await app.HandleRemote("fixture", new() {

@@ -22,6 +22,7 @@
     invalid: ['Pairing failed. Get a new code on the computer.', '配对失败，请在电脑上获取新的配对码。'],
     disconnected: ['Disconnected. Check the task on the computer before trying again.', '连接已断开。请先在电脑上核对任务，再重新连接。'],
     local: ['Open this page from the local Floe app.', '请从本机 Floe 应用打开此页面。'],
+    jumpResult: ['View result', '查看结果'],
     newTask: ['New task', '新建任务'], recent: ['Recent tasks', '最近任务'], projects: ['Projects', '项目'],
     search: ['Search projects and tasks', '搜索项目和任务'], collapse: ['Hide sidebar', '收起侧栏'], expand: ['Show sidebar', '展开侧栏'],
     holidayEffects: ['Automatic holiday themes', '节日自动切换'], replay: ['Replay animation', '重播动效'],
@@ -986,6 +987,7 @@
     text($('prompt'), item?.prompt || '');
     text($('answer'), item?.answer || '');
     $('copy').hidden = !item?.answer;
+    $('jumpResult').hidden = state.platform !== 'windows' || detail?.status !== 'completed' || !detail.answer;
     const notice = banner ? t(banner) : item?.notice || state.notice || '';
     text($('notice'), notice);
     $('notice').hidden = !notice;
@@ -1154,6 +1156,11 @@
       if (e.ctrlKey === e.metaKey || e.altKey || e.shiftKey) return;
       e.preventDefault();
       if (!e.repeat && !pending && !$('send').disabled) $('compose').requestSubmit();
+    };
+    $('jumpResult').onclick = () => {
+      if (!session || detail?.id !== task || detail.status !== 'completed' || !detail.answer) return;
+      $('answer').focus({preventScroll:true});
+      $('answer').scrollIntoView({block:'start'});
     };
     $('stop').onclick = () => mutate(true);
     $('newTask').onclick = () => { select(project, null); if (selected()) $('message').focus(); else $('choose').click(); };

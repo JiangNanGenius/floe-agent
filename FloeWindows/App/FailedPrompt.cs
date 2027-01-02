@@ -46,7 +46,7 @@ internal sealed partial class Store
         Exec("""
             INSERT INTO local_prompt_sources(owner,run,first_seq,root,stamp,mode,review,digest)
             SELECT owner,run,first_seq,@p2,@p3,@p4,@p5,@p6 FROM device_runs WHERE owner=@p0 AND run=@p1
-            """, task.Id, task.Run, task.Root, stamp, task.Mode, FileReviewChoice(task.Id, task.Root) == true, digest);
+            """, task.Id, task.Run, task.Root, stamp, task.Mode, (int)(ReviewPolicy(task.Id,task.Root) ?? FilePolicy.Model), digest);
     }
 
     internal sealed record PromptSource(long Sequence, long Stamp, string? Digest);
@@ -73,7 +73,7 @@ internal sealed partial class Store
               AND NOT EXISTS(SELECT 1 FROM plan_reviews WHERE owner=s.owner AND operation=s.run)
               AND (@p7=0 OR NOT EXISTS(SELECT 1 FROM composer_drafts WHERE owner=s.owner OR slot=s.owner))
             """, task.Id, task.Run, task.Root, task.Mode, task.Outcome,
-            FileReviewChoice(task.Id, task.Root) == true, task.Updated, editing);
+            (int)(ReviewPolicy(task.Id,task.Root) ?? FilePolicy.Model), task.Updated, editing);
         using var row = cmd.ExecuteReader();
         // Never inspect a legacy path without a matching local submission.
         if (!row.Read() || row.GetValue(3) is not long stamp || PlanStamp(task.Root) != stamp) return null;

@@ -1,0 +1,2 @@
+    func decide(_ action: ProposedAction) async throws -> ApprovalDecision {
+        let thinkingEnabled = reviewKind == .action ? await actionThinkingEnabled() : false

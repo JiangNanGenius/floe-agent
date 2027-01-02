@@ -97,8 +97,7 @@ public actor HostRunService {
             providerID: provider.id,
             remoteModelID: name,
             displayName: name,
-            // No output cap was supplied in the profile. Let the shared encoders
-            // omit optional limits and choose the required Anthropic default.
+            // Keep the legacy window for clients which send no model settings.
             limits: ModelLimits(contextTokens: 1_000_000, maxOutputTokens: 0),
             capabilities: capabilities
         )
@@ -169,10 +168,22 @@ public actor HostRunService {
             hasTools: !start.tools.isEmpty)
         var model = initialModel
         var policy: ProviderReasoningPolicy = .modelDefault
-        if let choice = start.reasoningEffort {
+        let window = start.contextTokens ?? model.limits.contextTokens
+        let output = start.maxOutputTokens ?? 0
+        guard (1...Int(Int32.max)).contains(window), (0...window).contains(output) else {
+            return .failure(.invalidConfiguration("Invalid model token limits"))
+        }
+        model.limits = ModelLimits(contextTokens: window, maxOutputTokens: output)
+        model.omitReasoningParameters = start.omitReasoningParameters == true
+        // Per-run selections are admitted by the composer. A stored model
+        // preference is provider-neutral and uses the same mappings as iOS.
+        if !model.effectiveOmitReasoningParameters, let choice = start.reasoningEffort {
             guard let resolved = Self.resolveEffort(choice, mode: start.mode, provider: provider, model: &model)
                 else { return .failure(.invalidConfiguration("Unsupported reasoning effort")) }
             policy = resolved
+        } else if !model.effectiveOmitReasoningParameters, let value = start.modelEffort,
+                  let level = ModelReasoningEffort(rawValue: value), level != .automatic {
+            model.reasoningEffort = level
         }
         // The key stays in this in-memory value for the run's lifetime and is
         // never persisted, logged or re-transmitted beyond the provider

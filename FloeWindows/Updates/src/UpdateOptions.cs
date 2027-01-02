@@ -2,11 +2,8 @@ namespace Floe.Windows.Updates;
 
 /// <summary>
 /// Configuration for <see cref="Updater"/>. Instances are immutable.
-/// <see cref="Default"/> is the production configuration: the fixed public
-/// feed and the per-user install directory are compile-time constants here
-/// and are never influenced by environment variables, command line arguments
-/// or external files - tests override values explicitly through the
-/// initialiser in their own harness code.
+/// The signed feed is fixed. Resolve the installation from the running
+/// application, independently of the working directory, registry and arguments.
 /// </summary>
 public sealed record UpdateOptions
 {
@@ -44,11 +41,11 @@ public sealed record UpdateOptions
     /// <summary>Optional real download progress (bytes received).</summary>
     public IProgress<long>? DownloadProgress { get; init; }
 
-    /// <summary>Production defaults; pure constants, never environment-derived.</summary>
+    /// <summary>Production defaults for the running installation.</summary>
     public static UpdateOptions Default => new()
     {
         FeedUrl = UpdateConstants.DefaultFeedUrl,
-        InstallRoot = Path.Combine(
+        InstallRoot = InstallLayout.ApplicationRoot(AppContext.BaseDirectory) ?? Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
             UpdateConstants.AppName),
     };

@@ -4,9 +4,7 @@ namespace Floe.Windows.Updates;
 
 /// <summary>
 /// Junction (directory reparse point) helpers. Junctions need no elevated
-/// privileges or developer mode on Windows, unlike symbolic links. Creation
-/// and removal go through cmd's rmdir/mklink so deletion can never recurse
-/// into the linked target.
+/// privileges or developer mode on Windows, unlike symbolic links. Removal never recurses into the linked target.
 /// </summary>
 internal static class Junction
 {
@@ -14,22 +12,33 @@ internal static class Junction
     public static void Create(string linkPath, string targetPath)
     {
         Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(linkPath))!);
-        RunCommand(
-            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "cmd.exe"),
-            $"/d /c mklink /J \"{linkPath}\" \"{targetPath}\"");
+        // Pass literal Unicode paths through the child environment. cmd expands
+        // percent expressions in command text even inside double quotes.
+        var startInfo = new ProcessStartInfo
+        {
+            FileName = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "cmd.exe"),
+            Arguments = "/d /v:off /c mklink /J \"%FLOE_LINK%\" \"%FLOE_TARGET%\"",
+            UseShellExecute = false,
+            CreateNoWindow = true,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+        };
+        startInfo.Environment["FLOE_LINK"] = linkPath;
+        startInfo.Environment["FLOE_TARGET"] = targetPath;
+        using var process = Process.Start(startInfo)
+            ?? throw new InstallLayoutException("Failed to start mklink.");
+        var stdout = process.StandardOutput.ReadToEnd();
+        var stderr = process.StandardError.ReadToEnd();
+        process.WaitForExit();
+        if (process.ExitCode != 0)
+            throw new InstallLayoutException($"mklink failed with exit code {process.ExitCode}: {stderr}{stdout}");
     }
 
-    /// <summary>Removes a junction. Never recurses into the target.</summary>
+    /// <summary>Removes only the junction itself.</summary>
     public static void Delete(string linkPath)
     {
-        if (!Directory.Exists(linkPath))
-        {
-            return;
-        }
-
-        RunCommand(
-            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "cmd.exe"),
-            $"/d /c rmdir \"{linkPath}\"");
+        if (Directory.Exists(linkPath))
+            Directory.Delete(linkPath, recursive: false);
     }
 
     /// <summary>Returns the absolute junction target, or null when the path is not a junction.</summary>
@@ -49,29 +58,5 @@ internal static class Junction
 
         // mklink /J stores absolute targets, but normalise anyway.
         return Path.GetFullPath(Path.IsPathRooted(target) ? target : Path.Combine(Path.GetDirectoryName(Path.GetFullPath(linkPath))!, target));
-    }
-
-    private static void RunCommand(string fileName, string arguments)
-    {
-        var startInfo = new ProcessStartInfo
-        {
-            FileName = fileName,
-            Arguments = arguments,
-            UseShellExecute = false,
-            CreateNoWindow = true,
-            RedirectStandardOutput = true,
-            RedirectStandardError = true,
-        };
-
-        using var process = Process.Start(startInfo)
-            ?? throw new InstallLayoutException($"Failed to start '{fileName}'.");
-        var stdout = process.StandardOutput.ReadToEnd();
-        var stderr = process.StandardError.ReadToEnd();
-        process.WaitForExit();
-        if (process.ExitCode != 0)
-        {
-            throw new InstallLayoutException(
-                $"'{fileName} {arguments}' failed with exit code {process.ExitCode}: {stderr}{stdout}");
-        }
     }
 }

@@ -7,7 +7,12 @@ using System.Text.Json;
 namespace Floe.Windows;
 
 internal record ModelProfile(string Id, string Name, string BaseUrl, string Model, string Provider,
-    bool Tools = true, bool Vision = false);
+    bool Tools = true, bool Vision = false, int ContextTokens = 128000, int MaxOutputTokens = 0,
+    bool OmitReasoningParameters = false, bool Enabled = true, bool HiddenFromPicker = false)
+{
+    [System.Text.Json.Serialization.JsonIgnore]
+    internal bool Primary => Enabled && !HiddenFromPicker;
+}
 internal sealed class Preferences
 {
     public List<ModelProfile> Models { get; set; } = [];
@@ -17,6 +22,9 @@ internal sealed class Preferences
     public bool HolidayEffects { get; set; } = true;
     public string Theme { get; set; } = "System";
     public bool Chinese { get; set; } = System.Globalization.CultureInfo.CurrentUICulture.TwoLetterISOLanguageName == "zh";
+    public bool ApprovalThinking { get; set; }
+    public string? ApprovalModel { get; set; }
+    public FilePolicy DefaultFilePolicy { get; set; } = FilePolicy.Ask;
     public string SearchEndpoint { get; set; } = "";
     public string Extensions { get; set; } = ExtensionDraft.Empty;
     public string PausedExtensions { get; set; } = ExtensionDraft.Empty;
@@ -42,7 +50,7 @@ internal sealed class Preferences
     public HashSet<string> Members { get; set; } = [];
     public HashSet<string> ForwardPeers { get; set; } = [];
     public long LastCheck { get; set; }
-    public ModelProfile? Current() => Models.Find(m => m.Id == Selected);
+    public ModelProfile? Current() => Models.Find(m => m.Id == Selected && m.Primary);
     public string T(string zh, string en) => Chinese ? zh : en;
 }
 internal record Conversation(string Id, string Title, string Root, string Mode, long Updated,
@@ -86,6 +94,8 @@ internal sealed partial class Store : IDisposable
           BEGIN DELETE FROM device_owners WHERE peer=OLD.peer AND project=OLD.project; END;
         CREATE TRIGGER IF NOT EXISTS erase_receipts AFTER DELETE ON device_grants
           BEGIN DELETE FROM device_receipts WHERE grant_id=OLD.grant_id; END;
+        CREATE TABLE IF NOT EXISTS recent_files(seq INTEGER PRIMARY KEY,root TEXT NOT NULL,
+          stamp INTEGER NOT NULL,relative TEXT NOT NULL, UNIQUE(root,relative));
         CREATE TABLE IF NOT EXISTS preferences(k TEXT PRIMARY KEY,v TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS threads(id TEXT PRIMARY KEY,title TEXT,root TEXT,mode TEXT,updated INTEGER,run TEXT,outcome TEXT);
         CREATE TABLE IF NOT EXISTS composer_drafts(

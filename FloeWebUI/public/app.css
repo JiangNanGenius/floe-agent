@@ -105,6 +105,8 @@ article { padding:12px 0 32px; font-size:15px; line-height:1.7; overflow-wrap:an
 #meta { font-size:13px; color:var(--muted); gap:10px; min-height:36px }
 #status { flex:none; display:flex; align-items:center; gap:6px }
 #scope { border-left:1px solid var(--line); padding-left:10px }
+#jumpResult { flex:none; color:var(--accent); padding:4px 10px; border:1px solid var(--line); border-radius:20px }
+#answer { scroll-margin-top:16px }
 #stop { margin-left:auto; color:var(--accent); flex:none; border:1px solid var(--line); padding:4px 12px; border-radius:20px }
 #stop::before { content:""; width:10px; height:10px; background:currentColor; border-radius:2px }
 .busy::before { content:""; width:11px; height:11px; border:2px solid var(--line); border-top-color:var(--accent); border-radius:50%; animation:spin .9s linear infinite }

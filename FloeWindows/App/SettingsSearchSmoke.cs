@@ -53,7 +53,7 @@ internal sealed partial class Workbench
         TextBox Search() => Id<TextBox>("find");
         Button Page(int i) => Id<Button>("page."+i);
         string? Title() => Id<TextBlock>("title").Text;
-        int Count() => Enumerable.Range(0,7).Count(i=>Page(i).IsVisible);
+        int Count() => Enumerable.Range(0,8).Count(i=>Page(i).IsVisible);
         async Task Query(string term)
         {
             Send(w,Key.F,KeyModifiers.Control);
@@ -73,7 +73,7 @@ internal sealed partial class Workbench
             Check(pos is { } pt && pt.Y>=0 && pt.Y+item.Bounds.Height<=w.Bounds.Height+1 &&
                 pt.X>=0 && pt.X+item.Bounds.Width<=w.Bounds.Width+1,"in-window target "+target);
         }
-        Check(Count()==7 && Title()==T("通用","General"),"fresh profile and seven categories");
+        Check(Count()==8 && Title()==T("通用","General"),"fresh profile and eight categories");
         capture(lang+"-wide",w);
         await SettingsDialog();
         Check(OwnedWindows.Count==1 && OwnedWindows.Single()==w,"second request reuses one owner");
@@ -160,7 +160,7 @@ internal sealed partial class Workbench
         await Wait("skill back",()=>Page(3).IsFocused);
         Check(Search().Text=="Skill Hub" && Count()==1,"back retains query and category focus");
         Send(Page(3),Key.Escape);
-        await Wait("clear from category",()=>Search().IsFocused && Count()==7);
+        await Wait("clear from category",()=>Search().IsFocused && Count()==8);
         Check(w.IsVisible && !Id<TextBlock>("title").IsEffectivelyVisible,"Escape clears only category search");
         await Choose("web ui",0,"webui",true);
         Check(Id<ToggleSwitch>("webui").IsFocused && app.Web?.Enabled!=true,"WebUI focused without enabling");
@@ -212,7 +212,7 @@ internal sealed partial class Workbench
         Check(Title()==T("数据与存储","Data and storage"),"no result preserves right pane");
         capture(lang+"-empty",w);
         Send(Search(),Key.Escape);
-        await Wait("Esc search",()=>Search().Text=="" && Count()==7);
+        await Wait("Esc search",()=>Search().Text=="" && Count()==8);
         Check(w.IsVisible,"Escape clears without closing");
         await Query("Web");
         Send(Search(),Key.Down);
@@ -234,7 +234,7 @@ internal sealed partial class Workbench
         Send(w,Key.F,KeyModifiers.Control);
         await Wait("return to category search",()=>Search().IsFocused);
         await PressDesktopButton((Button)Search().InnerRightContent!);
-        await Wait("clear",()=>Count()==7 && string.IsNullOrEmpty(Search().Text));
+        await Wait("clear",()=>Count()==8 && string.IsNullOrEmpty(Search().Text));
         Check(fields[2].Text=="DraftMarker","clear does not discard editor");
         await PressDesktopButton(Page(1));
         await Wait("reopened editor",()=>fields[2].IsEffectivelyVisible);

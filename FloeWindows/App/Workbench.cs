@@ -884,6 +884,9 @@ internal sealed partial class Workbench : Window
         temporaryEntry.IsEnabled = !busy && !updating && !closing && prefs.Current() != null;
         findText.IsVisible = selected != null && !TemporaryChatActive;
         more.IsVisible = selected != null && !busy;
+        fileResults.IsVisible = !busy && !OnPage && !TemporaryChatActive &&
+            selected is { Outcome: "completed", Root.Length: > 0 } done &&
+            db.HasFileResults(done) && db.InspectorScope(done,true) != null;
         var key = (selected?.Id, selected?.Run, app.DelegationRevision);
         if (delegationView != key)
         {

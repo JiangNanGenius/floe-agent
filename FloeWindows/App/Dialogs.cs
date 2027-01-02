@@ -95,6 +95,10 @@ internal sealed partial class Workbench
         };
         return w.ShowDialog<string?>(this);
     }
+    private sealed record ReviewerChoice(ModelProfile? Profile,string Label)
+    {
+        public override string ToString() => Label;
+    }
     static Uri Endpoint(string raw) => ProviderRequests.Endpoint(raw);
     private readonly ILoginEntry? loginEntry =
         OperatingSystem.IsWindows() && !Program.Smoke ? new WindowsLoginEntry() : null;
@@ -134,9 +138,14 @@ internal sealed partial class Workbench
         var catalog = ProviderChoices.Value;
         var preset = new ComboBox { ItemsSource = new[] { T("自定义", "Custom") }.Concat(catalog.Select(x => x.Name)).ToArray(),
             MaxDropDownHeight = 270 };
-        var options = new ComboBox { PlaceholderText = T("选择模型", "Choose model"), MaxDropDownHeight = 270 };
+        var options = new ModelSelection(this,model);
+        var parameters = new ModelParameters(this);
+        void DefaultWindow() => parameters.Context.Watermark =
+            ModelParameters.DefaultContext(url.Text?.Trim().TrimEnd('/') ?? "",model.Text?.Trim() ?? "").ToString();
+        model.TextChanged += (_,_) => DefaultWindow();
+        url.TextChanged += (_,_) => DefaultWindow();
         var providerPicker = ProviderPicker(preset,catalog);
-        string[] offered = [], discovered = [];
+        string[] discovered = [];
         HashSet<string> nonChat = [];
         Control optionRow = null!;
         bool binding = false;
@@ -145,6 +154,10 @@ internal sealed partial class Workbench
         var tools = Switch(true);
         var vision = Switch(false);
         var useDefault = Switch(false);
+        var enabled = Switch(true);
+        var hidden = Switch(false);
+        AutomationProperties.SetAutomationId(enabled,"settings.modelEnabled");
+        AutomationProperties.SetAutomationId(hidden,"settings.hideModel");
         var info = Text("", 13);
         var statusLine = Text("", 13);
         AutomationProperties.SetAutomationId(statusLine,"settings.providerStatus");
@@ -169,15 +182,11 @@ internal sealed partial class Workbench
             ProbeButtons();
         }
         static int ApiIndex(ModelProfile? m) => m?.Provider switch { "responses" => 1, "anthropic" => 2, _ => 0 };
-        void RefreshOptions()
+        void RefreshOptions(bool reset = false)
         {
             var suggestions = preset.SelectedIndex > 0 ? catalog[preset.SelectedIndex - 1].Models : [];
-            offered = discovered.Concat(suggestions.Where(id => !nonChat.Contains(id))).Distinct(StringComparer.Ordinal).ToArray();
-            optionRow.IsVisible = offered.Length > 0;
-            options.IsDropDownOpen = false;
-            options.SelectedIndex = -1;
-            options.ItemsSource = offered.Select((id, index) =>
-                (index < discovered.Length ? T("服务", "Service") : T("目录", "Catalog")) + " · " + id).ToArray();
+            options.Update(discovered, suggestions.Where(id => !nonChat.Contains(id)).ToArray(), reset);
+            optionRow.IsVisible = options.Body.IsVisible;
         }
         void RefreshSource(bool match)
         {
@@ -191,10 +200,19 @@ internal sealed partial class Workbench
                     x.Api == protocol.SelectedIndex && x.Address == url.Text?.Trim().TrimEnd('/'));
                 binding = false;
             }
-            RefreshOptions();
+            RefreshOptions(true);
         }
-        bool DefaultFor(ModelProfile? m) => prefs.Current() == null || m?.Id == prefs.Selected;
-        bool Edited() => name.Text != (existing?.Name ?? "") || url.Text != (existing?.BaseUrl ?? initialUrl) ||
+        bool DefaultFor(ModelProfile? m) => m is not { Primary:false } && (prefs.Current() == null || m?.Id == prefs.Selected);
+        void UpdateDefaultChoice()
+        {
+            bool available = enabled.IsChecked == true && hidden.IsChecked != true;
+            useDefault.IsEnabled = available && !DefaultFor(existing);
+            useDefault.IsChecked = available && DefaultFor(existing);
+        }
+        enabled.IsCheckedChanged += (_,_) => UpdateDefaultChoice();
+        hidden.IsCheckedChanged += (_,_) => UpdateDefaultChoice();
+        bool Edited() => enabled.IsChecked != (existing?.Enabled ?? true) ||
+            hidden.IsChecked != (existing?.HiddenFromPicker ?? false) || parameters.Edited || options.Additional.Length > 0 || name.Text != (existing?.Name ?? "") || url.Text != (existing?.BaseUrl ?? initialUrl) ||
             model.Text != (existing?.Model ?? "") || !string.IsNullOrEmpty(key.Text) || clear.IsChecked == true ||
             tools.IsChecked != (existing?.Tools ?? true) || vision.IsChecked != (existing?.Vision ?? false) ||
             protocol.SelectedIndex != ApiIndex(existing) || useDefault.IsChecked != DefaultFor(existing);
@@ -225,9 +243,18 @@ internal sealed partial class Workbench
                     "The endpoint or authentication changed. Re-enter or remove the saved key."));
                 return null;
             }
+            int context = 128000, output = 0;
+            if (!discovery && !parameters.TryRead(endpoint,id,out context,out output,out var invalid))
+            {
+                Invalid(1,invalid!,invalid == parameters.Context ?
+                    T("上下文大小应为正整数。","Enter a positive whole number for the context window.") :
+                    T("最大输出应为不超过上下文大小的整数，或留空。","Enter a whole number within the context window or leave output blank."));
+                return null;
+            }
             return new(existing?.Id ?? Guid.NewGuid().ToString(), string.IsNullOrWhiteSpace(name.Text) ? id : name.Text.Trim(),
                 endpoint, id, protocol.SelectedIndex switch { 1 => "responses", 2 => "anthropic", _ => "chat" },
-                tools.IsChecked == true, vision.IsChecked == true);
+                tools.IsChecked == true, vision.IsChecked == true, context, output, parameters.Omit.IsChecked == true,
+                enabled.IsChecked == true, hidden.IsChecked == true);
         }
         async Task Probe(bool invoke)
         {
@@ -242,11 +269,6 @@ internal sealed partial class Workbench
             string result;
             string[]? received = null;
             HashSet<string> excluded = [];
-            if (!invoke)
-            {
-                discovered = [];
-                RefreshOptions();
-            }
             bool requestStarted = false;
             try
             {
@@ -294,16 +316,27 @@ internal sealed partial class Workbench
                 discovered = received;
                 RefreshOptions();
             }
+            if (!invoke && received == null && discovered.Length > 0)
+                result += T(" 仍显示上次获取的列表。"," Showing the previous results.");
             statusLine.Text = result;
             statusLine.IsVisible = true;
-            Dispatcher.UIThread.Post(() => statusLine.BringIntoView(), DispatcherPriority.Loaded);
+            Dispatcher.UIThread.Post(() =>
+            {
+                if (statusLine.Text == result && statusLine.IsEffectivelyVisible)
+                    (received is { Length: > 0 } ? optionRow : (Control)statusLine).BringIntoView();
+            }, DispatcherPriority.Loaded);
         }
-        bool Commit(ModelProfile? before, ModelProfile? after, bool select, string? change = null)
+        var permissions = ApprovalPreferences(w,out var reloadReviewers);
+        bool Commit(ModelProfile? before, ModelProfile? after, bool select, string? change = null, string[]? additional = null)
         {
             ResetCheck();
             try
             {
-                db.CommitModel(prefs, before, after, select, change);
+                db.CommitModel(prefs, before, after, select, change, additional,
+                    saveEffort: additional != null, effort: parameters.Choice,
+                    contextFor: additional != null && after != null && string.IsNullOrEmpty(parameters.Context.Text)
+                        ? remote => ModelParameters.DefaultContext(after.BaseUrl,remote) : null);
+                reloadReviewers();
                 refreshLayout = true;
                 return true;
             }
@@ -346,6 +379,7 @@ internal sealed partial class Workbench
         var checkUpdate = ButtonOf(T("检查更新", "Check for updates"),
             async () => { w.Close(); await CheckUpdates(true); });
         var general = new StackPanel { Spacing = 13, Children = {
+            Caption(T("托盘、任务通知和自动检查更新立即生效。其他修改返回后保留，点保存生效。","Tray, task notifications and update checks apply immediately. Back keeps other edits open until you save.")),
             Group(Field(T("外观", "Appearance"), theme),
                 Field(T("主题", "Theme"),themes.Entry),
                 Field(T("节日自动切换", "Automatic holiday themes"), holiday),
@@ -358,10 +392,9 @@ internal sealed partial class Workbench
             loginWarning, WebSettings(),
             Caption(T("更新", "Updates")),
             Group(Field(T("自动检查更新", "Automatically check for updates"), automatic),
-                Field("Floe Agent   1.0.3 (Build 12)", checkUpdate))
+                Field("Floe Agent   1.0.4 (Build 13)", checkUpdate))
         }};
-        var web = Group(new StackPanel { Spacing = 10, Children = {
-            Text(T("搜索服务", "Search provider"), 15, true), searchService } });
+        var web = SearchConfiguration(w,searchService);
         var skills = pluginEditor.Skills;
         Control InputRow(string label, Control field)
         {
@@ -373,17 +406,23 @@ internal sealed partial class Workbench
         }
         var removeKey = Field(T("清除已保存的密钥", "Remove saved key"), clear);
         var modelActions = new WrapPanel();
-        optionRow = InputRow(T("可选模型", "Models"), options);
+        optionRow = InputRow(T("可选模型", "Models"), options.Body);
         var editor = new StackPanel { Spacing = 10, IsVisible = false, Children = {
             Group(InputRow(T("名称", "Name"), name), InputRow(T("供应商", "Provider"), providerPicker.Body),
                 InputRow(T("接口类型", "API type"), protocol), InputRow(T("服务地址", "Endpoint"), url),
-                InputRow(T("API 密钥", "API key"), key), optionRow, InputRow(T("模型 ID", "Model ID"), model)),
+                InputRow(T("API 密钥", "API key"), key)),
             removeKey, modelActions,
             Text(T("测试模型调用只发送一条简短消息，可能产生费用。不会发送聊天记录或调用工具。",
                 "Testing sends one short message and may incur a charge. No chat history or tools are used."), 12),
             statusLine,
-            Group(Field(T("设为默认模型", "Set as default"), useDefault),
-                Field(T("工具调用", "Tools"), tools), Field(T("图片输入", "Images"), vision))
+            Group(optionRow, InputRow(T("模型 ID", "Model ID"), model)),
+            Group(Field(T("启用模型", "Enable model"), enabled),
+                Field(T("从主模型列表隐藏", "Hide from main picker"), hidden),
+                Field(T("设为默认模型", "Set as default"), useDefault),
+                Field(T("工具调用", "Tools"), tools), Field(T("图片输入", "Images"), vision)),
+            Text(T("隐藏的模型仍可用于审批。停用或隐藏默认模型后，需重新选择对话模型。",
+                "Hidden models can still review actions. Choose a new chat model if you hide or disable the default."),12),
+            parameters.Body
         }};
         var modelsPage = new StackPanel { Spacing = 10, Children = { list, editor }};
         var pageScroll = new ScrollViewer();
@@ -406,8 +445,11 @@ internal sealed partial class Workbench
             protocol.SelectedIndex = ApiIndex(item);
             tools.IsChecked = item?.Tools ?? true;
             vision.IsChecked = item?.Vision ?? false;
-            useDefault.IsChecked = DefaultFor(item);
-            useDefault.IsEnabled = !DefaultFor(item);
+            parameters.Load(item,item == null ? null : db.EffortLevel(null,"agent",EffortBinding.ModelKey(item)));
+            DefaultWindow();
+            enabled.IsChecked = item?.Enabled ?? true;
+            hidden.IsChecked = item?.HiddenFromPicker ?? false;
+            UpdateDefaultChoice();
             remove.IsVisible = item != null;
             removeKey.IsVisible = item != null && db.HasKey(item.Id);
             key.Watermark = removeKey.IsVisible ? T("留空保留原密钥", "Leave blank to keep the saved key") :
@@ -452,7 +494,9 @@ internal sealed partial class Workbench
             {
                 var row = GridOf("*,Auto");
                 Place(row, ModelButton("model", item.Name + "  ·  " + item.Model, item));
-                if (item.Id == prefs.Selected)
+                if (!item.Primary)
+                    Place(row, Text(item.Enabled ? T("已隐藏","Hidden") : T("已停用","Disabled"),13),1).Foreground = Muted;
+                else if (item.Id == prefs.Selected)
                     Place(row, Text(T("默认", "Default"), 13, true), 1).Foreground = Blue;
                 else
                 {
@@ -493,7 +537,8 @@ internal sealed partial class Workbench
             ("search", T("网页搜索", "Web search"), web), ("list", T("技能", "Skills"), skills),
             ("link", T("连接器", "Connectors"), pluginEditor.Connectors),
             ("devices", T("设备", "Devices"), devices),
-            ("folder", T("数据与存储", "Data and storage"), storage)
+            ("folder", T("数据与存储", "Data and storage"), storage),
+            ("review", T("审批与权限","Approvals"),permissions)
         };
         var buttons = new List<Button>();
         var heading = Text("", 19, true);
@@ -516,9 +561,37 @@ internal sealed partial class Workbench
         Place(footer, info);
         // Model edits commit separately. Do not require a second save to leave the list.
         var initialSettings = OtherSettings();
-        (int, int, int, bool?, bool?, bool?, string?, (int, string?, string?, string?), int, bool?, bool?, string, int) OtherSettings() =>
-            (theme.SelectedIndex, language.SelectedIndex, duringRun.SelectedIndex, tray.IsChecked, notify.IsChecked, startup.IsChecked,
-                searchService.Text, pluginEditor.State, defaultMode.SelectedIndex, automatic.IsChecked, holiday.IsChecked,themes.Choice.Key,themes.Revision);
+        bool restoringSwitch=false;
+        void ApplySwitches()
+        {
+            if (restoringSwitch || !w.IsVisible || currentPage!=0) return;
+            var candidate=prefs.CopyForSettings();
+            candidate.AutoCheckUpdates=automatic.IsChecked==true;
+            candidate.Tray=tray.IsChecked==true;
+            candidate.Notifications=notify.IsChecked==true;
+            try
+            {
+                db.Save(candidate);
+                prefs.AutoCheckUpdates=candidate.AutoCheckUpdates;
+                prefs.Tray=candidate.Tray;
+                prefs.Notifications=candidate.Notifications;
+                info.Text="";
+            }
+            catch
+            {
+                restoringSwitch=true;
+                automatic.IsChecked=prefs.AutoCheckUpdates;
+                tray.IsChecked=prefs.Tray;
+                notify.IsChecked=prefs.Notifications;
+                restoringSwitch=false;
+                info.Text=T("未能保存，请重试。","Could not save. Try again.");
+            }
+        }
+        foreach (var control in new[] { automatic, tray, notify })
+            control.IsCheckedChanged+=(_,_)=>ApplySwitches();
+        (int, int, int, bool?, string?, (int, string?, string?, string?), int, bool?, string, int) OtherSettings() =>
+            (theme.SelectedIndex, language.SelectedIndex, duringRun.SelectedIndex, startup.IsChecked,
+                searchService.Text, pluginEditor.State, defaultMode.SelectedIndex, holiday.IsChecked,themes.Choice.Key,themes.Revision);
         bool DoneWithModels() => currentPage == 1 && !editor.IsVisible && OtherSettings() == initialSettings;
         void ShowPage(int index)
         {
@@ -529,8 +602,8 @@ internal sealed partial class Workbench
             currentPage = index;
             cancel.IsVisible = index == 1 && editor.IsVisible;
             save.Content = DoneWithModels() ? T("完成", "Done") : T("保存", "Save");
-            footer.IsVisible = pages[index].Body != devices;
-            if (!footer.IsVisible) devices.Child ??= DevicesPage(w);
+            footer.IsVisible = pages[index].Body != devices && pages[index].Body != permissions;
+            if (pages[index].Body == devices) devices.Child ??= DevicesPage(w);
             if (pages[index].Body == storage)
                 storage.Child ??= StoragePanel(w, () =>
                 {
@@ -563,7 +636,7 @@ internal sealed partial class Workbench
             b.CornerRadius = new(9);
             buttons.Add(b);
         }
-        // Keep all seven destinations visible above Done at the minimum window height.
+        // Keep the first seven destinations in place at minimum height.
         void FitCategories(double height)
         {
             foreach (var button in buttons) button.MinHeight = height < 460 ? 40 : 44;
@@ -573,7 +646,6 @@ internal sealed partial class Workbench
         AutomationProperties.SetAutomationId(heading,"settings.title");
         AutomationProperties.SetAutomationId(preset,"settings.preset");
         AutomationProperties.SetAutomationId(protocol,"settings.protocol");
-        AutomationProperties.SetAutomationId(options,"settings.suggestions");
         AutomationProperties.SetAutomationId(clear,"settings.clearKey");
         AutomationProperties.SetAutomationId(model,"settings.modelID");
         AutomationProperties.SetAutomationId(url,"settings.endpoint");
@@ -606,25 +678,46 @@ internal sealed partial class Workbench
             new(1,"API 密钥 Key Credentials",()=>ModelTarget(key.IsEnabled ? key : name)),
             new(1,"接口类型 协议 API type Protocol",()=>ModelTarget(protocol)),
             new(1,"服务地址 模型地址 Endpoint URL",()=>ModelTarget(url)),
+            new(1,"启用模型 停用 Enable disable model",()=>ModelTarget(enabled)),
+            new(1,"隐藏 主模型列表 Hide main picker",()=>ModelTarget(hidden)),
             new(1,"设为默认模型 Set as default model",()=>ModelTarget(useDefault.IsEnabled ? useDefault : name)),
             new(1,"工具调用 Tools",()=>ModelTarget(tools)),
+            new(1,"上下文大小 上下文窗口 Context window tokens",()=>ModelTarget(parameters.Context)),
+            new(1,"最大输出 Max output tokens",()=>ModelTarget(parameters.Output)),
+            new(1,"思考强度 推理 Reasoning effort",()=>ModelTarget(parameters.Effort)),
+            new(1,"省略思考参数 Omit reasoning parameters",()=>ModelTarget(parameters.Omit)),
             new(1,"图片输入 视觉 Images Vision",()=>ModelTarget(vision)),
             new(1,"获取模型 模型列表 Fetch models Model list",()=>ModelTarget(test)),
             new(1,"测试连接 测试模型调用 Test connection Test model call",()=>ModelTarget(callModel)),
             new(2,"网页搜索 搜索服务 联网搜索 Web search Search provider",()=>searchService),
+            new(2,"测试搜索 Test search",()=>SettingsTarget(web,"searchTest")),
+            new(7,"审批与权限 默认审批 自动审批 更改文件 Approvals Permissions File review",()=>SettingsTarget(permissions,"approvalMode")),
+            new(7,"审批模型 Approval model",()=>SettingsTarget(permissions,"approvalModel")),
+            new(7,"审批思考 模型思考 Thinking reasoning",()=>SettingsTarget(permissions,"approvalThinking")),
+            new(6,"本机诊断 数据库检查 可用空间 Local diagnostics Database Free space",()=>SettingsTarget(storage,"diagnose")),
             new(3,"技能 技能库 本地技能 添加技能 Skill Hub Skills Add local skill SKILL.md",()=>SettingsTarget(skills,"addSkill")),
             new(4,"MCP 服务器 扩展 连接器 外部工具 MCP Server Extensions Connectors tools",()=>extensions),
             new(5,"设备互联 Beta 启用设备连接 设备同步 多机 远控 Devices Device Link Sync Remote",()=>SettingsTarget(devices,"device")),
             new(5,"本机角色 跨网 中继 主备中心 中心 执行任务 转发密文 Roles Relay Directories Primary Backup Network",()=>SettingsTarget(devices,"roles")),
             new(5,"配对新设备 已配对设备 Pair new device Pairing",()=>SettingsTarget(devices,"pair")),
-            new(6,"数据与存储 应用数据 会话与设置 任务与撤销记录 创意 设备与扩展 空间 Data and storage App data Chats and settings Tasks Undo history Creative Devices and extensions Disk",()=>heading),
+            new(6,"数据与存储 工作目录 缓存 依赖 迁移 Work folder cache dependencies 应用数据 会话与设置 任务与撤销记录 创意 设备与扩展 空间 Data and storage App data Chats and settings Tasks Undo history Creative Devices and extensions Disk",()=>heading),
             new(6,"查看已归档 归档 View archive Archived",()=>SettingsTarget(storage,"archive"),()=>!TemporaryChatActive),
             new(6,"显示位置 Show folder",()=>SettingsTarget(storage,"reveal"),OperatingSystem.IsWindows)
         ], ShowPage, navigation, marker, out navigate, out var refreshSearch);
         list.PropertyChanged += (_,e) => { if (e.Property == IsVisibleProperty) refreshSearch(); };
         startup.PropertyChanged += (_,e) => { if (e.Property == IsEnabledProperty) refreshSearch(); };
+        string? limitError = null;
+        foreach (var box in new[] { parameters.Context, parameters.Output })
+            box.PropertyChanged += (_,e) =>
+            {
+                if (e.Property != TextBox.TextProperty || binding) return;
+                if (limitError != null && info.Text == limitError) info.Text = "";
+                limitError = null;
+                if (checkingModel != null || statusLine.IsVisible) ResetCheck();
+            };
         void Invalid(int page, TextBox field, string message)
         {
+            limitError = field == parameters.Context || field == parameters.Output ? message : null;
             ShowPage(page);
             info.Text = message;
             Dispatcher.UIThread.Post(() => { field.Focus(); field.BringIntoView(); }, DispatcherPriority.Loaded);
@@ -646,13 +739,6 @@ internal sealed partial class Workbench
                 binding = false;
             }
             RefreshSource(match: false);
-        };
-        options.SelectionChanged += (_, _) =>
-        {
-            int index = options.SelectedIndex;
-            if (index < 0 || index >= offered.Length) return;
-            model.Text = offered[index];
-            options.SelectedIndex = -1;
         };
         url.PropertyChanged += (_, e) =>
         {
@@ -694,7 +780,7 @@ internal sealed partial class Workbench
             if (existing is not { } original) return;
             ResetCheck();
             var message = T($"移除「{original.Name}」及其密钥？", $"Remove “{original.Name}” and its key?");
-            if (original.Id == prefs.Selected && prefs.Models.FirstOrDefault(x => x.Id != original.Id) is { } fallback)
+            if (original.Id == prefs.Selected && prefs.Models.FirstOrDefault(x => x.Id != original.Id && x.Primary) is { } fallback)
                 message += T($" 默认模型将改为「{fallback.Name}」。", $" The default will change to “{fallback.Name}”.");
             if (await ConfirmIn(w, message) && w.IsVisible && existing == original && Commit(original, null, false))
                 ShowModels(T("已移除模型。", "Model removed."));
@@ -711,7 +797,7 @@ internal sealed partial class Workbench
                 try
                 {
                     var item = ReadModel(out var change);
-                    if (item != null && Commit(existing, item, useDefault.IsChecked == true, change))
+                    if (item != null && Commit(existing, item, useDefault.IsChecked == true, change, options.Additional))
                         ShowModels(T("模型已保存。", "Model saved."));
                 }
                 catch { info.Text = T("无法读取模型配置，请重试。", "Could not read the profile. Try again."); }
@@ -761,7 +847,14 @@ internal sealed partial class Workbench
             }
             catch { info.Text = T("设置未保存，请检查系统权限和可用空间。", "Settings not saved. Check permissions and free space."); }
         }, true);
-        Place(footer, Row(cancel, save), 1);
+        var discard = Do(T("取消","Cancel"),w.Close);
+        AutomationProperties.SetAutomationId(discard,"settings.discard");
+        Place(footer, Row(discard, cancel, save), 1);
+        cancel.PropertyChanged += (_,e) =>
+        {
+            if (e.Property==IsVisibleProperty) discard.IsVisible=!cancel.IsVisible;
+        };
+        discard.IsVisible = !cancel.IsVisible;
         navigation.SectionHidden += ResetCheck;
         navigation.Mount(side, pageScroll, footer, providerPicker.Body, () =>
         {
@@ -785,6 +878,7 @@ internal sealed partial class Workbench
         await w.ShowDialog(this);
         if (devices.Child != null) RefreshDevicesInHistory();
         if (refreshLayout) { Program.ApplyTheme(prefs); LayoutApp(); }
+        else if (!TemporaryChatActive && !closing && !Exiting && filePolicy != null) refreshComposerProject?.Invoke();
         if (openArchive && !TemporaryChatActive && !closing && !Exiting)
         {
             if (blockDocumentExit?.Invoke() == true) return;

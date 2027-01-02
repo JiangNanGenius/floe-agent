@@ -1,7 +1,7 @@
 # Floe.Windows.Updates
 
 Signed self-update system and NSIS setup for the **Floe Agent Windows**
-(1.0.3, build 12, Windows 11 x64, user-level, no elevation, no
+(1.0.4, build 13, Windows 11 x64, user-level, no elevation, no
 Authenticode).
 
 Trust model: one fixed public feed serves a **single signed envelope**
@@ -23,6 +23,10 @@ Cancellation, access denial, a rejected redirect or integrity failure ends
 the attempt. Both paths depend on GitHub availability and API quotas.
 
 ## Layout (per user)
+
+The following are defaults. Setup remembers the chosen program directory in the current user's uninstall entry. For unattended installs, put an unquoted `/D=<absolute local path>` last. The application resolves updates from the active installation. A move verifies the new junction, executable and indexed file hashes before retiring the prior build.
+
+The application keeps its work folder location in `%LOCALAPPDATA%\FloeAgent\location.json`. A separate, user-requested work folder move runs before the database opens on a normal startup. Update health checks defer that move.
 
 ```
 %LOCALAPPDATA%\Floe Agent\

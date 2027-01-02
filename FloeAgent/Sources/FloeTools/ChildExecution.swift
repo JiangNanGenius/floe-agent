@@ -255,3 +255,26 @@ public struct ChildExecutionHandoff: Sendable {
         self.peers = peers
     }
 }
+
+/// WebKit grants and revokes tab ownership on the main actor. Install the
+/// terminal callback in the same turn as acquisition so even a cancelled
+/// first command cannot settle before registration.
+@MainActor
+public final class ChildExecutionLifecycleNotifier {
+    public static let shared = ChildExecutionLifecycleNotifier()
+    private var releases: [ChildExecutionIdentity: @MainActor (ChildExecutionIdentity) -> Void] = [:]
+
+    private init() {}
+
+    public func register(
+        _ release: @escaping @MainActor (ChildExecutionIdentity) -> Void,
+        for identity: ChildExecutionIdentity
+    ) {
+        releases[identity] = release
+    }
+
+    public func finish(_ identity: ChildExecutionIdentity) {
+        let release = releases.removeValue(forKey: identity)
+        release?(identity)
+    }
+}

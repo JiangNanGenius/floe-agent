@@ -10,6 +10,21 @@ public static class WorkspaceToolTests
 {
     public static void Register(List<(string Name, Func<Task> Body)> checks)
     {
+        checks.Add(Test.Check("workspace.chinese.path.and.cache", async () =>
+        {
+            using var fx = HostFixture.Workspace();
+            const string path = "项目 资料/记录 (一).txt";
+            await fx.Host.ExecuteAsync("workspace.createFile", fx.Args(("path",path),("content","中文结果")), "agent", default);
+            Require.Equal("中文结果",fx.ReadFileText(path),"Unicode file");
+            var result = await fx.Host.ExecuteAsync("workspace.readFile",fx.Args(("path",path)),"agent",default);
+            Require.Contains(result,"中文结果","Unicode read");
+            var info = new System.Diagnostics.ProcessStartInfo();
+            var parent = Path.Combine(fx.Root,"依赖 数据");
+            TaskEnvironment.Apply(info,parent);
+            foreach (string key in new[] { "TEMP", "PIP_CACHE_DIR", "npm_config_cache", "NUGET_PACKAGES", "GOMODCACHE" })
+                Require.True(info.Environment[key]!.StartsWith(Path.Combine(parent,"Cache") + Path.DirectorySeparatorChar),"cache " + key);
+        }));
+
         checks.Add(Test.Check("write.create.then.read.roundtrip", async () =>
         {
             using var fx = HostFixture.Workspace();

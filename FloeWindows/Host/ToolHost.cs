@@ -53,7 +53,7 @@ public sealed class ToolHost : IDisposable
 
     public ToolHost(string root, string stateDirectory,
         Func<string, string, Task<bool>> approve, Action<string> output,
-        Func<FileStream, string, (uint Volume, ulong Index)>? fileIdentity = null)
+        Func<FileStream, string, (uint Volume, ulong Index)>? fileIdentity = null, string? dataRoot = null)
     {
         _fileIdentity = fileIdentity;
         _approve = approve ?? throw new ArgumentNullException(nameof(approve));
@@ -61,7 +61,7 @@ public sealed class ToolHost : IDisposable
         var hasWorkspace = !string.IsNullOrWhiteSpace(root);
         _guard = hasWorkspace ? new WorkspaceGuard(root) : null;
         _undo = new UndoLog(stateDirectory, _guard?.Root ?? string.Empty);
-        _shell = new ShellTools(_approve, _output, _jobs);
+        _shell = new ShellTools(_approve, _output, _jobs, dataRoot);
         _web = new WebTools(_output, _jobs);
     }
 

@@ -65,6 +65,19 @@ public static class ShellAndJobTests
             Require.Contains(detail, "host=cmd", "approval names the host");
         }));
 
+        checks.Add(Test.Check("shell.chinese.working.folder", async () =>
+        {
+            Require.Windows("Unicode working directory");
+            using var fx = HostFixture.Workspace();
+            Directory.CreateDirectory(Path.Combine(fx.Root,"项目 目录"));
+            foreach (var host in new[] { "cmd", "powershell" })
+            {
+                var result = await fx.Host.ExecuteAsync("exec.shell",fx.Args(("host",host),("cwd","项目 目录"),
+                    ("command",host == "cmd" ? "cd" : "(Get-Location).Path")), "agent",default);
+                Require.Contains(result,"项目 目录","Unicode working directory");
+            }
+        }));
+
         checks.Add(Test.Check("shell.cmd.echo.exit.zero", async () =>
         {
             Require.Windows("exec.shell");

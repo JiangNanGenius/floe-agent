@@ -74,6 +74,8 @@ internal sealed partial class Workbench
             previous = Place(bar, Icon("M2 11 L8 5 14 11", T("上一处", "Previous match"), () => Navigate(-1)), 2);
             next = Place(bar, Icon("M2 5 L8 11 14 5", T("下一处", "Next match"), () => Navigate(1)), 3);
             Place(bar, Icon("M3 3 L13 13 M3 13 L13 3", T("关闭查找", "Close find"), () => EndFind(true)), 4);
+            ToolTip.SetTip(previous,T("上一处","Previous match") + "  Shift+F3");
+            ToolTip.SetTip(next,T("下一处","Next match") + "  F3");
             bottom = Place(region, Icon("M8 2 V13 M3 8 L8 13 13 8", T("最新消息", "Latest message"), () =>
             {
                 if (!Current) return;

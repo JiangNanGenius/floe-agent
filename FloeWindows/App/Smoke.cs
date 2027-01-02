@@ -34,6 +34,16 @@ internal sealed partial class Workbench
                 image.Render(window); image.Save(Path.Combine(folder, name + ".png"));
             }
 #if DEBUG
+            if (int.TryParse(Environment.GetEnvironmentVariable("FLOE_TEST_APPROVAL_PORT"),out int approvalPort))
+            {
+                await CheckApprovalModel(approvalPort,Screenshot);
+                return;
+            }
+            if (Environment.GetEnvironmentVariable("FLOE_TEST_WORK_FOLDER") is "zh" or "en")
+            {
+                await CheckWorkFolder(Screenshot);
+                return;
+            }
             if (Environment.GetEnvironmentVariable("FLOE_TEST_EFFORT") is { } effortStage &&
                 int.TryParse(Environment.GetEnvironmentVariable("FLOE_TEST_EFFORT_PORT"),out int effortPort))
             {

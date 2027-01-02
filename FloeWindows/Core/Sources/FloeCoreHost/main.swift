@@ -43,6 +43,16 @@ func writeDiagnostic(_ text: String) {
 }
 
 let writer = StdoutWriter()
+if CommandLine.arguments.dropFirst().elementsEqual(["--approval"]) {
+    var data = Data()
+    while data.count <= 131072 {
+        let chunk = FileHandle.standardInput.readData(ofLength: 131073 - data.count)
+        if chunk.isEmpty { break }
+        data.append(chunk)
+    }
+    writer.writeLine(await HostRunService.approval(data))
+    exit(0)
+}
 if CommandLine.arguments.dropFirst().elementsEqual(["--qr-read"]) {
     #if canImport(CQRRead)
     QRReadSession.run(writer)

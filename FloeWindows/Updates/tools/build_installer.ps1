@@ -8,20 +8,20 @@
   1. Validates the pinned public key (FloeWindows/Updates/public.key).
   2. Packages the dotnet publish directory into a deterministic payload zip
      (sorted entries, fixed 1980-01-01 timestamps) -> reproducible SHA-256.
-  3. Compiles the NSIS setup (user-level, fixed %LOCALAPPDATA% root).
+  3. Compiles the NSIS setup (user-level, selectable local folder).
   4. Emits an unsigned feed document naming both artifacts; the coordinator
      signs it with sign.py (raw 32-byte seed via stdin).
 
   Nothing here touches the private key.
 
 .EXAMPLE
-  pwsh tools/build_installer.ps1 -PublishDir out/publish -Version 1.0.3 -Build 12
+  pwsh tools/build_installer.ps1 -PublishDir out/publish -Version 1.0.4 -Build 13
 #>
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)][string]$PublishDir,
-    [string]$Version = "1.0.3",
-    [int]$Build = 12,
+    [string]$Version = "1.0.4",
+    [int]$Build = 13,
     [string]$OutDir = "out",
     [string]$UpdatesDir = (Join-Path $PSScriptRoot '..'),
     [string]$Python = "python"
@@ -71,7 +71,11 @@ $setupPath = Join-Path $OutDir $setupName
 $nsi = Join-Path $UpdatesDir "setup\FloeAgent.nsi"
 $makensis = Get-Command makensis -ErrorAction SilentlyContinue
 if (-not $makensis) { throw "makensis not found on PATH" }
-& $makensis.Source "/DAPP_VERSION=$Version" "/DAPP_BUILD=$Build" `
+$index = Join-Path $OutDir "windows-payload.json"
+Get-ChildItem -LiteralPath $PublishDir -Recurse -File | Where-Object { $_.FullName -ne (Join-Path $PublishDir ".floe-install.json") } | ForEach-Object {
+    [PSCustomObject]@{ path = [IO.Path]::GetRelativePath($PublishDir,$_.FullName); sha256 = (Get-FileHash -LiteralPath $_.FullName).Hash }
+} | ConvertTo-Json | Set-Content -Encoding utf8NoBOM -LiteralPath $index
+& $makensis.Source "/DPAYLOAD_INDEX=$index" "/DAPP_VERSION=$Version" "/DAPP_BUILD=$Build" `
     "/DPUBLISH_DIR=$PublishDir" "/DOUT_DIR=$OutDir" $nsi
 if ($LASTEXITCODE -ne 0) { throw "makensis failed with exit $LASTEXITCODE" }
 

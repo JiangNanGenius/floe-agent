@@ -82,6 +82,10 @@ public struct WireStartOperation: Codable, Sendable {
     public var answerRecovery: WireAnswerRecovery?
     /// Optional explicit tier advertised by this core for this model. Nil preserves v1.
     public var reasoningEffort: String?
+    public var contextTokens: Int?
+    public var maxOutputTokens: Int?
+    public var omitReasoningParameters: Bool?
+    public var modelEffort: String?
 
     public init(id: String, baseUrl: String, key: String, model: String,
                 provider: WireProvider, mode: WireMode,
