@@ -68,7 +68,10 @@ internal static class TranscriptReading
         var updated = db.TranscriptBounds(task.Id);
         var partial = db.TranscriptPage(task.Id,updated,updated.Last,true,1).Single();
         Check(db.CurrentReplyMarker(task) == null && db.CurrentReplyMarker(later) is { Limited:false } note &&
-            note.AppliesTo(partial) && !note.AppliesTo(last),"new failed part not old length");
+            note.AppliesTo(partial) && !note.AppliesTo(last) &&
+            !note.AppliesTo(partial with { Message=new("assistant","已收到的部分变") }) &&
+            db.RecoveryFor(later,model) is { Continue:true } retry && retry.Through==partial.Seq,
+            "new failed part not old length");
         var empty = Begin(db,later) with { Outcome="cancelled" };
         db.FinishAnswer(empty,"",model,false,null);
         Check(db.CurrentReplyMarker(empty)==null && db.CurrentReplyMarker(later)==null,"stop without text");

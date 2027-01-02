@@ -9,10 +9,8 @@ internal readonly record struct TranscriptRange(long First, long Last, long Chec
 internal readonly record struct TranscriptRow(long Seq, Message Message);
 
 // Presentation only. Never put these labels into the answer, its copy or a future prompt.
-internal readonly record struct ReplyMarker(long Seq, string? Digest)
+internal readonly record struct ReplyMarker(long Seq, string? Digest, bool Limited)
 {
-    internal bool Limited => Digest != null;
-
     internal bool AppliesTo(TranscriptRow row) => row.Seq == Seq && row.Message.Role == "assistant" &&
         row.Message.Content.Length != 0 && (Digest == null || Digest == Convert.ToHexString(
             System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(row.Message.Content))));
@@ -20,8 +18,9 @@ internal readonly record struct ReplyMarker(long Seq, string? Digest)
 
 internal sealed partial class Store
 {
-    // Only the matching, still-current recovery record proves a model limit. A failed
-    // continuation can reference an earlier answer but its own tail is a separate part.
+    // A digest authenticates the resumable text. Only a completed run with
+    // that boundary indicates a model length limit. A failed stream may
+    // continue from its own tail or reference a previous part.
     internal ReplyMarker? CurrentReplyMarker(Conversation task)
     {
         if (task.Run == null || task.Outcome is not ("completed" or "failed" or "cancelled")) return null;
@@ -32,7 +31,7 @@ internal sealed partial class Store
     private ReplyMarker? ReadMarker(Conversation task)
     {
         using var c = Cmd("""
-            SELECT a.tail,a.answer_digest
+            SELECT a.tail,CASE WHEN a.tail=a.boundary THEN a.answer_digest END
             FROM answer_recovery a
             JOIN threads t ON t.id=a.owner AND t.run=a.run AND t.outcome=a.outcome
             JOIN local_prompt_sources p ON p.owner=a.owner AND p.run=a.run
@@ -40,13 +39,13 @@ internal sealed partial class Store
             WHERE a.owner=@p0 AND a.run=@p1 AND a.outcome=@p2
               AND a.tail=(SELECT MAX(seq) FROM messages WHERE owner=a.owner)
               AND a.boundary>=p.first_seq
-              AND ((a.outcome='completed' AND a.tail=a.boundary AND a.boundary>p.first_seq
+              AND ((a.outcome IN ('completed','failed') AND a.tail=a.boundary AND a.boundary>p.first_seq
                     AND typeof(a.answer_digest)='text' AND length(a.answer_digest)=64)
                 OR (a.outcome IN ('failed','cancelled') AND a.tail>a.boundary))
             """,task.Id,task.Run,task.Outcome);
         using var row = c.ExecuteReader();
         if (!row.Read()) return null;
-        return new ReplyMarker(row.GetInt64(0),task.Outcome == "completed" ? row.GetString(1) : null);
+        return new ReplyMarker(row.GetInt64(0),row.IsDBNull(1) ? null : row.GetString(1),task.Outcome == "completed");
     }
 
     internal TranscriptRange TranscriptBounds(string owner)
