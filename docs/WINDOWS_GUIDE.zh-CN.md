@@ -1,29 +1,39 @@
-<!-- docs-updated: 2026-12-29 -->
+<!-- docs-updated: 2027-01-02 -->
 # Windows 11 x64
 
 <a id="windows-11-x64-公开预览版"></a>
 
-[English](WINDOWS_GUIDE.md) · [1.0.2 下载与说明](https://github.com/JiangNanGenius/floe-agent/releases/tag/floe-windows-v1.0.2) · [其他平台](PUBLIC_DOWNLOADS.zh-CN.md)
+[English](WINDOWS_GUIDE.md) · [1.0.4 下载与说明](https://github.com/JiangNanGenius/floe-agent/releases/tag/floe-windows-v1.0.4) · [其他平台](PUBLIC_DOWNLOADS.zh-CN.md)
 
 ## 1. 核对安装包
 
-1. 已安装旧版时，可在设置中检查更新，确认后才会安装。手动安装请下载 [Floe-Agent-Setup-1.0.2-x64.exe](https://github.com/JiangNanGenius/floe-agent/releases/download/floe-windows-v1.0.2/Floe-Agent-Setup-1.0.2-x64.exe) 和[对应的校验文件](https://github.com/JiangNanGenius/floe-agent/releases/download/floe-windows-v1.0.2/Floe-Agent-Setup-1.0.2-x64.exe.sha256)。ZIP 供更新器使用。
+1. 已安装旧版时，可在设置中检查更新，确认后才会安装。手动安装请下载 [Floe-Agent-Setup-1.0.4-x64.exe](https://github.com/JiangNanGenius/floe-agent/releases/download/floe-windows-v1.0.4/Floe-Agent-Setup-1.0.4-x64.exe) 和[对应的校验文件](https://github.com/JiangNanGenius/floe-agent/releases/download/floe-windows-v1.0.4/Floe-Agent-Setup-1.0.4-x64.exe.sha256)。ZIP 供更新器使用。
 2. 在下载文件夹打开 PowerShell，依次执行下列两行。第一行计算安装包摘要，第二行显示发布者提供的摘要。
 
 ```powershell
-Get-FileHash .\Floe-Agent-Setup-1.0.2-x64.exe -Algorithm SHA256
-Get-Content .\Floe-Agent-Setup-1.0.2-x64.exe.sha256
+Get-FileHash .\Floe-Agent-Setup-1.0.4-x64.exe -Algorithm SHA256
+Get-Content .\Floe-Agent-Setup-1.0.4-x64.exe.sha256
 ```
 
 3. 对比两行中的 64 位十六进制值，忽略大小写。不同就停止，回到发布页重新下载。安装程序没有 Authenticode 签名，Windows 可能显示未知发布者。摘要相符只能核对文件内容。无法确认来源时请勿运行。
 4. 手动升级前先保存工作，从系统托盘退出 Floe Agent，再用原 Windows 账户运行安装程序。首次安装使用当前账户。卸载会保留会话和设置。
 
+安装器里可以选择本机磁盘上的空文件夹。改位置时，请让原安装保留到验证完成。安装位置只决定程序放在哪里。
+
+**工作目录可以另选磁盘。** 打开「设置 → 数据与存储 → 更改工作目录」，选择父目录。Floe 会创建 `Floe Data`，在你完全退出并重启后迁移会话数据库、已保存的附件、任务和缓存。请保留足够的空间，迁移完成前保持磁盘连接。原来单独选择的项目不搬动。应用启动的常用包管理工具会优先使用新目录中的缓存，项目本地依赖、WSL 和自行指定路径的工具另计。
+
 ## 2. 用一个文件试跑
 
-1. 在设置里选择服务商支持的接口，填写服务地址、模型 ID 和自己的密钥。支持 OpenAI Chat Completions、Responses 与 Anthropic Messages。先在「聊天」里发送一句短问题，确认能收到回复。
+1. 打开「设置 → 模型供应商」，按服务商要求选择 OpenAI Chat Completions、Responses 或 Anthropic Messages，填写地址。需要密钥时再填写密钥。若「获取模型」失败，可手填模型 ID。「测试模型调用」会发送一条短消息，可能收费。保存后再用普通任务试一次。Windows 的明文 HTTP 仅支持本机回环地址。
 2. 新建一个空文件夹，放入一份不含敏感数据的 `brief.txt`，把它的上级文件夹关联为项目。用「计划」要求“只读 brief.txt，列出三个待核实的问题”。确认列出的内容能在原文中找到依据。
 3. 需要文件时切到「执行」，要求“将问题写入新文件 review.md，保留原文”。如出现命令审批，核对目标目录、命令和写入位置。用资源管理器打开新文件，并确认原文件未变。
 4. 请求失败时先核对接口类型、地址和模型 ID。能聊天但无法写文件时，检查模式和项目目录。需要 WSL 时先按 [Linux 环境指南](LINUX_GUIDE.zh-CN.md)确认发行版。
+
+### 模型和审批
+
+在「模型供应商」获取列表后，可搜索并选中多个模型，一次保存。在线列表和预设分开标注。刷新失败会保留之前的选项。打开已保存模型，可设置上下文大小、最大输出和思考强度。最大输出可留空，交给供应商决定。若服务不接受思考参数，可勾选「省略思考参数」。智能体和计划共用模型偏好，聊天可单独选强度。隐藏的模型仍可用于审批，停用后会解除审批绑定。
+
+「审批与权限」控制新任务的默认模式。自动审批只处理授权项目内符合条件的文本变更。低风险变更可直接执行，仓库内符合条件的变更由所选审批模型判断，可能向其发送任务说明、相对路径和变更内容。没有模型、判断失败或风险较高时会询问你。完全访问需要二次确认，可另设应用密码。命令、远程写入和网页写入仍需确认。换项目后请重新选择审批模式。
 
 <a id="3-从手机跟进已有任务"></a>
 <a id="device-link"></a>
