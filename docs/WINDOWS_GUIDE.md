@@ -3,16 +3,16 @@
 
 <a id="windows-11-x64-public-preview"></a>
 
-[简体中文](WINDOWS_GUIDE.zh-CN.md) · [1.0.4 downloads and notes](https://github.com/JiangNanGenius/floe-agent/releases/tag/floe-windows-v1.0.4) · [Other platforms](PUBLIC_DOWNLOADS.md)
+[简体中文](WINDOWS_GUIDE.zh-CN.md) · [1.0.5 downloads and notes](https://github.com/JiangNanGenius/floe-agent/releases/tag/floe-windows-v1.0.5) · [Other platforms](PUBLIC_DOWNLOADS.md)
 
 ## 1. Check the installer
 
-1. If you already have Floe, check for updates in Settings and confirm installation when prompted. For a manual install, download [Floe-Agent-Setup-1.0.4-x64.exe](https://github.com/JiangNanGenius/floe-agent/releases/download/floe-windows-v1.0.4/Floe-Agent-Setup-1.0.4-x64.exe) and its [checksum file](https://github.com/JiangNanGenius/floe-agent/releases/download/floe-windows-v1.0.4/Floe-Agent-Setup-1.0.4-x64.exe.sha256). The ZIP is for the updater.
+1. If you already have Floe, check for updates in Settings and confirm installation when prompted. For a manual install, download [Floe-Agent-Setup-1.0.5-x64.exe](https://github.com/JiangNanGenius/floe-agent/releases/download/floe-windows-v1.0.5/Floe-Agent-Setup-1.0.5-x64.exe) and its [checksum file](https://github.com/JiangNanGenius/floe-agent/releases/download/floe-windows-v1.0.5/Floe-Agent-Setup-1.0.5-x64.exe.sha256). The ZIP is for the updater.
 2. Open PowerShell in the download folder. Calculate the installer hash, then display the published checksum.
 
 ```powershell
-Get-FileHash .\Floe-Agent-Setup-1.0.4-x64.exe -Algorithm SHA256
-Get-Content .\Floe-Agent-Setup-1.0.4-x64.exe.sha256
+Get-FileHash .\Floe-Agent-Setup-1.0.5-x64.exe -Algorithm SHA256
+Get-Content .\Floe-Agent-Setup-1.0.5-x64.exe.sha256
 ```
 
 3. Compare all 64 hexadecimal digits, ignoring case. If they differ, stop and download again from the release page. Setup has no Authenticode signature and Windows may show an unknown publisher. A matching hash checks file contents only. Stop if you cannot verify the source.
@@ -33,7 +33,17 @@ Choose an empty folder on a local disk in Setup. When changing locations, leave 
 
 In Model providers, fetch the list, search and select several models, then save once. Presets and online results are labeled separately. A failed refresh keeps the previous selection. Edit a saved model to set context, maximum output and reasoning effort. Leave maximum output blank for the provider default. Turn on Omit reasoning parameters for incompatible services. Agent and Plan share the model preference. Chat has its own choice. Hidden models can review actions. Disabling a model removes its reviewer assignment.
 
-Choose the default for new tasks under Approvals and permissions. Auto approval covers only eligible text edits in authorized projects. Routine changes can proceed directly. Eligible repository edits go to your chosen reviewer, which may receive your instructions, relative paths and proposed changes. Missing reviewers, failed reviews and higher risk require confirmation. Full access requires a second confirmation and supports an optional app password. Commands and remote or web writes still require confirmation. Choose the policy again after moving a task to another project.
+New installations offer startup at sign-in by default. Turn it off in Setup or General settings. Upgrades preserve your choice. Floe requests administrator access at startup. Cancel the Windows prompt to continue with standard permissions. Check the current access level under Approvals.
+
+Ask confirms local project changes and commands individually. Auto approval can allow routine queries and text edits. The chosen reviewer may receive the task instructions, relative paths, commands or proposed changes. Sensitive or inconclusive requests, unavailable reviews and high-risk file changes require confirmation.
+
+**Full access** requires a second confirmation and supports an optional app password. Local commands run with Floe’s current Windows privileges and may affect files outside the project and system settings. Floe blocks recognized destructive commands. Enable this only for trusted tasks. Remote and web writes still require confirmation.
+
+### Skill Hub and long tasks
+
+Open Skill Hub from the sidebar or More actions. In Discover, search for a Windows skill and select View → Get → Save. Your next Agent task can read it. Use Installed to import a local SKILL.md, disable a skill or remove it. Add and save servers under MCP. Connections and calls require approval. Browse the verified iOS catalog online. iOS-only packages cannot be installed on Windows.
+
+Long tasks can continue past 32 rounds. After 128 tool calls in one turn, Floe requests a text-only progress summary. Check results before continuing.
 
 <a id="3-follow-an-existing-task-from-your-phone"></a>
 <a id="device-link"></a>
