@@ -15,6 +15,7 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -367,6 +368,7 @@ class MirrorTestCase(unittest.TestCase):
         self.thread.start()
         self.base = "http://127.0.0.1:%d" % self.server.server_address[1]
         self.tmp = tempfile.mkdtemp(prefix="gitee-mirror-test-")
+        self.addCleanup(shutil.rmtree, self.tmp)
         self.token_file = os.path.join(self.tmp, "token")
         with open(self.token_file, "w", encoding="utf-8") as handle:
             handle.write(TOKEN)
@@ -438,6 +440,48 @@ class MirrorTestCase(unittest.TestCase):
         return [entry for entry in self.state.requests if entry[0] in ("POST", "PATCH", "DELETE")]
 
     # -- tests -------------------------------------------------------------
+
+    def test_linux_release_preserves_both_archives_and_checksums(self):
+        tag = "floe-linux-v1.1.8"
+        release_id = self.state.add_github_release(tag, "Floe Linux", "Linux", prerelease=False)
+        files = {}
+        for variant in ("cli", "desktop"):
+            name = f"floe-linux-{variant}-1.1.8-x86_64.tar.gz"
+            files[name] = variant.encode()
+            files[name + ".sha256"] = f"{sha256_hex(files[name])}  {name}\n".encode()
+        for name, data in files.items():
+            self.state.add_github_asset(release_id, name, data)
+        _, summary = self.run_mirror(tag)
+        self.assertTrue(summary["ok"])
+        self.assertEqual(summary["gates"]["assets"]["uploaded"], 4)
+        for name, data in files.items():
+            self.assertEqual(self.attachment_data(name), data)
+        self.assertTrue(json.loads(self.attachment_data("GITEE-MIRROR-MANIFEST.json"))["complete"])
+        _, rerun = self.run_mirror(tag)
+        self.assertTrue(rerun["ok"])
+        self.assertEqual(rerun["gates"]["assets"]["uploaded"], 0)
+
+    def test_linux_tag_policy_and_latest(self):
+        script = os.path.join(os.path.dirname(SCRIPT), "gitee_release_tags.py")
+        def select(*args, data=""):
+            return subprocess.run([sys.executable, script, *args], text=True,
+                                  input=data, capture_output=True, check=True).stdout.strip()
+        tags = ["v1.7.0-beta.82", "floe-linux-guest-smp-20260928.1",
+                "floe-linux-template-dev-1", "floe-linux-v1.1.5-r1", "floe-linux-v1.1.8"]
+        bad = ["main", "floe-mac-v1.11.43", "floe-windows-v1.0.6", "floe-ios-bridge-v1.0.1",
+               "floe-linux-v1.1", "floe-linux-v1.2.3-r", "floe-linux-v1.1.8/other", "floe-linux-v1.1.8-rc"]
+        self.assertEqual(select("--filter", data="\n".join(bad + tags)).splitlines(), tags)
+        releases = [{"tag_name": tag} for tag in bad] + [
+            {"tag_name": "floe-linux-v2.0.0", "draft": True}, {"tag_name": tags[-1]}]
+        self.assertEqual(select("--latest", data=json.dumps(releases)), tags[-1])
+        for tag in tags:
+            repo = "floe-linux-images" if tag.startswith("floe-linux-v") else "floe-agent"
+            self.assertEqual(select("--tag", tag, "--repository", "auto"), repo)
+        with self.assertRaises(subprocess.CalledProcessError):
+            select("--tag", tags[0], "--repository", "floe-linux-images")
+        for tag in bad + ["floe-linux-v1.1.8\n"]:
+            self.run_mirror(tag, expect=2)
+        self.assertFalse(self.state.requests)
 
     def test_first_sync_uploads_and_verifies(self):
         _, big = self.seed_app_release()
@@ -757,8 +801,9 @@ class MirrorTestCase(unittest.TestCase):
 
     def test_time_budget_defers_work_truthfully(self):
         self.seed_app_release()
+        # Expire before the first transfer even on a fast loopback server.
         _, summary = self.run_mirror(
-            "v1.7.0-beta.82", extra=["--time-budget-minutes", "0.0001"], expect=3
+            "v1.7.0-beta.82", extra=["--time-budget-minutes", "1e-12"], expect=3
         )
         self.assertFalse(summary["ok"])
         self.assertEqual(3, summary["gates"]["assets"]["deferred"])

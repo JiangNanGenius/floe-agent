@@ -10,12 +10,22 @@ Gitee remains a one-way source and Release synchronization channel only. It is n
 
 | 门禁 | 位置 | 覆盖范围 | 验证方式 |
 | --- | --- | --- | --- |
-| refs 门禁 | `.github/workflows/gitee-mirror.yml` 的 `mirror` 作业 | `main`、`v*`、`floe-linux-guest-*`、`floe-linux-template-*` 标签的单向推送 | 推送后比对 Gitee `main` 的 commit SHA 与 GitHub `main`；标签从不强制移动 |
+| refs 门禁 | `.github/workflows/gitee-mirror.yml` 的 `mirror` 作业 | `main`、`v*`、`floe-linux-v*`、`floe-linux-guest-*`、`floe-linux-template-*` 标签的单向推送 | 推送后比对 Gitee `main` 的 commit SHA 与 GitHub `main`；标签从不强制移动 |
 | 发行版门禁 | 同一工作流的 `release-assets` 作业 + `FloeAgent/scripts/sync_release_to_gitee.py` | 一个已发布 Release 的元数据与全部资产 | 每个文件按大小与 SHA-256 校验；生成并回读 `GITEE-MIRROR-MANIFEST.json` |
 
 refs 同步成功**不**代表资产已同步；两者分别报告，不能互相替代。
 
 A successful refs sync does **not** prove asset sync; the two gates are reported separately and never substitute for each other.
+
+## Linux 桌面与命令行 / Linux Desktop and CLI
+
+`floe-linux-vX.Y.Z` 和 `floe-linux-vX.Y.Z-rN` 的发行附件默认同步到 [Linux 专用仓库](https://gitee.com/JiangNanGenius/floe-linux-images/releases)。它与主仓库的附件配额独立。使用 `release_repository=auto` 时，其他受支持的标签仍使用主仓库。工作流与上传脚本共用 `gitee_release_tags.py`，定时同步会跳过草稿和不支持的标签。
+
+Desktop and CLI release assets use the dedicated Linux repository by default. Other supported tags keep the main repository. For an existing immutable release, run the current workflow on `main` with the exact tag. Verify the destination tag commit, both archives, both checksum files and the mirror manifest. Do not move an existing tag.
+
+```bash
+gh workflow run gitee-mirror.yml --ref main -f mirror_refs=false -f release_tag=floe-linux-v1.1.8 -f verify=hash
+```
 
 ## 什么会被镜像 / What is mirrored
 

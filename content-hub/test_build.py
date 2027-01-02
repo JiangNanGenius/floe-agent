@@ -39,13 +39,13 @@ STAGED_IDS = set()
 # equality applies again. A downgrade, an unapproved candidate, or a
 # same-version rewrite is rejected.
 STAGED_VERSIONS = {
-    "floe.help.quickstart": ("1.4.0", "1.5.0"),
-    "floe.providers.compatibility": ("1.1.2", "1.1.6"),
+    "floe.help.quickstart": ("1.4.0", "1.5.1"),
+    "floe.providers.compatibility": ("1.1.6", "1.1.7"),
     "floe.search.providers": ("1.1.0", "1.5.0"),
 }
 
 # The immutable provider archives that must survive this staging step
-# byte-for-byte. The signed feed pins 1.1.2 through its Ed25519 signature;
+# byte-for-byte. The signed feed pins 1.1.6 through its Ed25519 signature;
 # 1.0.0/1.1.0 predate that feed and are pinned here so a stray rebuild cannot
 # silently rewrite any historical version.
 IMMUTABLE_PROVIDER_PACKAGE_SHA256 = {
@@ -54,6 +54,7 @@ IMMUTABLE_PROVIDER_PACKAGE_SHA256 = {
     "1.1.2": "18918f534afa7fd9b378d7f18dce457f28935f8e7675ea004e2af2916b546ec9",
     "1.1.3": "d1451266092fd058489bac8b9a6d59d261abb33b908c847b8e19daa69655ca56",
     "1.1.5": "ea1e15dd73e1d3d0207cc072697cade4c5776527f7dbbc59241f3f5a2af633ae",
+    "1.1.6": "4754ab8b99ec35236bdf6825c046b8a8ce70711451b93ce24e9996f08c1fc16a",
 }
 
 # Historical search archives remain immutable before and after promotion.
@@ -74,11 +75,11 @@ PINNED_PUBLIC_KEY = {
 # sources by build.plan(); these constants ensure a future source drift cannot
 # slip through without an explicit version/review update.
 PROVIDER_CANDIDATE = {
-    "version": "1.1.6",
+    "version": "1.1.7",
     "minimumAppVersion": "1.7.69",
-    "size": 160811,
-    "sha256": "4754ab8b99ec35236bdf6825c046b8a8ce70711451b93ce24e9996f08c1fc16a",
-    "contentDigest": "d3964cea8ec4b2ee0283e41be5f85e2f13088c967674e7b847ea775f39a13691"
+    "size": 145173,
+    "sha256": "34da24b8990341536a53f9b7612fee44e3e4d7749b83e1c31f02b97d8ba97b62",
+    "contentDigest": "947359baa811f453a6763edaf8aba70a63fd3e8c0264663944e897afe0de3c1c"
 }
 
 # Exact staged search-catalog candidate for the new Vertex AI Search adapter.
@@ -227,13 +228,57 @@ class ContentHubBuildTests(unittest.TestCase):
             self.assertEqual(result.returncode, 1)
             self.assertIn("--only-package requires --sign and exactly one package ID", result.stderr)
 
+    def test_help_history_and_staged_archive(self):
+        identifier = "floe.help.quickstart"
+        published, candidate = STAGED_VERSIONS[identifier]
+        history = {
+            "1.0.0": "781ea9b18b7db9188bd778909ddf5082661340e4e92903cf5f9a37ada050002d",
+            "1.4.0": "b67ad910baa6307952b8c26bc8eaed4ddf4770d64bee0ed6007ecb16c08c6516",
+            "1.5.0": "44ffd64122ac77a594a81f536ccbf6defcabddda6eaf123ff003f8bfe0c4c2bc",
+        }
+        packages = build.ROOT / "packages" / identifier
+        for version, digest in history.items():
+            with self.subTest(version=version):
+                data = (packages / version / f"{identifier}.zip").read_bytes()
+                self.assertEqual(hashlib.sha256(data).hexdigest(), digest)
+
+        # Keep the previous staged archive separate from the signed baseline.
+        entry, data = build.load_source("help", build.ROOT / "sources/help" / identifier)
+        self.assertEqual(entry["version"], candidate)
+        self.assertEqual(entry["sha256"], "7a3c714ad379ef9a680390d5c40ac06d573de14d781456a9bf254e30309ae121")
+        self.assertEqual((packages / candidate / f"{identifier}.zip").read_bytes(), data)
+        index = build.check(build.ROOT, build.REPO, build.PATH_PREFIX, build.ROOT / "public-key.json")
+        signed = next(item for item in index["entries"] if item["id"] == identifier)
+        if signed["version"] == published:
+            self.assertEqual(signed["sha256"], history[published])
+        else:
+            self.assertEqual(signed, entry)
+
+    def test_help_rejects_unapproved_or_rewritten_versions(self):
+        identifier = "floe.help.quickstart"
+        entry, _ = build.load_source("help", build.ROOT / "sources/help" / identifier)
+        versions = {identifier: STAGED_VERSIONS[identifier]}
+
+        def validate(source, feed):
+            return build.validate_staged_sources(
+                [source], [feed], {identifier}, set(), versions
+            )
+
+        self.assertEqual(validate(entry, entry), [entry])
+        with self.assertRaisesRegex(ValueError, "source differs from the signed feed"):
+            validate(dict(entry, sha256="0" * 64), entry)
+        with self.assertRaisesRegex(ValueError, "not the approved staged candidate"):
+            validate(dict(entry, version="1.5.0"), entry)
+        with self.assertRaisesRegex(ValueError, "neither the pinned published"):
+            validate(entry, dict(entry, version="1.5.0"))
+
     def test_committed_repo_artifacts_match_sources(self):
         self.assertEqual(
             json.loads((build.ROOT / "public-key.json").read_bytes()),
             PINNED_PUBLIC_KEY,
         )
         # The signed feed keeps its old entries and signature, while the
-        # approved 1.1.6 candidate package must already carry exactly the
+        # approved 1.1.7 candidate package must already carry exactly the
         # deterministic archive built from the current sources.
         state = build.check_staged(
             build.ROOT,
@@ -265,15 +310,15 @@ class ContentHubBuildTests(unittest.TestCase):
         self.assertEqual(candidate_files["ProviderCatalog.json"], (source / "ProviderCatalog.json").read_bytes())
         self.assertEqual(candidate_files["content.json"], (source / "content.json").read_bytes())
 
-        # Before promotion the feed points at the immutable signed 1.1.2
+        # Before promotion the feed points at the immutable signed 1.1.6
         # package; after promotion it must equal the candidate source entry.
         # Either way every historical provider archive remains intact.
         published_provider = next(
             entry for entry in state["index"]["entries"] if entry["id"] == identifier
         )
-        self.assertIn(published_provider["version"], ("1.1.2", PROVIDER_CANDIDATE["version"]))
-        if published_provider["version"] == "1.1.2":
-            self.assertEqual(published_provider["sha256"], IMMUTABLE_PROVIDER_PACKAGE_SHA256["1.1.2"])
+        self.assertIn(published_provider["version"], ("1.1.6", PROVIDER_CANDIDATE["version"]))
+        if published_provider["version"] == "1.1.6":
+            self.assertEqual(published_provider["sha256"], IMMUTABLE_PROVIDER_PACKAGE_SHA256["1.1.6"])
         else:
             self.assertEqual(published_provider, provider)
         for version, digest in IMMUTABLE_PROVIDER_PACKAGE_SHA256.items():
@@ -366,7 +411,7 @@ class ContentHubBuildTests(unittest.TestCase):
         moved = copy.deepcopy(published)
         provider = next(entry for entry in moved if entry["id"] == identifier)
         provider["version"] = "1.1.1"
-        provider["path"] = provider["path"].replace("/1.1.2/", "/1.1.1/")
+        provider["path"] = provider["path"].replace("/1.1.6/", "/1.1.1/")
         with self.assertRaisesRegex(ValueError, "neither the pinned published"):
             build.validate_staged_sources(
                 entries, moved, EXPECTED_IDS, STAGED_IDS,

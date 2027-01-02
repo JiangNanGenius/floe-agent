@@ -7,7 +7,7 @@
 #
 # Two separately visible gates:
 #   * refs gate   — `mirror` job: the main branch (every push) and release tags
-#                   (v*, floe-linux-guest-*, floe-linux-template-*), with a
+#                   (v*, floe-linux-guest-*, floe-linux-template-*, floe-linux-v*), with a
 #                   Gitee-main SHA check.
 #   * release gate — `release-assets` job: one published GitHub release's
 #                   metadata and every asset, mirrored by
@@ -52,6 +52,7 @@ on:
       - 'v*'
       - 'floe-linux-guest-*'
       - 'floe-linux-template-*'
+      - 'floe-linux-v*'
   release:
     # `edited` keeps the Gitee release body/name in sync when a published
     # release is corrected; draft edits are skipped by the resolve step.
@@ -82,8 +83,8 @@ on:
         description: 'Release destination (Linux component repository has independent attachment quota)'
         required: false
         type: choice
-        options: [floe-agent, floe-linux-images]
-        default: floe-agent
+        options: [auto, floe-agent, floe-linux-images]
+        default: auto
       create_linux_repository:
         description: 'Create the dedicated public Linux mirror if missing; never modifies existing repository visibility'
         required: false
@@ -205,6 +206,7 @@ jobs:
 
           # Credential helper: argv/config carry only the variable NAME; the
           # child shell expands the value from the 0600 file at runtime.
+          # shellcheck disable=SC2016
           CRED_HELPER='!f() { printf "username=JiangNanGenius\n"; printf "password=%s\n" "$(cat "$GITEE_TOKEN_FILE")"; }; f'
           ggit() { git -c "credential.helper=${CRED_HELPER}" "$@"; }
 
@@ -221,19 +223,19 @@ jobs:
           # Push the tag that triggered this run, or every release tag on a
           # manual dispatch. Tag refs are immutable under normal operation.
           case "${GITHUB_REF_TYPE:-}" in
-            tag) ggit push $FORCE_FLAGS gitee "refs/tags/${GITHUB_REF_NAME}:refs/tags/${GITHUB_REF_NAME}" ;;
+            tag)
+              python3 FloeAgent/scripts/gitee_release_tags.py --tag="$GITHUB_REF_NAME"
+              ggit push $FORCE_FLAGS gitee "refs/tags/${GITHUB_REF_NAME}:refs/tags/${GITHUB_REF_NAME}" ;;
           esac
           if [ "${GITHUB_EVENT_NAME}" = "repository_dispatch" ] && [ -n "${DISPATCH_TAG:-}" ]; then
-            case "$DISPATCH_TAG" in
-              v[0-9A-Za-z._-]*|floe-linux-guest-[0-9A-Za-z._-]*|floe-linux-template-[0-9A-Za-z._-]*) ;;
-              *) echo "refusing suspicious release tag: $DISPATCH_TAG" >&2; exit 1 ;;
-            esac
+            python3 FloeAgent/scripts/gitee_release_tags.py --tag="$DISPATCH_TAG"
             git rev-parse -q --verify "refs/tags/${DISPATCH_TAG}^{commit}" >/dev/null
             ggit push $FORCE_FLAGS gitee "refs/tags/${DISPATCH_TAG}:refs/tags/${DISPATCH_TAG}"
           fi
           if [ "${GITHUB_EVENT_NAME}" = "workflow_dispatch" ]; then
-            git for-each-ref --format='%(refname:strip=2)' refs/tags | while read -r tag; do
-              case "$tag" in v*|floe-linux-guest-*|floe-linux-template-*) ggit push $FORCE_FLAGS gitee "refs/tags/$tag:refs/tags/$tag" ;; esac
+            git for-each-ref --format='%(refname:strip=2)' refs/tags |
+              python3 FloeAgent/scripts/gitee_release_tags.py --filter | while read -r tag; do
+              ggit push $FORCE_FLAGS gitee "refs/tags/$tag:refs/tags/$tag"
             done
           fi
 
@@ -269,8 +271,6 @@ jobs:
     # Bounded by the largest asset class (an app IPA is ~750 MB: download,
     # upload and verify are sequential streams, never held in RAM).
     timeout-minutes: 360
-    env:
-      GITEE_RELEASE_REPO: JiangNanGenius/${{ github.event_name == 'workflow_dispatch' && inputs.release_repository || 'floe-agent' }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -285,6 +285,7 @@ jobs:
           EVENT_TAG: ${{ github.event.release.tag_name }}
           EVENT_DRAFT: ${{ github.event.release.draft }}
           DISPATCH_TAG: ${{ github.event.client_payload.tag }}
+          REQUESTED_REPO: ${{ github.event_name == 'workflow_dispatch' && inputs.release_repository || 'auto' }}
           INPUT_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.release_tag || '' }}
           RUN_BRANCH: ${{ github.event.workflow_run.head_branch }}
           RUN_CONCLUSION: ${{ github.event.workflow_run.conclusion }}
@@ -317,9 +318,9 @@ jobs:
               # A successful workflow_run usually reports the *source branch*
               # (for example codex/d5-dev-pypi-sources), not a release tag.
               # Resolve the latest published release in that case below.
-              case "$RUN_BRANCH" in
-                v[0-9A-Za-z._-]*|floe-linux-guest-[0-9A-Za-z._-]*|floe-linux-template-[0-9A-Za-z._-]*) TAG="$RUN_BRANCH" ;;
-              esac
+              if python3 FloeAgent/scripts/gitee_release_tags.py --tag="$RUN_BRANCH"; then
+                TAG="$RUN_BRANCH"
+              fi
               ;;
             workflow_dispatch)
               TAG="$INPUT_TAG"
@@ -332,20 +333,14 @@ jobs:
           if [ -z "$TAG" ]; then
             TAG="$(curl -fsS -H @"$HEADER_FILE" \
               "https://api.github.com/repos/${REPO}/releases?per_page=30" \
-              | python3 -c '
-          import json, sys
-          releases = [r for r in json.load(sys.stdin) if not r.get("draft") and not str(r.get("tag_name", "")).startswith(("floe-ios-bridge-v", "floe-windows-v"))]
-          print(releases[0]["tag_name"] if releases else "")
-          ')"
+              | python3 FloeAgent/scripts/gitee_release_tags.py --latest)"
           fi
           if [ -z "$TAG" ]; then
             echo "no published release found to mirror" >&2
             exit 1
           fi
-          case "$TAG" in
-            v[0-9A-Za-z._-]*|floe-linux-guest-[0-9A-Za-z._-]*|floe-linux-template-[0-9A-Za-z._-]*) ;;
-            *) echo "refusing suspicious release tag: $TAG" >&2; exit 1 ;;
-          esac
+          DEST="$(python3 FloeAgent/scripts/gitee_release_tags.py --tag="$TAG" --repository="$REQUESTED_REPO")"
+          echo "GITEE_RELEASE_REPO=JiangNanGenius/$DEST" >> "$GITHUB_ENV"
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
           echo "mirroring release tag: $TAG"
 
@@ -388,21 +383,21 @@ jobs:
 
           # Bounded Gitee upload probe: 16 MiB, deleted again below.
           RELEASE_ID="$(curl -fsS -H @"$GITEE_HEADER" \
-            "https://gitee.com/api/v5/repos/JiangNanGenius/floe-agent/releases/tags/${TAG}" \
+            "https://gitee.com/api/v5/repos/${GITEE_RELEASE_REPO}/releases/tags/${TAG}" \
             | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])')"
           head -c 16777216 /dev/urandom > "${RUNNER_TEMP}/upload-probe.bin"
           set +e
           curl -sS --max-time 240 -o "${RUNNER_TEMP}/upload-probe-response.json" \
             -w 'gitee-upload-16MiB: http=%{http_code} bytes=%{size_upload} seconds=%{time_total} speed_Bps=%{speed_upload}\n' \
             -X POST -H @"$GITEE_HEADER" -F "file=@${RUNNER_TEMP}/upload-probe.bin;type=application/octet-stream" \
-            "https://gitee.com/api/v5/repos/JiangNanGenius/floe-agent/releases/${RELEASE_ID}/attach_files"
+            "https://gitee.com/api/v5/repos/${GITEE_RELEASE_REPO}/releases/${RELEASE_ID}/attach_files"
           PROBE_EXIT=$?
           set -e
           echo "gitee upload probe exit code: ${PROBE_EXIT}"
           head -c 300 "${RUNNER_TEMP}/upload-probe-response.json" || true
           echo
           curl -fsS -H @"$GITEE_HEADER" \
-            "https://gitee.com/api/v5/repos/JiangNanGenius/floe-agent/releases/${RELEASE_ID}/attach_files?per_page=100" \
+            "https://gitee.com/api/v5/repos/${GITEE_RELEASE_REPO}/releases/${RELEASE_ID}/attach_files?per_page=100" \
             | python3 -c '
           import json, sys
           for item in json.load(sys.stdin):
@@ -410,7 +405,7 @@ jobs:
                   print(item["id"])
           ' | while read -r fid; do
             curl -fsS -X DELETE -H @"$GITEE_HEADER" \
-              "https://gitee.com/api/v5/repos/JiangNanGenius/floe-agent/releases/${RELEASE_ID}/attach_files/${fid}" >/dev/null
+              "https://gitee.com/api/v5/repos/${GITEE_RELEASE_REPO}/releases/${RELEASE_ID}/attach_files/${fid}" >/dev/null
             echo "deleted upload-probe.bin attach ${fid}"
           done
           rm -f "${RUNNER_TEMP}/upload-probe.bin"
@@ -433,7 +428,7 @@ jobs:
             JiangNanGenius/floe-linux-images) ;;
             *) echo "Unsupported mirror repository" >&2; exit 1 ;;
           esac
-          case "$TAG" in floe-linux-guest-*|floe-linux-template-*) ;; *) echo "Linux mirror only accepts Linux components" >&2; exit 1;; esac
+          python3 FloeAgent/scripts/gitee_release_tags.py --tag="$TAG" --repository=floe-linux-images
           test "$DIAGNOSE" != "true"
           FLAGS=()
           if [ "$CREATE" = "true" ] && [ "$DRY_RUN" != "true" ]; then FLAGS+=(--create); fi
@@ -460,10 +455,14 @@ jobs:
 
           GITEE_URL="https://gitee.com/${GITEE_RELEASE_REPO}.git"
           git remote add gitee "$GITEE_URL"
+          # shellcheck disable=SC2016
           CRED_HELPER='!f() { printf "username=JiangNanGenius\n"; printf "password=%s\n" "$(cat "$GITEE_TOKEN_FILE")"; }; f'
           # Avoid chunked-upload rewind failures during the initial history transfer.
-          # Bound stalled connections; never force or move the component tag.
-          ggit() { git -c http.version=HTTP/1.1 -c http.postBuffer=268435456 -c http.lowSpeedLimit=1024 -c http.lowSpeedTime=120 -c "credential.helper=${CRED_HELPER}" "$@"; }
+          # Linux desktop tags can add about 500 MiB of history to the component mirror.
+          post_buffer=268435456
+          if [[ "$TAG" == floe-linux-v* ]]; then post_buffer=805306368; fi
+          # Bound stalled connections and never force or move the component tag.
+          ggit() { git -c http.version=HTTP/1.1 -c http.postBuffer="$post_buffer" -c http.lowSpeedLimit=1024 -c http.lowSpeedTime=120 -c "credential.helper=${CRED_HELPER}" "$@"; }
 
           REMOTE_SHA="$(ggit ls-remote gitee "refs/tags/${TAG}" | awk '{print $1}')"
           if [ -z "$REMOTE_SHA" ] && [ "$DRY_RUN" = "true" ]; then
