@@ -1,4 +1,4 @@
-# Floe Linux 1.1.7
+# Floe Linux 1.1.8
 
 在 Linux 终端执行本地任务、连续对话和查询历史。此版本以操作系统账户为信任边界。普通 CLI 不启动监听，也不依赖桌面环境。
 
@@ -13,7 +13,7 @@ The standalone CLI needs no GUI or listener. The device bundle adds an optional 
 Choose one archive for your system and architecture and its matching .sha256 file. Desktop includes the CLI. Start in an empty directory and keep all bundled libraries together. The example uses the x86_64 CLI archive. For Desktop, replace cli with desktop.
 
 ```bash
-bundle=floe-linux-cli-1.1.7-x86_64
+bundle=floe-linux-cli-1.1.8-x86_64
 sha256sum -c "$bundle.tar.gz.sha256" &&
 tar -xzf "$bundle.tar.gz" &&
 export PATH="$PWD/$bundle:$PATH" &&

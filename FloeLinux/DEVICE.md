@@ -2,6 +2,10 @@
 
 Linux 桌面包在原有 CLI 之外提供 `floe-linux device`。三个角色默认关闭，只有 `serve` 监听。设备身份和项目记录由当前系统用户持有。Floe 不提供联网账号、信令、中继或任务存储服务。任务始终在选中的执行机上。普通 `chat` 不调用这些工具。
 
+普通任务会在有进展时继续执行，工具调用和结果翻页没有累计次数限制。反复执行相同操作、或在两种操作之间来回切换却没有新结果时，Floe 会提示模型调整做法，持续空转时停止调用并请求总结。审批、临时聊天和专项任务仍按原有规则处理。
+
+Regular tasks can keep making progress without a fixed total number of tool calls or result pages. If the model repeats an action or alternates between two actions without new results, Floe prompts it to change approach. Continued repetition ends tool use and prompts a summary. Approvals, Temporary Chat and special task budgets still apply.
+
 ## 构建
 
 在匹配目标系统 glibc 的 Linux 上使用 Swift 6.2、Rust、Python 3.11+ 和 patchelf。执行机需要共享核心。Shell 还需要可用的 bubblewrap 和用户命名空间。以下路径均使用绝对路径，STAGE 为尚不存在的目录，OUT 为打包输出目录。

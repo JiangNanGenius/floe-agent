@@ -5,7 +5,7 @@ import re
 from skill_hub import download
 
 REPO = "JiangNanGenius/floe-agent"
-CURRENT = (1, 1, 7)
+CURRENT = (1, 1, 8)
 
 
 def _api():

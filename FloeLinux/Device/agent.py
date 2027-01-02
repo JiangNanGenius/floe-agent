@@ -173,7 +173,7 @@ def terminate(proc):
             stream.close()
 
 
-def output_chunks(proc, poll, timeout):
+def output_chunks(proc, poll, timeout, *, idle=False):
     deadline = time.monotonic() + timeout
     with selectors.DefaultSelector() as selector:
         selector.register(proc.stdout, selectors.EVENT_READ)
@@ -186,11 +186,13 @@ def output_chunks(proc, poll, timeout):
             if not chunk:
                 return
             yield chunk
+            if idle:
+                deadline = time.monotonic() + timeout
 
 
-def lines(proc, poll, timeout=300, limit=1048576, *, strict=False):
+def lines(proc, poll, timeout=300, limit=1048576, *, strict=False, idle=False):
     buffer = bytearray()
-    for chunk in output_chunks(proc, poll, timeout):
+    for chunk in output_chunks(proc, poll, timeout, idle=idle):
         buffer.extend(chunk)
         check(len(buffer) <= limit, "tooLarge")
         while b"\n" in buffer:
@@ -466,6 +468,10 @@ class Worker:
         task_mode = modes.mode(task)
         ordinary = modes.is_ordinary(task) and not task.get("privateFiles")
         tier = reasoning.wire(self.store, cfg, task)
+        # Only normal interactive turns use progress in place of cumulative budgets.
+        limited = checking or answer_recovery.active(task) or any(
+            k in task for k in ("goal", "schedule", "scheduledTurn")
+        )
         launch = [str(self.engine)]
         if sys.platform == "linux":
             launch = [sys.executable, "-IB", str(Path(__file__).with_name("child.py")), str(os.getpid()), *launch]
@@ -476,7 +482,8 @@ class Worker:
             stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,
             start_new_session=True,
-            env={"PATH": "/usr/bin:/bin", "HOME": stage, "LANG": "C.UTF-8", "TMPDIR": stage},
+            env={"PATH": "/usr/bin:/bin", "HOME": stage, "LANG": "C.UTF-8", "TMPDIR": stage,
+                 "FLOE_LIMITED_TURN": "1" if limited else "0"},
         )
 
         def send(op, *, validate=None, **kw):
@@ -859,7 +866,7 @@ class Worker:
                 **(dict(answerRecovery=action) if action else {}),
             )
             seen = set()
-            for line in lines(proc, poll, timeout=300 if checking else 3600):
+            for line in lines(proc, poll, timeout=300 if checking else 3600, idle=not limited):
                 e = decode(line)
                 check(e["id"] == rid and e["v"] == 1)
                 kind = e["event"]
@@ -900,7 +907,7 @@ class Worker:
                     task.pop("_plain", None)
                     check(not action, "providerFailure")
                     call = text(e["callId"])
-                    check(call not in seen and len(seen) < 64)
+                    check(call not in seen and (not limited or len(seen) < 64))
                     seen.add(call)
                     name = text(e["name"])
                     try:

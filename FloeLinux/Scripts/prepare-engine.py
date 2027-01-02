@@ -93,3 +93,37 @@ approval.write_text(contents.replace('return "routine"', 'break'))
 # on corelibs. Keep bounded reads, ephemeral state and same-origin redirects.
 patch("FloeProviders/ModelDiscovery.swift", "private static let session = ASRTransportSecurity.makeHTTPSession()",
       "private static let session = ProviderTransport.streamingEphemeralSession", 1)
+
+# The Linux host names edits and questions differently. Classify completed
+# actions as progress without changing how they are authorized or dispatched.
+core = dest / "Sources/FloeWindowsCore"
+progress = core / "DesktopToolProgress.swift"
+contents = progress.read_text()
+anchor = "private static let mutations: Set<String> = ["
+assert contents.count(anchor) == 1
+progress.write_text(contents.replace(anchor, anchor + '\n        "files.create", "files.edit", "user.question",'))
+
+# Each Worker starts its own engine with a host-selected policy. Preserve the
+# existing ceilings for goal/review, scheduled turns and manual recovery.
+engine = core / "ProviderRunEngine.swift"
+contents = engine.read_text()
+for anchor, replacement in [
+    ("var started = false", """let limited = ProcessInfo.processInfo.environment["FLOE_LIMITED_TURN"] == "1"
+        var rounds = 0, reads = 0
+        var started = false"""),
+    ("started = true", """if limited {
+                rounds += 1
+                guard rounds <= 32 else { emit(.error("maximum tool rounds exceeded")); return }
+            }
+            started = true"""),
+    ("!seen.contains(call.id),", "(!limited || seen.count < 128), !seen.contains(call.id),"),
+    ("result = try await results.read(call)", """if limited {
+                        reads += 1
+                        guard reads <= 32 else { emit(.error("maximum result reads exceeded")); return }
+                    }
+                    result = try await results.read(call)"""),
+]:
+    if contents.count(anchor) != 1:
+        raise RuntimeError(f"Review Linux turn policy for {anchor}")
+    contents = contents.replace(anchor, replacement)
+engine.write_text(contents)
