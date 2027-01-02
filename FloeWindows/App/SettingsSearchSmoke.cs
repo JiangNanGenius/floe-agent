@@ -165,6 +165,14 @@ internal sealed partial class Workbench
         await Choose("web ui",0,"webui",true);
         Check(Id<ToggleSwitch>("webui").IsFocused && app.Web?.Enabled!=true,"WebUI focused without enabling");
         capture(lang+"-web",w);
+        await Choose(T("管理员","Administrator"),7,"windowsAccess",true);
+        Check(Id<TextBlock>("windowsAccess").Text == (WindowsAccess.IsAdministrator() switch
+        {
+            true => T("Floe 正以管理员权限运行。","Floe is running as administrator."),
+            false => T("Floe 正以普通权限运行。","Floe is running with standard permissions."),
+            null => T("无法确认当前 Windows 权限。","Unable to check Windows permissions.")
+        }) && !w.OwnedWindows.Any(),"Windows permission lookup does not request elevation");
+        capture(lang+"-windows-access",w);
         await Choose("模型",1,"addModel");
         Check(prefs.Models.Count==0 && !OwnedWindows.Single().OwnedWindows.Any(),"no model is safe, add stays explicit");
         capture(lang+"-no-model",w);
@@ -274,6 +282,54 @@ internal sealed partial class Workbench
         w.Close();
         await Wait("done",()=>OwnedWindows.Count==0);
         Check(snapshot==System.Text.Json.JsonSerializer.Serialize(db.Load()),"saved settings remain identical");
+        Check(AvailableSize(new PixelRect(0,0,1920,1040),2)==(936,464) &&
+            AvailableSize(new PixelRect(1920,0,2560,1400),1.5)==(1682,877),"monitor work area at 150 and 200 percent");
+        await PressDesktopButton(this.GetLogicalDescendants().OfType<Button>()
+            .Single(b=>AutomationProperties.GetAutomationId(b)=="sidebar.skillhub"));
+        await Wait("hub",()=>OwnedWindows.Count==1);
+        w=OwnedWindows.Single();
+        await Wait("hub cards",()=>SettingsTarget(w,"hub.project-start")?.Bounds.Width>0);
+        capture(lang+"-hub",w);
+        Id<TextBox>("hub.search").Text="project-start";
+        await Wait("search",()=>!Id<Button>("hub.meetings").IsVisible || !Id<Button>("hub.meetings").IsEffectivelyVisible);
+        await PressDesktopButton(Id<Button>("hub.project-start"));
+        await Wait("detail",()=>SettingsTarget(w,"hub.get")?.Bounds.Width>0);
+        await PressDesktopButton(Id<Button>("hub.get"));
+        await Wait("get",()=>SettingsTarget(w,"hub.get")==null);
+        await PressDesktopButton(Id<Button>("hub.tab.1"));
+        await Wait("installed",()=>SettingsTarget(w,"skills.on.0.toggle")?.Bounds.Width>0);
+        await PressDesktopButton(Id<Button>("skills.on.0.toggle"));
+        await Wait("disabled",()=>SettingsTarget(w,"skills.off.0.toggle")?.Bounds.Width>0);
+        await PressDesktopButton(Id<Button>("skills.off.0.toggle"));
+        await PressDesktopButton(Id<Button>("hub.tab.2"));
+        await Wait("MCP",()=>SettingsTarget(w,"addServer")?.Bounds.Width>0);
+        Id<TextBox>("extensions").Text="Docs";
+        Id<TextBox>("mcpURL").Text="https://example.invalid/mcp";
+        await PressDesktopButton(Id<Button>("addServer"));
+        await Wait("new MCP",()=>SettingsTarget(w,"mcp.on.0.toggle")?.Bounds.Width>0);
+        w.Width=490;
+        await Task.Delay(320);
+        capture(lang+"-hub-compact",w);
+        await PressDesktopButton(Id<Button>("mcp.on.0.toggle"));
+        await PressDesktopButton(Id<Button>("hub.save"));
+        await Wait("save",()=>OwnedWindows.Count==0);
+        var stored=db.Load();
+        Check(stored.Extensions.Contains("win-project-start") && stored.PausedExtensions.Contains("example.invalid") &&
+            !stored.Extensions.Contains("example.invalid"),"hub search, install, toggle and MCP save");
+        await using var service=new Extensions.ExtensionService(db.DirectoryPath,(_,_)=>throw new InvalidOperationException());
+        await service.ConfigureAsync(stored.Extensions,default);
+        var markdown=await service.ExecuteAsync("skill.read",new() { ["skill"]="win-project-start" },"agent",default);
+        Check(markdown.Contains("启动") && markdown.Contains("project"),"installed Windows skill available to Agent");
+        foreach(var guide in Extensions.WindowsSkillHub.Guides) ExtensionDraft.CheckSkill(guide.Reference);
+        if (Environment.GetEnvironmentVariable("FLOE_TEST_SIGNED_CATALOG") is string path)
+        {
+            var bytes=File.ReadAllBytes(path+".json");
+            var sig=File.ReadAllBytes(path+".sig");
+            Check(SkillHubCatalog.Verify(bytes,sig).Length>0,"signed iOS catalog");
+            bytes[0]^=1;
+            try { SkillHubCatalog.Verify(bytes,sig); throw new InvalidOperationException("Accepted modified catalog"); }
+            catch (InvalidDataException) { Check(true,"modified catalog rejected"); }
+        }
     }
 }
 #endif

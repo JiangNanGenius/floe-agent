@@ -139,7 +139,7 @@ internal sealed partial class Workbench
         runningGoal = true;
         try
         {
-            await app.Run(task, message, run, consumedDraft: consumed, goal: turn, goalReceipt: goalReceipt);
+            await app.Run(task, message, run, consumedDraft: consumed, goal: turn, goalReceipt: goalReceipt, desktopCommandPolicy: true);
             if (closing || Exiting || updating || app.Active != null) return;
             var latest = db.Threads().Find(t => t.Id == task.Id && t.Run == run);
             if (latest == null || db.GoalFor(latest) is not { State: "due" } due) return;

@@ -10,7 +10,7 @@
 //   * stateDirectory: durable host state (undo journal). May be "" to use a
 //     temp location.
 //   * approve: (risk, detail) => Task<bool>. Called with risk "high" and the
-//     exact command text before every exec.shell spawn.
+//     exact command text unless the desktop supplies a typed approveShell callback.
 //   * output: streaming sink for exec output lines and prewrite diffs.
 //
 //   Describe(mode)      -> JsonArray of {name, description, parameters}.
@@ -53,7 +53,8 @@ public sealed class ToolHost : IDisposable
 
     public ToolHost(string root, string stateDirectory,
         Func<string, string, Task<bool>> approve, Action<string> output,
-        Func<FileStream, string, (uint Volume, ulong Index)>? fileIdentity = null, string? dataRoot = null)
+        Func<FileStream, string, (uint Volume, ulong Index)>? fileIdentity = null, string? dataRoot = null,
+        Func<ShellTools.ShellRequest, Task<bool>>? approveShell = null)
     {
         _fileIdentity = fileIdentity;
         _approve = approve ?? throw new ArgumentNullException(nameof(approve));
@@ -61,7 +62,7 @@ public sealed class ToolHost : IDisposable
         var hasWorkspace = !string.IsNullOrWhiteSpace(root);
         _guard = hasWorkspace ? new WorkspaceGuard(root) : null;
         _undo = new UndoLog(stateDirectory, _guard?.Root ?? string.Empty);
-        _shell = new ShellTools(_approve, _output, _jobs, dataRoot);
+        _shell = new ShellTools(_approve, _output, _jobs, dataRoot, approveShell);
         _web = new WebTools(_output, _jobs);
     }
 

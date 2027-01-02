@@ -23,6 +23,11 @@ public static class SkillDiscovery
 {
     public static SkillDocument Load(string path)
     {
+        if (WindowsSkillHub.Find(path) is { } guide)
+        {
+            var fields = ParseFrontmatter(path, guide.Markdown);
+            return new SkillDocument(fields.Item1, fields.Item2, path, guide.Markdown);
+        }
         string text;
         try
         {

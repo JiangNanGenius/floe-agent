@@ -2,8 +2,8 @@
 # Release-bound Windows runner. Build first, test the installed package, then expose the exact bytes as CI artifacts.
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path "$PSScriptRoot\..").Path
-$version = '1.0.4'
-$build = 13
+$version = '1.0.5'
+$build = 14
 $payload = "$root\out\app"
 $release = New-Item -ItemType Directory "$root\out\release"
 $evidence = New-Item -ItemType Directory -Force "$root\out\evidence"
@@ -59,7 +59,7 @@ $wanted = foreach ($language in @('zh','en')) {
 }
 $actual = @($lines | Where-Object { $_ -clike 'PASS approval *' })
 if ($actual.Count -ne 16 -or ($wanted -join [Environment]::NewLine) -cne ($actual -join [Environment]::NewLine)) { throw 'Approval case sequence mismatch' }
-if ($lines -cnotcontains 'PASS 1.0.0 to 1.0.1 to 1.0.2 to 1.0.3 to 1.0.4 and monotonic patch/build checks') { throw 'Missing upgrade checks' }
+if ($lines -cnotcontains 'PASS 1.0.0 to 1.0.1 to 1.0.2 to 1.0.3 to 1.0.4 to 1.0.5 and monotonic patch/build checks') { throw 'Missing upgrade checks' }
 Assert-ApprovalInputs
 $actual
 Write-Output 'PASS 16 approval previews against five release assemblies and update routing before install'
@@ -76,11 +76,18 @@ Invoke-FloeChecks '--provider-requests' 3
 Invoke-FloeChecks '--workspace-return' 23
 Invoke-FloeChecks '--transcript-reading' 12
 Invoke-FloeChecks '--office-delivery' 15
+Invoke-FloeChecks '--windows-access' 12
 function Invoke-FloeSetup([string]$path) {
     $process = Start-Process -FilePath $path -ArgumentList '/S' -PassThru
     if (!$process.WaitForExit(180000) -or $process.ExitCode -ne 0) { throw "Installation step failed: $path" }
 }
+$runKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
+function Get-FloeLogin {
+    if (Test-Path -LiteralPath $runKey) { (Get-ItemProperty -LiteralPath $runKey -ErrorAction Stop).FloeAgent }
+}
+if (Get-FloeLogin) { throw 'Expected a clean sign-in entry' }
 Invoke-FloeSetup $installer
+if ((Get-FloeLogin) -ne ('"' + $installation + '\current\FloeAgent.exe" --tray')) { throw 'Sign-in entry missing' }
 $app = "$installation\current\FloeAgent.exe"
 if (!(Test-Path $app)) { throw 'Start entry missing after installation' }
 foreach ($file in (Get-Content "$root\out\windows-payload.json" -Raw | ConvertFrom-Json)) {
@@ -108,6 +115,7 @@ $custom = "$qaRoot\中文 路径 (测试)\Floe Agent"
 $move = Start-Process -FilePath $installer -ArgumentList "/S /D=$custom" -PassThru
 if (!$move.WaitForExit(180000) -or $move.ExitCode -ne 0) { throw 'Relocation failed' }
 $entry = Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Floe Agent'
+if ((Get-FloeLogin) -ne ('"' + $custom + '\current\FloeAgent.exe" --tray')) { throw 'Sign-in path stale after move' }
 if ($entry.InstallLocation -ne $custom -or (Test-Path $app) -or (Test-Path "$installation\versions") -or
     (Get-Item -LiteralPath "$custom\current").LinkType -ne 'Junction') { throw 'Relocation layout mismatch' }
 foreach ($file in (Get-Content "$root\out\windows-payload.json" -Raw | ConvertFrom-Json)) {
@@ -122,12 +130,13 @@ if ($LASTEXITCODE) { throw 'Relocated provider protocol tests failed' }
 Invoke-FloeSetup "$custom\uninstall.exe"
 $uninstallKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Floe Agent'
 for ($i=0; $i -lt 45 -and (Test-Path $uninstallKey); $i++) { Start-Sleep 1 }
+if (Get-FloeLogin) { throw 'Sign-in entry left behind' }
 if ((Test-Path "$custom\current") -or (Test-Path $uninstallKey)) { throw 'Relocated application still installed' }
 if ((Test-Path $app) -or !(Test-Path $sentinel) -or (Get-Content $sentinel) -ne 'keep') { throw 'Uninstall failed to preserve user files' }
 # Exercise the published installer, independently of the staged release files.
 $oldDir = New-Item -ItemType Directory -Path (Join-Path $env:RUNNER_TEMP ([guid]::NewGuid().ToString('N')))
 $setupHash = (Get-FileHash -LiteralPath $installer -Algorithm SHA256).Hash
-foreach ($baseline in @('1.0.3', '1.0.2', '1.0.1', '1.0.0', '1.0.0-preview.8')) {
+foreach ($baseline in @('1.0.4', '1.0.3', '1.0.2', '1.0.1', '1.0.0', '1.0.0-preview.8')) {
     $oldName = "Floe-Agent-Setup-$baseline-x64.exe"
     $oldExe = Join-Path $oldDir.FullName $oldName
     Invoke-WebRequest -Uri "https://github.com/JiangNanGenius/floe-agent/releases/download/floe-windows-v$baseline/$oldName" -OutFile $oldExe -MaximumRetryCount 0 -TimeoutSec 180

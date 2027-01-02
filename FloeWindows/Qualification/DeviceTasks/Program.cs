@@ -5,6 +5,11 @@ using System.Security.Cryptography;
 using Floe.Windows;
 using Floe.Windows.Link;
 
+if (args is ["--windows-access", "--smoke-test"])
+{
+    await WindowsAccessTests.Verify();
+    return;
+}
 if (args is ["--provider-requests", "--smoke-test"])
 {
     await ProviderRequestTests.Verify();

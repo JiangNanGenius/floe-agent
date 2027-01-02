@@ -79,7 +79,7 @@ internal sealed class WindowsLoginEntry : ILoginEntry
     public LoginCommand? Read()
     {
         using var key = Registry.CurrentUser.OpenSubKey(Key);
-        if (key == null) throw new IOException();
+        if (key == null) return null;
         var value = key.GetValue(Name, null, RegistryValueOptions.DoNotExpandEnvironmentNames);
         if (value == null) return null;
         if (value is not string text) throw new IOException();
@@ -87,7 +87,8 @@ internal sealed class WindowsLoginEntry : ILoginEntry
     }
     public void Write(LoginCommand? command)
     {
-        using var key = Registry.CurrentUser.OpenSubKey(Key, true) ?? throw new IOException();
+        using var key = command == null ? Registry.CurrentUser.OpenSubKey(Key, true) : Registry.CurrentUser.CreateSubKey(Key, true);
+        if (key == null) return;
         if (command == null) key.DeleteValue(Name, false);
         else key.SetValue(Name, command.Value, command.Expand ? RegistryValueKind.ExpandString : RegistryValueKind.String);
     }

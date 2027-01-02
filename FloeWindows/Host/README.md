@@ -1,12 +1,12 @@
 # Floe Windows Host
 
 Standalone native tool host for Floe on Windows — namespace `Floe.Windows.Host`,
-target `net10.0`, Windows 11 x64 `1.0.4`.
+target `net10.0`, Windows 11 x64 `1.0.5`.
 
 The host exposes Floe's canonical tool surface (workspace file tools, bounded
 shell execution, public web tools) behind one small API that a coordinator
 (app, bridge or agent runtime) drives directly. It stores no credentials,
-never elevates, and confines every path to a single workspace root.
+inherits the desktop process token and confines workspace file tools and command working directories to a single workspace root.
 
 ## Public API
 
@@ -71,10 +71,10 @@ Behavior notes:
   move into place; each commit records the previous bytes in
   `stateDirectory/undo/<rootKey>/` and is reversible via `workspace.undo`
   (refused if the file changed after the recorded write).
-* **exec.shell**: `approve` receives `("high", "exec.shell host=<h> cwd=<c>\n<exact command>")`
-  before every spawn, including repeats and background starts. `cwd` is
-  workspace-relative and the directory is **not a sandbox** — the command
-  runs unelevated with the host user's privileges. `timeoutPolicy="hard"`
+* **exec.shell** passes a typed request to the desktop approval policy before
+  every spawn, including background starts. Hosts without that callback use
+  the interactive review callback. Commands inherit the current Windows
+  privileges and can access paths outside the working directory. `timeoutPolicy="hard"`
   kills the tree at `timeout` (reported `exit=124`); a bare `timeout` is
   advisory and never kills. stdout/stderr stream line-by-line to `output`
   (`[stdout] …`) and are captured with a 64 KiB cap (max 256 KiB).

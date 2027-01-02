@@ -4,8 +4,8 @@
     <TargetFramework>net10.0</TargetFramework>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
-    <Version>1.0.4</Version>
-    <FileVersion>1.0.4.13</FileVersion>
+    <Version>1.0.5</Version>
+    <FileVersion>1.0.5.14</FileVersion>
     <ApplicationIcon>Floe.ico</ApplicationIcon>
     <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
     <RootNamespace>Floe.Windows</RootNamespace>
@@ -13,6 +13,9 @@
   <PropertyGroup Condition="'$(OS)' == 'Windows_NT' Or '$(EnableWindowsTargeting)' == 'true'">
     <TargetFramework>net10.0-windows</TargetFramework>
     <UseWindowsForms>true</UseWindowsForms>
+    <!-- Avalonia owns the entry point. DPI awareness must precede the first HWND. -->
+    <NoWarn>$(NoWarn);WFO0003</NoWarn>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
   </PropertyGroup>
   <ItemGroup>
     <Using Remove="System.Windows.Forms"/>

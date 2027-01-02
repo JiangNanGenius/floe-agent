@@ -99,6 +99,12 @@ internal sealed class ExtensionDraft
     internal void RemoveSkill(Entry entry)
     {
         if (entry.Kind != "skills") throw new InvalidOperationException();
+        Remove(entry);
+    }
+
+    internal void Remove(Entry entry)
+    {
+        if (entry.Kind is not ("skills" or "mcp")) throw new InvalidOperationException();
         Inspect(entry);
         var rows = Rows(entry.Enabled,entry.Kind);
         if (entry.Index < 0 || entry.Index >= rows.Count || !ReferenceEquals(rows[entry.Index],entry.Value))
@@ -112,6 +118,7 @@ internal sealed class ExtensionDraft
 
     internal static SkillDocument ReadLocalSkill(string path)
     {
+        if (WindowsSkillHub.Find(path) != null) return SkillDiscovery.Load(path);
         if (!Path.IsPathFullyQualified(path) || path.StartsWith(@"\\", StringComparison.Ordinal) ||
             path.StartsWith("//", StringComparison.Ordinal)) throw new InvalidDataException();
         var full = Path.GetFullPath(path);

@@ -13,7 +13,7 @@ internal sealed partial class Workbench
 
     // One modal owner. The same controls remain mounted when switching between
     // a split view and a compact list/detail stack, including unsaved fields.
-    private sealed class SettingsNavigation(Workbench app, Window window)
+    private sealed class SettingsNavigation(Workbench app, Window window, string? destination = null)
     {
         private readonly Grid frame = GridOf("184,*");
         private readonly Grid categories = GridOf("*","*,Auto");
@@ -85,7 +85,7 @@ internal sealed partial class Workbench
             child.IsVisible=InChild;
             back.IsVisible=compact || editing || InChild;
             back.Content="‹  "+(InChild ? app.T("返回","Back") : editing
-                ? app.T("模型供应商","Model providers") : app.T("设置","Settings"));
+                ? app.T("模型供应商","Model providers") : destination ?? app.T("设置","Settings"));
         }
         internal void Show(Button current, bool edit)
         {

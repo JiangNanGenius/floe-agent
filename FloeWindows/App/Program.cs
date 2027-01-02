@@ -43,11 +43,13 @@ internal sealed class Program : Application
                     return 3;
                 return UpdateApplyMode.TryHandleApply(args, out var code) ? code : 3;
             }
+            if (WindowsAccess.Prepare(args) is int result) return result;
             StartupHealth.RegisterPendingFromCommandLine(args);
         }
         using var guard = new Mutex(true, @"Local\FloeAgent.Desktop." + (Smoke ? Environment.ProcessId.ToString() : "main"), out var first);
 #if WINDOWS
-        using var signal = new EventWaitHandle(false, EventResetMode.AutoReset, @"Local\FloeAgent.Reveal." + (Smoke ? Environment.ProcessId.ToString() : "main"));
+        using var signal = new EventWaitHandle(false, EventResetMode.AutoReset,
+            Smoke ? @"Local\FloeAgent.Reveal."+Environment.ProcessId : WindowsAccess.RevealEvent);
         if (!first) { if (!args.Contains("--tray")) signal.Set(); return 0; }
         activate = signal;
         if (!Smoke)

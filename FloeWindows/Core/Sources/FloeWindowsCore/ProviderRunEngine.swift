@@ -18,9 +18,10 @@ import FloeDesktopResults
 
 public actor ProviderRunEngine {
 
-    /// Hard ceiling on provider rounds per run (each round = one streaming
-    /// request). The runtime's own tool budget for one user turn.
-    public static let maximumToolRounds = 32
+    /// Match the host's per-turn call budget. A final text response never
+    /// consumes a tool slot, even for a long sequence of single-call rounds.
+    public static let maximumToolCalls = 128
+    private static let maximumResultReads = 32
 
     public struct Configuration: Sendable {
         public var runID: String
@@ -181,6 +182,8 @@ public actor ProviderRunEngine {
         }
 
         var rounds = 0
+        var requestedSummary = false
+        var batchTooLarge = false
         while !cancelRequested {
             // A manual recovery authorizes one text request, never a second round.
             if config.answerRecovery != nil && (rounds != 0 || !steerQueue.isEmpty) {
@@ -197,17 +200,22 @@ public actor ProviderRunEngine {
                 steerQueue.removeAll()
             }
 
-            rounds += 1
-            guard rounds <= Self.maximumToolRounds else {
-                emit(.error("maximum tool rounds (\(Self.maximumToolRounds)) exceeded"))
-                emittedTerminal = true
-                return
+            let finishOnly = seen.count >= Self.maximumToolCalls || rounds >= Self.maximumToolCalls || batchTooLarge
+            if finishOnly {
+                if requestedSummary {
+                    emit(.error(FloeL10n.isChinese ? "本轮工具调用已结束，请查看进度后继续。" :
+                        "Tool limit reached. Check progress before continuing."))
+                    return
+                }
+                requestedSummary = true
+                baseMessages.append(ProviderMessage(role: "system", text:
+                    "The tool budget for this turn is exhausted. No more actions are available. Respond in the user's language using the results already obtained. Distinguish verified results from unfinished work and say what remains. Do not call tools."))
             }
-
+            rounds += 1
             let replay = await results.replay(replayedPairs, receipts: receipts, config: config)
             guard !cancelRequested, !Task.isCancelled else { throw CancellationError() }
-            let canRead = !replay.references.isEmpty
-            let schemas = config.toolSchemas + (canRead ? [paging] : [])
+            let canRead = !finishOnly && reads < Self.maximumResultReads && !replay.references.isEmpty
+            let schemas = finishOnly ? [] : config.toolSchemas + (canRead ? [paging] : [])
             do {
                 let window = config.model.limits.contextTokens
                 // Small local models need room for the input even with the
@@ -230,7 +238,7 @@ public actor ProviderRunEngine {
                 contentMessages: baseMessages,
                 replayedToolPairs: replay.pairs,
                 toolSchemas: schemas,
-                allToolNames: config.allToolNames + (canRead ? [paging.name] : []),
+                allToolNames: finishOnly ? [] : config.allToolNames + (canRead ? [paging.name] : []),
                 reasoningPolicy: config.reasoningPolicy,
                 ephemeralTransport: false,
                 diagnosticRunID: config.runID
@@ -243,6 +251,7 @@ public actor ProviderRunEngine {
             }
             let stream = adapter.stream(request: request, credentials: config.credentials)
             var roundCalls: [ToolCall] = []
+            var roundReads = 0
             var roundText = ""
             var roundReasoning = ""
             var providerError: String?
@@ -262,8 +271,13 @@ public actor ProviderRunEngine {
                         emit(.delta(delta.text))
                     case .reasoningSummary(let summary):
                         roundReasoning += summary.text
-                        emit(.delta(summary.text))
+                        // Provider reasoning may be required for replay, never for visible answer text.
                     case .toolRequest(var call):
+                        if finishOnly {
+                            emit(.error(FloeL10n.isChinese ? "本轮工具调用已结束，请查看进度后继续。" :
+                                "Tool limit reached. Check progress before continuing."))
+                            return
+                        }
                         guard config.answerRecovery == nil else {
                             emit(.error("unexpected tool request"))
                             return
@@ -274,12 +288,19 @@ public actor ProviderRunEngine {
                         // Validate the entire batch before any dispatch. Only a
                         // previous round can have offered the runtime-owned tool.
                         guard !call.id.isEmpty, call.id == call.id.trimmingCharacters(in: .whitespacesAndNewlines),
-                              seen.count < 128, seen.insert(call.id).inserted,
+                              !seen.contains(call.id),
                               schemas.contains(where: { $0.name == call.toolName }),
                               call.toolName != paging.name || canRead else {
                             emit(.error("unexpected or duplicate tool request"))
                             return
                         }
+                        if seen.count >= Self.maximumToolCalls ||
+                            (call.toolName == paging.name && reads + roundReads >= Self.maximumResultReads) {
+                            batchTooLarge = true
+                            break
+                        }
+                        seen.insert(call.id)
+                        if call.toolName == paging.name { roundReads += 1 }
                         roundCalls.append(call)
                     case .error(let normalized):
                         providerError = normalized.providerMessage.isEmpty
@@ -322,6 +343,8 @@ public actor ProviderRunEngine {
             // As in AgentRuntime, an already assembled tool batch can hand
             // off to the host. A bare EOF never authorizes another request.
             if cancelRequested || Task.isCancelled { throw CancellationError() }
+            // Never dispatch a partial batch if it crosses the limit.
+            if batchTooLarge && !finishOnly { continue }
             guard !roundCalls.isEmpty else {
                 if !steerQueue.isEmpty { continue }
                 guard sawCompleted else {
@@ -329,7 +352,13 @@ public actor ProviderRunEngine {
                     return
                 }
                 // endTurn (or a completed event with no calls): the run is done.
-                emit(.done(lengthLimited: lengthLimited && !roundText.isEmpty && roundReasoning.isEmpty))
+                guard !roundText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
+                    (!finishOnly && roundReasoning.isEmpty) else {
+                    emit(.error(FloeL10n.isChinese ? "模型未返回正文，请查看任务进度后继续。" :
+                        "No visible reply. Check progress before continuing."))
+                    return
+                }
+                emit(.done(lengthLimited: lengthLimited && !roundText.isEmpty))
                 emittedTerminal = true
                 return
             }
@@ -340,10 +369,6 @@ public actor ProviderRunEngine {
                 let localRead = call.toolName == paging.name
                 if localRead {
                     reads += 1
-                    guard reads <= Self.maximumToolRounds else {
-                        emit(.error("maximum result reads exceeded"))
-                        return
-                    }
                     result = try await results.read(call)
                 } else {
                     let arguments = (try? JSONDecoder().decode(AnyJSON.self, from: call.argumentsJSON)) ?? .object([:])

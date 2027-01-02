@@ -201,7 +201,7 @@ public enum WireError: Error, Sendable, CustomStringConvertible {
 
 /// Events emitted on stdout, one JSON object per line.
 public enum WireOutboundEvent: Sendable {
-    /// Incremental assistant text (also used for reasoning summaries).
+    /// Visible assistant text only. Provider reasoning stays inside the engine.
     case delta(id: String, text: String)
     /// A model-requested tool invocation awaiting a `result` operation.
     case tool(id: String, callId: String, name: String, arguments: AnyJSON)

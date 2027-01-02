@@ -90,7 +90,7 @@ internal sealed partial class Workbench
         if (m.Role == "activity")
         {
             var tool = Plain(ActivityText(m));
-            tool.Foreground = Muted; tool.FontSize = 12; tool.LineHeight = 19;
+            tool.Foreground = Muted; tool.FontSize = 14; tool.LineHeight = 22;
             return FoldText(tool, 3);
         }
         var content = TranscriptBody(m);
@@ -144,8 +144,8 @@ internal sealed partial class Workbench
     {
         Text = value,
         TextWrapping = TextWrapping.Wrap,
-        FontSize = 15,
-        LineHeight = 23,
+        FontSize = 16,
+        LineHeight = 25,
         Foreground = Ink
     };
     // Use the same credential placeholder for display, selection, copy and reuse.
@@ -161,7 +161,7 @@ internal sealed partial class Workbench
         var toggle = new Button
         {
             Background = Brushes.Transparent, BorderThickness = new(0),
-            Padding = new(0, 4), Foreground = Accent, FontSize = 12
+            Padding = new(0, 4), Foreground = Accent, FontSize = 14
         };
         void Expand(bool expanded)
         {
@@ -253,7 +253,7 @@ internal sealed partial class Workbench
         var editor = new TextBox
         {
             Text = content, IsReadOnly = true, AcceptsReturn = true, ClearSelectionOnLostFocus = false,
-            TextWrapping = TextWrapping.Wrap, FontSize = 15, Padding = new(14)
+            TextWrapping = TextWrapping.Wrap, FontSize = 16, Padding = new(14)
         };
         var window = new Window
         {

@@ -22,10 +22,11 @@ internal sealed partial class Workbench
     private ScrollViewer? sidebarScroll;
 
     // One 24-unit line grid across the Windows desktop. No symbol font dependency.
-    private Control Glyph(string name, IBrush? color = null, int size = 17)
+    private Control Glyph(string name, IBrush? color = null, int size = 20)
     {
         string lines = name switch
         {
+            "hub" => "M12 2L22 7L12 12L2 7Z M2 12L12 17L22 12 M2 17L12 22L22 17",
             "creative" => "M15 4H4V20H20V12 M9 15L10 11L19 2L22 5L13 14Z",
             "space" => "M3 3H10V10H3Z M14 3H21V10H14Z M3 14H10V21H3Z M14 14H21V21H14Z",
             "calc" => "M5 2H19V22H5Z M8 6H16V9H8Z M8 13H9 M12 13H13 M16 13H17 M8 17H9 M12 17H13 M16 17H17",
@@ -68,7 +69,7 @@ internal sealed partial class Workbench
         };
         return new Viewbox { Width = size, Height = size, Child = new Avalonia.Controls.Shapes.Path {
             Width = 24, Height = 24, Data = Geometry.Parse(lines), Stroke = color ?? Accent,
-            StrokeThickness = name == "more" ? 3.3 : 1.8, StrokeLineCap = PenLineCap.Round, StrokeJoin = PenLineJoin.Round
+            StrokeThickness = name == "more" ? 3.5 : 2.0, StrokeLineCap = PenLineCap.Round, StrokeJoin = PenLineJoin.Round
         }};
     }
 
@@ -105,8 +106,8 @@ internal sealed partial class Workbench
 
     private void NavStyle(Button b, string icon, string label, bool highlight = false)
     {
-        var content = GridOf("26,*");
-        var text = Place(content, Single(label, 14, highlight), 1);
+        var content = GridOf("30,*");
+        var text = Place(content, Single(label, 15, highlight), 1);
         if (highlight) text.Foreground = navLabel;
         Place(content, Glyph(icon, highlight ? navLabel : navInk));
         b.Content = content;
@@ -134,10 +135,10 @@ internal sealed partial class Workbench
 
     private void SetChip(Button b, string icon, string label, double width)
     {
-        var content = GridOf("22,*");
-        Place(content, Glyph(icon, Muted, 15));
-        Place(content, Single(label, 12), 1).Foreground = Muted;
-        b.Padding = new(7, 5);
+        var content = GridOf("25,*");
+        Place(content, Glyph(icon, Muted, 18));
+        Place(content, Single(label, 14), 1).Foreground = Muted;
+        b.Padding = new(8, 6);
         b.Content = content;
         b.MaxWidth = width;
         b.CornerRadius = new(12);
@@ -178,7 +179,12 @@ internal sealed partial class Workbench
         var column = host.ColumnDefinitions[0];
         // Keep the 540-unit detail area available at the minimum window size.
         // A temporary layout cap must not overwrite the user's preferred width.
-        host.SizeChanged += (_, e) => column.MaxWidth = Math.Clamp(e.NewSize.Width - 540, 190, 320);
+        host.SizeChanged += (_, e) =>
+        {
+            column.MaxWidth = Math.Clamp(e.NewSize.Width - 540, 190, 320);
+            if (host==shell && e.NewSize.Width is >0 and <730 && e.PreviousSize.Width is <=0 or >=730 && !collapsed)
+                SetSidebar(true);
+        };
         column.PropertyChanged += (_, e) =>
         {
             if (shell == host && !collapsed && e.Property == ColumnDefinition.WidthProperty && column.Width.IsAbsolute)
@@ -338,6 +344,9 @@ internal sealed partial class Workbench
         creative=Nav("creative",T("创意模式","Creative"),OpenCreative);
         AutomationProperties.SetAutomationId(creative,"sidebar.creative");
         destinations.Children.Add(creative);
+        var hub = Nav("hub","Skill Hub",SkillHubDialog);
+        AutomationProperties.SetAutomationId(hub,"sidebar.skillhub");
+        destinations.Children.Add(hub);
         var group = GridOf("*,Auto");
         navigation.Children.Add(group);
         group.Margin = new(16, 8, 10, 0);

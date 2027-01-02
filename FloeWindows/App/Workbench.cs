@@ -13,6 +13,32 @@ namespace Floe.Windows;
 
 internal sealed partial class Workbench : Window
 {
+    internal static (double Width,double Height) AvailableSize(PixelRect work,double scale) =>
+        (Math.Max(365,Math.Floor(work.Width/scale)-24), Math.Max(210,Math.Floor(work.Height/scale)-56));
+
+    // Windows reports the monitor work area in physical pixels. UI dimensions
+    // and chrome allowances are logical units, including after a monitor move.
+    private static void FitToScreen(Window window)
+    {
+        window.UseLayoutRounding=true;
+#if WINDOWS
+        double minWidth=0, minHeight=0;
+        void Fit()
+        {
+            if (!window.IsVisible || window.WindowState!=WindowState.Normal) return;
+            var screen=window.Screens.ScreenFromWindow(window) ?? window.Screens.Primary;
+            if (screen==null || screen.Scaling<=0) return;
+            var (width,height)=AvailableSize(screen.WorkingArea,screen.Scaling);
+            window.MinWidth=Math.Min(minWidth,width);
+            window.MinHeight=Math.Min(minHeight,height);
+            if (window.Width>width) window.Width=width;
+            if (window.Height>height) window.Height=height;
+        }
+        window.Opened+=(_,_)=>{ minWidth=window.MinWidth; minHeight=window.MinHeight; Fit(); };
+        window.ScalingChanged+=(_,_)=>Dispatcher.UIThread.Post(Fit,DispatcherPriority.Loaded);
+#endif
+    }
+
     private readonly Runtime app;
     private Preferences prefs => app.Settings;
     private Store db => app.Db;
@@ -67,7 +93,7 @@ internal sealed partial class Workbench : Window
     TextBlock Text(string label, double size = 14, bool strong = false) => new()
     {
         Text = label,
-        FontSize = size,
+        FontSize = Math.Max(13, size),
         FontWeight = strong ? FontWeight.SemiBold : FontWeight.Normal,
         VerticalAlignment = VerticalAlignment.Center,
         TextWrapping = TextWrapping.Wrap,
@@ -126,6 +152,8 @@ internal sealed partial class Workbench : Window
                 Shortcuts(this,e);
         }, Avalonia.Interactivity.RoutingStrategies.Tunnel);
         Title = "Floe Agent"; Width = 1180; Height = 800; MinWidth = 740; MinHeight = 600;
+        UseLayoutRounding = true;
+        FitToScreen(this);
         Icon = new WindowIcon(AssetLoader.Open(new Uri("avares://FloeAgent/Floe.ico")));
         (selected, project) = db.RestoreSelection();
         foreach (var root in WorkspaceRoots())
@@ -324,6 +352,7 @@ internal sealed partial class Workbench : Window
         more = Place(top, Menu(IconAction("more", T("更多操作", "More actions"), () => Task.CompletedTask),
             Item(T("会话内查找", "Find in conversation") + "  Ctrl+F", FindInConversation),
             Item(T("移动草稿", "Move draft"), MoveComposerDraft),
+            Item("Skill Hub", SkillHubDialog),
             Item(T("浏览网页", "Browse web"), OpenTaskBrowser),
             Item(T("定时任务", "Schedules"), ScheduleDialog),
             Item(T("导出会话", "Export conversation"), ChooseExport),
@@ -351,7 +380,7 @@ internal sealed partial class Workbench : Window
         scroll = Place(body, new ScrollViewer { Content = transcript, IsVisible = selected != null }, 0, 1);
         greeting=null;
         if (selected == null) FirstRun(body);
-        console = new TextBox { IsReadOnly = true, Text = console.Text, TextWrapping = TextWrapping.Wrap, FontFamily = FontFamily.Parse("Cascadia Mono,Consolas,Menlo"), FontSize = 12, Height = 124 };
+        console = new TextBox { IsReadOnly = true, Text = console.Text, TextWrapping = TextWrapping.Wrap, FontFamily = FontFamily.Parse("Cascadia Mono,Consolas,Menlo"), FontSize = 14, Height = 136 };
         terminal = Place(body, new Expander
         {
             Header = ActivityTitle,
@@ -364,7 +393,7 @@ internal sealed partial class Workbench : Window
         var bottom = new StackPanel { Spacing = 5 };
         goalPanel = new Border { IsVisible = false };
         bottom.Children.Add(goalPanel);
-        status = Text("", 12); status.Foreground = Muted;
+        status = Text("", 13); status.Foreground = Muted;
         files = new WrapPanel();
         input = new TextBox
         {
@@ -377,7 +406,7 @@ internal sealed partial class Workbench : Window
             Watermark = T("发消息给 Floe", "Message Floe"),
             BorderThickness = new(0),
             Background = Surface,
-            FontSize = 15
+            FontSize = 16
         };
         foreach (var key in new[] { "TextControlBorderBrushFocused", "TextControlBorderBrushPointerOver",
             "TextControlBackgroundFocused", "TextControlBackgroundPointerOver" }) input.Resources[key] = Brushes.Transparent;

@@ -7,19 +7,24 @@ namespace Floe.Windows;
 
 internal sealed partial class Workbench
 {
-    Window Dialog(string caption, Control child, int width = 485, int height = 290) => new()
+    Window Dialog(string caption, Control child, int width = 485, int height = 290)
     {
-        Title = caption,
-        Icon = Icon,
-        Width = width,
-        Height = height,
-        MinWidth = 365,
-        MinHeight = 210,
-        WindowStartupLocation = WindowStartupLocation.CenterOwner,
-        Background = Surface,
-        Foreground = Ink,
-        Content = new ScrollViewer { Content = new Border { Padding = new(24), Child = child } }
-    };
+        var dialog = new Window
+        {
+            Title = caption,
+            Icon = Icon,
+            Width = width,
+            Height = height,
+            MinWidth = 365,
+            MinHeight = 210,
+            WindowStartupLocation = WindowStartupLocation.CenterOwner,
+            Background = Surface,
+            Foreground = Ink,
+            Content = new ScrollViewer { Content = new Border { Padding = new(24), Child = child } }
+        };
+        FitToScreen(dialog);
+        return dialog;
+    }
     Task<bool> Confirm(string caption, string description) =>
         ConfirmationWindow(caption, description, cancelFirst: true).ShowDialog<bool>(this);
 
@@ -389,10 +394,12 @@ internal sealed partial class Workbench
                 Field(T("关闭窗口时保留托盘", "Close to tray"), tray),
                 Field(T("任务通知", "Task notifications"), notify),
                 Field(T("登录时启动", "Start at sign-in"), startup)),
+            Text(T("打开 Floe 时会申请管理员权限，包括登录自启。取消系统提示后以普通权限运行。",
+                "Floe requests administrator access at launch, including sign-in. Cancel the Windows prompt to run with standard permissions."),13),
             loginWarning, WebSettings(),
             Caption(T("更新", "Updates")),
             Group(Field(T("自动检查更新", "Automatically check for updates"), automatic),
-                Field("Floe Agent   1.0.4 (Build 13)", checkUpdate))
+                Field("Floe Agent   1.0.5 (Build 14)", checkUpdate))
         }};
         var web = SearchConfiguration(w,searchService);
         var skills = pluginEditor.Skills;
@@ -692,6 +699,7 @@ internal sealed partial class Workbench
             new(2,"网页搜索 搜索服务 联网搜索 Web search Search provider",()=>searchService),
             new(2,"测试搜索 Test search",()=>SettingsTarget(web,"searchTest")),
             new(7,"审批与权限 默认审批 自动审批 更改文件 Approvals Permissions File review",()=>SettingsTarget(permissions,"approvalMode")),
+            new(7,"Windows 权限 管理员 提权 UAC Administrator Windows permissions",()=>SettingsTarget(permissions,"windowsAccess")),
             new(7,"审批模型 Approval model",()=>SettingsTarget(permissions,"approvalModel")),
             new(7,"审批思考 模型思考 Thinking reasoning",()=>SettingsTarget(permissions,"approvalThinking")),
             new(6,"本机诊断 数据库检查 可用空间 Local diagnostics Database Free space",()=>SettingsTarget(storage,"diagnose")),

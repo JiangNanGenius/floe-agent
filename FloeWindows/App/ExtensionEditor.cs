@@ -180,6 +180,30 @@ internal sealed partial class Workbench
             catch { if (Current(revision, view)) Report(FileProblem); }
         }
 
+        private string filter = "";
+        internal void Filter(string query)
+        {
+            filter = query;
+            foreach (var row in rows.Children.Concat(servers.Children))
+                row.IsVisible = row.Tag is not string text || text.Contains(query,StringComparison.OrdinalIgnoreCase);
+        }
+
+        internal bool HasGuide(WindowsGuide guide) => draft?.Entries().Any(e =>
+            e.Kind=="skills" && e.Value is JsonValue value && value.TryGetValue<string>(out var path) &&
+            path==guide.Reference) == true;
+
+        internal bool Install(WindowsGuide guide)
+        {
+            if (draft==null || HasGuide(guide)) return false;
+            try
+            {
+                draft.Add("skills",JsonValue.Create(guide.Reference));
+                Changed();
+                return true;
+            }
+            catch { return false; }
+        }
+
         private void Changed()
         {
             ++generation;
@@ -274,6 +298,11 @@ internal sealed partial class Workbench
                         var parent = Path.GetFileName(Path.GetDirectoryName(path));
                         if (!string.IsNullOrEmpty(parent) && !SensitiveTaskText(parent)) title = parent;
                         detail = "SKILL.md";
+                        if (WindowsSkillHub.Find(path) is { } guide)
+                        {
+                            title = T(guide.Zh,guide.En);
+                            detail = T(guide.SummaryZh,guide.SummaryEn);
+                        }
                     }
                     else
                     {
@@ -328,9 +357,10 @@ internal sealed partial class Workbench
                             if (!CurrentView()) return;
                             if (result.Text == FileProblem) result.Text = detail;
                             view.Content = T("查看","View");
-                            Details(view, SensitiveExtensionValue(metadata.Name) ? title : metadata.Name,
+                            var guide = WindowsSkillHub.Find(file);
+                            Details(view, guide!=null || SensitiveExtensionValue(metadata.Name) ? title : metadata.Name,
                                 SensitiveExtensionValue(metadata.Description) ? T("描述已隐藏","Description hidden") : metadata.Description,
-                                T("本地技能","Local skill")+" · SKILL.md",
+                                guide!=null ? "Skill Hub · Windows" : T("本地技能","Local skill")+" · SKILL.md",
                                 entry.Enabled ? T("已启用","Enabled") : T("已停用","Disabled"),entry);
                         }
                         catch
@@ -343,10 +373,25 @@ internal sealed partial class Workbench
                     }),id+".view");
                     actions.Children.Insert(0,view);
                 }
+                if (!skill)
+                {
+                    actions.Children.Add(Mark(host.ButtonOf(T("移除","Remove"),async () =>
+                    {
+                        int view = mount;
+                        if (!Current(revision,view,false) || owner.OwnedWindows.Count!=0) return;
+                        if (!await host.ConfirmIn(owner,T($"移除服务器“{title}”？",$"Remove server “{title}”?"),focusCancel:true)
+                            || !Current(revision,view,false)) return;
+                        try { draft!.Remove(entry); Changed(); }
+                        catch { Report(Problem); }
+                    }),id+".remove"));
+                }
                 var row = new StackPanel { Spacing = 4, Children = { caption, result, actions }};
                 if (!entry.Enabled) caption.Text += T(" · 已停用", " · Disabled");
-                (skill ? rows : servers).Children.Add(host.Group(row));
+                var group = host.Group(row);
+                group.Tag = title+" "+detail;
+                (skill ? rows : servers).Children.Add(group);
             }
+            Filter(filter);
         }
     }
 }

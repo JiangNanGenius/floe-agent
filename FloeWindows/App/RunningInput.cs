@@ -309,7 +309,7 @@ internal sealed partial class Workbench
             {
                 var runningTurn = app.Run(owner, message, group.Run, consumedDraft: consumedDraft,
                     localPlan: owner.Mode == "plan", confirmedPlan: confirmedPlan, effort: group.Effort,
-                    onSubmitted: onSubmitted);
+                    onSubmitted: onSubmitted, desktopCommandPolicy: true);
                 onSubmitted = null;
                 confirmedPlan = null;
                 consumedDraft = null;

@@ -578,3 +578,55 @@ extension EngineLoopTests {
         XCTAssertFalse(last.replayedToolPairs.last!.result.outputSummary.contains("nextOffset=none"))
     }
 }
+
+extension EngineLoopTests {
+    func testLongToolRunReservesAnswerAndKeepsReasoningPrivate() async throws {
+        for count in [33,ProviderRunEngine.maximumToolCalls] {
+            let box = Box()
+            var scripts: [[AgentEvent]] = (0..<count).map { n in
+                [.reasoningSummary(.init(text:"private reasoning")),
+                 .toolRequest(makeCall(id:"step-\(n)",name:"exec.shell",arguments:"{}")),
+                 .completed(.init(stopReason:.toolUse))]
+            }
+            scripts.append([.reasoningSummary(.init(text:"private final")),
+                            .textDelta(.init(text:"HTTP 200")), .completed(.init(stopReason:.endTurn))])
+            box.install(scripts:scripts,delayNanoseconds:0)
+            let config = makeConfiguration(adapter:ScriptAdapter(box:box))
+            let engine = ProviderRunEngine()
+            var text = "", calls = 0, done = 0
+            for try await event in await engine.run(config) {
+                switch event {
+                case .tool(let id,_,_):
+                    calls += 1
+                    await engine.submitToolResult(callID:id,text:"status 200",isError:false)
+                case .delta(let value): text += value
+                case .done: done += 1
+                default: XCTFail("Unexpected terminal event \(event)")
+                }
+            }
+            XCTAssertEqual(text,"HTTP 200")
+            XCTAssertEqual(calls,count)
+            XCTAssertEqual(done,1)
+            let last = try XCTUnwrap(box.recordedRequests().last)
+            XCTAssertEqual(last.toolSchemas.isEmpty,count==ProviderRunEngine.maximumToolCalls)
+            XCTAssertEqual(last.allToolNames.isEmpty,last.toolSchemas.isEmpty)
+            XCTAssertEqual(last.replayedToolPairs.last?.result.outputSummary,"status 200")
+            XCTAssertEqual(last.replayedToolPairs.last?.assistantReasoning,"private reasoning")
+        }
+    }
+
+    func testOversizedBatchCannotPartiallyRunOrBypassFinalAnswer() async throws {
+        let batch: [AgentEvent] = (0...ProviderRunEngine.maximumToolCalls).map { i in
+            .toolRequest(makeCall(id:"a\(i)",name:"exec.shell",arguments:"{}"))
+        }
+        let box = makeBox([batch+[.completed(.init(stopReason:.toolUse))], [batch[0]]])
+        let config = makeConfiguration(adapter:ScriptAdapter(box:box))
+        var errors = 0
+        for try await event in await ProviderRunEngine().run(config) {
+            if case .error = event { errors += 1 } else { XCTFail("Unexpected execution") }
+        }
+        XCTAssertEqual(errors,1)
+        XCTAssertEqual(box.recordedRequests().count,2)
+        XCTAssertTrue(box.recordedRequests().last!.toolSchemas.isEmpty)
+    }
+}

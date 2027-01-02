@@ -15,6 +15,11 @@ from contextlib import closing
 
 # Source, run, size and digests come from the verified public release and its payload.
 BASELINES = {
+    "Floe-Agent-Setup-1.0.4-x64.exe": (
+        "1.0.4", 13, "8d2172da67b03794eb03bf78ef47e653a7edb609", "53260557375", 94650394,
+        "33a6fb243c59bff89ef3da3288e7d9e2fbcf1b223f3a0f0e0910b0392624ffb8",
+        "9fafa4e51e94160724affd888f9ae9fef823ba8f07134c71c2a87f42d9facc94",
+        "beb7747e9f50cf7228e11ddfc22c239101d13eceea2903958c795d30187d0ee0"),
     "Floe-Agent-Setup-1.0.3-x64.exe": (
         "1.0.3", 12, "870afe597b8bfad262a409f52258ab522cac11c9", "52498356188", 94528079,
         "00959aee36861006a8e5b381f78f2938814dd800b6222c51d18306306b3fc249",
@@ -96,7 +101,7 @@ def main():
             os.getenv("RUNNER_ENVIRONMENT") == "github-hosted" and __debug__, "disposable runner required")
     prior, setup, payload, version, build, images = sys.argv[1:]
     prior, setup, payload, images = map(Path, (prior, setup, payload, images))
-    require(version == "1.0.4" and build == "13" and
+    require(version == "1.0.5" and build == "14" and
             setup.name == f"Floe-Agent-Setup-{version}-x64.exe", "candidate build")
     require(prior.name in BASELINES, "unknown baseline")
     old, number, source, run, size, checksum, dll, exe = BASELINES[prior.name]
@@ -118,7 +123,7 @@ def main():
     absent()
     candidate = sha(setup)
     install(prior)
-    check_entry(root, old, number, exe, dll, legacy=True)
+    check_entry(root, old, number, exe, dll, legacy=number < 13)
     marker = sha(root / ".floe-setup.json")
     new_digest = sha(payload / "FloeAgent.exe")
     new_dll = sha(payload / "FloeAgent.dll")
@@ -143,7 +148,7 @@ def main():
         directory = target.stat()
         require(sha(setup) == candidate, "candidate changed")
         install(setup, reject=True)
-        check_entry(root, old, number, exe, dll, legacy=True)
+        check_entry(root, old, number, exe, dll, legacy=number < 13)
         require(sha(root / ".floe-setup.json") == marker and snapshot(folder) == (history, drafts),
                 "failed install changed marker or profile")
         require(target.resolve(strict=True) == target.absolute() and not reservation.is_symlink()

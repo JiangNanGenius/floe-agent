@@ -101,6 +101,42 @@ internal sealed partial class Workbench
             Check(scenario is "allow" or "manual" or "routine" ? File.ReadAllText(target)=="sample" : !File.Exists(target),
                 "verified file outcome "+scenario);
         }
+        await app.CheckCommandReview(selected!,Check);
+    }
+}
+
+internal sealed partial class Runtime
+{
+    internal async Task CheckCommandReview(Conversation owner,Action<bool,string> check)
+    {
+        if (!Program.Smoke || Active!=null || Pending!=null) throw new InvalidOperationException();
+        Active=owner;
+        try
+        {
+            async Task Test(string name, FilePolicy policy,string command,bool expected,bool ask=false)
+            {
+                Db.ChoosePolicy(owner.Id,owner.Root,policy);
+                var request=new Host.ShellTools.ShellRequest { Command=command, Host="cmd", Background=false,
+                    WorkingDirectory=owner.Root, DisplayCwd=".", Stdin=null, Environment=new(), MaxOutputBytes=1024 };
+                using var token=new CancellationTokenSource(TimeSpan.FromSeconds(10));
+                var result=ReviewShell(owner,request,policy,ProjectGrant.RootStamp(owner.Root),name,"",token.Token);
+                if (ask)
+                {
+                    while (!result.IsCompleted && Pending==null) await Task.Delay(20,token.Token);
+                    check(Pending is { LocalOnly:true,File:null },"local fallback "+name);
+                    Pending!.Answer.TrySetResult("deny");
+                }
+                check(await result==expected,name);
+            }
+            await Test("shell-full",FilePolicy.FullAccess,"echo hello",true);
+            await Test("shell-block",FilePolicy.FullAccess,"echo Clear-Disk",false);
+            await Test("shell-routine",FilePolicy.Model,"ver",true);
+            await Test("shell-allow",FilePolicy.Model,"echo hello",true);
+            await Test("shell-deny",FilePolicy.Model,"echo hello",false);
+            await Test("shell-uncertain",FilePolicy.Model,"echo hello",false,true);
+            await Test("shell-manual",FilePolicy.Ask,"ver",false,true);
+        }
+        finally { Active=null; }
     }
 }
 #endif

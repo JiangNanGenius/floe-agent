@@ -101,25 +101,7 @@ internal sealed partial class Runtime(Store store, Preferences settings) : IAsyn
             return await Dispatcher.UIThread.InvokeAsync(() => Approve(title, text));
         if (cancel == null) return false;
         var token = cancel.Token;
-        if (title == "high")
-        {
-            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
-            timeout.CancelAfter(TimeSpan.FromSeconds(5));
-            try
-            {
-                if (await ApprovalReviewer.Query(text,Db.DirectoryPath,timeout.Token) != "clear")
-                {
-                    Activity(T("安全检查未通过，命令已停止。","Safety check did not pass. Command stopped."));
-                    return false;
-                }
-            }
-            catch (Exception e) when (e is not OutOfMemoryException)
-            {
-                token.ThrowIfCancellationRequested();
-                Activity(T("安全检查不可用，命令未执行。","Safety check unavailable. Command was not run."));
-                return false;
-            }
-        }
+        if (title == "high" && !await CommandClear(text,token)) return false;
         return await Ask(title, text, false, token) == "allow";
     }
     public void Stop()
@@ -197,7 +179,7 @@ internal sealed partial class Runtime(Store store, Preferences settings) : IAsyn
     public async Task Run(Conversation thread, Message prompt, string? reservedRun = null, ProjectGrant? source = null, string? creation = null, string? webOperation = null, ComposerDraft? consumedDraft = null,
         bool localPlan = false, PlanReview? confirmedPlan = null, GoalTurn? goal = null, WebProject? webProject = null,
         AnswerRecovery? recovery = null, RunEffort? effort = null, Action<bool>? goalReceipt = null,
-        Action? onSubmitted = null)
+        Action? onSubmitted = null, bool desktopCommandPolicy = false)
     {
         if (Active != null) throw new InvalidOperationException(T("已有任务在运行。", "A task is running."));
         var model = Settings.Current() ?? throw new InvalidOperationException(T("请先添加模型。", "Add a model first."));
@@ -295,7 +277,8 @@ internal sealed partial class Runtime(Store store, Preferences settings) : IAsyn
             var policy = localProject ? Db.ReviewPolicy(current.Id,current.Root) : null;
             bool askFiles = webFiles || localProject && policy != FilePolicy.FullAccess;
             var automatic = localProject && goal == null && !Recovering && policy == FilePolicy.Model ? current : null;
-            long projectStamp = askFiles ? ProjectGrant.RootStamp(current.Root) : 0;
+            bool localShell = desktopCommandPolicy && localProject && !Recovering && !verifying;
+            long projectStamp = askFiles || localShell ? ProjectGrant.RootStamp(current.Root) : 0;
             var searchUrl = Settings.SearchEndpoint;
             JsonArray tools = [];
             if (model.Tools && !verifying)
@@ -329,7 +312,8 @@ internal sealed partial class Runtime(Store store, Preferences settings) : IAsyn
                         (source != null && (!Settings.Executor || !source.Files || !Db.Authorized(source) || !Db.Owns(current, source))) ||
                         !SameFile(stream, full)) throw new UnauthorizedAccessException();
                     return OperatingSystem.IsWindows() ? WorkspaceFileId(stream) : (0u, 0UL);
-                }, dataRoot: Db.DirectoryPath);
+                }, dataRoot: Db.DirectoryPath, approveShell: request =>
+                    ReviewShell(current, request, localShell ? policy : null, projectStamp, prompt.Content, secret, token));
                 foreach (var item in host.Describe(executionMode))
                 {
                     var descriptor = item!.DeepClone().AsObject();

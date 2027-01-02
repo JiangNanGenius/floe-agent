@@ -3,10 +3,9 @@
 //
 // One bounded command per call on an explicitly chosen Windows host
 // (powershell default | cmd | wsl). The working directory is confined to the
-// workspace but is NOT a sandbox: the command runs with the host user's
-// privileges, never elevated. Every invocation — first run, background start,
-// every repeat — asks the coordinator's approve callback for the exact
-// command string before anything spawns. The whole process tree runs in a
+// workspace but is NOT a sandbox. Commands inherit the desktop token.
+// Every invocation, including background jobs, passes the parsed request
+// to the coordinator before anything spawns. The whole process tree runs in a
 // Win32 Job Object with KILL_ON_JOB_CLOSE, so cancellation, a hard timeout,
 // jobs.cancel and ToolHost.Dispose all reliably reap descendants.
 //
@@ -24,14 +23,15 @@ public sealed partial class ShellTools
 {
     private static readonly UTF8Encoding StreamEncoding = new(encoderShouldEmitUTF8Identifier: false);
 
-    private readonly Func<string, string, Task<bool>> _approve;
+    private readonly Func<ShellRequest, Task<bool>> _approve;
     private readonly Action<string> _output;
     private readonly BackgroundJobRegistry _jobs;
 
     private readonly string? _dataRoot;
-    public ShellTools(Func<string, string, Task<bool>> approve, Action<string> output, BackgroundJobRegistry jobs, string? dataRoot = null)
+    public ShellTools(Func<string, string, Task<bool>> approve, Action<string> output, BackgroundJobRegistry jobs, string? dataRoot = null,
+        Func<ShellRequest, Task<bool>>? approveShell = null)
     {
-        _approve = approve;
+        _approve = approveShell ?? (request => approve("high", request.ApprovalText));
         _output = output;
         _jobs = jobs;
         _dataRoot = dataRoot;
@@ -40,7 +40,7 @@ public sealed partial class ShellTools
     public async Task<string> ExecuteShellAsync(WorkspaceGuard guard, JsonArgs args, CancellationToken token, Action? commandFailed = null)
     {
         var request = ShellRequest.Parse(args, guard);
-        var approved = await _approve("high", request.ApprovalText).ConfigureAwait(false);
+        var approved = await _approve(request).ConfigureAwait(false);
         if (!approved)
         {
             throw HostToolException.Denied("exec.shell");

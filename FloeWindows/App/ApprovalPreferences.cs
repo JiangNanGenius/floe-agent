@@ -91,8 +91,8 @@ internal sealed partial class Workbench
             T("为此任务开启完全访问？","Enable Full access for this task?");
         try
         {
-            return await ConfirmIn(owner,message+"\n"+T("允许直接更改已授权的本机项目文件。命令、远程和网页写入仍需确认。",
-                "Allow changes in authorized local projects. Commands and remote or web writes still require approval."),true)
+            return await ConfirmIn(owner,message+"\n"+T("本机命令将以 Floe 当前的 Windows 权限直接运行，可更改项目外的文件和系统设置。仍拦截已识别的破坏性命令。",
+                "Local commands run with Floe’s Windows permissions and can change files outside the project and system settings. Known destructive commands stay blocked."),true)
                 && owner.IsVisible && await VerifyPassword(owner,false);
         }
         catch { return false; }
@@ -106,6 +106,14 @@ internal sealed partial class Workbench
         var thinking=Switch(prefs.ApprovalThinking);
         var grants=new StackPanel { Spacing=8 };
         var gate=Text(T("正在检查安全规则…","Checking safety rules…"),13);
+        var access=Text(WindowsAccess.IsAdministrator() switch
+        {
+            true => T("Floe 正以管理员权限运行。","Floe is running as administrator."),
+            false => T("Floe 正以普通权限运行。","Floe is running with standard permissions."),
+            null => T("无法确认当前 Windows 权限。","Unable to check Windows permissions.")
+        },13);
+        access.Focusable=true;
+        AutomationProperties.SetAutomationId(access,"settings.windowsAccess");
         bool binding=false;
         void Bind()
         {
@@ -192,11 +200,13 @@ internal sealed partial class Workbench
             Caption(T("默认审批模式","Default approval mode")), Group(tabs),
             Text(T("更改立即生效，只影响新任务。可在任务中单独调整。","Changes apply immediately to new tasks. Override per task."),13),
             Group(Field(T("审批模型","Approval model"),reviewer),Field(T("审批时思考","Reasoning during review"),thinking)),
-            Text(T("自动审批会跳过低风险操作。中风险变更会将任务指令、相对路径和拟写入内容发送给审批模型，可能产生费用。高风险、无法判断或模型不可用时询问你。",
-                "Auto approval skips low-risk actions. For medium risk, the model receives your instruction, relative path and proposed change. Charges may apply. High risk or uncertain reviews come back to you."),13),
+            Text(T("自动审批会跳过低风险操作。审批模型可能收到任务指令、相对路径、命令或拟写入内容，可能产生费用。涉及敏感信息、判断不明或模型不可用时询问你。",
+                "Auto approval skips low-risk actions. The reviewer may receive instructions, relative paths, commands or proposed changes. Charges may apply. Sensitive, uncertain or unavailable reviews come back to you."),13),
             note,
-            Group(Text(T("完全访问","Full access"),15,true),Text(T("可直接更改已授权的本机项目文件。命令、远程和网页写入仍需确认。",
-                "Allows local project file changes. Commands and remote or web writes still require approval."),13),password),
+            Group(Text(T("完全访问","Full access"),15,true),Text(T("本机项目文件和命令无需逐次确认。命令可影响项目外的文件和系统设置。远程和网页写入仍需确认。",
+                "Local project changes and commands run without individual approval. Commands can affect files outside the project and system settings. Remote and web writes still need approval."),13),password),
+            Caption(T("Windows 权限","Windows permissions")),
+            Group(access,Text(T("切换审批模式不会改变 Windows 权限。","Changing approval modes does not change Windows permissions."),13)),
             Caption(T("危险操作拦截","Destructive action protection")),Group(gate),
             Caption(T("已保存的授权","Saved grants")),Group(grants)
         }};

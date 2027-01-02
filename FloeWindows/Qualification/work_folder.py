@@ -27,8 +27,13 @@ class Model(BaseHTTPRequestHandler):
             action, _ = json.JSONDecoder().raw_decode(text.split("Exact arguments JSON:", 1)[1].lstrip())
             context, _ = json.JSONDecoder().raw_decode(text.split("Action context JSON:",1)[1].lstrip())
             name = context["userRequests"][0]
-            assert action["path"] == name + ".txt" and action["content"] == "sample"
+            if name.startswith("shell-"):
+                assert action["host"] == "cmd" and action["command"] == "echo hello" and action["cwd"] == "."
+                assert "environment" not in action and "stdin" not in action and "administrator" in action
+            else:
+                assert action["path"] == name + ".txt" and action["content"] == "sample"
             self.server.seen.append(name)
+            name = name.removeprefix("shell-")
             if name == "failure":
                 self.send_error(503)
                 return
@@ -74,7 +79,7 @@ for language in ("zh", "en"):
                     if (folder/"failure.log").exists():
                         raise SystemExit((folder/"failure.log").read_text())
                     assert result.returncode == 0
-            assert server.seen == ["allow", "deny", "uncertain", "failure", "stop"], server.seen
+            assert server.seen == ["allow", "deny", "uncertain", "failure", "stop", "shell-allow", "shell-deny", "shell-uncertain"], server.seen
         finally:
             server.shutdown()
             worker.join()

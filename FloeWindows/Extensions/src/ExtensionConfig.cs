@@ -71,7 +71,7 @@ public static class ExtensionConfig
                 throw ExtensionException.Validation($"skills[{i}]: expected an absolute path to a SKILL.md file");
             }
             path = path.Trim();
-            if (path.Length > 4096 || !Path.IsPathFullyQualified(path))
+            if (path.Length > 4096 || !Path.IsPathFullyQualified(path) && WindowsSkillHub.Find(path) == null)
             {
                 throw ExtensionException.Validation($"skills[{i}]: \"{Shorten(path)}\" is not an absolute path; enter the full path to SKILL.md");
             }

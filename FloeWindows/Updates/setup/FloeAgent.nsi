@@ -5,7 +5,7 @@
 ; the signed updater can switch versions atomically.
 ;
 ; Build (see tools/build_installer.ps1):
-;   makensis /DAPP_VERSION=1.0.4 /DAPP_BUILD=13 ^
+;   makensis /DAPP_VERSION=1.0.5 /DAPP_BUILD=14 ^
 ;            /DPUBLISH_DIR=<dotnet publish output> /DOUT_DIR=<output dir> ^
 ;            FloeAgent.nsi
 ;
@@ -14,10 +14,10 @@
 ; application files. The separate profile is never migrated or removed.
 
 !ifndef APP_VERSION
-  !define APP_VERSION "1.0.4"
+  !define APP_VERSION "1.0.5"
 !endif
 !ifndef APP_BUILD
-  !define APP_BUILD "13"
+  !define APP_BUILD "14"
 !endif
 !ifndef PUBLISH_DIR
   !define PUBLISH_DIR "publish"
@@ -41,6 +41,8 @@ Var Previous
 Var Login
 Var OldVersion
 Var Moving
+Var StartAtLogin
+Var LoginCheckbox
 
 RequestExecutionLevel user
 Unicode true
@@ -48,6 +50,7 @@ SetCompressor /SOLID lzma
 !include "x64.nsh"
 !include "LogicLib.nsh"
 !include "FileFunc.nsh"
+!include "nsDialogs.nsh"
 Icon "..\..\App\Floe.ico"
 UninstallIcon "..\..\App\Floe.ico"
 
@@ -83,8 +86,12 @@ LoadLanguageFile "${NSISDIR}\Contrib\Language files\SimpChinese.nlf"
 !insertmacro Text Left "Floe Agent was moved. Some old files could not be removed from $Previous." "Floe Agent 已迁移，旧目录 $Previous 中有部分文件未能清理。"
 !insertmacro Text Invalid "Could not verify this Floe Agent installation." "无法确认此目录属于 Floe Agent。"
 
+!insertmacro Text LoginTitle "Start Floe when I sign in" "登录 Windows 时启动 Floe"
+!insertmacro Text LoginHint "Floe requests administrator access at launch, including sign-in. Cancel the Windows prompt to run with standard permissions. You can change startup in Settings." "打开 Floe 时会申请管理员权限，包括登录自启。取消系统提示后将以普通权限运行。可在设置中更改启动选项。"
+
 DirText "$(Choose)"
 Page directory "" "" LeaveDirectory
+Page custom ShowLogin SaveLogin
 Page instfiles
 UninstPage uninstConfirm
 UninstPage instfiles
@@ -110,6 +117,8 @@ Function .onInit
     Abort
   ${EndIf}
   !insertmacro LockSetup
+  StrCpy $StartAtLogin 0
+  ReadRegStr $Login HKCU "${RUN_KEY}" "FloeAgent"
   ReadRegStr $Previous HKCU "${UNINSTALL_KEY}" "InstallLocation"
   ; Older installers only registered the uninstaller.
   ${If} $Previous == ""
@@ -122,12 +131,36 @@ Function .onInit
     IfFileExists "$Previous\${MARKER_FILE}" 0 invalid
     IfFileExists "$Previous\current\FloeAgent.dll" 0 invalid
     ReadRegStr $OldVersion HKCU "${UNINSTALL_KEY}" "DisplayVersion"
-    ReadRegStr $Login HKCU "${RUN_KEY}" "FloeAgent"
+  ${ElseIf} $Login == ""
+    StrCpy $StartAtLogin 1
   ${EndIf}
   Return
   invalid:
     MessageBox MB_ICONSTOP "$(Invalid)" /SD IDOK
     Abort
+FunctionEnd
+
+; Upgrades preserve the existing preference, including an explicit opt-out.
+Function ShowLogin
+  StrCmp $Previous "" +2
+    Abort
+  StrCmp $Login "" +2
+    Abort
+  nsDialogs::Create 1018
+  Pop $0
+  StrCmp $0 error 0 +3
+    StrCpy $StartAtLogin 0
+    Abort
+  ${NSD_CreateCheckbox} 0 8u 100% 16u "$(LoginTitle)"
+  Pop $LoginCheckbox
+  ${NSD_SetState} $LoginCheckbox $StartAtLogin
+  ${NSD_CreateLabel} 0 32u 100% 60u "$(LoginHint)"
+  Pop $0
+  nsDialogs::Show
+FunctionEnd
+
+Function SaveLogin
+  ${NSD_GetState} $LoginCheckbox $StartAtLogin
 FunctionEnd
 
 ; Reject redirected ancestors too, including moves into current or versions.
@@ -370,6 +403,10 @@ Section "Floe Agent" SecApp
   IfErrors undo_new_exe
   !insertmacro Register "$INSTDIR" "${VERSION_DIR}"
   IfErrors rollback
+  ${If} $StartAtLogin == 1
+    WriteRegStr HKCU "${RUN_KEY}" "FloeAgent" '$\"$INSTDIR\current\${ENTRYPOINT}$\" --tray'
+    IfErrors rollback
+  ${EndIf}
   ${If} $Moving == 1
     !insertmacro Retire "$Previous"
     IfErrors 0 +2
@@ -414,7 +451,10 @@ Section "Uninstall"
   !insertmacro Retire "$INSTDIR"
   Delete "$SMPROGRAMS\${APP_NAME}.lnk"
   Delete "$DESKTOP\${APP_NAME}.lnk"
-  DeleteRegValue HKCU "${RUN_KEY}" "FloeAgent"
+  ReadRegStr $0 HKCU "${RUN_KEY}" "FloeAgent"
+  ${If} $0 == '$\"$INSTDIR\current\${ENTRYPOINT}$\" --tray'
+    DeleteRegValue HKCU "${RUN_KEY}" "FloeAgent"
+  ${EndIf}
   DeleteRegKey HKCU "${UNINSTALL_KEY}"
   DetailPrint "$(Removed)"
 SectionEnd
