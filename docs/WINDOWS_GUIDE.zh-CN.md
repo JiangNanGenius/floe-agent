@@ -3,16 +3,16 @@
 
 <a id="windows-11-x64-公开预览版"></a>
 
-[English](WINDOWS_GUIDE.md) · [1.0.5 下载与说明](https://github.com/JiangNanGenius/floe-agent/releases/tag/floe-windows-v1.0.5) · [其他平台](PUBLIC_DOWNLOADS.zh-CN.md)
+[English](WINDOWS_GUIDE.md) · [1.0.6 下载与说明](https://github.com/JiangNanGenius/floe-agent/releases/tag/floe-windows-v1.0.6) · [其他平台](PUBLIC_DOWNLOADS.zh-CN.md)
 
 ## 1. 核对安装包
 
-1. 已安装旧版时，可在设置中检查更新，确认后才会安装。手动安装请下载 [Floe-Agent-Setup-1.0.5-x64.exe](https://github.com/JiangNanGenius/floe-agent/releases/download/floe-windows-v1.0.5/Floe-Agent-Setup-1.0.5-x64.exe) 和[对应的校验文件](https://github.com/JiangNanGenius/floe-agent/releases/download/floe-windows-v1.0.5/Floe-Agent-Setup-1.0.5-x64.exe.sha256)。ZIP 供更新器使用。
+1. 已安装旧版时，可在设置中检查更新，确认后才会安装。手动安装请下载 [Floe-Agent-Setup-1.0.6-x64.exe](https://github.com/JiangNanGenius/floe-agent/releases/download/floe-windows-v1.0.6/Floe-Agent-Setup-1.0.6-x64.exe) 和[对应的校验文件](https://github.com/JiangNanGenius/floe-agent/releases/download/floe-windows-v1.0.6/Floe-Agent-Setup-1.0.6-x64.exe.sha256)。ZIP 供更新器使用。
 2. 在下载文件夹打开 PowerShell，依次执行下列两行。第一行计算安装包摘要，第二行显示发布者提供的摘要。
 
 ```powershell
-Get-FileHash .\Floe-Agent-Setup-1.0.5-x64.exe -Algorithm SHA256
-Get-Content .\Floe-Agent-Setup-1.0.5-x64.exe.sha256
+Get-FileHash .\Floe-Agent-Setup-1.0.6-x64.exe -Algorithm SHA256
+Get-Content .\Floe-Agent-Setup-1.0.6-x64.exe.sha256
 ```
 
 3. 对比两行中的 64 位十六进制值，忽略大小写。不同就停止，回到发布页重新下载。安装程序没有 Authenticode 签名，Windows 可能显示未知发布者。摘要相符只能核对文件内容。无法确认来源时请勿运行。
@@ -43,7 +43,7 @@ Get-Content .\Floe-Agent-Setup-1.0.5-x64.exe.sha256
 
 从侧栏或「更多操作」打开 Skill Hub。在「发现」搜索 Windows 技能，点「查看 → 获取 → 保存」。下一次智能体任务就能读取该技能。在「已安装」导入本地 SKILL.md、停用或移除技能。在 MCP 页添加服务器并保存，连接与调用仍需审批。可在线查看签名验证通过的 iOS 目录，iOS 专属包无法在 Windows 安装。
 
-长任务可以继续超过 32 轮。每轮用户请求最多使用 128 次工具，用完后模型会收到一次仅总结进度的请求。继续任务前先核对已有结果。
+普通任务没有固定的工具调用总次数。比如，要改 150 个文件，Floe 可以继续处理第 129 个。相同操作连续两次返回相同结果时，Floe 提醒模型换个方法。第三次仍无进展，或在两种操作之间持续空转时，Floe 会要求模型总结进度和阻碍。上下文不足时会优先保留用户指令和近期结果。
 
 <a id="3-从手机跟进已有任务"></a>
 <a id="device-link"></a>
